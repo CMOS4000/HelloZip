@@ -1,0 +1,60 @@
+<Window x:Class="HelloZip.Windows.SmartExtractStrategyWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="{DynamicResource Loc.SmartStrategy.Title}"
+        Icon="../Assets/HelloZip.ico"
+        Width="460"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource WindowBackgroundBrush}"
+        FontFamily="{DynamicResource AppFontFamily}"
+        FontWeight="{DynamicResource AppFontWeight}"
+        FontSize="{DynamicResource AppFontSize}"
+        Foreground="{StaticResource TextPrimaryBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextRenderingMode="Auto"
+        KeyDown="Window_KeyDown">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Text="{DynamicResource Loc.SmartStrategy.Title}" Style="{StaticResource DialogTitleStyle}" Margin="24,14,24,12" />
+
+        <!-- Changes apply and save immediately; no OK/Cancel footer is needed. -->
+        <StackPanel Grid.Row="1" Margin="24,0,24,22">
+            <TextBlock Text="{DynamicResource Loc.SmartStrategy.SingleLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5" />
+            <ComboBox x:Name="SingleCombo" DisplayMemberPath="Label" Margin="0,0,0,14"
+                      SelectionChanged="Strategy_Changed" />
+
+            <TextBlock Text="{DynamicResource Loc.SmartStrategy.MultiLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5" />
+            <ComboBox x:Name="MultiCombo" DisplayMemberPath="Label"
+                      SelectionChanged="Strategy_Changed" />
+
+            <Grid Margin="0,14,0,0" HorizontalAlignment="Left">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <CheckBox x:Name="GroupCheck" Grid.Column="0" VerticalAlignment="Top"
+                          Checked="Strategy_Changed" Unchecked="Strategy_Changed">
+                    <TextBlock Text="{DynamicResource Loc.SmartStrategy.GroupCheck}" TextWrapping="Wrap" MaxWidth="360" />
+                </CheckBox>
+                <!-- 紧贴说明文字右上角，而不是贴到整行/窗口最右侧。 -->
+                <Border Grid.Column="1" Width="16" Height="16" Margin="4,-4,0,0" VerticalAlignment="Top"
+                        CornerRadius="8" BorderBrush="{StaticResource TextSecondaryBrush}" BorderThickness="1"
+                        Background="Transparent"
+                        ToolTip="{DynamicResource Loc.SmartStrategy.GroupTooltip}">
+                    <TextBlock Text="?" FontSize="10" FontWeight="SemiBold"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+            </Grid>
+        </StackPanel>
+    </Grid>
+</Window>

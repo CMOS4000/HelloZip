@@ -1,0 +1,496 @@
+<Window x:Class="HelloZip.Windows.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:svc="clr-namespace:HelloZip.Services"
+        Title="{DynamicResource Loc.Settings.Title}"
+        Icon="../Assets/HelloZip.ico"
+        Width="860"
+        Height="660"
+        MinWidth="740"
+        MinHeight="520"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource WindowBackgroundBrush}"
+        FontFamily="{DynamicResource AppFontFamily}"
+        FontWeight="{DynamicResource AppFontWeight}"
+        FontSize="{DynamicResource AppFontSize}"
+        Foreground="{StaticResource TextPrimaryBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextRenderingMode="Auto"
+        KeyDown="Window_KeyDown"
+        Closing="Window_Closing">
+    <Window.Resources>
+        <Style x:Key="SettingsNavItemStyle" TargetType="ListBoxItem">
+            <Setter Property="OverridesDefaultStyle" Value="True" />
+            <Setter Property="Margin" Value="0,1" />
+            <Setter Property="Height" Value="38" />
+            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+            <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
+            <Setter Property="FontWeight" Value="{DynamicResource AppFontWeight}" />
+            <Setter Property="FontSize" Value="{DynamicResource AppFontSize}" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="4">
+                            <Grid>
+                                <Border x:Name="Indicator" Width="3" Background="{StaticResource AccentBrush}"
+                                        HorizontalAlignment="Left" Margin="0,9,0,9" CornerRadius="1.5" Visibility="Collapsed" />
+                                <ContentPresenter Margin="14,0,10,0" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource ListItemHoverBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#E8E8E8" />
+                                <Setter TargetName="Indicator" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Text="{DynamicResource Loc.Settings.Title}" Style="{StaticResource DialogTitleStyle}" Margin="24,14,24,12" />
+
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="204" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Unified 5-tab hierarchy -->
+            <ListBox x:Name="NavList"
+                     Grid.Column="0"
+                     Margin="12,8,0,0"
+                     VerticalAlignment="Top"
+                     ItemContainerStyle="{StaticResource SettingsNavItemStyle}"
+                     SelectedIndex="0"
+                     SelectionChanged="NavList_SelectionChanged">
+                <ListBoxItem Content="{DynamicResource Loc.Settings.NavGeneral}" />
+                <ListBoxItem Content="{DynamicResource Loc.Settings.NavAppearance}" />
+                <ListBoxItem Content="{DynamicResource Loc.Settings.NavCompress}" />
+                <ListBoxItem Content="{DynamicResource Loc.Settings.NavFilesTools}" />
+                <ListBoxItem Content="{DynamicResource Loc.Settings.NavAbout}" />
+            </ListBox>
+
+            <!-- Subtle top hairline frames the scroll viewport so cards never look torn off while scrolling -->
+            <Border Grid.Column="1" Margin="16,0,0,0" BorderBrush="#E6E6E6" BorderThickness="0,1,0,0">
+                <ScrollViewer x:Name="ContentScrollViewer"
+                              HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Auto">
+                    <Grid Margin="8,14,22,22">
+
+                        <!-- ==================== 0: 常规 (系统集成 + 资源管理器菜单 + 精简软件内右键菜单) ==================== -->
+                        <StackPanel x:Name="GeneralPanel">
+                            <Border x:Name="PortableIntegrationInfo" Style="{StaticResource SettingsCardStyle}" Visibility="Collapsed">
+                                <StackPanel>
+                                    <TextBlock Text="{DynamicResource Loc.Settings.PortableTitle}" Style="{StaticResource SettingsCardTitleStyle}" />
+                                    <TextBlock Text="{DynamicResource Loc.Settings.PortableDesc}"
+                                               Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border x:Name="DefaultAssociationCard" Style="{StaticResource SettingsCardStyle}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                                        <TextBlock Text="{DynamicResource Loc.Settings.DefaultAssocTitle}" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                        <TextBlock Text="{DynamicResource Loc.Settings.DefaultAssocDesc}"
+                                                   Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="{DynamicResource Loc.Settings.OpenSystemSettings}" Style="{StaticResource SettingsActionButtonStyle}"
+                                            Click="OpenDefaultApps_Click" />
+                                </Grid>
+                            </Border>
+
+                            <Border x:Name="ExplorerMenuCard" Style="{StaticResource SettingsCardStyle}">
+                                <StackPanel>
+                                    <TextBlock Text="{DynamicResource Loc.Settings.ExplorerMenuTitle}" Style="{StaticResource SettingsCardTitleStyle}" />
+                                    <Border Style="{StaticResource SettingsCardDividerStyle}" />
+                                    <CheckBox x:Name="ExpOpenCheck" Content="{DynamicResource Loc.Settings.ExpOpen}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <CheckBox x:Name="ExpTestCheck" Content="{DynamicResource Loc.Settings.ExpTest}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <Grid MinHeight="28" Margin="0,2">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <CheckBox x:Name="ExpSmartExtractCheck" Grid.Column="0" Content="{DynamicResource Loc.Settings.ExpSmartExtract}"
+                                                  Style="{StaticResource SettingsCheckBoxStyle}" Margin="0" VerticalAlignment="Center"
+                                                  Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                        <Button Grid.Column="1" Content="{DynamicResource Loc.Settings.SmartExtractStrategyBtn}" Style="{StaticResource SettingsCompactButtonStyle}"
+                                                Click="SmartExtractStrategy_Click" />
+                                    </Grid>
+                                    <CheckBox x:Name="ExpSmartExtractFolderCheck" Content="{DynamicResource Loc.Settings.ExpSmartExtractFolder}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <CheckBox x:Name="ExpCompressCheck" Content="{DynamicResource Loc.Settings.ExpCompress}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <CheckBox x:Name="ExpHashCheck" Content="{DynamicResource Loc.Settings.ExpHash}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <Border Style="{StaticResource SettingsCardDividerStyle}" />
+                                    <CheckBox x:Name="CompressSingleCheck" Content="{DynamicResource Loc.Settings.CompressSingle}"
+                                              Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <CheckBox x:Name="CascadedExplorerMenuCheck" Content="{DynamicResource Loc.Settings.CascadedExplorerMenu}"
+                                              Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <CheckBox x:Name="HideExplorerMenuIconsCheck" Content="{DynamicResource Loc.Settings.HideExplorerMenuIcons}"
+                                              Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <TextBlock Text="{DynamicResource Loc.Settings.CascadedNote}"
+                                               Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.AppMenuTitle}" Style="{StaticResource SectionTitleStyle}" VerticalAlignment="Center" />
+                                        <Button Grid.Column="1" Content="{DynamicResource Loc.Common.ResetDefault}" Style="{StaticResource SettingsCompactButtonStyle}"
+                                                Click="ResetMenu_Click" />
+                                    </Grid>
+                                    <UniformGrid x:Name="ContextMenuGrid" Columns="2" Margin="0,2,0,4" />
+                                    <TextBlock Text="{DynamicResource Loc.Settings.AppMenuNote}"
+                                               Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{DynamicResource Loc.Settings.ResetAllTitle}" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                        <TextBlock Text="{DynamicResource Loc.Settings.ResetAllDesc}"
+                                                   Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="{DynamicResource Loc.Common.ResetDefault}" Style="{StaticResource SettingsDangerActionButtonStyle}"
+                                            Click="ResetAllSettings_Click" />
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ==================== 1: 外观 (列表显示 + 语言 + 字体) ==================== -->
+                        <StackPanel x:Name="AppearancePanel" Visibility="Collapsed">
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <StackPanel>
+                                    <TextBlock Text="{DynamicResource Loc.Settings.FileListTitle}" Style="{StaticResource SettingsCardTitleStyle}" />
+                                    <CheckBox x:Name="ShowRealIconsCheck" Content="{DynamicResource Loc.Settings.ShowRealIcons}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <CheckBox x:Name="ShowTypeColumnCheck" Content="{DynamicResource Loc.Settings.ShowTypeColumn}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <Border Style="{StaticResource SettingsCardDividerStyle}" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.SizeUnitLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,16,0" />
+                                        <ComboBox x:Name="SizeUnitCombo" Grid.Column="1" DisplayMemberPath="Label"
+                                                  Style="{StaticResource SettingsDropdownStyle}"
+                                                  SelectionChanged="ImmediateSetting_Changed" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{DynamicResource Loc.Settings.LanguageTitle}" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                        <TextBlock Text="{DynamicResource Loc.Settings.LanguageDesc}"
+                                                   Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ComboBox x:Name="LanguageCombo" Grid.Column="1" DisplayMemberPath="Label"
+                                              Style="{StaticResource SettingsDropdownStyle}"
+                                              SelectionChanged="ImmediateSetting_Changed" />
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.FontTitle}" Style="{StaticResource SectionTitleStyle}" VerticalAlignment="Center" />
+                                        <Button Grid.Column="1" Content="{DynamicResource Loc.Common.ResetDefault}" Style="{StaticResource SettingsCompactButtonStyle}"
+                                                Click="ResetFont_Click" />
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.FontFamilyLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,16,0" />
+                                        <ComboBox x:Name="FontFamilyCombo" Grid.Column="1"
+                                                  MaxDropDownHeight="300"
+                                                  Style="{StaticResource SettingsDropdownStyle}"
+                                                  SelectionChanged="FontFamilyCombo_SelectionChanged" />
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.FontWeightLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,16,0" />
+                                        <ComboBox x:Name="FontWeightCombo" Grid.Column="1"
+                                                  DisplayMemberPath="Label"
+                                                  Style="{StaticResource SettingsDropdownStyle}"
+                                                  SelectionChanged="FontWeightCombo_SelectionChanged" />
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,14">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.FontSizeLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,16,0" />
+                                        <Grid Grid.Column="1" Width="{StaticResource SettingsDropdownWidth}">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Slider x:Name="FontSizeSlider" Minimum="6" Maximum="32" SmallChange="0.5" LargeChange="1"
+                                                    TickFrequency="0.5" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                                    ValueChanged="FontSizeSlider_ValueChanged" />
+                                            <TextBlock x:Name="FontSizeValueText" Grid.Column="1" MinWidth="56" Margin="10,0,0,0"
+                                                       VerticalAlignment="Center" TextAlignment="Right" Typography.NumeralAlignment="Tabular" />
+                                        </Grid>
+                                    </Grid>
+
+                                    <Border Background="#F7F7F7" BorderBrush="#E6E6E6" BorderThickness="1" CornerRadius="4" Padding="14,10">
+                                        <StackPanel>
+                                            <TextBlock Text="{DynamicResource Loc.Settings.PreviewLabel}" Style="{StaticResource CaptionTextStyle}" />
+                                            <TextBlock x:Name="PreviewText" Margin="0,6,0,0"
+                                                       Text="{DynamicResource Loc.Settings.PreviewSample}" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="PreviewDetailText" Margin="0,6,0,0"
+                                                       Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ==================== 2: 压缩与预设 ==================== -->
+                        <StackPanel x:Name="CompressPanel" Visibility="Collapsed">
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <StackPanel>
+                                    <TextBlock Text="{DynamicResource Loc.Settings.DefaultBehaviorTitle}" Style="{StaticResource SettingsCardTitleStyle}" />
+                                    <CheckBox x:Name="RememberLastCheck" Content="{DynamicResource Loc.Settings.RememberLast}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <CheckBox x:Name="SuppressCompressPromptCheck" Content="{DynamicResource Loc.Settings.SuppressCompressPrompt}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <CheckBox x:Name="SuppressExtractPromptCheck" Content="{DynamicResource Loc.Settings.SuppressExtractPrompt}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{DynamicResource Loc.Settings.PresetsTitle}" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                        <TextBlock x:Name="PresetSummaryText" Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="{DynamicResource Loc.Settings.ManagePresets}" Style="{StaticResource SettingsActionButtonStyle}"
+                                            Click="OpenPresetManager_Click" />
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{DynamicResource Loc.Settings.PasswordBookTitle}" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                        <TextBlock x:Name="PasswordBookSummaryText" Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="{DynamicResource Loc.Settings.ManagePasswordBook}" Style="{StaticResource SettingsActionButtonStyle}"
+                                            Click="OpenPasswordBook_Click" />
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ==================== 3: 文件与工具 ==================== -->
+                        <StackPanel x:Name="FilesAndToolsPanel" Visibility="Collapsed">
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <StackPanel>
+                                    <TextBlock Text="{DynamicResource Loc.Settings.WorkFolderTitle}" Style="{StaticResource SettingsCardTitleStyle}" />
+                                    <WrapPanel Margin="0,0,0,8">
+                                        <RadioButton x:Name="WorkTempRadio" Content="{DynamicResource Loc.Settings.WorkTemp}" GroupName="WorkFolder"
+                                                     Style="{StaticResource SettingsRadioButtonStyle}" Checked="WorkFolderRadio_Changed" />
+                                        <RadioButton x:Name="WorkCurrentRadio" Content="{DynamicResource Loc.Settings.WorkCurrent}" GroupName="WorkFolder"
+                                                     Style="{StaticResource SettingsRadioButtonStyle}" Checked="WorkFolderRadio_Changed" />
+                                        <RadioButton x:Name="WorkCustomRadio" Content="{DynamicResource Loc.Settings.WorkCustom}" GroupName="WorkFolder"
+                                                     Style="{StaticResource SettingsRadioButtonStyle}" Margin="0,2" Checked="WorkFolderRadio_Changed" />
+                                    </WrapPanel>
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="WorkPathBox" Grid.Column="0" Style="{StaticResource FlatTextBoxStyle}"
+                                                 svc:InputAssist.Placeholder="{DynamicResource Loc.Settings.WorkPathPlaceholder}"
+                                                 svc:InputAssist.ShowClearButton="True"
+                                                 TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
+                                        <Button x:Name="WorkBrowseButton" Grid.Column="2" Content="..."
+                                                Style="{StaticResource SettingsBrowseButtonStyle}" Click="BrowseWorkFolder_Click" />
+                                    </Grid>
+                                    <CheckBox x:Name="WorkRemovableCheck" Content="{DynamicResource Loc.Settings.WorkRemovableOnly}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <StackPanel>
+                                    <TextBlock Text="{DynamicResource Loc.Settings.OpenSecurityTitle}" Style="{StaticResource SettingsCardTitleStyle}" />
+                                    <CheckBox x:Name="ExtractOnOpenCheck" Content="{DynamicResource Loc.Settings.ExtractOnOpen}"
+                                              Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <Border Style="{StaticResource SettingsCardDividerStyle}" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{DynamicResource Loc.Settings.ZoneIdTitle}" Style="{StaticResource FieldLabelStyle}" TextWrapping="Wrap" />
+                                            <TextBlock Text="{DynamicResource Loc.Settings.ZoneIdDesc}" Style="{StaticResource CaptionTextStyle}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <ComboBox x:Name="ZoneIdCombo" Grid.Column="1" DisplayMemberPath="Label"
+                                                  Style="{StaticResource SettingsDropdownStyle}"
+                                                  SelectionChanged="ImmediateSetting_Changed" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- SharedSizeGroup guarantees labels NEVER overlap inputs under any font or font size -->
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <StackPanel Grid.IsSharedSizeScope="True">
+                                    <TextBlock Text="{DynamicResource Loc.Settings.ExternalToolsTitle}" Style="{StaticResource SettingsCardTitleStyle}" />
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" SharedSizeGroup="SettingsPathLabel" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.ViewerLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,0" />
+                                        <TextBox x:Name="ViewerPathBox" Grid.Column="1" Style="{StaticResource FlatTextBoxStyle}"
+                                                 svc:InputAssist.ShowClearButton="True"
+                                                 TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
+                                        <Button Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="viewer" Click="BrowseTool_Click" />
+                                    </Grid>
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" SharedSizeGroup="SettingsPathLabel" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.EditorLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,0" />
+                                        <TextBox x:Name="EditorPathBox" Grid.Column="1" Style="{StaticResource FlatTextBoxStyle}"
+                                                 svc:InputAssist.ShowClearButton="True"
+                                                 TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
+                                        <Button Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="editor" Click="BrowseTool_Click" />
+                                    </Grid>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" SharedSizeGroup="SettingsPathLabel" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.DiffLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,0" />
+                                        <TextBox x:Name="DiffPathBox" Grid.Column="1" Style="{StaticResource FlatTextBoxStyle}"
+                                                 svc:InputAssist.ShowClearButton="True"
+                                                 TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
+                                        <Button Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="diff" Click="BrowseTool_Click" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ==================== 4: 关于 ==================== -->
+                        <StackPanel x:Name="AboutPanel" Visibility="Collapsed">
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Image Grid.Column="0" Source="../Assets/HelloZip.png" Width="48" Height="48"
+                                           Margin="0,0,16,0" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock x:Name="AboutVersionText" Style="{StaticResource DialogTitleStyle}" Margin="0,0,0,4" />
+                                        <TextBlock Text="{DynamicResource Loc.Settings.AboutTagline}"
+                                                   Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                                        <TextBlock Margin="0,6,0,0">
+                                            <Hyperlink NavigateUri="https://github.com/CMOS4000/HelloZip"
+                                                       RequestNavigate="ProjectLink_RequestNavigate"
+                                                       Foreground="{StaticResource AccentBrush}">
+                                                <Run Text="github.com/CMOS4000/HelloZip" />
+                                            </Hyperlink>
+                                        </TextBlock>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{DynamicResource Loc.Settings.LicenseTitle}" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                        <TextBlock Text="{DynamicResource Loc.Settings.LicenseDesc}"
+                                                   Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="{DynamicResource Loc.Settings.OpenLicenses}" Style="{StaticResource SettingsActionButtonStyle}"
+                                            Click="OpenLicenses_Click" />
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
+                    </Grid>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

@@ -1,0 +1,264 @@
+using HelloZip.Core.Settings;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace HelloZip.Core.Storage;
+
+public sealed record PasswordEntry(string Name, string Password)
+{
+    public override string ToString() => Name;
+}
+
+/// <summary>
+/// Stores password entries under HKCU\Software\HelloZip\PasswordBook. New saves are encrypted with
+/// Windows DPAPI (CurrentUser) in "EntriesProtected"; a legacy plaintext "Entries" value is read
+/// for migration and cleared after the first successful protected save.
+/// </summary>
+public sealed class PasswordBookStore
+{
+    private const int CryptProtectUiForbidden = 0x1;
+    private const int MaxProtectedChars = 8 * 1024 * 1024;
+    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("HelloZip.PasswordBook.v1");
+
+    private readonly IRegistryBackend _backend;
+    private readonly string _keyPath;
+
+    public PasswordBookStore(
+        IRegistryBackend backend,
+        string root = HelloZipDefaults.RegistryRoot,
+        string valueName = "Entries")
+    {
+        _backend = backend;
+        _keyPath = root.TrimEnd('\\') + "\\PasswordBook";
+        ValueName = valueName;
+    }
+
+    public string ValueName { get; }
+    public string ProtectedValueName => ValueName + "Protected";
+
+    public IReadOnlyList<PasswordEntry> Load()
+    {
+        var protectedValue = _backend.GetString(_keyPath, ProtectedValueName);
+        if (!string.IsNullOrEmpty(protectedValue) && TryUnprotect(protectedValue, out var serialized))
+            return Deserialize(serialized);
+        // Legacy HelloZip profiles stored readable escaped text in "Entries". Keep reading them
+        // until the next successful Save migrates the book to DPAPI protection.
+        return Deserialize(_backend.GetString(_keyPath, ValueName) ?? string.Empty);
+    }
+
+    /// <summary>
+    /// Startup migration for legacy plaintext password books. If a protected copy
+    /// already decrypts, any stale plaintext copy is cleared. Otherwise a legacy
+    /// plaintext value is protected and only removed after the protected write
+    /// succeeds. Returns false when the backend refused the write; the original
+    /// plaintext value is then left intact for the next attempt.
+    /// </summary>
+    public bool MigrateLegacyPlaintext()
+    {
+        var protectedValue = _backend.GetString(_keyPath, ProtectedValueName) ?? string.Empty;
+        if (!string.IsNullOrEmpty(protectedValue) &&
+            TryUnprotect(protectedValue, out _)) {
+            if (!string.IsNullOrEmpty(_backend.GetString(_keyPath, ValueName)))
+                return _backend.SetString(_keyPath, ValueName, string.Empty);
+            return true;
+        }
+        var legacy = _backend.GetString(_keyPath, ValueName) ?? string.Empty;
+        if (string.IsNullOrEmpty(legacy))
+            return true;
+        return Save(Deserialize(legacy));
+    }
+
+    public bool Save(IEnumerable<PasswordEntry> entries)
+    {
+        if (!TryProtect(Serialize(entries), out var protectedValue))
+            return false;
+        if (!_backend.SetString(_keyPath, ProtectedValueName, protectedValue))
+            return false;
+        // Remove the readable legacy copy only after the protected value is durable.
+        return _backend.SetString(_keyPath, ValueName, string.Empty);
+    }
+
+    public static IReadOnlyList<PasswordEntry> Deserialize(string serialized)
+    {
+        var result = new List<PasswordEntry>();
+        foreach (var rawLine in serialized.Split('\n'))
+        {
+            var line = rawLine.TrimEnd('\r');
+            var tab = line.IndexOf('\t');
+            if (tab < 0)
+                continue;
+            var name = TextFieldCodec.Unescape(line[..tab]);
+            var password = TextFieldCodec.Unescape(line[(tab + 1)..]);
+            if (name.Length != 0 && password.Length != 0)
+                result.Add(new PasswordEntry(name, password));
+        }
+        return result;
+    }
+
+    public static string Serialize(IEnumerable<PasswordEntry> entries)
+    {
+        var builder = new System.Text.StringBuilder();
+        foreach (var entry in entries)
+        {
+            if (string.IsNullOrEmpty(entry.Name) || string.IsNullOrEmpty(entry.Password))
+                continue;
+            builder.Append(TextFieldCodec.Escape(entry.Name));
+            builder.Append('\t');
+            builder.Append(TextFieldCodec.Escape(entry.Password));
+            builder.Append('\n');
+        }
+        return builder.ToString();
+    }
+
+    private static bool TryProtect(string plaintext, out string protectedValue)
+    {
+        protectedValue = string.Empty;
+        var inputBytes = Encoding.UTF8.GetBytes(plaintext);
+        var input = Marshal.AllocHGlobal(Math.Max(1, inputBytes.Length));
+        var entropy = Marshal.AllocHGlobal(Entropy.Length);
+        try
+        {
+            if (inputBytes.Length > 0)
+                Marshal.Copy(inputBytes, 0, input, inputBytes.Length);
+            Marshal.Copy(Entropy, 0, entropy, Entropy.Length);
+            var inBlob = new DataBlob { cbData = inputBytes.Length, pbData = input };
+            var entropyBlob = new DataBlob { cbData = Entropy.Length, pbData = entropy };
+            if (!CryptProtectData(
+                    ref inBlob,
+                    "HelloZip password book",
+                    ref entropyBlob,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    CryptProtectUiForbidden,
+                    out var outBlob))
+                return false;
+            try
+            {
+                if (outBlob.cbData <= 0 || outBlob.pbData == IntPtr.Zero)
+                    return false;
+                var cipher = new byte[outBlob.cbData];
+                Marshal.Copy(outBlob.pbData, cipher, 0, cipher.Length);
+                protectedValue = Convert.ToBase64String(cipher);
+                return true;
+            }
+            finally
+            {
+                if (outBlob.pbData != IntPtr.Zero)
+                    LocalFree(outBlob.pbData);
+            }
+        }
+        finally
+        {
+            if (inputBytes.Length > 0)
+            {
+                CryptographicOperations.ZeroMemory(inputBytes);
+                unsafe { CryptographicOperations.ZeroMemory(new Span<byte>((void*)input, inputBytes.Length)); }
+            }
+            Marshal.FreeHGlobal(input);
+            Marshal.FreeHGlobal(entropy);
+        }
+    }
+
+    private static bool TryUnprotect(string protectedValue, out string plaintext)
+    {
+        plaintext = string.Empty;
+        if (string.IsNullOrWhiteSpace(protectedValue) || protectedValue.Length > MaxProtectedChars)
+            return false;
+        byte[] cipher;
+        try
+        {
+            cipher = Convert.FromBase64String(protectedValue);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+        if (cipher.Length == 0)
+            return false;
+        var input = Marshal.AllocHGlobal(cipher.Length);
+        var entropy = Marshal.AllocHGlobal(Entropy.Length);
+        try
+        {
+            Marshal.Copy(cipher, 0, input, cipher.Length);
+            Marshal.Copy(Entropy, 0, entropy, Entropy.Length);
+            var inBlob = new DataBlob { cbData = cipher.Length, pbData = input };
+            var entropyBlob = new DataBlob { cbData = Entropy.Length, pbData = entropy };
+            if (!CryptUnprotectData(
+                    ref inBlob,
+                    IntPtr.Zero,
+                    ref entropyBlob,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    CryptProtectUiForbidden,
+                    out var outBlob))
+                return false;
+            try
+            {
+                if (outBlob.cbData < 0 || outBlob.pbData == IntPtr.Zero)
+                    return false;
+                var bytes = new byte[outBlob.cbData];
+                try
+                {
+                    if (bytes.Length > 0)
+                        Marshal.Copy(outBlob.pbData, bytes, 0, bytes.Length);
+                    plaintext = Encoding.UTF8.GetString(bytes);
+                    return true;
+                }
+                finally
+                {
+                    if (bytes.Length > 0)
+                        CryptographicOperations.ZeroMemory(bytes);
+                    if (outBlob.cbData > 0)
+                        unsafe { CryptographicOperations.ZeroMemory(new Span<byte>((void*)outBlob.pbData, outBlob.cbData)); }
+                }
+            }
+            finally
+            {
+                if (outBlob.pbData != IntPtr.Zero)
+                    LocalFree(outBlob.pbData);
+            }
+        }
+        finally
+        {
+            if (cipher.Length > 0)
+            {
+                unsafe { CryptographicOperations.ZeroMemory(new Span<byte>((void*)input, cipher.Length)); }
+            }
+            Marshal.FreeHGlobal(input);
+            Marshal.FreeHGlobal(entropy);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DataBlob
+    {
+        public int cbData;
+        public IntPtr pbData;
+    }
+
+    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptProtectData(
+        ref DataBlob pDataIn,
+        string? szDataDescr,
+        ref DataBlob pOptionalEntropy,
+        IntPtr pvReserved,
+        IntPtr pPromptStruct,
+        int dwFlags,
+        out DataBlob pDataOut);
+
+    [DllImport("crypt32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptUnprotectData(
+        ref DataBlob pDataIn,
+        IntPtr ppszDataDescr,
+        ref DataBlob pOptionalEntropy,
+        IntPtr pvReserved,
+        IntPtr pPromptStruct,
+        int dwFlags,
+        out DataBlob pDataOut);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+}

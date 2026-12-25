@@ -1,0 +1,457 @@
+#pragma once
+
+/*
+ * HelloZip.Engine - minimal, UI-free C ABI over the 7-Zip COM interfaces.
+ *
+ * ABI version: 3 (x64 Windows, UTF-16 strings, C calling convention)
+ *
+ * Design rules:
+ *   - No HWND, MessageBox, Win32 dialog, HMENU or UWP/XAML dependency.
+ *   - All strings are UTF-16. Arrays returned through structs are copied into
+ *     caller-provided fixed buffers. HZ_EntryInfo::relPath is the only borrowed
+ *     pointer; it is owned by the archive and stays valid until the next call
+ *     on that archive or HZ_CloseArchive(), whichever comes first.
+ *   - Functions return an HRESULT-style int32_t (0 == S_OK, negative == failure).
+ *   - Human-readable failure details are available through
+ *     HZ_GetLastErrorMessage() (or HZ_GetStartupError() when creation itself
+ *     failed and no engine exists).
+ */
+
+#include <stdint.h>
+#include <wchar.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if defined(HZ_ENGINE_EXPORTS)
+#define HZ_API __declspec(dllexport)
+#elif defined(HZ_ENGINE_IMPORTS)
+#define HZ_API __declspec(dllimport)
+#else
+#define HZ_API
+#endif
+
+#define HZ_ABI_VERSION 3u
+
+typedef struct HZ_Engine  HZ_Engine;
+typedef struct HZ_Archive HZ_Archive;
+
+/*
+ * Progress callback. Return value is reserved and currently ignored.
+ * currentPath is NULL or a human-readable path being processed.
+ * packedBytes is currently 0 (reserved for a future compressed-byte metric).
+ */
+typedef int32_t (__stdcall *HZ_ProgressCallback)(
+    void* userData,
+    uint64_t completed,
+    uint64_t total,
+    const wchar_t* currentPath,
+    uint64_t packedBytes);
+
+/*
+ * Password callback. Return 1 after writing a NUL-terminated password into
+ * outPassword, or 0 to cancel. maxChars includes the trailing NUL.
+ */
+typedef int32_t (__stdcall *HZ_PasswordCallback)(
+    void* userData,
+    wchar_t* outPassword,
+    uint32_t maxChars);
+
+typedef enum HZ_OverwriteAction {
+    HZ_OW_CANCEL        = 0,
+    HZ_OW_OVERWRITE     = 1,
+    HZ_OW_SKIP          = 2,
+    HZ_OW_RENAME        = 3,
+    HZ_OW_OVERWRITE_ALL = 4,
+    HZ_OW_SKIP_ALL      = 5
+} HZ_OverwriteAction;
+
+typedef enum HZ_HashAlgorithm {
+    HZ_HASH_CRC32  = 1,
+    HZ_HASH_CRC64  = 2,
+    HZ_HASH_SHA1   = 3,
+    HZ_HASH_SHA256 = 4
+} HZ_HashAlgorithm;
+
+/*
+ * Overwrite callback, invoked only when the destination file already exists.
+ * existTimeUtc/newTimeUtc are Windows FILETIME values (100 ns since 1601 UTC).
+ * For HZ_OW_RENAME, write the full destination path into outRenamePath.
+ * maxRenameChars includes the trailing NUL.
+ */
+typedef int32_t (__stdcall *HZ_OverwriteCallback)(
+    void* userData,
+    const wchar_t* destPath,
+    uint64_t existSize,
+    int64_t existTimeUtc,
+    uint64_t newSize,
+    int64_t newTimeUtc,
+    wchar_t* outRenamePath,
+    uint32_t maxRenameChars);
+
+/*
+ * File-committed callback, used by HZ_ExtractArchiveEx. It is invoked once
+ * for every regular file only after the temporary output has been
+ * successfully promoted to its final name with MoveFileEx. Directories,
+ * skipped items, failed items and cancelled items are never reported, and
+ * temporary paths are never reported. finalPath is the committed destination
+ * (including an overwrite-callback RENAME destination) and is valid only for
+ * the duration of the callback. The callback runs without engine locks held;
+ * exceptions escaping it are caught and ignored by the engine.
+ */
+typedef void (__stdcall *HZ_FileCommittedCallback)(
+    void* userData,
+    const wchar_t* finalPath);
+
+/*
+ * Cancellation/pause flags are optional. A non-NULL pointer must remain valid
+ * for the duration of the call. Non-zero cancelFlag requests E_ABORT;
+ * non-zero pauseFlag suspends the worker while it remains non-zero.
+ */
+typedef struct HZ_Control {
+    volatile int32_t* cancelFlag;
+    volatile int32_t* pauseFlag;
+} HZ_Control;
+
+typedef struct HZ_FormatInfo {
+    uint32_t index;
+    int32_t  canUpdate;
+    uint32_t flags;
+    wchar_t  name[64];
+    wchar_t  extension[512];
+} HZ_FormatInfo;
+
+typedef struct HZ_MethodInfo {
+    uint32_t index;
+    int32_t  hasEncoder;
+    wchar_t  name[64];
+} HZ_MethodInfo;
+
+typedef struct HZ_EntryInfo {
+    uint32_t index;
+    int32_t  isDir;
+    int32_t  isEncrypted;
+    int32_t  crcDefined;
+    uint32_t attrib;
+    uint32_t crc32;
+    uint64_t size;
+    uint64_t packedSize;
+    int64_t  mtimeUtcFileTime;
+    const wchar_t* relPath; /* borrowed; valid until next archive call/close */
+    uint32_t relPathChars;
+} HZ_EntryInfo;
+
+/* ---------------- Lifecycle and capability discovery ---------------- */
+
+HZ_API uint32_t HZ_GetAbiVersion(void);
+
+HZ_API int32_t HZ_CreateEngine(
+    const wchar_t* sevenZipDllPath,
+    const wchar_t* officialSevenZipDllPath,
+    HZ_Engine** outEngine);
+
+/*
+ * Releases the caller's engine reference. Existing HZ_Archive objects keep the
+ * underlying 7z.dll loaded until they are closed.
+ */
+HZ_API void HZ_DestroyEngine(HZ_Engine* engine);
+
+HZ_API int32_t HZ_GetFormatCount(HZ_Engine* engine, uint32_t* outCount);
+HZ_API int32_t HZ_GetFormatInfo(
+    HZ_Engine* engine, uint32_t index, HZ_FormatInfo* outInfo);
+
+HZ_API int32_t HZ_GetMethodCount(HZ_Engine* engine, uint32_t* outCount);
+HZ_API int32_t HZ_GetMethodInfo(
+    HZ_Engine* engine, uint32_t index, HZ_MethodInfo* outInfo);
+
+/*
+ * Returns the required message length in wchar_t (excluding NUL). If buf is
+ * non-NULL and maxChars > 0, writes a truncated NUL-terminated message.
+ */
+HZ_API uint32_t HZ_GetLastErrorMessage(
+    HZ_Engine* engine, wchar_t* buf, uint32_t maxChars);
+
+/* Thread-local startup error for a failed HZ_CreateEngine call. */
+HZ_API uint32_t HZ_GetStartupError(wchar_t* buf, uint32_t maxChars);
+
+/* ---------------- Open / enumerate ---------------- */
+
+/*
+ * Opens an archive by file path (format auto-detection). For archives with
+ * encrypted headers, pwdCb is invoked during Open; otherwise it can be NULL
+ * here and supplied to HZ_ExtractArchive. userData is passed to pwdCb.
+ * When extension, magic-signature and IsArc probing all fail, a PE image is
+ * additionally checked for an embedded 7z signature within the first 1 MiB
+ * (SFX archives built from a PE stub + 7z payload). Plain PE files without a
+ * valid embedded 7z archive are never selected as 7z by this fallback; the
+ * pre-existing handlers (and their failures) are unchanged.
+ */
+HZ_API int32_t HZ_OpenArchive(
+    HZ_Engine* engine,
+    const wchar_t* archivePath,
+    HZ_PasswordCallback pwdCb,
+    void* userData,
+    HZ_Archive** outArchive);
+
+HZ_API int32_t HZ_GetItemCount(HZ_Archive* archive, uint32_t* outCount);
+
+HZ_API int32_t HZ_GetItemInfo(
+    HZ_Archive* archive, uint32_t index, HZ_EntryInfo* outInfo);
+
+/*
+ * Sets *outSingle to 1 when all non-empty entry paths share exactly one
+ * top-level name and at least one nested entry exists (single folder), or 0
+ * otherwise. This only scans path properties; it never decompresses data.
+ */
+HZ_API int32_t HZ_HasSingleTopLevelItem(
+    HZ_Archive* archive, int32_t* outSingle);
+
+/* Returns the detected handler name (e.g. "7z", "zip", "Brotli"). */
+HZ_API uint32_t HZ_GetArchiveFormatName(
+    HZ_Archive* archive, wchar_t* buf, uint32_t maxChars);
+
+/*
+ * Returns "official" or "zs" for the backend that owns the opened archive.
+ * The backends are both mandatory; this diagnostic is used by routing tests.
+ */
+HZ_API uint32_t HZ_GetArchiveBackendName(
+    HZ_Archive* archive, wchar_t* buf, uint32_t maxChars);
+
+/*
+ * Diagnostic for routing tests: number of handler-open attempts made on a backend
+ * (0 = ZS, non-zero = official). A failed CAB open must still report zero ZS attempts.
+ */
+HZ_API uint64_t HZ_GetBackendAttemptCount(HZ_Engine* engine, int32_t official);
+
+/*
+ * Sets *outEncrypted to 1 if opening the archive required a password
+ * (e.g. 7z with encrypted headers), or 0 otherwise.
+ */
+HZ_API int32_t HZ_GetArchiveHeadersEncrypted(
+    HZ_Archive* archive, int32_t* outEncrypted);
+
+HZ_API void HZ_CloseArchive(HZ_Archive* archive);
+
+/* ---------------- Extract / test ---------------- */
+
+/*
+ * Extracts or tests selected items.
+ *   indices/indexCount : NULL/0 means all items; otherwise sorted internally.
+ *   destDir            : ignored when testOnly != 0.
+ *   stripSingleTopFolder: when non-zero and the archive is a single-folder
+ *                         tree, removes that leading folder from outputs.
+ *   overwriteCb        : NULL means overwrite existing files silently.
+ * Default extraction never writes outside destDir; unsafe paths (absolute,
+ * drive/ADS, or containing '..') are rejected. Existing junctions/symlinks
+ * below destDir are also rejected. Each file is written to a sibling temp
+ * file and promoted to its final name only after 7-Zip reports a verified
+ * item; the path is re-checked for reparse points after the temp file is
+ * created and again immediately before the move. A decode error or
+ * cancellation leaves a pre-existing target intact and removes the temp file.
+ * An explicit overwrite-callback RENAME path is caller-selected and may point
+ * outside destDir.
+ *
+ * Metadata: for regular files the archived Attrib (ReadOnly/Hidden/System/
+ * Archive/NotContentIndexed), CreationTime, LastAccessTime and LastWriteTime
+ * are restored after the file is committed. Directories are restored after
+ * all items have been processed, deepest first, so child creation cannot
+ * overwrite a directory timestamp. Reparse/symlink attributes are never set;
+ * symbolic links, hard links, alternate data streams and ACLs (NtSecurity)
+ * are NOT created or restored by this engine.
+ */
+HZ_API int32_t HZ_ExtractArchive(
+    HZ_Archive* archive,
+    const uint32_t* indices,
+    uint32_t indexCount,
+    const wchar_t* destDir,
+    int32_t testOnly,
+    int32_t stripSingleTopFolder,
+    const HZ_Control* control,
+    HZ_ProgressCallback progressCb,
+    HZ_PasswordCallback pwdCb,
+    HZ_OverwriteCallback overwriteCb,
+    void* userData);
+
+/*
+ * Extended extraction entry point. Same as HZ_ExtractArchive with an
+ * additional file-committed callback; fileUserData is passed to it.
+ * HZ_ExtractArchive(archive, ..., userData) is exactly equivalent to
+ * HZ_ExtractArchiveEx(archive, ..., userData, NULL, NULL).
+ */
+HZ_API int32_t HZ_ExtractArchiveEx(
+    HZ_Archive* archive,
+    const uint32_t* indices,
+    uint32_t indexCount,
+    const wchar_t* destDir,
+    int32_t testOnly,
+    int32_t stripSingleTopFolder,
+    const HZ_Control* control,
+    HZ_ProgressCallback progressCb,
+    HZ_PasswordCallback pwdCb,
+    HZ_OverwriteCallback overwriteCb,
+    void* userData,
+    HZ_FileCommittedCallback fileCommittedCb,
+    void* fileUserData);
+
+/* ---------------- Create ---------------- */
+
+/*
+ * Creates a new archive, or appends new inputs to an existing 7z/zip archive.
+ * inputPaths are files/directories; each is stored under its own base name,
+ * directories recursively with '/' separators.
+ *
+ * formatName: archive handler name, e.g. "7z", "zip", "tar" (case-insensitive).
+ * optionsKv : optional ';' or newline separated key=value list:
+ *               level=0..22 | method=ZSTD|LZMA2|Deflate|... | threads=1..256
+ *               solid=0|1 (7z) | dict=16m (7z method dictionary)
+ *               overwrite=1  atomic replace of an existing output archive
+ *               append=1     copy all existing entries and add new inputs
+ *                            (existing 7z/zip only; encrypted archives require
+ *                            the correct password; duplicate archive paths
+ *                            are rejected; original preserved on failure).
+ *                            For he=on 7z archives header encryption is always
+ *                            preserved on append, even with raw=he=off.
+ *                            The supplied password is verified (at Open for
+ *                            header-encrypted archives, otherwise against every
+ *                            existing encrypted item) before anything is
+ *                            written; a wrong password fails with
+ *                            E_ACCESSDENIED and leaves the archive unchanged.
+ *                            Appending with a non-empty password, with
+ *                            encryptHeaders=1 (or a raw he=on) to an archive
+ *                            that still contains unencrypted data items is
+ *                            rejected with E_NOTIMPL: 7-Zip would copy the old
+ *                            plaintext streams and only encrypt new data or
+ *                            headers. Create a new encrypted archive instead.
+ *                            PE/SFX containers (a PE stub followed by an
+ *                            embedded 7z payload opened through the SFX
+ *                            fallback) are read-only: append fails with
+ *                            E_NOTIMPL without touching the file, because
+ *                            rewriting the 7z payload would discard the PE
+ *                            stub. The classification is content-based (PE
+ *                            image prefix + 7z payload), so renaming a SFX
+ *                            file to ".7z" does not make it writable.
+ *               volume=16k|64m|1g
+ *                            split the new archive into raw volumes named
+ *                            output.001, output.002, ...; cannot be combined
+ *                            with append/overwrite. Opening the ".001" path
+ *                            transparently reads all consecutive volumes.
+ *                            Existing multi-volume sets cannot be modified by
+ *                            this ABI; extract or recreate them instead.
+ *             Unknown keys are rejected to avoid silent misconfiguration.
+ *             snl/snh/sns/snt are NOT accepted here (rejected with
+ *             E_NOTIMPL); they are not forwarded to the handler. raw= is an
+ *             expert escape hatch that forwards arbitrary key=value tokens to
+ *             the 7-Zip handler without validation.
+ * password  : NULL/empty means unencrypted. Maximum length is 4096 wchar_t
+ *             characters (NUL not included; callback buffers are 4097
+ *             wchar_t); longer passwords are rejected with E_INVALIDARG
+ *             instead of being truncated on reopen.
+ * encryptHeaders: non-zero only supported for 7z with a non-empty password.
+ *             Password-protected 7z/zip archives can be appended, renamed and
+ *             deleted when the correct password is supplied. Omitting or
+ *             mistyping the password on an archive with encrypted items fails
+ *             with E_ACCESSDENIED and leaves the archive bytes unchanged.
+ */
+HZ_API int32_t HZ_CreateOrUpdateArchive(
+    HZ_Engine* engine,
+    const wchar_t* const* inputPaths,
+    uint32_t inputCount,
+    const wchar_t* outputArchivePath,
+    const wchar_t* formatName,
+    const wchar_t* optionsKv,
+    const wchar_t* password,
+    int32_t encryptHeaders,
+    const HZ_Control* control,
+    HZ_ProgressCallback progressCb,
+    void* userData);
+
+/*
+ * Removes selected entry indices from an existing 7z/zip archive using a
+ * temporary rewrite and atomic replace. Original archive is preserved on any
+ * failure. Compatibility entry point: encrypted archives need the Ex variant below.
+ * Multi-volume ".001" sets and out-of-range indices are rejected.
+ */
+HZ_API int32_t HZ_DeleteArchiveItems(
+    HZ_Engine* engine,
+    const wchar_t* archivePath,
+    const uint32_t* indices,
+    uint32_t indexCount,
+    const HZ_Control* control,
+    HZ_ProgressCallback progressCb,
+    void* userData);
+
+/*
+ * Renames one entry (or directory prefix) inside an existing 7z/zip archive
+ * using a temporary rewrite and atomic replace. Rejects empty names, '..',
+ * absolute paths, ADS colons, duplicates, and multi-volume ".001" sets.
+ * Compatibility entry point: encrypted archives need the Ex variant below.
+ */
+HZ_API int32_t HZ_RenameArchiveItem(
+    HZ_Engine* engine,
+    const wchar_t* archivePath,
+    uint32_t index,
+    const wchar_t* newRelPath,
+    const HZ_Control* control,
+    HZ_ProgressCallback progressCb,
+    void* userData);
+
+/*
+ * Removes selected entry indices from an existing 7z/zip archive using a
+ * temporary rewrite and atomic replace. Original archive is preserved on any
+ * failure. Multi-volume ".001" sets are rejected.
+ * PE/SFX containers opened through the SFX fallback are rejected with
+ * E_NOTIMPL (a rewrite would drop the PE stub); the file is left unchanged.
+ * encryptHeaders: -1 preserves existing header encryption, 0 off, 1 on.
+ *             Mode 1 requires a non-empty password and applies only when the
+ *             archive is already encrypted. Converting an entirely unencrypted
+ *             archive to an encrypted one by update is rejected with E_NOTIMPL
+ *             (7-Zip would otherwise copy plain compressed streams and only
+ *             encrypt headers); create a new encrypted archive instead.
+ */
+HZ_API int32_t HZ_DeleteArchiveItemsEx(
+    HZ_Engine* engine,
+    const wchar_t* archivePath,
+    const uint32_t* indices,
+    uint32_t indexCount,
+    const wchar_t* password,
+    int32_t encryptHeaders,
+    const HZ_Control* control,
+    HZ_ProgressCallback progressCb,
+    void* userData);
+
+/*
+ * Renames one entry (or directory prefix) inside an existing 7z/zip archive
+ * using a temporary rewrite and atomic replace. Rejects empty names, '..',
+ * absolute paths, ADS colons, self-descendant directory moves, and duplicates.
+ * Multi-volume ".001" sets are rejected. encryptHeaders has the same tri-state
+ * behavior and plain-to-encrypted restriction as HZ_DeleteArchiveItemsEx.
+ * PE/SFX containers opened through the SFX fallback are rejected with
+ * E_NOTIMPL (a rewrite would drop the PE stub); the file is left unchanged.
+ */
+HZ_API int32_t HZ_RenameArchiveItemEx(
+    HZ_Engine* engine,
+    const wchar_t* archivePath,
+    uint32_t index,
+    const wchar_t* newRelPath,
+    const wchar_t* password,
+    int32_t encryptHeaders,
+    const HZ_Control* control,
+    HZ_ProgressCallback progressCb,
+    void* userData);
+
+/*
+ * Streaming file hash implemented inside the native engine.
+ * outHex receives lowercase hexadecimal and must hold at least
+ * 9 / 17 / 41 / 65 wchar_t respectively (trailing NUL included).
+ */
+HZ_API int32_t HZ_ComputeFileHash(
+    HZ_Engine* engine,
+    const wchar_t* filePath,
+    HZ_HashAlgorithm algorithm,
+    wchar_t* outHex,
+    uint32_t maxChars);
+
+#ifdef __cplusplus
+}
+#endif

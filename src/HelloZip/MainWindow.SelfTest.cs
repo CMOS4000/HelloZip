@@ -1,0 +1,523 @@
+using System.IO;
+using System.Text;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using HelloZip.Core;
+using HelloZip.Core.Storage;
+using HelloZip.Services;
+using HelloZip.Windows;
+
+namespace HelloZip;
+
+public partial class MainWindow
+{
+    private void OnContentRendered(object? sender, EventArgs e)
+    {
+        if (!_options.SelfTest || _selfTestRunning)
+            return;
+        _selfTestRunning = true;
+        Dispatcher.BeginInvoke(new Action(RunSelfTestAndClose), DispatcherPriority.ApplicationIdle);
+    }
+
+    private void RunSelfTestAndClose()
+    {
+        var formats = _engine?.GetFormats() ?? [];
+        var methods = _engine?.GetMethods() ?? [];
+        var dialogsOk = CheckDialogConstruction(out var dialogError);
+        var workflowOk = CheckProgressWorkflow(out var workflowError);
+        var virtualDragOk = CheckVirtualDragDescriptor(out var vdoError);
+        var uiFixesOk = CheckUiRegressionFixes(out var uiFixesError);
+        var cancelWorkflowOk = CheckProgressCancellationWorkflow(out var cancelWorkflowError);
+        if (!string.IsNullOrEmpty(workflowError))
+            dialogError = string.IsNullOrEmpty(dialogError) ? workflowError : dialogError + " | " + workflowError;
+        if (!string.IsNullOrEmpty(vdoError))
+            dialogError = string.IsNullOrEmpty(dialogError) ? vdoError : dialogError + " | " + vdoError;
+        if (!string.IsNullOrEmpty(uiFixesError))
+            dialogError = string.IsNullOrEmpty(dialogError) ? uiFixesError : dialogError + " | " + uiFixesError;
+        if (!string.IsNullOrEmpty(cancelWorkflowError))
+            dialogError = string.IsNullOrEmpty(dialogError) ? cancelWorkflowError : dialogError + " | " + cancelWorkflowError;
+        var passed = _engine is not null && formats.Count > 0 && methods.Count > 0 && IsVisible &&
+                     dialogsOk && workflowOk && virtualDragOk && uiFixesOk && cancelWorkflowOk;
+        var screenshotOk = true;
+        if (passed && !string.IsNullOrWhiteSpace(_options.ScreenshotPath))
+        {
+            try
+            {
+                var screenshotDirectory = Path.GetDirectoryName(_options.ScreenshotPath);
+                if (!string.IsNullOrEmpty(screenshotDirectory))
+                    Directory.CreateDirectory(screenshotDirectory);
+                var visual = Content as FrameworkElement ?? this;
+                var w = Math.Max(1, (int)Math.Ceiling(visual.ActualWidth));
+                var h = Math.Max(1, (int)Math.Ceiling(visual.ActualHeight));
+                var dv = new DrawingVisual();
+                using (var dc = dv.RenderOpen())
+                {
+                    dc.DrawRectangle(Background, null, new Rect(0, 0, w, h));
+                    dc.DrawRectangle(new VisualBrush(visual), null, new Rect(0, 0, w, h));
+                }
+                var bitmap = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+                bitmap.Render(dv);
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using var stream = File.Create(_options.ScreenshotPath);
+                encoder.Save(stream);
+            }
+            catch
+            {
+                screenshotOk = false;
+                passed = false;
+            }
+        }
+        var report = new StringBuilder();
+        report.AppendLine("HelloZip self-test");
+        report.AppendLine($"status={(passed ? "OK" : "FAIL")}");
+        report.AppendLine($"window_title={Title}");
+        report.AppendLine($"window_visible={IsVisible}");
+        report.AppendLine($"window_width={ActualWidth:F0}");
+        report.AppendLine($"window_height={ActualHeight:F0}");
+        report.AppendLine($"abi={Engine.SupportedAbiVersion}");
+        report.AppendLine($"backend_path={Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll")}");
+        report.AppendLine($"official_backend_path={Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll")}");
+        report.AppendLine($"format_count={formats.Count}");
+        report.AppendLine($"method_count={methods.Count}");
+        report.AppendLine("format_names=" + string.Join(",", formats.Select(f => f.Name)));
+        report.AppendLine("method_names=" + string.Join(",", methods.Select(m => m.Name)));
+        report.AppendLine($"ui_mode={_mode}");
+        report.AppendLine($"file_count={_viewItems.Count}");
+        report.AppendLine($"archive_format={_archive?.FormatName ?? string.Empty}");
+        report.AppendLine($"archive_entry_count={_archiveEntries.Count}");
+        report.AppendLine($"settings_font={_session.Settings.FontFamily}");
+        var resolvedReportFont = FontHelper.Resolve(_session.Settings.FontFamily, _session.Settings.FontSizeTenths * 96.0 / 720.0);
+        report.AppendLine("font_fallback_chain=" + string.Join(" > ", resolvedReportFont.FallbackFamilies));
+        report.AppendLine($"settings_size_tenths={_session.Settings.FontSizeTenths}");
+        report.AppendLine($"backend_kind={_session.Backend.GetType().Name}");
+        report.AppendLine($"dialogs_ok={dialogsOk}");
+        report.AppendLine($"workflow_ok={workflowOk}");
+        report.AppendLine($"virtual_drag_ok={virtualDragOk}");
+        report.AppendLine($"ui_fixes_ok={uiFixesOk}");
+        report.AppendLine($"cancel_workflow_ok={cancelWorkflowOk}");
+        var langSwitchOk = CheckLanguageSwitchRoundtrip(out var langSwitchError);
+        report.AppendLine($"language_switch_ok={langSwitchOk}");
+        if (langSwitchError is not null)
+            report.AppendLine("language_switch_error=" + langSwitchError.Replace("\r", " ").Replace("\n", " "));
+        passed &= langSwitchOk;
+        report.AppendLine($"locale_active={_session.Localization.ActiveLocale}");
+        report.AppendLine($"screenshot_ok={screenshotOk}");
+        if (dialogError is not null)
+            report.AppendLine("dialog_error=" + dialogError.Replace("\r", " ").Replace("\n", " "));
+        if (_engine is null)
+            report.AppendLine("load_error=" + _session.EngineError);
+        try
+        {
+            var directory = Path.GetDirectoryName(_options.SelfTestReportPath);
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(directory);
+            File.WriteAllText(
+                _options.SelfTestReportPath,
+                report.ToString(),
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        }
+        catch
+        {
+            passed = false;
+        }
+        Application.Current.Shutdown(passed ? 0 : 1);
+    }
+
+    private bool CheckLanguageSwitchRoundtrip(out string? error)
+    {
+        var originalSettings = _session.Settings.Clone();
+        SettingsWindow? window = null;
+        try
+        {
+            window = new SettingsWindow(this, _session);
+            // Drive the real LanguageCombo selection through Auto -> en -> zh-Hans -> Auto -> en -> original
+            // and verify the ComboBox never snaps back to the previous language during synchronous SettingsChanged.
+            string[] sequence = ["", "en", "zh-Hans", "", "en", originalSettings.Language];
+            foreach (var code in sequence)
+            {
+                window.SelectLanguageForTest(code);
+                var expectedLocale = LocalizationService.ResolveUiLocale(code);
+                if (!string.Equals(_session.Settings.Language, code, StringComparison.OrdinalIgnoreCase))
+                {
+                    error = $"Session language mismatch after selecting '{code}': got '{_session.Settings.Language}'";
+                    return false;
+                }
+                if (!string.Equals(window.SelectedLanguageValue, code, StringComparison.OrdinalIgnoreCase))
+                {
+                    error = $"LanguageCombo snapped back after selecting '{code}': got '{window.SelectedLanguageValue}'";
+                    return false;
+                }
+                if (!string.Equals(_session.Localization.ActiveLocale, expectedLocale, StringComparison.OrdinalIgnoreCase))
+                {
+                    error = $"Active locale mismatch after selecting '{code}': expected '{expectedLocale}', got '{_session.Localization.ActiveLocale}'";
+                    return false;
+                }
+                var expectedAutoLabel = string.Equals(expectedLocale, "en", StringComparison.OrdinalIgnoreCase)
+                    ? "Follow system"
+                    : "跟随系统";
+                if (!string.Equals(window.SelectedFollowSystemLabel, expectedAutoLabel, StringComparison.Ordinal))
+                {
+                    error = $"Auto label mismatch for locale '{expectedLocale}': expected '{expectedAutoLabel}', got '{window.SelectedFollowSystemLabel}'";
+                    return false;
+                }
+            }
+            // Toggling another setting right after switching language must not revert Language.
+            window.SelectLanguageForTest("en");
+            var beforeToggle = _session.Settings.ShowTypeColumn;
+            window.ShowTypeColumnCheck.IsChecked = !beforeToggle;
+            if (!string.Equals(_session.Settings.Language, "en", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(window.SelectedLanguageValue, "en", StringComparison.OrdinalIgnoreCase))
+            {
+                error = $"Toggling another setting reverted Language: session='{_session.Settings.Language}', combo='{window.SelectedLanguageValue}'";
+                return false;
+            }
+            error = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.ToString();
+            return false;
+        }
+        finally
+        {
+            window?.Close();
+            _session.PersistSettings(originalSettings);
+        }
+    }
+
+    private bool CheckDialogConstruction(out string? error)
+    {
+        var windows = new List<Window>();
+        try
+        {
+            windows.Add(new CreateArchiveWindow(this, _session, [AppContext.BaseDirectory]));
+            windows.Add(new ExtractWindow(this, _session, Path.Combine(AppContext.BaseDirectory, "demo.7z"), null, true, "demo-password"));
+            windows.Add(new PasswordBookWindow(this, _session));
+            windows.Add(new PasswordEntryDialog(this, "编辑密码", "示例密码", "demo-password"));
+            windows.Add(new PresetManagerWindow(this, _session));
+            windows.Add(new SavePresetWindow(this, _session, new CompressPreset { Name = "检查" }));
+            windows.Add(new HashWindow(this));
+            windows.Add(new ArchiveInfoWindow(this, "demo.7z", "7z", 1, 1, 0, 1, 1, false, false, 0));
+            windows.Add(new SettingsWindow(this, _session));
+            windows.Add(new AdvancedOptionsWindow(this, "7z", true, new AdvancedCompressOptions()));
+            windows.Add(new SmartExtractStrategyWindow(this, 0, 1, false));
+            windows.Add(new SplitWindow(this, Path.Combine(AppContext.BaseDirectory, "demo.7z"), false));
+            windows.Add(new OverwriteWindow(this, new HelloZip.Core.OverwriteContext(Path.Combine(AppContext.BaseDirectory, "demo.txt"), 1024, DateTime.UtcNow.ToFileTimeUtc(), 2048, DateTime.UtcNow.ToFileTimeUtc()), 1));
+            windows.Add(new ProgressWindow(this, "检查", "检查对话框", _ => Task.CompletedTask));
+            windows.Add(new OperationCompleteDialog(
+                this,
+                new OperationCompleteOptions(
+                    LocalizationService.T("Cmd.CompressDoneTitle", "压缩完成"),
+                    Path.Combine(AppContext.BaseDirectory, "demo.7z"),
+                    LocalizationService.F("Cmd.CompressSummaryCounts", "{0} 个文件夹，{1} 个文件已压缩", 2, 12),
+                    LocalizationService.F("Cmd.CompressSizeFmt", "压缩包大小：{0}", "1.5 MB"),
+                    DeleteButtonText: LocalizationService.T("Cmd.DeleteSourcesBtn", "删除源文件"),
+                    OnDelete: () => true,
+                    HashTargetPath: typeof(MainWindow).Assembly.Location,
+                    HashButtonText: LocalizationService.T("Cmd.CompressHashBtn", "压缩包哈希"))));
+            if (!string.IsNullOrWhiteSpace(_options.ScreenshotPath))
+            {
+                foreach (var window in windows)
+                {
+                    var previewName = window switch
+                    {
+                        CreateArchiveWindow => "dialog-create",
+                        ExtractWindow => "dialog-extract",
+                        PasswordBookWindow => "dialog-passwordbook",
+                        PasswordEntryDialog => "dialog-passwordentry",
+                        PresetManagerWindow => "dialog-presets",
+                        SavePresetWindow => "dialog-preset",
+                        HashWindow => "dialog-hash",
+                        SettingsWindow => "dialog-settings",
+                        ArchiveInfoWindow => "dialog-info",
+                        AdvancedOptionsWindow => "dialog-advanced",
+                        SmartExtractStrategyWindow => "dialog-smartextract",
+                        SplitWindow => "dialog-split",
+                        OverwriteWindow => "dialog-overwrite",
+                        OperationCompleteDialog => "dialog-complete",
+                        _ => null,
+                    };
+                    if (window is SettingsWindow settingsWindow)
+                    {
+                        for (var tab = 0; tab < 5; tab++)
+                        {
+                            settingsWindow.SelectSection(tab);
+                            CaptureWindowPreview(settingsWindow, $"settings-tab-{tab}", closeAfter: tab == 4);
+                        }
+                    }
+                    else if (previewName is not null)
+                    {
+                        CaptureWindowPreview(window, previewName);
+                    }
+                }
+            }
+            error = null;
+            return true;
+        }
+        catch (Exception exception)
+        {
+            error = exception.ToString();
+            return false;
+        }
+        finally
+        {
+            foreach (var window in windows)
+            {
+                try
+                {
+                    window.Close();
+                }
+                catch
+                {
+                    // Construction check only; never mask the primary result.
+                }
+            }
+        }
+    }
+
+    private void CaptureWindowPreview(Window window, string previewName, bool closeAfter = true)
+    {
+        try
+        {
+            var directory = Path.GetDirectoryName(_options.ScreenshotPath!);
+            if (string.IsNullOrEmpty(directory))
+                return;
+            Directory.CreateDirectory(directory);
+            if (!window.IsVisible)
+            {
+                window.ShowInTaskbar = false;
+                window.ShowActivated = false;
+                window.WindowStartupLocation = WindowStartupLocation.Manual;
+                window.Left = -20000;
+                window.Top = -20000;
+                window.Show();
+            }
+            window.UpdateLayout();
+            var visual = window.Content as FrameworkElement ?? window;
+            var w = Math.Max(1, (int)Math.Ceiling(visual.ActualWidth));
+            var h = Math.Max(1, (int)Math.Ceiling(visual.ActualHeight));
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(window.Background, null, new Rect(0, 0, w, h));
+                dc.DrawRectangle(new VisualBrush(visual), null, new Rect(0, 0, w, h));
+            }
+            var bitmap = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(dv);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var stream = File.Create(Path.Combine(directory, previewName + ".png"));
+            encoder.Save(stream);
+            if (closeAfter)
+                window.Close();
+        }
+        catch
+        {
+            if (closeAfter)
+            {
+                try
+                {
+                    window.Close();
+                }
+                catch
+                {
+                    // best effort preview
+                }
+            }
+        }
+    }
+
+    private bool CheckProgressWorkflow(out string? error)
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.SelfTest", "workflow-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            if (_engine is null)
+            {
+                error = "Engine is not available for workflow self-test.";
+                return false;
+            }
+            Directory.CreateDirectory(temp);
+            var input = Path.Combine(temp, "sample.txt");
+            var content = "HelloZip WPF progress workflow self-test\n中文内容与 ZSTD\n" + string.Concat(Enumerable.Repeat("progress-data-0123456789\n", 2000));
+            File.WriteAllText(input, content, new UTF8Encoding(false));
+            var archivePath = Path.Combine(temp, "sample.7z");
+            var extractDir = Path.Combine(temp, "out");
+            var progressCalls = 0;
+            var engine = _engine;
+            var dialog = new ProgressWindow(
+                this, "自检", "正在验证进度窗口、ZSTD 创建与提取流程",
+                ctx =>
+                {
+                    engine.CreateArchive([input], archivePath, "7z", new CreateArchiveOptions
+                    {
+                        Options = "method=ZSTD;level=3",
+                        Control = ctx.Control,
+                        Progress = progress =>
+                        {
+                            progressCalls++;
+                            ctx.Report(progress);
+                        },
+                    });
+                    return Task.CompletedTask;
+                });
+            if (!dialog.Run())
+                throw new Exception("ProgressWindow returned failure: " + (dialog.ErrorMessage ?? "cancelled"));
+            using (var archive = engine.OpenArchive(archivePath))
+            {
+                archive.Test();
+                archive.Extract(extractDir);
+            }
+            var extracted = Path.Combine(extractDir, "sample.txt");
+            if (!File.Exists(extracted) || File.ReadAllText(extracted) != content)
+                throw new Exception("Workflow self-test extracted content mismatch.");
+            if (progressCalls <= 0)
+                throw new Exception("Progress callback was not observed in workflow self-test.");
+            error = null;
+            return true;
+        }
+        catch (Exception exception)
+        {
+            error = exception.ToString();
+            return false;
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(temp))
+                    Directory.Delete(temp, recursive: true);
+            }
+            catch
+            {
+                // self-test temp cleanup best effort
+            }
+        }
+    }
+
+    private static bool CheckVirtualDragDescriptor(out string? error)
+    {
+        try
+        {
+            var payload = Encoding.UTF8.GetBytes("virtual-drag-payload");
+            var item = new VirtualFileItem("demo\\说明.txt", (ulong)payload.Length, DateTime.UtcNow, () => new MemoryStream(payload));
+            var desc = VirtualFileDataObject.BuildFileGroupDescriptor([item]);
+            if (desc.Length != 4 + 592)
+                throw new Exception($"Unexpected FILEGROUPDESCRIPTORW size: {desc.Length}");
+            if (BitConverter.ToUInt32(desc, 0) != 1u)
+                throw new Exception("Expected cItems == 1");
+            if (BitConverter.ToUInt32(desc, 4 + 68) != (uint)payload.Length)
+                throw new Exception("Unexpected nFileSizeLow");
+            var name = Encoding.Unicode.GetString(desc, 4 + 72, "demo\\说明.txt".Length * 2);
+            if (!string.Equals(name, "demo\\说明.txt", StringComparison.Ordinal))
+                throw new Exception($"Unexpected virtual filename: '{name}'");
+            var vdo = new VirtualFileDataObject([item]);
+            if (vdo.ItemCount != 1)
+                throw new Exception("VirtualFileDataObject item count mismatch");
+            error = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    private bool CheckUiRegressionFixes(out string? error)
+    {
+        try
+        {
+            // 1. Font-weight dropdown: concise unique labels, never record debug strings.
+            foreach (var family in new[] { "Segoe UI", "Microsoft YaHei UI", "HarmonyOS Sans SC" })
+            {
+                var choices = FontHelper.EnumerateWeights(family);
+                if (choices.Count == 0 || choices.Count > 10)
+                    throw new Exception($"Unexpected font weight count for {family}: {choices.Count}");
+                var labels = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var choice in choices)
+                {
+                    if (choice.ToString() != choice.Label || choice.Label.Contains('{') || !labels.Add(choice.Label))
+                        throw new Exception($"Font weight label is not concise/unique: {choice}");
+                }
+            }
+
+            // 2. The custom DPI-aware cursor must actually be installed as a window resource.
+            if (TryFindResource(DpiResizeCursor.ResourceKey) is not System.Windows.Input.Cursor)
+                throw new Exception("DPI-aware column resize cursor resource is missing.");
+
+            // 3. File-size unit dropdown shows only the concise international symbols.
+            if (!SettingsWindow.FileSizeUnitChoices.Select(c => c.Label).SequenceEqual(["B", "KB", "MB", "GB"]))
+                throw new Exception("File-size unit labels must be exactly B, KB, MB, GB.");
+
+            // 4. Selecting any folder must never start folder-size aggregation.
+            if (SelectionSizeSummary.CanAggregate(containsSelectedFolder: true) ||
+                SelectionSizeSummary.Format(true, 123456789UL, 1) != SelectionSizeSummary.NotCalculatedText)
+                throw new Exception("Folder selection must skip size aggregation and display the explicit dash.");
+
+            // 5. One back gesture (raw XButton + synthesized mouse APPCOMMAND) moves exactly one level.
+            var original = _currentDirectory;
+            var root = Path.Combine(Path.GetTempPath(), "HelloZip.SelfTest", "nav-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var levelA = Path.Combine(root, "a");
+                var levelB = Path.Combine(levelA, "b");
+                var levelC = Path.Combine(levelB, "c");
+                Directory.CreateDirectory(levelC);
+                _navBackStack.Clear();
+                _navForwardStack.Clear();
+                LoadFileSystem(levelA);
+                LoadFileSystem(levelB);
+                LoadFileSystem(levelC);
+                var handled = false;
+                WndProcHook(IntPtr.Zero, WmXButtonDown, new IntPtr(0x00010000), IntPtr.Zero, ref handled);
+                WndProcHook(IntPtr.Zero, WmAppCommand, IntPtr.Zero, new IntPtr(0x80010000), ref handled);
+                WndProcHook(IntPtr.Zero, WmXButtonUp, new IntPtr(0x00010000), IntPtr.Zero, ref handled);
+                if (!string.Equals(_currentDirectory, levelB, StringComparison.OrdinalIgnoreCase))
+                    throw new Exception($"Back gesture moved to '{_currentDirectory}' instead of one level up '{levelB}'.");
+            }
+            finally
+            {
+                _navBackStack.Clear();
+                _navForwardStack.Clear();
+                if (!string.IsNullOrEmpty(original) && Directory.Exists(original))
+                    LoadFileSystem(original);
+                try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); } catch { }
+            }
+            error = null;
+            return true;
+        }
+        catch (Exception exception)
+        {
+            error = exception.Message;
+            return false;
+        }
+    }
+
+    private bool CheckProgressCancellationWorkflow(out string? error)
+    {
+        try
+        {
+            var dialog = new ProgressWindow(this, "自检取消", "验证进度窗口把正常返回的取消状态识别为已取消",
+                ctx =>
+                {
+                    ctx.Control.Cancel();
+                    return Task.CompletedTask;
+                });
+            var result = dialog.Run();
+            if (result || dialog.Succeeded || !dialog.WasCancelled || dialog.ErrorMessage is not null)
+                throw new Exception($"ProgressWindow cancellation state is wrong (result={result}, succeeded={dialog.Succeeded}, cancelled={dialog.WasCancelled}, error={dialog.ErrorMessage}).");
+            error = null;
+            return true;
+        }
+        catch (Exception exception)
+        {
+            error = exception.Message;
+            return false;
+        }
+    }
+}

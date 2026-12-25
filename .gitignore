@@ -1,0 +1,9 @@
+artifacts/
+.wix/
+**/bin/
+**/obj/
+**/.vs/
+*.user
+*.suo
+tools/cache/
+tools/.tools/

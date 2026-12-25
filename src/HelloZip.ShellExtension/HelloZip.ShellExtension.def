@@ -1,0 +1,4 @@
+LIBRARY HelloZip.ShellExtension.dll
+EXPORTS
+    DllCanUnloadNow   PRIVATE
+    DllGetClassObject PRIVATE

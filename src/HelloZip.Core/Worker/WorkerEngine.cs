@@ -1,0 +1,427 @@
+using System.Text.Json;
+using HelloZip.Core.Utilities;
+
+namespace HelloZip.Core.Worker;
+
+/// <summary>Host-side callbacks associated with one in-flight worker request.</summary>
+internal sealed class WorkerCallbackContext
+{
+    public Func<string?>? Password { get; init; }
+    public Action<ArchiveProgress>? Progress { get; init; }
+    public Func<OverwriteContext, OverwriteDecision>? Overwrite { get; init; }
+    public Action<string>? FileCommitted { get; init; }
+}
+
+/// <summary>Default isolated engine implementation backed by HelloZip.Worker.exe.</summary>
+public sealed class WorkerEngine : IArchiveEngine
+{
+    private readonly string _workerPath;
+    private readonly string _zsPath;
+    private readonly string _officialPath;
+    private readonly object _sync = new();
+    private readonly SemaphoreSlim _startGate = new(1, 1);
+    private readonly Dictionary<long, WorkerCallbackContext> _callbackContexts = new();
+    private WorkerConnection? _connection;
+    private int _disposed;
+    private int _nextControlId;
+    private int _nextArchiveId = 100;
+
+    public WorkerEngine(
+        string? workerExecutablePath = null, string? zsPath = null, string? officialPath = null,
+        bool eagerStart = true)
+    {
+        _workerPath = Path.GetFullPath(
+            workerExecutablePath ?? Path.Combine(AppContext.BaseDirectory, "HelloZip.Worker.exe"));
+        var directory = Path.GetDirectoryName(_workerPath) ?? AppContext.BaseDirectory;
+        _zsPath = Path.GetFullPath(zsPath ?? Path.Combine(directory, "engine", "7z.dll"));
+        _officialPath = Path.GetFullPath(officialPath ?? Path.Combine(directory, "engine", "7z-official.dll"));
+        if (eagerStart)
+        {
+            // Eager startup preserves immediate failure reporting for CLI/tests that instantiate WorkerEngine directly.
+            GetConnectionAsync(CancellationToken.None).GetAwaiter().GetResult();
+        }
+    }
+
+    /// <summary>Starts the worker process asynchronously in the background so UI windows paint immediately.</summary>
+    public void WarmUp()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await GetConnectionAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Startup failures will be surfaced cleanly on the first actual archive operation.
+            }
+        });
+    }
+
+    public string BackendPath => _zsPath;
+    public string OfficialBackendPath => _officialPath;
+
+    /// <summary>Current worker process id, or 0 when none is active. Used for diagnostics and tests.</summary>
+    public int WorkerProcessId
+    {
+        get
+        {
+            lock (_sync) return _connection is { IsAlive: true } connection ? connection.ProcessId : 0;
+        }
+    }
+
+    public IReadOnlyList<FormatInfo> GetFormats()
+    {
+        var result = Run(SendRequestAsync("getFormats", null, null));
+        var array = result.GetProperty("formats");
+        return array.Deserialize<List<FormatInfo>>(WorkerProtocol.JsonOptions) ?? [];
+    }
+
+    public IReadOnlyList<MethodInfo> GetMethods()
+    {
+        var result = Run(SendRequestAsync("getMethods", null, null));
+        var array = result.GetProperty("methods");
+        return array.Deserialize<List<MethodInfo>>(WorkerProtocol.JsonOptions) ?? [];
+    }
+
+    public IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
+        archivePath = Path.GetFullPath(archivePath);
+        var context = new WorkerCallbackContext { Password = passwordProvider };
+        var askPassword = passwordProvider is not null;
+        // Archive ids are allocated by the host and remain unique across worker restarts.
+        var archiveId = Interlocked.Increment(ref _nextArchiveId);
+        var result = Run(SendRequestAsync(
+            "openArchive", new { path = archivePath, askPassword, archiveId },
+            askPassword ? context : null));
+        var open = result.Deserialize<WorkerOpenResult>(WorkerProtocol.JsonOptions)
+            ?? throw new HelloZipException("引擎工作进程返回了无效的归档信息。", unchecked((int)0x80004005));
+        return new WorkerArchiveSession(this, open.ArchiveId, open.Format, open.Backend, open.Count, open.HeadersEncrypted);
+    }
+
+    public void CreateArchive(
+        IEnumerable<string> inputPaths,
+        string outputArchivePath,
+        string formatName,
+        CreateArchiveOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(inputPaths);
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputArchivePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(formatName);
+        var sourcePaths = inputPaths.ToArray();
+        if (sourcePaths.Length == 0)
+            throw new ArgumentException("At least one input path is required.", nameof(inputPaths));
+        if (sourcePaths.Any(string.IsNullOrWhiteSpace))
+            throw new ArgumentException("Input paths cannot be null or empty.", nameof(inputPaths));
+        var inputs = sourcePaths.Select(Path.GetFullPath).ToArray();
+        outputArchivePath = Path.GetFullPath(outputArchivePath);
+
+        var callbacks = new WorkerCallbackContext { Progress = options?.Progress };
+        var control = options?.Control;
+        int? controlId = control is null ? null : NextControlId();
+        var initialPaused = control?.IsPaused == true;
+        var initialCanceled = control?.IsCancellationRequested == true;
+        Run(SendOperationAsync(
+            control, controlId, initialPaused, initialCanceled, "createArchive",
+            new
+            {
+                inputs,
+                output = outputArchivePath,
+                format = formatName,
+                options = options?.Options,
+                password = WorkerProtocol.EncodeSecretBase64(options?.Password),
+                encryptHeaders = options?.EncryptHeaders == true,
+                controlId,
+                paused = initialPaused,
+                canceled = initialCanceled,
+                reportProgress = options?.Progress is not null,
+            },
+            callbacks));
+    }
+
+    public void DeleteArchiveItems(
+        string archivePath,
+        IReadOnlyList<uint> indices,
+        ArchiveControl? control = null,
+        Action<ArchiveProgress>? progress = null,
+        string? password = null,
+        int encryptHeaders = -1)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
+        archivePath = Path.GetFullPath(archivePath);
+        ArgumentNullException.ThrowIfNull(indices);
+        if (indices.Count == 0)
+            throw new ArgumentException("At least one entry index is required.", nameof(indices));
+        var callbacks = new WorkerCallbackContext { Progress = progress };
+        int? controlId = control is null ? null : NextControlId();
+        var initialPaused = control?.IsPaused == true;
+        var initialCanceled = control?.IsCancellationRequested == true;
+        Run(SendOperationAsync(
+            control, controlId, initialPaused, initialCanceled, "deleteItems",
+            new
+            {
+                path = archivePath,
+                indices = indices.ToArray(),
+                password = WorkerProtocol.EncodeSecretBase64(password),
+                encryptHeaders,
+                controlId,
+                paused = initialPaused,
+                canceled = initialCanceled,
+                reportProgress = progress is not null,
+            },
+            callbacks));
+    }
+
+    public void RenameArchiveItem(
+        string archivePath,
+        uint index,
+        string newRelativePath,
+        ArchiveControl? control = null,
+        Action<ArchiveProgress>? progress = null,
+        string? password = null,
+        int encryptHeaders = -1)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
+        archivePath = Path.GetFullPath(archivePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(newRelativePath);
+        var callbacks = new WorkerCallbackContext { Progress = progress };
+        int? controlId = control is null ? null : NextControlId();
+        var initialPaused = control?.IsPaused == true;
+        var initialCanceled = control?.IsCancellationRequested == true;
+        Run(SendOperationAsync(
+            control, controlId, initialPaused, initialCanceled, "renameItem",
+            new
+            {
+                path = archivePath,
+                index,
+                newRelativePath,
+                password = WorkerProtocol.EncodeSecretBase64(password),
+                encryptHeaders,
+                controlId,
+                paused = initialPaused,
+                canceled = initialCanceled,
+                reportProgress = progress is not null,
+            },
+            callbacks));
+    }
+
+    public string ComputeFileHash(string filePath, HashKind kind)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        filePath = Path.GetFullPath(filePath);
+        var algorithm = kind switch
+        {
+            HashKind.Crc32 => 1,
+            HashKind.Crc64 => 2,
+            HashKind.Sha1 => 3,
+            HashKind.Sha256 => 4,
+            _ => throw new NotSupportedException($"Hash kind {kind} is not implemented by the native engine."),
+        };
+        var result = Run(SendRequestAsync("computeFileHash", new { path = filePath, algorithm }, null));
+        var parsed = result.Deserialize<WorkerHashResult>(WorkerProtocol.JsonOptions);
+        return parsed?.Hash ?? string.Empty;
+    }
+
+    internal async Task<JsonElement> SendRequestAsync(
+        string method, object? parameters, WorkerCallbackContext? callbacks, CancellationToken cancellationToken = default)
+    {
+        var connection = await GetConnectionAsync(cancellationToken).ConfigureAwait(false);
+        return await connection.SendRequestAsync(method, parameters, callbacks, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async Task<JsonElement> SendOperationAsync(
+        ArchiveControl? control, int? controlId, bool initialPaused, bool initialCanceled,
+        string method, object parameters,
+        WorkerCallbackContext? callbacks, CancellationToken cancellationToken = default)
+    {
+        var connection = await GetConnectionAsync(cancellationToken).ConfigureAwait(false);
+        if (control is null || controlId is null)
+            return await connection.SendRequestAsync(method, parameters, callbacks, cancellationToken).ConfigureAwait(false);
+        return await connection.SendWithControlAsync(
+            controlId.Value, method, parameters, control, initialPaused, initialCanceled,
+            callbacks, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal int NextControlId() => Interlocked.Increment(ref _nextControlId);
+
+    internal void CloseArchive(int archiveId)
+    {
+        WorkerConnection? connection;
+        lock (_sync)
+        {
+            connection = _connection;
+        }
+        // Never consume a pending crash fault or spawn a brand-new worker just to release
+        // a stale archive handle whose owning worker has already exited or been disposed.
+        if (Volatile.Read(ref _disposed) != 0 || connection is not { IsAlive: true })
+            return;
+        try
+        {
+            Run(connection.SendRequestAsync("closeArchive", new { archiveId }, null));
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (HelloZipException)
+        {
+            // If the worker died concurrently, the handle is already gone.
+        }
+    }
+
+    private T Run<T>(Task<T> task) => task.ConfigureAwait(false).GetAwaiter().GetResult();
+
+    private void Run(Task task) => task.ConfigureAwait(false).GetAwaiter().GetResult();
+
+    private async Task<WorkerConnection> GetConnectionAsync(CancellationToken cancellationToken)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            throw new ObjectDisposedException(nameof(WorkerEngine));
+        lock (_sync)
+        {
+            if (_connection is { IsAlive: true }) return _connection;
+        }
+        WorkerConnection? dead;
+        lock (_sync)
+        {
+            dead = _connection is { IsAlive: false } ? _connection : null;
+            if (dead is not null) _connection = null;
+        }
+        if (dead is not null)
+        {
+            var pendingFault = dead.TakePendingFault();
+            dead.Dispose();
+            if (pendingFault is not null) throw pendingFault;
+        }
+        await _startGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                throw new ObjectDisposedException(nameof(WorkerEngine));
+            WorkerConnection? old;
+            lock (_sync)
+            {
+                if (_connection is { IsAlive: true }) return _connection;
+                old = _connection;
+                _connection = null;
+            }
+            old?.Dispose();
+            var created = await WorkerConnection.StartAsync(_workerPath, _zsPath, _officialPath, this).ConfigureAwait(false);
+            lock (_sync)
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    created.Dispose();
+                    throw new ObjectDisposedException(nameof(WorkerEngine));
+                }
+                _connection = created;
+            }
+            return created;
+        }
+        finally
+        {
+            _startGate.Release();
+        }
+    }
+
+    internal void RegisterCallbackContext(long requestId, WorkerCallbackContext context)
+    {
+        lock (_callbackContexts) _callbackContexts[requestId] = context;
+    }
+
+    internal void UnregisterCallbackContext(long requestId)
+    {
+        lock (_callbackContexts) _callbackContexts.Remove(requestId);
+    }
+
+    private WorkerCallbackContext? FindContext(long requestId)
+    {
+        lock (_callbackContexts)
+            return _callbackContexts.TryGetValue(requestId, out var context) ? context : null;
+    }
+
+    internal void HandleProgress(long contextId, WorkerProgressParams progress)
+    {
+        var context = FindContext(contextId);
+        if (context?.Progress is not { } handler) return;
+        try
+        {
+            handler(new ArchiveProgress(progress.Completed, progress.Total, progress.CurrentPath, progress.PackedBytes));
+        }
+        catch
+        {
+            // Managed progress exceptions must not corrupt the protocol reader.
+        }
+    }
+
+    internal async Task<object?> HandleWorkerCallbackAsync(string method, JsonElement parameters, long contextId)
+    {
+        var context = FindContext(contextId);
+        switch (method)
+        {
+            case "password":
+                {
+                    string? value = null;
+                    if (context?.Password is { } provider)
+                    {
+                        try { value = provider(); }
+                        catch { value = null; }
+                    }
+                    return new WorkerPasswordResult { Password = WorkerProtocol.EncodeSecretBase64(value) };
+                }
+            case "overwrite":
+                {
+                    var overwrite = parameters.Deserialize<WorkerOverwriteParams>(WorkerProtocol.JsonOptions)
+                        ?? new WorkerOverwriteParams();
+                    var decision = new OverwriteDecision(OverwriteAction.Cancel);
+                    if (context?.Overwrite is { } handler)
+                    {
+                        var overwriteContext = new OverwriteContext(
+                            overwrite.DestinationPath, overwrite.ExistingSize, overwrite.ExistingTimeUtc,
+                            overwrite.NewSize, overwrite.NewTimeUtc);
+                        try { decision = handler(overwriteContext); }
+                        catch { decision = new OverwriteDecision(OverwriteAction.Cancel); }
+                    }
+                    if (decision.Action == OverwriteAction.Rename && !string.IsNullOrEmpty(decision.RenamePath))
+                    {
+                        try
+                        {
+                            decision = new OverwriteDecision(
+                                OverwriteAction.Rename,
+                                Path.GetFullPath(decision.RenamePath));
+                        }
+                        catch
+                        {
+                            decision = new OverwriteDecision(OverwriteAction.Cancel);
+                        }
+                    }
+                    return new WorkerOverwriteResult { Action = (int)decision.Action, RenamePath = decision.RenamePath };
+                }
+            case "fileCommitted":
+                {
+                    var path = parameters.TryGetProperty("path", out var pathElement)
+                        ? pathElement.GetString() ?? string.Empty : string.Empty;
+                    if (!string.IsNullOrEmpty(path)) context?.FileCommitted?.Invoke(path);
+                    return new { acknowledged = true };
+                }
+            default:
+                await Task.CompletedTask.ConfigureAwait(false);
+                throw new HelloZipException($"未知的工作进程回调：'{method}'。", unchecked((int)0x80004001));
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        WorkerConnection? connection;
+        lock (_sync)
+        {
+            connection = _connection;
+            _connection = null;
+        }
+        connection?.Dispose();
+        lock (_callbackContexts) _callbackContexts.Clear();
+    }
+}

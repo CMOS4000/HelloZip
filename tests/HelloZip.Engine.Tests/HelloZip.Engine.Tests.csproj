@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>HelloZip.Engine.Tests</RootNamespace>
+    <AssemblyName>HelloZip.Engine.Tests</AssemblyName>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\HelloZip.Core\HelloZip.Core.csproj" />
+    <ProjectReference Include="..\..\src\HelloZip.Worker\HelloZip.Worker.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\artifacts\native\x64\$(Configuration)\HelloZip.Engine.dll" Link="engine\HelloZip.Engine.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\native\x64\7z.dll" Link="engine\7z.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\native\x64\7z-official.dll" Link="engine\7z-official.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\native\x64\License.txt" Link="engine\License.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\native\x64\License-7z-official.txt" Link="engine\License-7z-official.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Assets\dual-engine-lzx.cab" Link="Assets\dual-engine-lzx.cab" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

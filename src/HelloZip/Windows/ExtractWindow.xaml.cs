@@ -1,0 +1,234 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using HelloZip.Services;
+using HelloZip.Core.Storage;
+using Microsoft.Win32;
+
+namespace HelloZip.Windows;
+
+public enum ExtractOverwriteMode
+{
+    Ask,
+    Overwrite,
+    Skip,
+    Rename,
+}
+
+public sealed record ExtractRequest(
+    string ArchivePath,
+    IReadOnlyList<uint>? Indices,
+    string DestinationDirectory,
+    bool StripSingleTopFolder,
+    ExtractOverwriteMode OverwriteMode,
+    string? Password,
+    bool OpenFolderAfter);
+
+public partial class ExtractWindow : Window
+{
+    private readonly AppSession _session;
+    private readonly string _archivePath;
+    private bool _updatingPassword;
+    private List<PasswordEntry> _passwordEntries = [];
+
+    public ExtractWindow(
+        Window? owner,
+        AppSession session,
+        string archivePath,
+        IReadOnlyList<uint>? selectedIndices,
+        bool singleTopFolder,
+        string? initialPassword = null)
+    {
+        InitializeComponent();
+        WindowAppearanceHelper.ApplyModernChrome(this);
+        WindowAppearanceHelper.ApplyDialogOwner(this, owner);
+        _session = session;
+        _archivePath = archivePath;
+        SelectedIndices = selectedIndices;
+
+        var fileName = Path.GetFileName(archivePath);
+        var parent = Path.GetDirectoryName(archivePath) ?? Environment.CurrentDirectory;
+        var (stem, _) = HelloZip.Core.Utilities.ArchivePathSplitter.Split(fileName, string.Empty);
+        if (string.IsNullOrEmpty(stem))
+            stem = "Extracted";
+        DestinationBox.Text = parent;
+        SubfolderNameBox.Text = stem;
+        ArchiveSummaryText.Text = selectedIndices is null
+            ? LocalizationService.F("Extract.SummaryAll", "压缩包：{0}", fileName)
+            : LocalizationService.F("Extract.SummarySelected", "压缩包：{0} · 仅提取选中的 {1} 个项目", fileName, selectedIndices.Count);
+
+        StripFolderCheck.IsEnabled = singleTopFolder;
+        StripFolderCheck.IsChecked = singleTopFolder;
+        OverwriteCombo.ItemsSource = new[]
+        {
+            new Choice(LocalizationService.T("Extract.ModeAsk", "询问覆盖（弹出对比确认窗口）"), "ask"),
+            new Choice(LocalizationService.T("Extract.ModeOverwrite", "覆盖已存在的文件"), "overwrite"),
+            new Choice(LocalizationService.T("Extract.ModeSkip", "跳过已存在的文件"), "skip"),
+            new Choice(LocalizationService.T("Extract.ModeRename", "自动重命名已存在的文件"), "rename"),
+        };
+        OverwriteCombo.SelectedIndex = 0;
+        HintText.Text = singleTopFolder
+            ? LocalizationService.T("Extract.HintSingleTop", "该压缩包只有一个顶层文件夹。勾选“移除重复的顶层文件夹”时，将直接解压其内容到目标目录。")
+            : LocalizationService.T("Extract.HintMultiTop", "该压缩包包含多个顶层项目，将保持原有目录结构解压。");
+
+        LoadPasswordBook();
+        if (!string.IsNullOrEmpty(initialPassword))
+        {
+            _updatingPassword = true;
+            PasswordInput.Password = initialPassword;
+            PasswordPlain.Text = initialPassword;
+            _updatingPassword = false;
+        }
+    }
+
+    public IReadOnlyList<uint>? SelectedIndices { get; }
+    public ExtractRequest? Request { get; private set; }
+
+    private string CurrentPassword => ShowPasswordCheck.IsChecked == true ? PasswordPlain.Text : PasswordInput.Password;
+
+    private void LoadPasswordBook()
+    {
+        _passwordEntries = _session.PasswordBook.Load().ToList();
+        PasswordDropdownButton.IsEnabled = _passwordEntries.Count > 0;
+    }
+
+    private void Browse_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = LocalizationService.T("Extract.PickDest", "选择解压目标文件夹"),
+            InitialDirectory = Directory.Exists(DestinationBox.Text) ? DestinationBox.Text : Path.GetDirectoryName(_archivePath) ?? Environment.CurrentDirectory,
+        };
+        if (dialog.ShowDialog(this) == true)
+            DestinationBox.Text = dialog.FolderName;
+    }
+
+    private void PasswordBook_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new PasswordBookWindow(this, _session);
+        if (dialog.ShowDialog() == true)
+            LoadPasswordBook();
+    }
+
+    private void PasswordDropdownButton_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu();
+        if (_passwordEntries.Count == 0)
+        {
+            menu.Items.Add(new MenuItem { Header = LocalizationService.T("Common.PasswordBookEmpty", "密码本为空"), IsEnabled = false });
+        }
+        else
+        {
+            foreach (var entry in _passwordEntries)
+            {
+                var item = new MenuItem { Header = entry.Name };
+                item.Click += (_, _) =>
+                {
+                    _updatingPassword = true;
+                    PasswordInput.Password = entry.Password;
+                    PasswordPlain.Text = entry.Password;
+                    _updatingPassword = false;
+                };
+                menu.Items.Add(item);
+            }
+        }
+        menu.PlacementTarget = PasswordDropdownButton;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    private void PasswordInput_PasswordChanged(object sender, RoutedEventArgs e)
+    {
+        if (_updatingPassword)
+            return;
+        _updatingPassword = true;
+        PasswordPlain.Text = PasswordInput.Password;
+        _updatingPassword = false;
+    }
+
+    private void PasswordPlain_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_updatingPassword)
+            return;
+        _updatingPassword = true;
+        PasswordInput.Password = PasswordPlain.Text;
+        _updatingPassword = false;
+    }
+
+    private void ShowPassword_Changed(object sender, RoutedEventArgs e)
+    {
+        if (PasswordPlain is null || PasswordInput is null)
+            return;
+        if (ShowPasswordCheck.IsChecked == true)
+        {
+            PasswordPlain.Text = PasswordInput.Password;
+            PasswordPlain.Visibility = Visibility.Visible;
+            PasswordInput.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            PasswordInput.Password = PasswordPlain.Text;
+            PasswordInput.Visibility = Visibility.Visible;
+            PasswordPlain.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void SplitDestCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (SubfolderNameBox is not null)
+            SubfolderNameBox.IsEnabled = SplitDestCheck.IsChecked == true;
+    }
+
+    private void Extract_Click(object sender, RoutedEventArgs e)
+    {
+        var destination = DestinationBox.Text.Trim();
+        var title = LocalizationService.T("Extract.Title", "解压文件");
+        if (string.IsNullOrEmpty(destination))
+        {
+            MessageDialog.Error(this, LocalizationService.T("Extract.ErrDestEmpty", "请选择解压目标文件夹。"), title);
+            return;
+        }
+        try
+        {
+            destination = Path.GetFullPath(destination);
+            if (SplitDestCheck.IsChecked == true)
+            {
+                var sub = SubfolderNameBox.Text;
+                if (!PathNameRules.IsValidSubfolderName(sub))
+                {
+                    MessageDialog.Error(
+                        this,
+                        LocalizationService.T(
+                            "Extract.ErrSubfolderInvalid",
+                            "子文件夹名称无效：不能为空、不能是 . 或 ..，不能以点或空格结尾，不能包含路径分隔符、非法字符或 Windows 保留设备名。"),
+                        title);
+                    return;
+                }
+                destination = Path.Combine(destination, sub);
+            }
+        }
+        catch (Exception)
+        {
+            MessageDialog.Error(this, LocalizationService.T("Extract.ErrDestInvalid", "目标文件夹路径无效。"), title);
+            return;
+        }
+        var mode = (OverwriteCombo.SelectedItem as Choice)?.Value switch
+        {
+            "ask" => ExtractOverwriteMode.Ask,
+            "skip" => ExtractOverwriteMode.Skip,
+            "rename" => ExtractOverwriteMode.Rename,
+            _ => ExtractOverwriteMode.Overwrite,
+        };
+        var password = CurrentPassword;
+        Request = new ExtractRequest(
+            _archivePath,
+            SelectedIndices,
+            destination,
+            StripFolderCheck.IsChecked == true,
+            mode,
+            string.IsNullOrEmpty(password) ? null : password,
+            OpenAfterCheck.IsChecked == true);
+        DialogResult = true;
+    }
+}

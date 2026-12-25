@@ -1,0 +1,250 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Media3D;
+using HelloZip.Services;
+using HelloZip.Core.Storage;
+
+namespace HelloZip;
+
+public partial class Program : Application
+{
+    private SingleInstance? _singleInstance;
+
+    public static AppOptions Options { get; private set; } = AppOptions.Default;
+    public static AppSession Session { get; private set; } = null!;
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+        // Prevent WPF ComboBox hover-highlight from cascading RequestBringIntoView
+        // all the way to the bottom of a scrollable dropdown (e.g. font picker).
+        EventManager.RegisterClassHandler(
+            typeof(ComboBoxItem),
+            FrameworkElement.RequestBringIntoViewEvent,
+            new RequestBringIntoViewEventHandler((sender, args) =>
+            {
+                if (sender is ComboBoxItem { IsMouseOver: true })
+                    args.Handled = true;
+            }));
+        // Clear text-input focus when the user clicks blank space in any window,
+        // without interfering with programmatic initial focus (e.g. NameBox.SelectAll()).
+        EventManager.RegisterClassHandler(
+            typeof(Window),
+            UIElement.PreviewMouseDownEvent,
+            new MouseButtonEventHandler(OnWindowPreviewMouseDown));
+        Options = AppOptions.Parse(e.Args);
+
+        if (Options.Error is not null)
+        {
+            if (Options.SelfTest)
+            {
+                try
+                {
+                    var reportDirectory = Path.GetDirectoryName(Options.SelfTestReportPath);
+                    if (!string.IsNullOrEmpty(reportDirectory))
+                        Directory.CreateDirectory(reportDirectory);
+                    File.WriteAllText(Options.SelfTestReportPath,
+                        "status=FAIL\r\n" + "option_error=" + Options.Error.Replace("\r", " ").Replace("\n", " ") + "\r\n",
+                        new System.Text.UTF8Encoding(false));
+                }
+                catch
+                {
+                    // Invalid self-test arguments fail closed without touching the registry.
+                }
+                Shutdown(2);
+                return;
+            }
+            MessageBox.Show(Options.Error, "HelloZip", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(2);
+            return;
+        }
+
+        string? explicitDataDirectory = null;
+        if (!string.IsNullOrWhiteSpace(Options.DataDirectory))
+        {
+            try
+            {
+                explicitDataDirectory = Path.GetFullPath(Options.DataDirectory);
+            }
+            catch (Exception exception)
+            {
+                MessageBox.Show(
+                    LocalizationService.StartupText(
+                        "数据目录路径无效：",
+                        "Invalid data directory path: ") + exception.Message,
+                    "HelloZip", MessageBoxButton.OK, MessageBoxImage.Error);
+                Shutdown(2);
+                return;
+            }
+        }
+
+        // The portable package contains a marker file. Portable runs store their JSON
+        // profile next to the executable and never open HKCU\Software\HelloZip.
+        var portableMarker = Path.Combine(AppContext.BaseDirectory, "portable.mode");
+        var portableDataDirectory = File.Exists(portableMarker)
+            ? Path.Combine(AppContext.BaseDirectory, "data")
+            : null;
+        var dataDirectory = explicitDataDirectory;
+        if (dataDirectory is null && !Options.SelfTest)
+            dataDirectory = portableDataDirectory;
+        var scopeKey = dataDirectory is null ? "registry" : dataDirectory;
+
+        _singleInstance = new SingleInstance(!Options.SelfTest, scopeKey);
+        if (!_singleInstance.IsPrimary)
+        {
+            if (!SingleInstance.TrySendToPrimary(e.Args, scopeKey))
+            {
+                MessageBox.Show(
+                    LocalizationService.StartupText(
+                        "无法将打开请求转交给正在运行的 HelloZip 实例。请确认该实例响应后重试。",
+                        "Could not forward the request to the running HelloZip instance. Make sure it is responding and try again."),
+                    "HelloZip", MessageBoxButton.OK, MessageBoxImage.Warning);
+                Shutdown(1);
+                return;
+            }
+            Shutdown(0);
+            return;
+        }
+
+        IRegistryBackend backend;
+        string? tempDataDir = null;
+        if (dataDirectory is not null)
+        {
+            try
+            {
+                Directory.CreateDirectory(dataDirectory);
+                backend = new FileRegistryBackend(Path.Combine(dataDirectory, "profile.json"));
+            }
+            catch (Exception exception)
+            {
+                MessageBox.Show(
+                    LocalizationService.StartupText(
+                        "无法使用数据目录：",
+                        "Unable to use data directory: ") + exception.Message,
+                    "HelloZip", MessageBoxButton.OK, MessageBoxImage.Error);
+                Shutdown(2);
+                return;
+            }
+        }
+        else if (Options.SelfTest)
+        {
+            // Self-tests must never read or write the real user registry.
+            tempDataDir = Path.Combine(Path.GetTempPath(), "HelloZip.SelfTest", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDataDir);
+            backend = new FileRegistryBackend(Path.Combine(tempDataDir, "profile.json"));
+        }
+        else
+        {
+            backend = new WindowsRegistryBackend();
+        }
+
+        Session = new AppSession(backend, tempDataDir);
+        // A damaged portable / --data-dir profile is protected by FileRegistryBackend: reads
+        // show an empty profile but every write is refused so the original bytes are never
+        // replaced. Warn the user once, before the main window appears, so the empty-looking
+        // settings, presets and password book are not mistaken for a genuinely empty profile.
+        // Self-tests and non-file backends (registry / in-memory) never show this prompt.
+        if (!Options.SelfTest && backend is FileRegistryBackend fileBackend && fileBackend.LoadFailed)
+        {
+            var reason = string.IsNullOrWhiteSpace(fileBackend.LoadFailureReason)
+                ? LocalizationService.StartupText("未知原因", "Unknown error")
+                : fileBackend.LoadFailureReason;
+            MessageBox.Show(
+                LocalizationService.StartupText(
+                    "无法读取配置文件，当前显示的设置、预设和密码本可能为空。\n\n" +
+                    "配置文件：" + fileBackend.FilePath + "\n" +
+                    "失败原因：" + reason + "\n\n" +
+                    "为防止覆盖损坏的配置，本次运行将拒绝保存修改；原文件不会被覆盖。请修复/恢复该文件后重新启动。",
+                    "Could not read the profile file. Displayed settings, presets, and password book entries may be empty.\n\n" +
+                    "Profile file: " + fileBackend.FilePath + "\n" +
+                    "Reason: " + reason + "\n\n" +
+                    "To prevent overwriting a corrupted profile, changes will not be saved during this session and the original file remains untouched. Repair or restore the file, then restart HelloZip."),
+                "HelloZip",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
+        Session.ApplyResources();
+        var mainWindow = new MainWindow(Session, Options);
+        MainWindow = mainWindow;
+        if (!Options.SelfTest)
+        {
+            _singleInstance.ArgumentsReceived += args => Dispatcher.BeginInvoke(
+                new Action(() => (MainWindow as MainWindow)?.HandleExternalArgs(args)));
+        }
+        if (Options.IsHeadlessCommand)
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            mainWindow.EnableHeadlessMode();
+            return;
+        }
+        if (!Options.SelfTest && Options.Command == CliCommand.None)
+            mainWindow.PreloadStartupDirectory();
+        mainWindow.Show();
+    }
+
+    private static void OnWindowPreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not Window window)
+            return;
+        if (Keyboard.FocusedElement is not (TextBoxBase or PasswordBox) &&
+            Keyboard.FocusedElement is not ComboBox { IsEditable: true })
+            return;
+        if (e.OriginalSource is not DependencyObject source)
+            return;
+        if (ShouldPreserveTextFocus(source, window))
+            return;
+
+        // Move focus back to the Window (not null) so the text box loses its focused
+        // style and caret immediately while Enter/Esc and window shortcuts keep working.
+        var scope = FocusManager.GetFocusScope(window);
+        if (scope is not null)
+            FocusManager.SetFocusedElement(scope, window);
+        Keyboard.Focus(window);
+    }
+
+    private static bool ShouldPreserveTextFocus(DependencyObject source, Window window)
+    {
+        var reachedWindow = false;
+        DependencyObject? current = source;
+        while (current is not null)
+        {
+            if (ReferenceEquals(current, window))
+            {
+                reachedWindow = true;
+                break;
+            }
+            if (current is TextBoxBase or PasswordBox or ButtonBase or ComboBox or ComboBoxItem or
+                ListBoxItem or TreeViewItem or TabItem or MenuItem or MenuBase or ContextMenu or
+                Slider or ScrollBar or Thumb or GridSplitter or Hyperlink)
+                return true;
+            // Empty space inside ScrollViewer or ListBox/ListView (outside any item) should
+            // still dismiss text-input focus.
+            if (current is UIElement { Focusable: true } and not (ScrollViewer or ListBox))
+                return true;
+            current = GetParentObject(current);
+        }
+        // If the click came from an external popup (e.g. dropdown/context menu), do not clear focus.
+        return !reachedWindow;
+    }
+
+    private static DependencyObject? GetParentObject(DependencyObject current)
+    {
+        if (current is Visual or Visual3D)
+            return VisualTreeHelper.GetParent(current);
+        if (current is ContentElement content)
+            return ContentOperations.GetParent(content) ?? LogicalTreeHelper.GetParent(content);
+        return LogicalTreeHelper.GetParent(current);
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        Session?.Dispose();
+        _singleInstance?.Dispose();
+        base.OnExit(e);
+    }
+}

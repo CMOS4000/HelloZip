@@ -1,0 +1,67 @@
+<Window x:Class="HelloZip.Windows.OperationCompleteDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="HelloZip"
+        Icon="../Assets/HelloZip.ico"
+        Width="520"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource WindowBackgroundBrush}"
+        FontFamily="{DynamicResource AppFontFamily}"
+        FontWeight="{DynamicResource AppFontWeight}"
+        FontSize="{DynamicResource AppFontSize}"
+        Foreground="{StaticResource TextPrimaryBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextRenderingMode="Auto">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="24,18,24,18">
+            <TextBlock x:Name="TitleText" Style="{StaticResource DialogTitleStyle}" Margin="0,0,0,6" />
+            <TextBlock x:Name="PathText" TextWrapping="Wrap" LineHeight="20" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,12" />
+
+            <Border Style="{StaticResource CardStyle}" Padding="14,10">
+                <StackPanel>
+                    <TextBlock x:Name="SummaryText" Typography.NumeralAlignment="Tabular" TextWrapping="Wrap" />
+                    <TextBlock x:Name="SizeText" Style="{StaticResource CaptionTextStyle}" Typography.NumeralAlignment="Tabular"
+                               Margin="0,4,0,0" Visibility="Collapsed" />
+                </StackPanel>
+            </Border>
+
+            <TextBlock x:Name="WarningText"
+                       Foreground="{StaticResource DangerBrush}"
+                       TextWrapping="Wrap"
+                       LineHeight="20"
+                       Margin="0,10,0,0"
+                       Visibility="Collapsed" />
+            <TextBlock x:Name="ActionStatusText"
+                       Style="{StaticResource CaptionTextStyle}"
+                       TextWrapping="Wrap"
+                       Margin="0,8,0,0"
+                       Visibility="Collapsed" />
+        </StackPanel>
+
+        <Border Grid.Row="1" Style="{StaticResource DialogFooterStyle}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Orientation="Horizontal">
+                    <Button x:Name="DeleteButton" MinWidth="96" Margin="0,0,8,0" Click="DeleteButton_Click" Visibility="Collapsed" />
+                    <Button x:Name="HashButton" MinWidth="96" Click="HashButton_Click" Visibility="Collapsed" />
+                </StackPanel>
+                <Button Grid.Column="2" Content="{DynamicResource Loc.Common.Ok}" Style="{StaticResource PrimaryButtonStyle}"
+                        IsDefault="True" IsCancel="True" MinWidth="96" Click="Ok_Click" />
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

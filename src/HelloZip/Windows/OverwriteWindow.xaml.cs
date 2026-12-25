@@ -1,0 +1,48 @@
+using System.Windows;
+using HelloZip.Services;
+using HelloZip.Core;
+using HelloZip.Core.Utilities;
+
+namespace HelloZip.Windows;
+
+public partial class OverwriteWindow : Window
+{
+    public OverwriteWindow(Window? owner, OverwriteContext context, uint fileSizeUnit)
+    {
+        InitializeComponent();
+        WindowAppearanceHelper.ApplyModernChrome(this);
+        WindowAppearanceHelper.ApplyDialogOwner(this, owner);
+        PathText.Text = context.DestinationPath;
+        ExistInfoText.Text = $"{FileSizeFormatter.Format(context.ExistingSize, fileSizeUnit)}  ·  {FormatTime(context.ExistingTimeUtc)}";
+        NewInfoText.Text = $"{FileSizeFormatter.Format(context.NewSize, fileSizeUnit)}  ·  {FormatTime(context.NewTimeUtc)}";
+    }
+
+    public OverwriteAction SelectedAction { get; private set; } = OverwriteAction.Cancel;
+
+    private static string FormatTime(long fileTime)
+    {
+        if (fileTime <= 0)
+            return "—";
+        try
+        {
+            return DateTime.FromFileTimeUtc(fileTime).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+        }
+        catch
+        {
+            return "—";
+        }
+    }
+
+    private void Pick(OverwriteAction action)
+    {
+        SelectedAction = action;
+        DialogResult = action != OverwriteAction.Cancel;
+    }
+
+    private void Overwrite_Click(object sender, RoutedEventArgs e) => Pick(OverwriteAction.Overwrite);
+    private void Skip_Click(object sender, RoutedEventArgs e) => Pick(OverwriteAction.Skip);
+    private void OverwriteAll_Click(object sender, RoutedEventArgs e) => Pick(OverwriteAction.OverwriteAll);
+    private void SkipAll_Click(object sender, RoutedEventArgs e) => Pick(OverwriteAction.SkipAll);
+    private void Rename_Click(object sender, RoutedEventArgs e) => Pick(OverwriteAction.Rename);
+    private void Cancel_Click(object sender, RoutedEventArgs e) => Pick(OverwriteAction.Cancel);
+}

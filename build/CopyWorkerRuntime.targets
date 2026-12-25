@@ -1,0 +1,12 @@
+<Project>
+  <!-- Copies the isolated worker host runtime next to GUI/CLI executables without assembly references. -->
+  <Target Name="CopyWorkerRuntime" AfterTargets="Build">
+    <ItemGroup>
+      <_WorkerRuntime Include="$(MSBuildThisFileDirectory)..\src\HelloZip.Worker\bin\$(Configuration)\net10.0-windows\HelloZip.Worker.exe" />
+      <_WorkerRuntime Include="$(MSBuildThisFileDirectory)..\src\HelloZip.Worker\bin\$(Configuration)\net10.0-windows\HelloZip.Worker.dll" />
+      <_WorkerRuntime Include="$(MSBuildThisFileDirectory)..\src\HelloZip.Worker\bin\$(Configuration)\net10.0-windows\HelloZip.Worker.deps.json" />
+      <_WorkerRuntime Include="$(MSBuildThisFileDirectory)..\src\HelloZip.Worker\bin\$(Configuration)\net10.0-windows\HelloZip.Worker.runtimeconfig.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_WorkerRuntime)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

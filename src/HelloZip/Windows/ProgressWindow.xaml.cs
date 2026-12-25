@@ -1,0 +1,288 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Shell;
+using HelloZip.Services;
+using HelloZip.Core;
+using HelloZip.Core.Utilities;
+
+namespace HelloZip.Windows;
+
+public sealed class ProgressWindowContext
+{
+    private readonly ProgressWindow _window;
+
+    internal ProgressWindowContext(ProgressWindow window)
+    {
+        _window = window;
+        Control = new ArchiveControl();
+    }
+
+    public ArchiveControl Control { get; }
+
+    public void Report(ArchiveProgress progress)
+        => _window.PostProgress(progress.Completed, progress.Total, progress.CurrentPath, progress.PackedBytes);
+
+    public void SetStatus(string status) => _window.PostStatus(status);
+}
+
+public partial class ProgressWindow : Window
+{
+    private readonly Func<ProgressWindowContext, Task> _work;
+    private readonly Stopwatch _stopwatch = new();
+    private readonly object _progressLock = new();
+    private ProgressWindowContext _context = null!;
+    private ulong _lastCompleted;
+    private ulong _lastTotal;
+    private ulong _lastPacked;
+    private string? _lastPath;
+    private DateTime _lastUiUpdate = DateTime.MinValue;
+    private bool _finished;
+    private bool _windowClosed;
+    private bool _cancelRequested;
+    private bool _backgroundMode;
+    private ProcessPriorityClass _originalPriority = ProcessPriorityClass.Normal;
+
+    public ProgressWindow(
+        Window? owner, string title, string description, Func<ProgressWindowContext, Task> work)
+    {
+        InitializeComponent();
+        WindowAppearanceHelper.ApplyModernChrome(this);
+        WindowAppearanceHelper.ApplyDialogOwner(this, owner);
+        Title = title;
+        TitleText.Text = title;
+        DescriptionText.Text = description;
+        _work = work;
+        ContentRendered += OnContentRendered;
+        Closing += (_, args) =>
+        {
+            if (_finished)
+                return;
+            if (_context is null)
+            {
+                _finished = true;
+                return; // closed before the work started
+            }
+            args.Cancel = true;
+            _cancelRequested = true;
+            _context.Control.Cancel();
+            CancelButton.IsEnabled = false;
+            CurrentFileText.Text = LocalizationService.T("Progress.Cancelling", "正在取消…");
+        };
+        Closed += (_, _) =>
+        {
+            _windowClosed = true;
+            _finished = true;
+            if (_backgroundMode)
+            {
+                try { using var proc = Process.GetCurrentProcess(); proc.PriorityClass = _originalPriority; }
+                catch { }
+            }
+            _context?.Control.Dispose();
+            _context = null!;
+        };
+    }
+
+    public bool Succeeded { get; private set; }
+    public bool WasCancelled { get; private set; }
+    public string? ErrorMessage { get; private set; }
+
+    public bool Run()
+    {
+        ShowDialog();
+        return Succeeded;
+    }
+
+    private async void OnContentRendered(object? sender, EventArgs e)
+    {
+        ContentRendered -= OnContentRendered;
+        _context = new ProgressWindowContext(this);
+        _stopwatch.Start();
+        _lastUiUpdate = DateTime.MinValue;
+        try
+        {
+            await Task.Run(() => _work(_context));
+            // Some composite operations (notably "compress each item separately") end their
+            // loop normally when cancelled. Treat that as cancellation, never success.
+            if (_cancelRequested || _context.Control.IsCancellationRequested)
+            {
+                WasCancelled = true;
+                _finished = true;
+                if (!_windowClosed)
+                {
+                    try { DialogResult = false; } catch (InvalidOperationException) { }
+                }
+                return;
+            }
+            Succeeded = true;
+            _finished = true;
+            if (!_windowClosed)
+            {
+                Progress.Value = 100;
+                PercentText.Text = "100%";
+                try { DialogResult = true; } catch (InvalidOperationException) { }
+            }
+        }
+        catch (HelloZipException exception)
+        {
+            if (_cancelRequested || exception.HResultCode == unchecked((int)0x80004004))
+            {
+                WasCancelled = true;
+            }
+            else
+            {
+                ErrorMessage = exception.Message;
+            }
+            _finished = true;
+            if (!_windowClosed)
+            {
+                try { DialogResult = false; } catch (InvalidOperationException) { }
+            }
+        }
+        catch (Exception exception)
+        {
+            if (_cancelRequested)
+                WasCancelled = true;
+            else
+                ErrorMessage = exception.Message;
+            _finished = true;
+            if (!_windowClosed)
+            {
+                TaskbarProgress.ProgressState = WasCancelled ? TaskbarItemProgressState.None : TaskbarItemProgressState.Error;
+                try { DialogResult = false; } catch (InvalidOperationException) { }
+            }
+        }
+    }
+
+    internal void PostProgress(ulong completed, ulong total, string? currentPath, ulong packedBytes = 0)
+    {
+        if (_finished || _windowClosed || Dispatcher.HasShutdownStarted)
+            return;
+        lock (_progressLock)
+        {
+            _lastCompleted = completed;
+            _lastTotal = total;
+            _lastPacked = packedBytes;
+            _lastPath = currentPath ?? string.Empty;
+            if (DateTime.UtcNow - _lastUiUpdate < TimeSpan.FromMilliseconds(60))
+                return;
+            _lastUiUpdate = DateTime.UtcNow;
+        }
+        Dispatcher.BeginInvoke(UpdateMetrics);
+    }
+
+    internal void PostStatus(string status)
+    {
+        if (_finished || _windowClosed || Dispatcher.HasShutdownStarted)
+            return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_finished || _windowClosed || _context is null)
+                return;
+            if (!string.IsNullOrEmpty(status) && !_context.Control.IsPaused)
+                CurrentFileText.Text = status;
+        });
+    }
+
+    private void UpdateMetrics()
+    {
+        if (_finished)
+            return;
+        ulong total;
+        ulong lastCompleted;
+        ulong lastPacked;
+        string? lastPath;
+        lock (_progressLock)
+        {
+            total = _lastTotal;
+            lastCompleted = _lastCompleted;
+            lastPacked = _lastPacked;
+            lastPath = _lastPath;
+        }
+        var completed = Math.Min(lastCompleted, total == 0 ? lastCompleted : total);
+        var percent = total > 0 ? Math.Clamp(completed * 100.0 / total, 0, 100) : 0;
+        Progress.Value = percent;
+        TaskbarProgress.ProgressValue = percent / 100.0;
+        PercentText.Text = $"{percent:0}%";
+        ElapsedText.Text = FormatDuration(_stopwatch.Elapsed);
+        var elapsedSeconds = Math.Max(_stopwatch.Elapsed.TotalSeconds, 0.001);
+        var speed = completed / elapsedSeconds;
+        SpeedText.Text = speed > 0 ? FileSizeFormatter.Format((ulong)speed, 1) + "/s" : "—";
+        if (speed > 0 && total > completed)
+            RemainingText.Text = FormatDuration(TimeSpan.FromSeconds((total - completed) / speed));
+        else
+            RemainingText.Text = total > 0 ? "00:00" : "—";
+        ProcessedText.Text = FileSizeFormatter.Format(completed, 1);
+        TotalSizeText.Text = FileSizeFormatter.Format(total, 1);
+        RatioText.Text = (lastPacked > 0 && completed > 0)
+            ? $"{Math.Min(999.0, lastPacked * 100.0 / completed):0}%"
+            : "—";
+        if ((_context is null || !_context.Control.IsPaused) && !string.IsNullOrEmpty(lastPath))
+            CurrentFileText.Text = lastPath;
+    }
+
+    private void Background_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            using var proc = Process.GetCurrentProcess();
+            if (!_backgroundMode)
+            {
+                _originalPriority = proc.PriorityClass;
+                proc.PriorityClass = ProcessPriorityClass.BelowNormal;
+                _backgroundMode = true;
+                BackgroundButton.Content = LocalizationService.T("Progress.Foreground", "前台");
+            }
+            else
+            {
+                proc.PriorityClass = _originalPriority;
+                _backgroundMode = false;
+                BackgroundButton.Content = LocalizationService.T("Progress.Background", "后台");
+            }
+        }
+        catch
+        {
+            // Ignore if OS rejects priority change.
+        }
+    }
+
+    private static string FormatDuration(TimeSpan span)
+    {
+        if (span.TotalHours >= 1)
+            return $"{(int)span.TotalHours:00}:{span.Minutes:00}:{span.Seconds:00}";
+        return $"{span.Minutes:00}:{span.Seconds:00}";
+    }
+
+    private void Pause_Click(object sender, RoutedEventArgs e)
+    {
+        if (_finished || _context is null)
+            return;
+        var paused = _context.Control.IsPaused;
+        _context.Control.IsPaused = !paused;
+        PauseButton.Content = paused
+            ? LocalizationService.T("Progress.Pause", "暂停")
+            : LocalizationService.T("Progress.Resume", "继续");
+        TaskbarProgress.ProgressState = paused ? TaskbarItemProgressState.Normal : TaskbarItemProgressState.Paused;
+        if (paused)
+        {
+            string? path;
+            lock (_progressLock)
+                path = _lastPath;
+            CurrentFileText.Text = path ?? "";
+        }
+        else
+        {
+            CurrentFileText.Text = LocalizationService.T("Progress.Paused", "已暂停");
+        }
+    }
+
+    private void Cancel_Click(object sender, RoutedEventArgs e)
+    {
+        if (_finished || _context is null)
+            return;
+        _cancelRequested = true;
+        _context.Control.Cancel();
+        CancelButton.IsEnabled = false;
+        CurrentFileText.Text = LocalizationService.T("Progress.Cancelling", "正在取消…");
+    }
+}

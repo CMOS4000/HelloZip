@@ -1,0 +1,274 @@
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+$here = $PSScriptRoot
+$root = Split-Path -Parent $here
+
+function Assert-True {
+    param($Condition, [string]$Message)
+    if (-not $Condition) { throw "Assertion failed: $Message" }
+}
+
+function Assert-Throws {
+    param([scriptblock]$Action, [string]$Message)
+    $threw = $false
+    try { & $Action | Out-Null } catch { $threw = $true }
+    if (-not $threw) { throw "Expected an exception but none was thrown: $Message" }
+}
+
+# ---- 1. Parse every PowerShell script under tools and verify retired scripts are gone ----
+$scriptFiles = @(Get-ChildItem -LiteralPath $here -Filter '*.ps1' -File | Sort-Object Name)
+foreach ($requiredName in @(
+    'Verify-HelloZip.ps1', 'Package-HelloZip.ps1', 'Build-HelloZipInstallers.ps1',
+    'HelloZip.Installer.Common.ps1', 'Test-InstallerScripts.ps1'
+)) {
+    Assert-True ($scriptFiles.Name -contains $requiredName) "Missing script: $(Join-Path $here $requiredName)"
+}
+foreach ($retiredName in @('Install-HelloZip.ps1', 'Uninstall-HelloZip.ps1')) {
+    Assert-True (-not ($scriptFiles.Name -contains $retiredName)) "Retired script installer must not remain under tools\: $retiredName"
+}
+foreach ($file in $scriptFiles) {
+    $tokens = $null
+    $parseErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count -ne 0) {
+        throw "$($file.Name) has $($parseErrors.Count) PowerShell parse error(s): $($parseErrors[0].Message)"
+    }
+}
+
+$commonPath = Join-Path $here 'HelloZip.Installer.Common.ps1'
+$package = Get-Content -LiteralPath (Join-Path $here 'Package-HelloZip.ps1') -Raw -Encoding UTF8
+$buildInstallers = Get-Content -LiteralPath (Join-Path $here 'Build-HelloZipInstallers.ps1') -Raw -Encoding UTF8
+$verify = Get-Content -LiteralPath (Join-Path $here 'Verify-HelloZip.ps1') -Raw -Encoding UTF8
+
+# ---- 2. Validate WiX source XML files ----
+$installerDir = Join-Path $root 'installer'
+foreach ($wxsName in @('HelloZip.wxs', 'Bundle.wxs', 'Registry.wxi')) {
+    $wxsPath = Join-Path $installerDir $wxsName
+    Assert-True (Test-Path -LiteralPath $wxsPath -PathType Leaf) "Missing WiX source: $wxsPath"
+    [void][xml](Get-Content -LiteralPath $wxsPath -Raw -Encoding UTF8)
+}
+$helloZipWxs = Get-Content -LiteralPath (Join-Path $installerDir 'HelloZip.wxs') -Raw -Encoding UTF8
+$registryWxi = Get-Content -LiteralPath (Join-Path $installerDir 'Registry.wxi') -Raw -Encoding UTF8
+Assert-True ($helloZipWxs -match 'Scope="perUser"') 'MSI must use perUser scope.'
+Assert-True ($helloZipWxs -match 'MajorUpgrade') 'MSI must declare MajorUpgrade.'
+Assert-True ($helloZipWxs -match 'AllowSameVersionUpgrades="yes"') 'MSI MajorUpgrade should allow same-version upgrades.'
+Assert-True ($helloZipWxs -match 'Schedule="afterInstallExecute"') 'MSI MajorUpgrade should install new files before removing old ones.'
+Assert-True ($helloZipWxs -match 'MSIRESTARTMANAGERCONTROL"\s+Value="Disable"') 'MSI must disable Restart Manager prompts for Explorer.'
+Assert-True ($helloZipWxs -match 'WixUI_InstallDir') 'MSI must use WixUI_InstallDir so users can pick an install folder.'
+Assert-True ($registryWxi -match 'shell\\\$\(var\.Version\)\\HelloZip\.ShellExtension\.dll') 'Registry.wxi must reference versioned shell\<version>\HelloZip.ShellExtension.dll.'
+Assert-True ($registryWxi -match 'ExplorerCommandHandler') 'Registry.wxi must register ExplorerCommandHandler.'
+Assert-True ($registryWxi -match 'open\\command".*--\s*&quot;%1&quot;') 'Registry.wxi open command must include -- separator before %1.'
+foreach ($scope in @('\*', 'Directory')) {
+    foreach ($flatVerb in @('HelloZip.01.Open', 'HelloZip.02.Test', 'HelloZip.03.SmartExtract', 'HelloZip.04.SmartExtractToFolder', 'HelloZip.05.Compress', 'HelloZip.06.Hash')) {
+        Assert-True ($registryWxi -match "Software\\Classes\\$scope\\shell\\$([regex]::Escape($flatVerb))") "Registry.wxi must register flat verb $scope\shell\$flatVerb."
+    }
+}
+Assert-True ($registryWxi -notmatch 'Name="Icon"') 'Registry.wxi shell verbs must not set static Icon values so HideExplorerMenuIcons works.'
+
+# ---- 3. Static contracts for packaging, MSI build and verification scripts ----
+foreach ($scriptInfo in @(
+    @{ Name = 'Package-HelloZip.ps1'; Text = $package },
+    @{ Name = 'Verify-HelloZip.ps1'; Text = $verify }
+)) {
+    Assert-True ($scriptInfo.Text -match 'HelloZip\.Installer\.Common\.ps1') "$($scriptInfo.Name) must reference the shared helper module."
+    Assert-True ($scriptInfo.Text -match '\.\s+\$commonModule') "$($scriptInfo.Name) must dot-source the shared helper module."
+}
+
+Assert-True ($package -match 'Directory\.Build\.props') 'Package version must be sourced from Directory.Build.props.'
+Assert-True ($package -match 'Build-HelloZipInstallers\.ps1') 'Package script must invoke Build-HelloZipInstallers.ps1.'
+Assert-True ($package -match 'Test-HelloZipRuntimePayloadPath') 'Package script must use the runtime payload whitelist.'
+Assert-True ($package -match 'Assert-HelloZipPortableZip') 'Package script must self-check the produced portable ZIP.'
+Assert-True ($package -match 'Add-Type -AssemblyName System\.IO\.Compression\s') 'Package script must explicitly load System.IO.Compression for PS5.1.'
+Assert-True ($package -match 'Add-Type -AssemblyName System\.IO\.Compression\.FileSystem') 'Package script must load System.IO.Compression.FileSystem for PS5.1.'
+Assert-True ($package -match 'Move-Item') 'Package script must atomically move the temporary ZIP into place.'
+Assert-True ($package -match '\.sha256') 'Package script must write SHA-256 files.'
+Assert-True ($package -match 'portable\.mode') 'Portable package must create portable.mode.'
+$packageCode = [regex]::Replace($package, '(?s)<#.*?#>', '')
+$packageCode = (($packageCode -split "`r?`n") | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+Assert-True ($packageCode -notmatch 'HelloZip-.*setup\.zip') 'Package script must not build retired setup.zip.'
+foreach ($doc in @('PROVENANCE.md', 'NanaZip', 'BLAKE3', 'xxHash')) {
+    Assert-True ($package -match [regex]::Escape($doc)) "Package script must require $doc."
+}
+
+Assert-True ($buildInstallers -match 'wix') 'Build-HelloZipInstallers.ps1 must invoke WiX.'
+Assert-True ($buildInstallers -match 'msi.*validate') 'Build-HelloZipInstallers.ps1 must run ICE validation.'
+Assert-True ($buildInstallers -match 'burn.*extract') 'Build-HelloZipInstallers.ps1 must verify embedded MSI payload in Burn EXE.'
+Assert-True ($buildInstallers -match 'HZPayloadCleanup') 'Build-HelloZipInstallers.ps1 must place cleanup elements in a dedicated component.'
+Assert-True ($buildInstallers -match 'Install-HelloZip\\\.ps1') 'Build-HelloZipInstallers.ps1 must reject retired script installers in payload.'
+
+Assert-True ($verify -match '--data-dir') 'Verify must pass an explicit isolated --data-dir to the WPF self-test.'
+Assert-True ($verify -match 'Invoke-LoggedBuild') 'Verify must inspect build logs for warnings.'
+Assert-True ($verify -match 'Get-PeMachine') 'Verify must assert x64 PE architecture.'
+Assert-True ($verify -match 'HelloZip\.Tests') 'Verify must run HelloZip.Tests.'
+Assert-True ($verify -match 'Invoke-TestSuite') 'Verify must use Invoke-TestSuite.'
+Assert-True ($verify -match '\$Clean' -and $verify -match '\$NoIncremental') 'Verify must expose -Clean and -NoIncremental.'
+Assert-True ($verify -match 'BuildMode') 'Verify logs must record incremental versus full rebuild mode.'
+Assert-True ($verify -match 'Test-InstallerScripts\.ps1') 'Verify must invoke Test-InstallerScripts.ps1.'
+Assert-True ($verify -notmatch 'Release x64 build') 'Verify build labels must not hard-code Release.'
+Assert-True ($verify -match '\$Configuration x64 build') 'Verify build labels must interpolate $Configuration.'
+Assert-True ($verify -match '7z-official\.dll') 'Verify must require engine\7z-official.dll.'
+Assert-True ($verify -match '500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e') 'Verify must pin the official 26.06 7z.dll SHA-256.'
+Assert-True ($package -match '7z-official\.dll') 'Package script must require the official backend.'
+Assert-True ($buildInstallers -match '7z-official\.dll') 'Installer builder must require the official backend.'
+Assert-True ($verify -match 'HelloZip\.Cli\\HelloZip\.Cli\.csproj') 'Verify must build the standalone CLI project.'
+Assert-True ($verify -match 'presentationframework|PresentationFramework') 'Verify must check hz.deps.json for WPF references.'
+Assert-True ($verify -match 'HelloZip\.Cli\.Tests') 'Verify must build and run HelloZip.Cli.Tests.'
+Assert-True ($verify -match 'hz\.deps\.json') 'Verify must require hz.deps.json.'
+Assert-True ($package -match 'hz\.exe') 'Package script must require and stage hz.exe.'
+Assert-True ($buildInstallers -match 'hz\.exe') 'Installer builder must require hz.exe.'
+Assert-True ($verify -match 'HelloZip\.Worker\\HelloZip\.Worker\.csproj') 'Verify must build HelloZip.Worker.'
+Assert-True ($verify -match 'HelloZip\.Worker\.deps\.json') 'Verify must require and check HelloZip.Worker.deps.json.'
+Assert-True ($verify -match 'MinimumPassed 87') 'Verify must require both in-process and worker engine suites plus round 1 audit regressions (87 passes).'
+Assert-True ($verify -match 'MinimumPassed 14') 'Verify must require all CLI black-box tests (14 passes).'
+Assert-True ($verify -match '\$copyHash -ne \$pin\.Hash') 'Verify must compare staged backend copies against the pinned SHA-256 values.'
+Assert-True ($verify -match '\$engineCopyHash -ne \$engineHash') 'Verify must compare staged native engine copies against the fresh build.'
+Assert-True ($package -match 'Assert-HelloZipPinnedEngineFiles') 'Package script must verify staged backend SHA-256 values before packaging.'
+Assert-True ($package -match 'HelloZip\.Worker\.exe') 'Package script must require and stage HelloZip.Worker.exe.'
+Assert-True ($buildInstallers -match 'HelloZip\.Worker\.exe') 'Installer builder must require HelloZip.Worker.exe.'
+
+# ---- 4. Behaviour tests for the shared module ----
+. $commonPath
+
+# 4a. 71-extension alignment across Common.ps1, Core ArchiveTypes.cs, ShellExtension.cpp and installer\Registry.wxi.
+$moduleExtensions = @($script:HelloZipArchiveExtensions)
+Assert-True ($moduleExtensions.Count -eq 71) "module archiveExtensions must contain 71 entries (found $($moduleExtensions.Count))."
+Assert-True (@($moduleExtensions | Select-Object -Unique).Count -eq 71) 'module archiveExtensions must be unique.'
+foreach ($unsupportedExtension in @('asar', 'r00', 'swm', 'z01')) {
+    Assert-True (-not ($moduleExtensions -contains $unsupportedExtension)) "module archiveExtensions must not contain $unsupportedExtension."
+}
+
+function Assert-SetAligned {
+    param([string]$Name, [string[]]$Expected, [string[]]$Actual)
+    $exp = @($Expected | ForEach-Object { ([string]$_).ToLowerInvariant() } | Sort-Object)
+    $act = @($Actual | ForEach-Object { ([string]$_).ToLowerInvariant() } | Sort-Object)
+    if ($act.Count -ne $exp.Count -or (($act -join ',') -ne ($exp -join ','))) {
+        $extra = @($act | Where-Object { $exp -notcontains $_ })
+        $missing = @($exp | Where-Object { $act -notcontains $_ })
+        throw "$Name mismatch (extra: [$($extra -join ', ')]; missing: [$($missing -join ', ')]; counts: $($act.Count) vs $($exp.Count))."
+    }
+}
+
+$coreTypesPath = Join-Path $root 'src\HelloZip.Core\Utilities\ArchiveTypes.cs'
+$coreTypesText = Get-Content -LiteralPath $coreTypesPath -Raw -Encoding UTF8
+$coreMatch = [regex]::Match($coreTypesText, 'Extensions\s*=\s*new\s*\((?<body>.*?)StringComparer\.OrdinalIgnoreCase', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+Assert-True $coreMatch.Success 'could not parse ArchiveTypes.Extensions from source.'
+$coreExtensions = @([regex]::Matches($coreMatch.Groups['body'].Value, '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+Assert-SetAligned -Name 'Core ArchiveTypes' -Expected $moduleExtensions -Actual $coreExtensions
+
+$shellExtSourceDir = Join-Path $root 'src\HelloZip.ShellExtension'
+$shellExtText = $null
+foreach ($candidate in @(Get-ChildItem -LiteralPath $shellExtSourceDir -Recurse -File -Force)) {
+    if (@('.cpp', '.cc', '.h', '.hpp') -notcontains $candidate.Extension) { continue }
+    $candidateText = Get-Content -LiteralPath $candidate.FullName -Raw -Encoding UTF8
+    if ($candidateText -match 'kExts\[\]\s*=\s*\{') { $shellExtText = $candidateText; break }
+}
+Assert-True ($null -ne $shellExtText) 'could not find ShellExtension kExts table.'
+$shellExtMatch = [regex]::Match($shellExtText, 'kExts\[\]\s*=\s*\{(?<body>.*?)\};', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+Assert-True $shellExtMatch.Success 'could not parse ShellExtension kExts table.'
+$shellExtExtensions = @([regex]::Matches($shellExtMatch.Groups['body'].Value, 'L"\.([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+Assert-SetAligned -Name 'ShellExtension kExts' -Expected $moduleExtensions -Actual $shellExtExtensions
+
+$regExtensions = @([regex]::Matches($registryWxi, 'FileAssociations"\s+Name="\.([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+Assert-SetAligned -Name 'installer/Registry.wxi FileAssociations' -Expected $moduleExtensions -Actual $regExtensions
+
+# 4a-bis. Per-format Explorer icons referenced in Registry.wxi exist and match ProgIDs.
+$formatIconDir = Join-Path $root 'src\HelloZip\Assets\FormatIcons'
+$referencedIconNames = @([regex]::Matches($registryWxi, '\[INSTALLFOLDER\]icons\\([^,]+)\.ico,0') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+Assert-True ($referencedIconNames.Count -ge 29) "Registry.wxi should register all 29 per-format ProgID icons (found $($referencedIconNames.Count))."
+foreach ($iconName in $referencedIconNames) {
+    Assert-True (Test-Path -LiteralPath (Join-Path $formatIconDir ($iconName + '.ico')) -PathType Leaf) "Missing format icon referenced by Registry.wxi: $iconName.ico"
+}
+Assert-True ($registryWxi -match 'FileAssociations"\s+Name="\.zip"\s+Value="HelloZip\.Archive\.zip"') '.zip must map to HelloZip.Archive.zip for Explorer icon.'
+Assert-True ($registryWxi -match 'FileAssociations"\s+Name="\.7z"\s+Value="HelloZip\.Archive\.7z"') '.7z must map to HelloZip.Archive.7z for Explorer icon.'
+
+# 4b. 7-CLSID alignment across Common.ps1, ShellExtension.cpp and installer\Registry.wxi.
+$expectedClsids = @($script:HelloZipShellExtClsidMap.Keys)
+Assert-True ($expectedClsids.Count -eq 7) 'module must define 7 shell extension CLSIDs.'
+$regClsids = @([regex]::Matches($registryWxi, 'CLSID\\(\{[^"]+\})"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+Assert-SetAligned -Name 'installer/Registry.wxi CLSIDs' -Expected $expectedClsids -Actual $regClsids
+$srcClsids = @([regex]::Matches($shellExtText, 'CLSID_HelloZip\w+\s*=\s*\{\s*0x([0-9a-f]+),\s*0x([0-9a-f]+),\s*0x([0-9a-f]+),\s*\{\s*0x([0-9a-f]+),\s*0x([0-9a-f]+),\s*0x([0-9a-f]+),\s*0x([0-9a-f]+),\s*0x([0-9a-f]+),\s*0x([0-9a-f]+),\s*0x([0-9a-f]+),\s*0x([0-9a-f]+)') | ForEach-Object {
+    "{$($_.Groups[1].Value)-$($_.Groups[2].Value)-$($_.Groups[3].Value)-$($_.Groups[4].Value)$($_.Groups[5].Value)-$($_.Groups[6].Value)$($_.Groups[7].Value)$($_.Groups[8].Value)$($_.Groups[9].Value)$($_.Groups[10].Value)$($_.Groups[11].Value)}"
+})
+Assert-SetAligned -Name 'ShellExtension.cpp CLSIDs' -Expected $expectedClsids -Actual $srcClsids
+
+# 4c. Host check matches bitness.
+$hostCheckThrew = $false
+try { Assert-HelloZipX64Host } catch { $hostCheckThrew = $true }
+Assert-True ($hostCheckThrew -ne [Environment]::Is64BitProcess) 'Assert-HelloZipX64Host does not match current host bitness.'
+
+# 4d. Path safety / reparse / junction checks and runtime payload whitelist.
+$script:TestJunctions = New-Object System.Collections.ArrayList
+function New-TestJunction {
+    param([string]$LinkPath, [string]$TargetPath)
+    try {
+        New-Item -ItemType Junction -Path $LinkPath -Target $TargetPath -ErrorAction Stop | Out-Null
+    } catch {
+        & cmd.exe /c ('mklink /J "' + $LinkPath + '" "' + $TargetPath + '"') | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $LinkPath -PathType Container)) {
+            throw "Unable to create a test junction '$LinkPath' -> '$TargetPath'."
+        }
+    }
+    [void]$script:TestJunctions.Add($LinkPath)
+}
+
+$tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('HelloZip-InstallerTests-' + [guid]::NewGuid().ToString('N'))
+$baseDir = Join-Path $tempRoot 'base'
+$outsideDir = Join-Path $tempRoot 'outside'
+try {
+    New-Item -ItemType Directory -Path $baseDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $outsideDir -Force | Out-Null
+    $victim = Join-Path $outsideDir 'victim.txt'
+    [System.IO.File]::WriteAllText($victim, 'do-not-touch')
+
+    $linkedDir = Join-Path $baseDir 'linked'
+    New-TestJunction -LinkPath $linkedDir -TargetPath $outsideDir
+    $rootLink = Join-Path $tempRoot 'root-link'
+    New-TestJunction -LinkPath $rootLink -TargetPath $outsideDir
+
+    Assert-True ((Get-HelloZipNormalizedDirectory -Path ($baseDir + '\')) -eq $baseDir) 'normalizes trailing slash.'
+    Assert-Throws { Get-HelloZipNormalizedDirectory -Path '\\server\share\HelloZip' } 'UNC path'
+    Assert-Throws { Get-HelloZipNormalizedDirectory -Path '\\?\C:\HelloZip' } 'extended-length prefix'
+    Assert-Throws { Get-HelloZipNormalizedDirectory -Path 'relative\HelloZip' } 'relative path'
+
+    Assert-True ((Resolve-HelloZipOwnedPath -BaseDirectory $baseDir -RelativePath 'engine\7z.dll') -eq (Join-Path $baseDir 'engine\7z.dll')) 'resolves owned relative file.'
+    Assert-Throws { Resolve-HelloZipOwnedPath -BaseDirectory $baseDir -RelativePath 'linked\victim.txt' } 'junction component under base'
+    Assert-Throws { Resolve-HelloZipOwnedPath -BaseDirectory $rootLink -RelativePath 'victim.txt' } 'junction as base'
+    foreach ($badRelative in @('..\outside\victim.txt', 'engine\..\..\outside\victim.txt', 'C:\Windows\System32\evil.txt', '\Windows\evil.txt', 'engine\file.txt:stream', '', '.', 'engine\..', 'engine\ ')) {
+        Assert-Throws { Resolve-HelloZipOwnedPath -BaseDirectory $baseDir -RelativePath $badRelative } "unsafe relative path '$badRelative'"
+    }
+    Assert-True ([System.IO.File]::ReadAllText($victim) -eq 'do-not-touch') 'outside victim must remain untouched.'
+
+    foreach ($allowedRuntime in @(
+        'HelloZip.exe', 'HelloZip.dll', 'HelloZip.deps.json', 'HelloZip.runtimeconfig.json',
+        'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll',
+        'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json',
+        'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json',
+        'licenses\7z-LICENSE.txt', 'licenses\7z-LICENSE-official.txt', 'licenses\7z-README-official.txt',
+        'licenses\7z-README.txt', 'Resources\Strings\en\HelloZip.resw', 'Resources\Strings\zh-Hans\HelloZip.resw',
+        'third_party\MoreModern7Zip\LICENSE.md', 'third_party\NanaZip\LICENSE.md', 'third_party\BLAKE3\LICENSE.txt',
+        'third_party\xxHash\LICENSE.txt', 'third_party\7zip-official\License.txt', 'THIRD_PARTY_NOTICES.md', 'PROVENANCE.md'
+    )) {
+        Assert-True (Test-HelloZipRuntimePayloadPath -RelativePath $allowedRuntime) "runtime whitelist must accept '$allowedRuntime'."
+    }
+    foreach ($rejectedRuntime in @(
+        'portable.mode', 'README-PORTABLE.txt', 'README-INSTALL.txt', 'Install-HelloZip.ps1',
+        'Uninstall-HelloZip.ps1', 'HelloZip.Installer.Common.ps1', 'HelloZip.ShellExtension.dll',
+        'HelloZip.pdb', 'HelloZip.Core.xml', 'data\profile.json', 'logs\app.log',
+        'engine\evil.dll', 'licenses\evil.xml', 'Resources\Strings\en\other.txt', '..\evil.txt', ''
+    )) {
+        Assert-True (-not (Test-HelloZipRuntimePayloadPath -RelativePath $rejectedRuntime)) "runtime whitelist must reject '$rejectedRuntime'."
+    }
+} finally {
+    foreach ($junction in @($script:TestJunctions)) {
+        if (Test-Path -LiteralPath $junction) {
+            try { [System.IO.Directory]::Delete($junction, $false) } catch { try { & cmd.exe /c ('rmdir "' + $junction + '"') | Out-Null } catch { } }
+        }
+    }
+    if (Test-Path -LiteralPath $tempRoot) {
+        Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Write-Host 'PASS  Build/packaging/WiX checks: PS5.1 parse, WiX XML, retired script removal, path/junction safety, payload whitelist, 71-extension & 7-CLSID alignment'

@@ -1,0 +1,719 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Navigation;
+using System.Windows.Threading;
+using HelloZip.Services;
+using HelloZip.Core.Settings;
+using HelloZip.Core.Storage;
+using Microsoft.Win32;
+
+namespace HelloZip.Windows;
+
+public partial class SettingsWindow : Window
+{
+    private sealed record SimplifiedMenuToggle(string LocKey, string FallbackLabel, ContextMenuCommands Flags);
+
+    private sealed class MutableChoice : INotifyPropertyChanged
+    {
+        private string _label;
+
+        public MutableChoice(string label, string value)
+        {
+            _label = label;
+            Value = value;
+        }
+
+        public string Value { get; }
+
+        public string Label
+        {
+            get => _label;
+            set
+            {
+                if (string.Equals(_label, value, StringComparison.Ordinal))
+                    return;
+                _label = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Label)));
+            }
+        }
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        public override string ToString() => _label;
+    }
+
+    // Simplified 10-item view over the 18-bit context-menu mask (preserves untouched bits on save).
+    private static readonly SimplifiedMenuToggle[] SimplifiedMenuItems =
+    [
+        new("Settings.MenuOpen", "打开", ContextMenuCommands.Open),
+        new("Settings.MenuRename", "重命名", ContextMenuCommands.Rename),
+        new("Settings.MenuDelete", "删除", ContextMenuCommands.Delete),
+        new("Settings.MenuCopyCutPaste", "复制 / 剪切 / 粘贴", ContextMenuCommands.Copy | ContextMenuCommands.Cut | ContextMenuCommands.Paste),
+        new("Settings.MenuNewFolder", "新建文件夹", ContextMenuCommands.NewFolder),
+        new("Settings.MenuAddToArchive", "添加到压缩文件", ContextMenuCommands.AddToArchive),
+        new("Settings.MenuExtract", "解压（解压到 / 当前目录）", ContextMenuCommands.Extract | ContextMenuCommands.ExtractHere),
+        new("Settings.MenuTest", "测试压缩包", ContextMenuCommands.TestArchive),
+        new("Settings.MenuHash", "哈希校验", ContextMenuCommands.Hash),
+        new("Settings.MenuProperties", "属性 / 压缩包信息", ContextMenuCommands.Properties),
+    ];
+
+    internal static readonly IReadOnlyList<Choice> FileSizeUnitChoices =
+    [
+        new("B", "0"),
+        new("KB", "1"),
+        new("MB", "2"),
+        new("GB", "3"),
+    ];
+
+    private readonly AppSession _session;
+    private readonly DispatcherTimer _debouncedCommitTimer;
+    private HelloZipSettings _working;
+    private uint _contextMenuMask;
+    private uint _smartSingle;
+    private uint _smartMulti;
+    private bool _smartGroup;
+    private bool _initializing = true;
+    private bool _saveErrorShown;
+    private readonly List<CheckBox> _menuBoxes = [];
+    private readonly MutableChoice[] _languageChoices;
+    private readonly MutableChoice[] _zoneIdChoices;
+
+    public SettingsWindow(Window owner, AppSession session)
+    {
+        InitializeComponent();
+        WindowAppearanceHelper.ApplyModernChrome(this);
+        Owner = owner;
+        _session = session;
+        _working = session.Settings.Clone();
+        _debouncedCommitTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        _debouncedCommitTimer.Tick += (_, _) =>
+        {
+            _debouncedCommitTimer.Stop();
+            CommitSettings();
+        };
+
+        if (_session.Backend is not WindowsRegistryBackend)
+        {
+            PortableIntegrationInfo.Visibility = Visibility.Visible;
+            DefaultAssociationCard.Visibility = Visibility.Collapsed;
+            ExplorerMenuCard.Visibility = Visibility.Collapsed;
+        }
+
+        foreach (var item in SimplifiedMenuItems)
+        {
+            var box = new CheckBox
+            {
+                Content = LocalizationService.T(item.LocKey, item.FallbackLabel),
+                Tag = item.Flags,
+                Margin = new Thickness(0, 2, 14, 2),
+                Style = (Style)FindResource("SettingsCheckBoxStyle"),
+            };
+            box.Checked += ContextBox_Changed;
+            box.Unchecked += ContextBox_Changed;
+            _menuBoxes.Add(box);
+            ContextMenuGrid.Children.Add(box);
+        }
+
+        SizeUnitCombo.ItemsSource = FileSizeUnitChoices;
+        // Keep ItemsSource instances stable for the lifetime of the window so switching
+        // language never replaces a ComboBox's ItemsSource inside its own SelectionChanged handler.
+        _languageChoices = _session.Localization.SelectableLocales
+            .Select(l => new MutableChoice(
+                string.IsNullOrEmpty(l.Code)
+                    ? LocalizationService.T("Common.FollowSystem", "跟随系统")
+                    : l.DisplayName,
+                l.Code))
+            .ToArray();
+        LanguageCombo.ItemsSource = _languageChoices;
+
+        _zoneIdChoices =
+        [
+            new(LocalizationService.T("Settings.ZoneNo", "否"), "0"),
+            new(LocalizationService.T("Settings.ZoneYes", "是"), "1"),
+            new(LocalizationService.T("Settings.ZoneOfficeExe", "仅办公与可执行文件"), "2"),
+        ];
+        ZoneIdCombo.ItemsSource = _zoneIdChoices;
+
+        ApplyLocalizedDynamicText(_working.Language, _working.PropagateZoneId);
+        LoadSettingsIntoUi(_working);
+        UpdateAssetSummaries();
+        _session.SettingsChanged += Session_SettingsChanged;
+        Closed += (_, _) => _session.SettingsChanged -= Session_SettingsChanged;
+        ShowSection(0);
+    }
+
+    private void Session_SettingsChanged(object? sender, EventArgs e)
+    {
+        void SyncFromSession()
+        {
+            // PersistSettings raises SettingsChanged synchronously before CommitSettings returns,
+            // so always read the authoritative _session.Settings instead of a stale _working snapshot.
+            _working = _session.Settings.Clone();
+            ApplyLocalizedDynamicText(_working.Language, _working.PropagateZoneId);
+            UpdateAssetSummaries();
+        }
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(SyncFromSession));
+            return;
+        }
+        SyncFromSession();
+    }
+
+    private string NormalizeSelectableLanguage(string? languageCode)
+    {
+        if (string.IsNullOrWhiteSpace(languageCode))
+            return string.Empty;
+        return _languageChoices.Any(c => string.Equals(c.Value, languageCode, StringComparison.OrdinalIgnoreCase))
+            ? languageCode
+            : LocalizationService.ResolveUiLocale(languageCode);
+    }
+
+    private void ApplyLocalizedDynamicText(string? selectedLanguageCode, uint? selectedZoneId = null)
+    {
+        var prevInit = _initializing;
+        _initializing = true;
+        try
+        {
+            for (var i = 0; i < SimplifiedMenuItems.Length && i < _menuBoxes.Count; i++)
+                _menuBoxes[i].Content = LocalizationService.T(SimplifiedMenuItems[i].LocKey, SimplifiedMenuItems[i].FallbackLabel);
+
+            var selectable = _session.Localization.SelectableLocales;
+            for (var i = 0; i < _languageChoices.Length && i < selectable.Count; i++)
+            {
+                _languageChoices[i].Label = string.IsNullOrEmpty(selectable[i].Code)
+                    ? LocalizationService.T("Common.FollowSystem", "跟随系统")
+                    : selectable[i].DisplayName;
+            }
+            var wantedLang = NormalizeSelectableLanguage(selectedLanguageCode ?? _session.Settings.Language);
+            var targetLangItem = _languageChoices.FirstOrDefault(c => string.Equals(c.Value, wantedLang, StringComparison.OrdinalIgnoreCase))
+                                 ?? _languageChoices[0];
+            if (!ReferenceEquals(LanguageCombo.SelectedItem, targetLangItem))
+                LanguageCombo.SelectedItem = targetLangItem;
+
+            _zoneIdChoices[0].Label = LocalizationService.T("Settings.ZoneNo", "否");
+            _zoneIdChoices[1].Label = LocalizationService.T("Settings.ZoneYes", "是");
+            _zoneIdChoices[2].Label = LocalizationService.T("Settings.ZoneOfficeExe", "仅办公与可执行文件");
+            var targetZone = (selectedZoneId ?? _session.Settings.PropagateZoneId).ToString();
+            var targetZoneItem = _zoneIdChoices.FirstOrDefault(c => c.Value == targetZone) ?? _zoneIdChoices[1];
+            if (!ReferenceEquals(ZoneIdCombo.SelectedItem, targetZoneItem))
+                ZoneIdCombo.SelectedItem = targetZoneItem;
+
+            var assemblyVersion = typeof(SettingsWindow).Assembly.GetName().Version;
+            AboutVersionText.Text = LocalizationService.F(
+                "Settings.AboutVersionFmt",
+                "HelloZip {0}.{1}.{2}（x64）",
+                assemblyVersion?.Major ?? 0,
+                assemblyVersion?.Minor ?? 0,
+                assemblyVersion?.Build ?? 0);
+        }
+        finally
+        {
+            _initializing = prevInit;
+        }
+    }
+
+    private void LoadSettingsIntoUi(HelloZipSettings settings)
+    {
+        _initializing = true;
+        try
+        {
+            _working = settings.Clone();
+            _contextMenuMask = _working.ContextMenuMask;
+            _smartSingle = _working.SmartExtractSingleMode;
+            _smartMulti = _working.SmartExtractMultiMode;
+            _smartGroup = _working.SmartExtractGroupIntoFolder;
+
+            // 0: 常规
+            ExpOpenCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.Open) != 0;
+            ExpTestCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.Test) != 0;
+            ExpSmartExtractCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.SmartExtract) != 0;
+            ExpSmartExtractFolderCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.SmartExtractToFolder) != 0;
+            ExpCompressCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.Compress) != 0;
+            ExpHashCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.Hash) != 0;
+            CompressSingleCheck.IsChecked = _working.CompressSingleArchive;
+            CascadedExplorerMenuCheck.IsChecked = _working.CascadedExplorerMenu;
+            HideExplorerMenuIconsCheck.IsChecked = _working.HideExplorerMenuIcons;
+
+            foreach (var box in _menuBoxes)
+            {
+                var flags = (uint)(ContextMenuCommands)box.Tag;
+                box.IsChecked = (_contextMenuMask & flags) != 0;
+            }
+
+            // 1: 外观
+            ShowRealIconsCheck.IsChecked = _working.ShowRealFileIcons;
+            ShowTypeColumnCheck.IsChecked = _working.ShowTypeColumn;
+            SizeUnitCombo.SelectedItem = SizeUnitCombo.ItemsSource.Cast<Choice>().FirstOrDefault(c => c.Value == _working.FileSizeUnit.ToString())
+                                         ?? SizeUnitCombo.ItemsSource.Cast<Choice>().First();
+            var wantedLang = NormalizeSelectableLanguage(_working.Language);
+            LanguageCombo.SelectedItem = _languageChoices.FirstOrDefault(c => string.Equals(c.Value, wantedLang, StringComparison.OrdinalIgnoreCase))
+                                         ?? _languageChoices[0];
+
+            var fonts = FontHelper.EnumerateDisplayFontFamilies().ToList();
+            var resolvedCurrent = FontHelper.Resolve(_working.FontFamily, _working.FontSizeTenths * 96.0 / 720.0);
+            if (!fonts.Contains(resolvedCurrent.FamilyName, StringComparer.OrdinalIgnoreCase))
+                fonts.Insert(0, resolvedCurrent.FamilyName);
+            FontFamilyCombo.ItemsSource = fonts;
+            FontFamilyCombo.SelectedItem = fonts.FirstOrDefault(f => string.Equals(f, resolvedCurrent.FamilyName, StringComparison.OrdinalIgnoreCase))
+                                          ?? fonts.FirstOrDefault();
+            PopulateFontWeights(resolvedCurrent.FamilyName, resolvedCurrent.Weight);
+            FontSizeSlider.Value = Math.Clamp(_working.FontSizeTenths / 10.0, 6.0, 32.0);
+
+            // 2: 压缩与预设
+            RememberLastCheck.IsChecked = _working.RememberLastCompressParams;
+            SuppressCompressPromptCheck.IsChecked = _working.SuppressCompressCompletePrompt;
+            SuppressExtractPromptCheck.IsChecked = _working.SuppressExtractCompletePrompt;
+
+            // 3: 文件与工具
+            WorkTempRadio.IsChecked = _working.WorkFolderMode == 0;
+            WorkCurrentRadio.IsChecked = _working.WorkFolderMode == 1;
+            WorkCustomRadio.IsChecked = _working.WorkFolderMode == 2;
+            WorkPathBox.Text = _working.WorkFolderPath;
+            WorkRemovableCheck.IsChecked = _working.WorkFolderRemovableOnly;
+            UpdateWorkFolderUi();
+
+            ExtractOnOpenCheck.IsChecked = _working.ExtractOnOpen;
+            ZoneIdCombo.SelectedItem = _zoneIdChoices.FirstOrDefault(c => c.Value == _working.PropagateZoneId.ToString())
+                                       ?? _zoneIdChoices[1];
+
+            ViewerPathBox.Text = _working.ViewerPath;
+            EditorPathBox.Text = _working.EditorPath;
+            DiffPathBox.Text = _working.DiffPath;
+        }
+        finally
+        {
+            _initializing = false;
+        }
+        UpdatePreview();
+    }
+
+    internal void SelectSection(int index)
+    {
+        NavList.SelectedIndex = Math.Clamp(index, 0, 4);
+        ShowSection(NavList.SelectedIndex);
+        ContentScrollViewer.ScrollToHome();
+    }
+
+    private void UpdateAssetSummaries()
+    {
+        var presetCount = _session.PresetStore.Load().Count;
+        PresetSummaryText.Text = presetCount > 0
+            ? LocalizationService.F("Settings.PresetCountFmt", "已保存 {0} 个预设", presetCount)
+            : LocalizationService.T("Settings.PresetEmpty", "暂无预设，可在新建压缩时点击“保存参数”添加");
+
+        var pwdCount = _session.PasswordBook.Load().Count;
+        PasswordBookSummaryText.Text = LocalizationService.F("Settings.PasswordCountFmt", "已保存 {0} 条密码", pwdCount);
+    }
+
+    private void NavList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (GeneralPanel is null)
+            return;
+        ShowSection(NavList.SelectedIndex < 0 ? 0 : NavList.SelectedIndex);
+        ContentScrollViewer?.ScrollToHome();
+    }
+
+    private void ShowSection(int index)
+    {
+        GeneralPanel.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
+        AppearancePanel.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
+        CompressPanel.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
+        FilesAndToolsPanel.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
+        AboutPanel.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void Window_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && !e.Handled)
+            Close();
+    }
+
+    private void Window_Closing(object? sender, CancelEventArgs e) => FlushDebouncedCommit();
+
+    private void ScheduleDebouncedCommit()
+    {
+        if (_initializing)
+            return;
+        _debouncedCommitTimer.Stop();
+        _debouncedCommitTimer.Start();
+    }
+
+    private void FlushDebouncedCommit()
+    {
+        if (!_debouncedCommitTimer.IsEnabled)
+            return;
+        _debouncedCommitTimer.Stop();
+        CommitSettings();
+    }
+
+    private void ImmediateSetting_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_initializing)
+            CommitSettings();
+    }
+
+    private void ImmediateSetting_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_initializing)
+            CommitSettings();
+    }
+
+    private void PathBox_TextChanged(object sender, TextChangedEventArgs e) => ScheduleDebouncedCommit();
+
+    private void PathBox_LostFocus(object sender, RoutedEventArgs e) => FlushDebouncedCommit();
+
+    private void OpenDefaultApps_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo("ms-settings:defaultapps") { UseShellExecute = true }); }
+        catch (Exception ex)
+        {
+            MessageDialog.Error(
+                this,
+                LocalizationService.F("Settings.OpenWinSettingsFailed", "无法打开 Windows 设置：{0}", ex.Message),
+                LocalizationService.T("Settings.Title", "选项"));
+        }
+    }
+
+    private void SmartExtractStrategy_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SmartExtractStrategyWindow(this, _smartSingle, _smartMulti, _smartGroup, (single, multi, group) =>
+        {
+            _smartSingle = single;
+            _smartMulti = multi;
+            _smartGroup = group;
+            CommitSettings();
+        });
+        dialog.ShowDialog();
+    }
+
+    private void OpenPresetManager_Click(object sender, RoutedEventArgs e)
+    {
+        new PresetManagerWindow(this, _session).ShowDialog();
+        UpdateAssetSummaries();
+    }
+
+    private void OpenPasswordBook_Click(object sender, RoutedEventArgs e)
+    {
+        new PasswordBookWindow(this, _session).ShowDialog();
+        UpdateAssetSummaries();
+    }
+
+    private void OpenLicenses_Click(object sender, RoutedEventArgs e)
+    {
+        var licenseDir = Path.Combine(AppContext.BaseDirectory, "licenses");
+        var noticesFile = Path.Combine(AppContext.BaseDirectory, "THIRD_PARTY_NOTICES.md");
+        var target = Directory.Exists(licenseDir) ? licenseDir : File.Exists(noticesFile) ? noticesFile : null;
+        if (target is null)
+        {
+            MessageDialog.Error(
+                this,
+                LocalizationService.T("Settings.LicensesMissing", "未找到许可文件目录。"),
+                LocalizationService.T("Settings.LicenseTitle", "开源许可与声明"));
+            return;
+        }
+        try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
+        catch (Exception ex)
+        {
+            MessageDialog.Error(
+                this,
+                ex.Message,
+                LocalizationService.T("Settings.LicenseTitle", "开源许可与声明"));
+        }
+    }
+
+    private void ProjectLink_RequestNavigate(object sender, RequestNavigateEventArgs e)
+    {
+        e.Handled = true;
+        try { Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true }); }
+        catch (Exception ex)
+        {
+            MessageDialog.Error(
+                this,
+                ex.Message,
+                LocalizationService.T("Settings.NavAbout", "关于"));
+        }
+    }
+
+    private void WorkFolderRadio_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing)
+            return;
+        UpdateWorkFolderUi();
+        CommitSettings();
+    }
+
+    private void UpdateWorkFolderUi()
+    {
+        var enabled = WorkCustomRadio.IsChecked == true;
+        WorkPathBox.IsEnabled = enabled;
+        WorkBrowseButton.IsEnabled = enabled;
+    }
+
+    private void BrowseWorkFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new OpenFolderDialog
+        {
+            Title = LocalizationService.T("Settings.PickWorkFolder", "选择工作文件夹"),
+            InitialDirectory = Directory.Exists(WorkPathBox.Text) ? WorkPathBox.Text : Path.GetTempPath(),
+        };
+        if (picker.ShowDialog(this) == true)
+        {
+            WorkPathBox.Text = picker.FolderName;
+            _debouncedCommitTimer.Stop();
+            CommitSettings();
+        }
+    }
+
+    private void BrowseTool_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string tag })
+            return;
+        var target = tag switch
+        {
+            "viewer" => ViewerPathBox,
+            "editor" => EditorPathBox,
+            _ => DiffPathBox,
+        };
+        var picker = new OpenFileDialog
+        {
+            Title = LocalizationService.T("Settings.PickExternalTool", "选择外部程序"),
+            Filter = LocalizationService.T("Settings.ExeFilter", "可执行文件 (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|所有文件 (*.*)|*.*"),
+        };
+        if (picker.ShowDialog(this) == true)
+        {
+            target.Text = picker.FileName;
+            _debouncedCommitTimer.Stop();
+            CommitSettings();
+        }
+    }
+
+    private void PopulateFontWeights(string? familyName, FontWeight preferred)
+    {
+        var weights = FontHelper.EnumerateWeights(familyName);
+        FontWeightCombo.ItemsSource = weights;
+        var target = preferred.ToOpenTypeWeight();
+        var best = weights
+            .OrderBy(w => Math.Abs(w.Weight.ToOpenTypeWeight() - target))
+            .FirstOrDefault() ?? weights[0];
+        FontWeightCombo.SelectedItem = best;
+    }
+
+    private void FontFamilyCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing)
+            return;
+        var currentWeight = (FontWeightCombo.SelectedItem as FontWeightChoice)?.Weight ?? FontWeights.Normal;
+        _initializing = true;
+        try
+        {
+            PopulateFontWeights(FontFamilyCombo.SelectedItem as string, currentWeight);
+        }
+        finally
+        {
+            _initializing = false;
+        }
+        UpdatePreview();
+        CommitSettings();
+    }
+
+    private void FontWeightCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing)
+            return;
+        UpdatePreview();
+        CommitSettings();
+    }
+
+    private void FontSizeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing)
+            return;
+        UpdatePreview();
+        ScheduleDebouncedCommit();
+    }
+
+    private uint GetSelectedFontSizeTenths()
+        => (uint)Math.Clamp(
+            Math.Round(FontSizeSlider.Value * 10.0),
+            HelloZipDefaults.MinimumFontSizeTenths,
+            HelloZipDefaults.MaximumFontSizeTenths);
+
+    private string GetSelectedFontFamilySpec()
+    {
+        var family = FontFamilyCombo.SelectedItem as string ?? HelloZipDefaults.DefaultFontFamily;
+        var weight = (FontWeightCombo.SelectedItem as FontWeightChoice)?.Weight ?? FontWeights.Normal;
+        return FontHelper.FormatFamilyWithWeight(family, weight);
+    }
+
+    private void UpdatePreview()
+    {
+        if (PreviewText is null || FontFamilyCombo is null)
+            return;
+        var tenths = GetSelectedFontSizeTenths();
+        var dip = tenths * 96.0 / 720.0;
+        var resolved = FontHelper.Resolve(GetSelectedFontFamilySpec(), dip);
+        PreviewText.FontFamily = resolved.Family;
+        PreviewText.FontWeight = resolved.Weight;
+        PreviewText.FontSize = dip;
+        FontSizeValueText.Text = $"{tenths / 10.0:0.0} pt";
+        PreviewDetailText.Text = $"{resolved.DisplayName}  ·  {tenths / 10.0:0.0} pt";
+    }
+
+    private void ResetFont_Click(object sender, RoutedEventArgs e)
+    {
+        _debouncedCommitTimer.Stop();
+        _initializing = true;
+        try
+        {
+            var fonts = FontFamilyCombo.ItemsSource as IEnumerable<string>;
+            var defFamily = fonts?.FirstOrDefault(f => string.Equals(f, HelloZipDefaults.DefaultFontFamily, StringComparison.OrdinalIgnoreCase))
+                            ?? fonts?.FirstOrDefault();
+            FontFamilyCombo.SelectedItem = defFamily;
+            PopulateFontWeights(defFamily, FontWeights.Normal);
+            FontSizeSlider.Value = HelloZipDefaults.DefaultFontSizeTenths / 10.0;
+        }
+        finally
+        {
+            _initializing = false;
+        }
+        UpdatePreview();
+        CommitSettings();
+    }
+
+    private void ContextBox_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing || sender is not CheckBox { Tag: ContextMenuCommands flag } box)
+            return;
+        var bits = (uint)flag;
+        if (box.IsChecked == true)
+            _contextMenuMask |= bits;
+        else
+            _contextMenuMask &= ~bits;
+        CommitSettings();
+    }
+
+    private void ResetMenu_Click(object sender, RoutedEventArgs e)
+    {
+        _initializing = true;
+        try
+        {
+            _contextMenuMask = HelloZipDefaults.DefaultContextMenuMask;
+            foreach (var box in _menuBoxes)
+            {
+                var bits = (uint)(ContextMenuCommands)box.Tag;
+                box.IsChecked = (_contextMenuMask & bits) != 0;
+            }
+        }
+        finally
+        {
+            _initializing = false;
+        }
+        CommitSettings();
+    }
+
+    private void ResetAllSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (!MessageDialog.Confirm(
+                this,
+                LocalizationService.T(
+                    "Settings.ResetAllConfirm",
+                    "确定要将所有设置恢复为出厂默认值吗？\n\n此操作会重置字体、外观、右键菜单、解压策略、工作文件夹与外部工具等选项；已保存的压缩预设和密码本会保留。"),
+                LocalizationService.T("Settings.ResetAllTitle", "恢复默认设置"),
+                LocalizationService.T("Common.ResetDefault", "恢复默认")))
+        {
+            return;
+        }
+        _debouncedCommitTimer.Stop();
+        if (!_session.ResetSettingsToDefaults())
+        {
+            MessageDialog.Error(
+                this,
+                LocalizationService.T("Settings.ResetAllFailed", "恢复默认设置失败：配置存储不可写。"),
+                LocalizationService.T("Settings.ResetAllTitle", "恢复默认设置"));
+            return;
+        }
+        _saveErrorShown = false;
+        LoadSettingsIntoUi(_session.Settings);
+        ApplyLocalizedDynamicText(_session.Settings.Language, _session.Settings.PropagateZoneId);
+    }
+
+    private HelloZipSettings BuildSettingsSnapshot()
+    {
+        var updated = _session.Settings.Clone();
+        uint explorerMask = 0;
+        if (ExpOpenCheck.IsChecked == true) explorerMask |= (uint)ExplorerMenuCommands.Open;
+        if (ExpTestCheck.IsChecked == true) explorerMask |= (uint)ExplorerMenuCommands.Test;
+        if (ExpSmartExtractCheck.IsChecked == true) explorerMask |= (uint)ExplorerMenuCommands.SmartExtract;
+        if (ExpSmartExtractFolderCheck.IsChecked == true) explorerMask |= (uint)ExplorerMenuCommands.SmartExtractToFolder;
+        if (ExpCompressCheck.IsChecked == true) explorerMask |= (uint)ExplorerMenuCommands.Compress;
+        if (ExpHashCheck.IsChecked == true) explorerMask |= (uint)ExplorerMenuCommands.Hash;
+
+        updated.ExplorerMenuMask = explorerMask;
+        updated.CompressSingleArchive = CompressSingleCheck.IsChecked == true;
+        updated.CascadedExplorerMenu = CascadedExplorerMenuCheck.IsChecked == true;
+        updated.HideExplorerMenuIcons = HideExplorerMenuIconsCheck.IsChecked == true;
+        updated.SmartExtractSingleMode = _smartSingle;
+        updated.SmartExtractMultiMode = _smartMulti;
+        updated.SmartExtractGroupIntoFolder = _smartGroup;
+        updated.ContextMenuMask = _contextMenuMask;
+
+        updated.ShowRealFileIcons = ShowRealIconsCheck.IsChecked == true;
+        updated.ShowTypeColumn = ShowTypeColumnCheck.IsChecked == true;
+        updated.FileSizeUnit = uint.TryParse((SizeUnitCombo.SelectedItem as Choice)?.Value, out var unit) ? unit : 0;
+        updated.Language = (LanguageCombo.SelectedItem as MutableChoice)?.Value ?? string.Empty;
+        updated.FontFamily = GetSelectedFontFamilySpec();
+        updated.FontSizeTenths = GetSelectedFontSizeTenths();
+
+        updated.RememberLastCompressParams = RememberLastCheck.IsChecked == true;
+        updated.SuppressCompressCompletePrompt = SuppressCompressPromptCheck.IsChecked == true;
+        updated.SuppressExtractCompletePrompt = SuppressExtractPromptCheck.IsChecked == true;
+
+        updated.WorkFolderMode = WorkCustomRadio.IsChecked == true ? 2u : WorkCurrentRadio.IsChecked == true ? 1u : 0u;
+        updated.WorkFolderPath = WorkPathBox.Text.Trim();
+        updated.WorkFolderRemovableOnly = WorkRemovableCheck.IsChecked == true;
+        updated.ExtractOnOpen = ExtractOnOpenCheck.IsChecked == true;
+        updated.PropagateZoneId = uint.TryParse((ZoneIdCombo.SelectedItem as MutableChoice)?.Value, out var z) ? z : 1u;
+        updated.ViewerPath = ViewerPathBox.Text.Trim();
+        updated.EditorPath = EditorPathBox.Text.Trim();
+        updated.DiffPath = DiffPathBox.Text.Trim();
+        return updated;
+    }
+
+    internal string? SelectedLanguageValue => (LanguageCombo.SelectedItem as MutableChoice)?.Value;
+
+    internal string SelectedFollowSystemLabel => _languageChoices.Length > 0 ? _languageChoices[0].Label : string.Empty;
+
+    internal void SelectLanguageForTest(string code)
+    {
+        var match = _languageChoices.FirstOrDefault(c => string.Equals(c.Value, code, StringComparison.OrdinalIgnoreCase));
+        if (match is null)
+            throw new InvalidOperationException($"Language choice '{code}' not found.");
+        LanguageCombo.SelectedItem = match;
+    }
+
+    private void CommitSettings()
+    {
+        if (_initializing)
+            return;
+        var updated = BuildSettingsSnapshot();
+        if (!_session.PersistSettings(updated))
+        {
+            if (!_saveErrorShown)
+            {
+                _saveErrorShown = true;
+                MessageDialog.Error(
+                    this,
+                    LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"),
+                    LocalizationService.T("Settings.Title", "选项"));
+            }
+            return;
+        }
+        _working = _session.Settings.Clone();
+        _saveErrorShown = false;
+    }
+}

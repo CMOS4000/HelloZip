@@ -1,0 +1,22 @@
+<Project>
+  <!-- Shared native engine binaries, pinned 7z.dll backends, and required third-party notices. -->
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)..\artifacts\native\x64\$(Configuration)\HelloZip.Engine.dll" Link="engine\HelloZip.Engine.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\native\x64\7z.dll" Link="engine\7z.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\native\x64\7z-official.dll" Link="engine\7z-official.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\native\x64\License.txt" Link="licenses\7z-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\native\x64\License-7z-official.txt" Link="licenses\7z-LICENSE-official.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\third_party\7zip-zstd\readme.txt" Link="licenses\7z-README.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\third_party\7zip-zstd\History.txt" Link="licenses\7z-History.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\native\x64\readme-7z-official.txt" Link="licenses\7z-README-official.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\native\x64\History-7z-official.txt" Link="licenses\7z-History-official.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\third_party\7zip-official\License.txt" Link="third_party\7zip-official\License.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\third_party\MoreModern7Zip\LICENSE.md" Link="third_party\MoreModern7Zip\LICENSE.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\third_party\NanaZip\LICENSE.md" Link="third_party\NanaZip\LICENSE.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\third_party\BLAKE3\LICENSE.txt" Link="third_party\BLAKE3\LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\third_party\xxHash\LICENSE.txt" Link="third_party\xxHash\LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\LICENSE" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\THIRD_PARTY_NOTICES.md" Link="THIRD_PARTY_NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\PROVENANCE.md" Link="PROVENANCE.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

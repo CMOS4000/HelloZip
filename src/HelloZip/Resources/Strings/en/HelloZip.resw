@@ -1,0 +1,619 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <!-- Original 10 keys preserved verbatim for test compatibility -->
+  <data name="Toolbar.Add" xml:space="preserve"><value>Add</value></data>
+  <data name="Toolbar.Extract" xml:space="preserve"><value>Extract</value></data>
+  <data name="Toolbar.Test" xml:space="preserve"><value>Test</value></data>
+  <data name="Toolbar.Delete" xml:space="preserve"><value>Delete</value></data>
+  <data name="Toolbar.Options" xml:space="preserve"><value>Options</value></data>
+  <data name="FileList.Empty" xml:space="preserve"><value>This folder is empty</value></data>
+  <data name="FileList.NameHeader" xml:space="preserve"><value>Name</value></data>
+  <data name="FileList.SizeHeader" xml:space="preserve"><value>Size</value></data>
+  <data name="FileList.TypeHeader" xml:space="preserve"><value>Type</value></data>
+  <data name="FileList.ModifiedHeader" xml:space="preserve"><value>Modified</value></data>
+
+  <!-- Common -->
+  <data name="Common.Ok" xml:space="preserve"><value>OK</value></data>
+  <data name="Common.Cancel" xml:space="preserve"><value>Cancel</value></data>
+  <data name="Common.Close" xml:space="preserve"><value>Close</value></data>
+  <data name="Common.Save" xml:space="preserve"><value>Save</value></data>
+  <data name="Common.Add" xml:space="preserve"><value>Add</value></data>
+  <data name="Common.Edit" xml:space="preserve"><value>Edit</value></data>
+  <data name="Common.Delete" xml:space="preserve"><value>Delete</value></data>
+  <data name="Common.Rename" xml:space="preserve"><value>Rename</value></data>
+  <data name="Common.Clear" xml:space="preserve"><value>Clear</value></data>
+  <data name="Common.BrowseEllipsis" xml:space="preserve"><value>Browse...</value></data>
+  <data name="Common.Overwrite" xml:space="preserve"><value>Overwrite</value></data>
+  <data name="Common.Replace" xml:space="preserve"><value>Replace</value></data>
+  <data name="Common.Yes" xml:space="preserve"><value>Yes</value></data>
+  <data name="Common.No" xml:space="preserve"><value>No</value></data>
+  <data name="Common.Auto" xml:space="preserve"><value>* Auto</value></data>
+  <data name="Common.AutoThreads" xml:space="preserve"><value>* {0} (Auto)</value></data>
+  <data name="Common.MoveUp" xml:space="preserve"><value>Move up</value></data>
+  <data name="Common.MoveDown" xml:space="preserve"><value>Move down</value></data>
+  <data name="Common.ResetDefault" xml:space="preserve"><value>Reset</value></data>
+  <data name="Common.FollowSystem" xml:space="preserve"><value>Follow system</value></data>
+  <data name="Common.Fallback" xml:space="preserve"><value>Alternate</value></data>
+  <data name="Common.EngineNotReady" xml:space="preserve"><value>The 7z.dll engine is not ready.</value></data>
+  <data name="Common.EngineLoadFailed" xml:space="preserve"><value>Unable to load the 7z.dll engine.</value></data>
+  <data name="Common.EngineTitle" xml:space="preserve"><value>HelloZip Engine</value></data>
+  <data name="Common.AllFilesFilter" xml:space="preserve"><value>All files (*.*)|*.*</value></data>
+  <data name="Common.PasswordRequiredTitle" xml:space="preserve"><value>Password required</value></data>
+  <data name="Common.EnterPasswordTitle" xml:space="preserve"><value>Enter password</value></data>
+  <data name="Common.WrongPasswordTitle" xml:space="preserve"><value>Incorrect password</value></data>
+  <data name="Common.PasswordBookEmpty" xml:space="preserve"><value>Password book is empty</value></data>
+  <data name="Common.PasswordBookPickTooltip" xml:space="preserve"><value>Choose a saved password</value></data>
+  <data name="Common.PasswordBookButton" xml:space="preserve"><value>Passwords...</value></data>
+  <data name="Common.ShowPassword" xml:space="preserve"><value>Show password</value></data>
+  <data name="Common.BusyMessage" xml:space="preserve"><value>Another task is currently running. Please wait for it to finish.</value></data>
+  <data name="Common.EmptyNotAllowed" xml:space="preserve"><value>This field cannot be empty.</value></data>
+  <data name="Common.InvalidChars" xml:space="preserve"><value>The name contains invalid characters.</value></data>
+
+  <!-- Main window -->
+  <data name="Main.UpTooltip" xml:space="preserve"><value>Up one level (Backspace)</value></data>
+  <data name="Main.AddressTooltip" xml:space="preserve"><value>Type a path and press Enter to go, Esc to revert</value></data>
+  <data name="Main.HistoryTooltip" xml:space="preserve"><value>Recent locations</value></data>
+  <data name="Main.NoHistory" xml:space="preserve"><value>No history yet</value></data>
+  <data name="Main.RenameLabel" xml:space="preserve"><value>Rename:</value></data>
+  <data name="Main.ColumnLayoutTooltip" xml:space="preserve"><value>Columns and view</value></data>
+  <data name="Main.ViewDetails" xml:space="preserve"><value>Details</value></data>
+  <data name="Main.ViewLargeIcons" xml:space="preserve"><value>Large icons</value></data>
+  <data name="Main.ViewSmallIcons" xml:space="preserve"><value>Small icons</value></data>
+  <data name="Main.ViewList" xml:space="preserve"><value>List</value></data>
+  <data name="Main.ShowTypeColumn" xml:space="preserve"><value>Show "Type" column</value></data>
+  <data name="Main.ShowRealIcons" xml:space="preserve"><value>Show real file icons</value></data>
+  <data name="Main.ModeFileBrowse" xml:space="preserve"><value>File browser</value></data>
+  <data name="Main.ModeArchiveFmt" xml:space="preserve"><value>Archive · {0}</value></data>
+  <data name="Main.TypeFolder" xml:space="preserve"><value>Folder</value></data>
+  <data name="Main.TypeArchive" xml:space="preserve"><value>Archive</value></data>
+  <data name="Main.TypeArchiveExt" xml:space="preserve"><value>{0} Archive</value></data>
+  <data name="Main.TypeFile" xml:space="preserve"><value>File</value></data>
+  <data name="Main.TypeFileExt" xml:space="preserve"><value>{0} File</value></data>
+  <data name="Main.TypeEntryExt" xml:space="preserve"><value>{0} Entry</value></data>
+  <data name="Main.TypeColumnSample" xml:space="preserve"><value>ZIP Archive</value></data>
+  <data name="Main.StatusEmpty" xml:space="preserve"><value>Empty folder</value></data>
+  <data name="Main.StatusSelected" xml:space="preserve"><value>{0} of {1} selected</value></data>
+  <data name="Main.StatusCount" xml:space="preserve"><value>{0} items</value></data>
+  <data name="Status.TotalPrefix" xml:space="preserve"><value>Total: </value></data>
+  <data name="Main.CtxSplit" xml:space="preserve"><value>Split file...</value></data>
+  <data name="Main.CtxCombine" xml:space="preserve"><value>Combine volumes...</value></data>
+  <data name="Main.CtxExternalEdit" xml:space="preserve"><value>Open with external editor</value></data>
+  <data name="Main.CtxExternalDiff" xml:space="preserve"><value>Compare selected files</value></data>
+
+  <!-- Main window messages & commands -->
+  <data name="Msg.OpenPathTitle" xml:space="preserve"><value>Open path</value></data>
+  <data name="Msg.OpenFileTitle" xml:space="preserve"><value>Open file</value></data>
+  <data name="Msg.OpenArchiveTitle" xml:space="preserve"><value>Open archive</value></data>
+  <data name="Msg.InvalidFolderPath" xml:space="preserve"><value>The folder path is invalid.</value></data>
+  <data name="Msg.FolderNotFound" xml:space="preserve"><value>Folder not found: {0}</value></data>
+  <data name="Msg.ReadFolderFailed" xml:space="preserve"><value>Unable to read folder: {0}</value></data>
+  <data name="Msg.ArchivePathEmpty" xml:space="preserve"><value>Archive path is empty.</value></data>
+  <data name="Msg.ArchivePathRequired" xml:space="preserve"><value>Archive path cannot be empty.</value></data>
+  <data name="Msg.PathNotFound" xml:space="preserve"><value>Path not found: {0}</value></data>
+  <data name="Msg.OpenPathFailed" xml:space="preserve"><value>Unable to open path: {0}</value></data>
+  <data name="Msg.OpenFileFailed" xml:space="preserve"><value>Unable to open file: {0}</value></data>
+  <data name="Msg.OpenArchiveFailed" xml:space="preserve"><value>Unable to open archive: {0}</value></data>
+  <data name="Msg.ArchiveNeedsPassword" xml:space="preserve"><value>Archive "{0}" requires a password:</value></data>
+  <data name="Msg.ArchiveRetryPassword" xml:space="preserve"><value>Unable to open "{0}". Please try the password again:</value></data>
+  <data name="Msg.ArchiveNeedsPasswordModify" xml:space="preserve"><value>Archive "{0}" contains encrypted items. Enter the password to modify it:</value></data>
+  <data name="Msg.ArchiveNeedsPasswordRead" xml:space="preserve"><value>Archive "{0}" is encrypted. Enter the password to continue:</value></data>
+  <data name="Msg.DragDropTitle" xml:space="preserve"><value>Drag &amp; drop</value></data>
+  <data name="Msg.DragAppendTitle" xml:space="preserve"><value>Append to archive</value></data>
+  <data name="Msg.DragAppendConfirm" xml:space="preserve"><value>Append the {0} dropped items to the current archive?</value></data>
+  <data name="Msg.DragAppendUnsupported" xml:space="preserve"><value>This archive does not support direct appending (only 7z and zip are supported; split, SFX, and read-only archives cannot be modified). You can drop another archive to open it.</value></data>
+  <data name="Msg.DragCopyIntoSelf" xml:space="preserve"><value>A folder cannot be copied into itself or a subfolder of itself.</value></data>
+  <data name="Msg.DragFolderExists" xml:space="preserve"><value>Destination folder already exists: {0}</value></data>
+  <data name="Msg.DragFailed" xml:space="preserve"><value>Some items could not be dropped:
+{0}</value></data>
+  <data name="Msg.DragExtractFailed" xml:space="preserve"><value>Drag-out failed: {0}</value></data>
+  <data name="Msg.DragEntryMissing" xml:space="preserve"><value>Could not extract the dragged file from the archive.</value></data>
+
+  <data name="Cmd.AddSelectFirst" xml:space="preserve"><value>Select files or folders to compress first.</value></data>
+  <data name="Cmd.InputMissing" xml:space="preserve"><value>One or more input paths do not exist.</value></data>
+  <data name="Cmd.DeleteSourceSkippedInside" xml:space="preserve"><value>Skipped "Delete source after compressing": the output archive is inside (or identical to) a selected source path. Recycling the source would delete the new archive, so all source files were kept.</value></data>
+  <data name="Cmd.DeleteSourceSkippedMissing" xml:space="preserve"><value>The newly created output archive could not be found. Skipped deleting sources and kept all source files.</value></data>
+  <data name="Cmd.VolumeTargetExists" xml:space="preserve"><value>Creating split volumes requires that the target archive does not already exist (a matching volume such as .001 was found). Move or rename the existing volumes, or choose a different output name or folder.</value></data>
+  <data name="Cmd.ConfirmReplaceArchive" xml:space="preserve"><value>Target file "{0}" already exists.
+The original archive will be kept until the new one finishes writing successfully.</value></data>
+  <data name="Cmd.CompressingTitle" xml:space="preserve"><value>Compressing</value></data>
+  <data name="Cmd.CompressingDesc" xml:space="preserve"><value>Creating {0}{1} archive: {2}</value></data>
+  <data name="Cmd.SfxTag" xml:space="preserve"><value>SFX </value></data>
+  <data name="Cmd.ReadingAndCompressing" xml:space="preserve"><value>Reading and compressing...</value></data>
+  <data name="Cmd.PackingTar" xml:space="preserve"><value>Packing into TAR...</value></data>
+  <data name="Cmd.BuildingSfx" xml:space="preserve"><value>Building self-extracting executable...</value></data>
+  <data name="Cmd.CompressDoneTitle" xml:space="preserve"><value>Compression complete</value></data>
+  <data name="Cmd.CompressDoneMsg" xml:space="preserve"><value>Archive created:
+{0}</value></data>
+  <data name="Cmd.CompressSummaryCounts" xml:space="preserve"><value>{0} folders, {1} files compressed</value></data>
+  <data name="Cmd.CompressSizeFmt" xml:space="preserve"><value>Archive size: {0}</value></data>
+  <data name="Cmd.CompressEachSummaryCounts" xml:space="preserve"><value>{0} archives created · {1} folders, {2} files compressed</value></data>
+  <data name="Cmd.CompressHashBtn" xml:space="preserve"><value>Archive hashes</value></data>
+  <data name="Cmd.DeleteSourcesBtn" xml:space="preserve"><value>Delete sources</value></data>
+  <data name="Cmd.DeleteSourcesConfirm" xml:space="preserve"><value>Move the {0} source items to the Recycle Bin?</value></data>
+  <data name="Cmd.SourcesRecycled" xml:space="preserve"><value>Source items moved to the Recycle Bin.</value></data>
+  <data name="Cmd.ExtractSummaryCounts" xml:space="preserve"><value>{0} folders, {1} files extracted</value></data>
+  <data name="Cmd.SmartExtractSummaryCounts" xml:space="preserve"><value>{0} / {1} archives · {2} folders, {3} files extracted</value></data>
+  <data name="Cmd.DeleteArchiveBtn" xml:space="preserve"><value>Delete archive</value></data>
+  <data name="Cmd.DeleteArchiveConfirm" xml:space="preserve"><value>Move the original archive ({0} files) to the Recycle Bin?</value></data>
+  <data name="Cmd.ArchiveRecycled" xml:space="preserve"><value>Original archive moved to the Recycle Bin.</value></data>
+  <data name="Cmd.CompressFailedTitle" xml:space="preserve"><value>Compression failed</value></data>
+
+  <data name="Cmd.EachTitle" xml:space="preserve"><value>Compress separately</value></data>
+  <data name="Cmd.EachCalcFailed" xml:space="preserve"><value>Unable to determine output paths: {0}</value></data>
+  <data name="Cmd.EachCollisions" xml:space="preserve"><value>The following items map to the same archive name. Operation cancelled (no archives were created and no sources were deleted):
+{0}
+
+Compress them separately or rename one of the items first.</value></data>
+  <data name="Cmd.EachVolumeExists" xml:space="preserve"><value>An archive with the same name already exists in the destination folder, and split archives cannot overwrite existing files. Move or rename the existing archive, or choose another folder.</value></data>
+  <data name="Cmd.EachReplaceConfirm" xml:space="preserve"><value>{0} archives with matching names already exist in the destination folder.
+Replace the existing archives?</value></data>
+  <data name="Cmd.EachProgressTitle" xml:space="preserve"><value>Compressing separately</value></data>
+  <data name="Cmd.EachProgressDesc" xml:space="preserve"><value>{0} items → {1}</value></data>
+  <data name="Cmd.EachOutputMissing" xml:space="preserve"><value>Compression finished, but the output archive was not found: {0}</value></data>
+  <data name="Cmd.EachRecycleMissing" xml:space="preserve"><value>{0} (output archive not found)</value></data>
+  <data name="Cmd.EachRecycleInside" xml:space="preserve"><value>{0} (output archive is inside or identical to source)</value></data>
+  <data name="Cmd.EachSummaryFail" xml:space="preserve"><value>Completed {0}/{1}.
+Failed:
+{2}</value></data>
+  <data name="Cmd.EachSummaryOk" xml:space="preserve"><value>Created {0} separate archives in:
+{1}</value></data>
+  <data name="Cmd.EachRecycleHeader" xml:space="preserve"><value>
+
+The following sources were not recycled (recycling would delete the new archive or no output was found):
+{0}</value></data>
+
+  <data name="Cmd.ExtractSelectFirst" xml:space="preserve"><value>Open an archive or select an archive file to extract.</value></data>
+  <data name="Cmd.NoExtractableItems" xml:space="preserve"><value>The selected items contain no extractable files.</value></data>
+  <data name="Cmd.ExtractTitle" xml:space="preserve"><value>Extract</value></data>
+  <data name="Cmd.CreateDestFailed" xml:space="preserve"><value>Unable to create destination folder: {0}</value></data>
+  <data name="Cmd.ExtractingTitle" xml:space="preserve"><value>Extracting</value></data>
+  <data name="Cmd.WritingExtracted" xml:space="preserve"><value>Writing extracted files...</value></data>
+  <data name="Cmd.ExtractDoneTitle" xml:space="preserve"><value>Extraction complete</value></data>
+  <data name="Cmd.ExtractDoneMsg" xml:space="preserve"><value>Extracted to:
+{0}</value></data>
+  <data name="Cmd.ExtractZoneWarning" xml:space="preserve"><value>
+
+Could not apply the Zone.Identifier mark to {0} extracted files.</value></data>
+  <data name="Cmd.ExtractFailedTitle" xml:space="preserve"><value>Extraction failed</value></data>
+  <data name="Cmd.ExtractHereTitle" xml:space="preserve"><value>Extract here</value></data>
+
+  <data name="Cmd.SmartExtractTitle" xml:space="preserve"><value>Smart extract</value></data>
+  <data name="Cmd.SmartExtractNone" xml:space="preserve"><value>No supported archive files were found to extract.</value></data>
+  <data name="Cmd.SmartExtractPickFolder" xml:space="preserve"><value>Choose destination folder for smart extract</value></data>
+  <data name="Cmd.SmartExtractDone" xml:space="preserve"><value>Smart extract finished: {0} / {1} archives.
+Destination: {2}</value></data>
+
+  <data name="Cmd.TestSelectFirst" xml:space="preserve"><value>Open an archive or select an archive file to test.</value></data>
+  <data name="Cmd.TestingTitle" xml:space="preserve"><value>Testing</value></data>
+  <data name="Cmd.TestingDesc" xml:space="preserve"><value>Verifying archive integrity and password: {0}</value></data>
+  <data name="Cmd.TestDoneStatus" xml:space="preserve"><value>Test complete</value></data>
+  <data name="Cmd.TestArchiveTitle" xml:space="preserve"><value>Test archive</value></data>
+  <data name="Cmd.TestPassed" xml:space="preserve"><value>No errors found.</value></data>
+  <data name="Cmd.TestFailedTitle" xml:space="preserve"><value>Test failed</value></data>
+  <data name="Cmd.TestRetryPassword" xml:space="preserve"><value>Test failed: {0}
+
+Please re-enter the password:</value></data>
+
+  <data name="Cmd.DeleteEntriesConfirm" xml:space="preserve"><value>Permanently delete the {0} selected items from this archive?</value></data>
+  <data name="Cmd.DeleteEntriesTitle" xml:space="preserve"><value>Delete archive entries</value></data>
+  <data name="Cmd.DeletingEntriesTitle" xml:space="preserve"><value>Deleting entries</value></data>
+  <data name="Cmd.DeleteFailedTitle" xml:space="preserve"><value>Delete failed</value></data>
+  <data name="Cmd.RecycleSingleConfirm" xml:space="preserve"><value>Move "{0}" to the Recycle Bin?</value></data>
+  <data name="Cmd.RecycleMultiConfirm" xml:space="preserve"><value>Move the {0} selected items to the Recycle Bin?</value></data>
+  <data name="Cmd.RecycleButton" xml:space="preserve"><value>Recycle</value></data>
+  <data name="Cmd.DeletePartialFailed" xml:space="preserve"><value>Some items could not be deleted:
+{0}</value></data>
+
+  <data name="Cmd.RenameVirtualMissing" xml:space="preserve"><value>Could not locate the archive entry for this virtual folder.</value></data>
+  <data name="Cmd.RenamingTitle" xml:space="preserve"><value>Renaming entry</value></data>
+  <data name="Cmd.RenameFailedTitle" xml:space="preserve"><value>Rename failed</value></data>
+  <data name="Cmd.ItemExists" xml:space="preserve"><value>An item with the same name already exists.</value></data>
+  <data name="Cmd.ItemExistsNamed" xml:space="preserve"><value>An item with the same name already exists: {0}</value></data>
+  <data name="Cmd.RenameFailedMsg" xml:space="preserve"><value>Rename failed: {0}</value></data>
+  <data name="Cmd.NewFolderTitle" xml:space="preserve"><value>New folder</value></data>
+  <data name="Cmd.NewFolderLabel" xml:space="preserve"><value>Folder name:</value></data>
+  <data name="Cmd.NewFolderDefault" xml:space="preserve"><value>New Folder</value></data>
+  <data name="Cmd.NewFolderFailed" xml:space="preserve"><value>Unable to create folder: {0}</value></data>
+  <data name="Cmd.NewFileTitle" xml:space="preserve"><value>New file</value></data>
+  <data name="Cmd.NewFileLabel" xml:space="preserve"><value>File name:</value></data>
+  <data name="Cmd.NewFileDefault" xml:space="preserve"><value>New File.txt</value></data>
+  <data name="Cmd.NewFileFailed" xml:space="preserve"><value>Unable to create file: {0}</value></data>
+
+  <data name="Cmd.ClipboardTitle" xml:space="preserve"><value>Clipboard</value></data>
+  <data name="Cmd.ClipboardWriteFailed" xml:space="preserve"><value>Unable to write to clipboard: {0}</value></data>
+  <data name="Cmd.ClipboardReadFailed" xml:space="preserve"><value>Unable to read clipboard: {0}</value></data>
+  <data name="Cmd.PasteTitle" xml:space="preserve"><value>Paste</value></data>
+  <data name="Cmd.MoveOrCopyIntoSelf" xml:space="preserve"><value>A folder cannot be moved or copied into itself or a subfolder of itself.</value></data>
+  <data name="Cmd.TargetFolderExists" xml:space="preserve"><value>Destination folder already exists.</value></data>
+  <data name="Cmd.PastePartialFailed" xml:space="preserve"><value>Some items could not be pasted:
+{0}</value></data>
+  <data name="Cmd.ConfirmOverwriteTitle" xml:space="preserve"><value>Confirm overwrite</value></data>
+  <data name="Cmd.ConfirmOverwriteMsg" xml:space="preserve"><value>A file with the same name already exists:
+{0}
+
+Overwrite this file?</value></data>
+  <data name="Cmd.MoveToFolder" xml:space="preserve"><value>Move to folder</value></data>
+  <data name="Cmd.CopyToFolder" xml:space="preserve"><value>Copy to folder</value></data>
+  <data name="Cmd.MoveTitle" xml:space="preserve"><value>Move</value></data>
+  <data name="Cmd.CopyTitle" xml:space="preserve"><value>Copy</value></data>
+  <data name="Cmd.CopyMovePartialFailed" xml:space="preserve"><value>Some items could not be processed:
+{0}</value></data>
+
+  <data name="Cmd.OpeningEntryTitle" xml:space="preserve"><value>Opening entry</value></data>
+  <data name="Cmd.OpenEntryFailedTitle" xml:space="preserve"><value>Failed to open entry</value></data>
+  <data name="Cmd.OpenEntryRetryPassword" xml:space="preserve"><value>Unable to open "{0}": {1}
+
+Please re-enter the password:</value></data>
+  <data name="Cmd.OpenExtractedFailed" xml:space="preserve"><value>Unable to open the extracted item: {0}</value></data>
+
+  <data name="Cmd.SplitPickFile" xml:space="preserve"><value>Select a file to split</value></data>
+  <data name="Cmd.SplittingTitle" xml:space="preserve"><value>Splitting file</value></data>
+  <data name="Cmd.SplitDoneTitle" xml:space="preserve"><value>Split complete</value></data>
+  <data name="Cmd.SplitDoneMsg" xml:space="preserve"><value>Created {0} volumes in:
+{1}</value></data>
+  <data name="Cmd.SplitFailedTitle" xml:space="preserve"><value>Split failed</value></data>
+  <data name="Cmd.CombinePickFile" xml:space="preserve"><value>Select the first volume (.001)</value></data>
+  <data name="Cmd.CombineFilter" xml:space="preserve"><value>Volume files (*.001)|*.001|All files (*.*)|*.*</value></data>
+  <data name="Cmd.CombiningTitle" xml:space="preserve"><value>Combining volumes</value></data>
+  <data name="Cmd.CombineDoneTitle" xml:space="preserve"><value>Combine complete</value></data>
+  <data name="Cmd.CombineDoneMsg" xml:space="preserve"><value>Combined file saved to:
+{0}</value></data>
+  <data name="Cmd.CombineFailedTitle" xml:space="preserve"><value>Combine failed</value></data>
+
+  <data name="Cmd.PropertiesTitle" xml:space="preserve"><value>Properties</value></data>
+  <data name="Cmd.PropertiesFallback" xml:space="preserve"><value>Name: {0}
+Path: {1}
+Type: {2}</value></data>
+  <data name="Cmd.PropertiesSizeLine" xml:space="preserve"><value>
+Size: {0}</value></data>
+  <data name="Cmd.PropertiesModifiedLine" xml:space="preserve"><value>
+Modified: {0}</value></data>
+  <data name="Cmd.PropertiesMultiFailed" xml:space="preserve"><value>Unable to open system properties for the {0} selected items. They may have been moved or deleted.</value></data>
+
+  <data name="Tool.PreparingTitle" xml:space="preserve"><value>Preparing file</value></data>
+  <data name="Tool.ExternalToolTitle" xml:space="preserve"><value>External tool</value></data>
+  <data name="Tool.PrepareRetryPassword" xml:space="preserve"><value>Unable to prepare "{0}": {1}
+
+Please re-enter the password:</value></data>
+  <data name="Tool.EditorTitle" xml:space="preserve"><value>External editor</value></data>
+  <data name="Tool.EditorNotConfigured" xml:space="preserve"><value>Configure a valid editor path under Options → Files &amp; Tools first.</value></data>
+  <data name="Tool.EditorLaunchFailed" xml:space="preserve"><value>Unable to launch external editor: {0}</value></data>
+  <data name="Tool.DiffTitle" xml:space="preserve"><value>Compare files</value></data>
+  <data name="Tool.DiffNotConfigured" xml:space="preserve"><value>Configure a valid diff tool path under Options → Files &amp; Tools first.</value></data>
+  <data name="Tool.DiffSelectTwo" xml:space="preserve"><value>Select exactly two files to compare.</value></data>
+  <data name="Tool.DiffLaunchFailed" xml:space="preserve"><value>Unable to launch diff tool: {0}</value></data>
+
+  <!-- Settings window -->
+  <data name="Settings.Title" xml:space="preserve"><value>Options</value></data>
+  <data name="Settings.NavGeneral" xml:space="preserve"><value>General</value></data>
+  <data name="Settings.NavAppearance" xml:space="preserve"><value>Appearance</value></data>
+  <data name="Settings.NavCompress" xml:space="preserve"><value>Compression &amp; Presets</value></data>
+  <data name="Settings.NavFilesTools" xml:space="preserve"><value>Files &amp; Tools</value></data>
+  <data name="Settings.NavAbout" xml:space="preserve"><value>About</value></data>
+  <data name="Settings.PortableTitle" xml:space="preserve"><value>Installed Edition Integration</value></data>
+  <data name="Settings.PortableDesc" xml:space="preserve"><value>Portable mode does not modify the system registry. Default file associations and the Explorer context menu are available only with the MSI installer.</value></data>
+  <data name="Settings.DefaultAssocTitle" xml:space="preserve"><value>Default file associations</value></data>
+  <data name="Settings.DefaultAssocDesc" xml:space="preserve"><value>Associate .7z, .zip, and other archive formats in Windows Settings.</value></data>
+  <data name="Settings.OpenSystemSettings" xml:space="preserve"><value>Open Settings</value></data>
+  <data name="Settings.OpenWinSettingsFailed" xml:space="preserve"><value>Unable to open Windows Settings: {0}</value></data>
+  <data name="Settings.ExplorerMenuTitle" xml:space="preserve"><value>Explorer context menu</value></data>
+  <data name="Settings.ExpOpen" xml:space="preserve"><value>Open archive</value></data>
+  <data name="Settings.ExpTest" xml:space="preserve"><value>Test archive</value></data>
+  <data name="Settings.ExpSmartExtract" xml:space="preserve"><value>Smart extract</value></data>
+  <data name="Settings.SmartExtractStrategyBtn" xml:space="preserve"><value>Strategy</value></data>
+  <data name="Settings.ExpSmartExtractFolder" xml:space="preserve"><value>Smart extract to folder</value></data>
+  <data name="Settings.ExpCompress" xml:space="preserve"><value>New archive</value></data>
+  <data name="Settings.ExpHash" xml:space="preserve"><value>File hashes</value></data>
+  <data name="Settings.CompressSingle" xml:space="preserve"><value>Show "New archive" for a single archive</value></data>
+  <data name="Settings.CascadedExplorerMenu" xml:space="preserve"><value>Cascade context menu</value></data>
+  <data name="Settings.HideExplorerMenuIcons" xml:space="preserve"><value>Hide context menu icons</value></data>
+  <data name="Settings.CascadedNote" xml:space="preserve"><value>Cascading applies only to the classic context menu ("Show more options" on Windows 11 or Windows 10).</value></data>
+  <data name="Settings.AppMenuTitle" xml:space="preserve"><value>In-app context menu</value></data>
+  <data name="Settings.AppMenuNote" xml:space="preserve"><value>Only common items are listed; split, combine, and compare appear automatically for matching selections.</value></data>
+  <data name="Settings.MenuOpen" xml:space="preserve"><value>Open</value></data>
+  <data name="Settings.MenuRename" xml:space="preserve"><value>Rename</value></data>
+  <data name="Settings.MenuDelete" xml:space="preserve"><value>Delete</value></data>
+  <data name="Settings.MenuCopyCutPaste" xml:space="preserve"><value>Copy / Cut / Paste</value></data>
+  <data name="Settings.MenuNewFolder" xml:space="preserve"><value>New folder</value></data>
+  <data name="Settings.MenuAddToArchive" xml:space="preserve"><value>Add to archive</value></data>
+  <data name="Settings.MenuExtract" xml:space="preserve"><value>Extract (Extract to / Here)</value></data>
+  <data name="Settings.MenuTest" xml:space="preserve"><value>Test archive</value></data>
+  <data name="Settings.MenuHash" xml:space="preserve"><value>File hashes</value></data>
+  <data name="Settings.MenuProperties" xml:space="preserve"><value>Properties / Archive info</value></data>
+  <data name="Settings.FileListTitle" xml:space="preserve"><value>File list</value></data>
+  <data name="Settings.ShowRealIcons" xml:space="preserve"><value>Show real file icons</value></data>
+  <data name="Settings.ShowTypeColumn" xml:space="preserve"><value>Show "Type" column</value></data>
+  <data name="Settings.SizeUnitLabel" xml:space="preserve"><value>File size unit</value></data>
+  <data name="Settings.LanguageTitle" xml:space="preserve"><value>Language</value></data>
+  <data name="Settings.LanguageDesc" xml:space="preserve"><value>Applies immediately (Simplified Chinese and English)</value></data>
+  <data name="Settings.FontTitle" xml:space="preserve"><value>Font</value></data>
+  <data name="Settings.FontFamilyLabel" xml:space="preserve"><value>Family</value></data>
+  <data name="Settings.FontWeightLabel" xml:space="preserve"><value>Weight</value></data>
+  <data name="Settings.FontSizeLabel" xml:space="preserve"><value>Size</value></data>
+  <data name="Settings.PreviewLabel" xml:space="preserve"><value>Preview</value></data>
+  <data name="Settings.PreviewSample" xml:space="preserve"><value>HelloZip Font Preview 0123456789 · Compress &amp; Extract</value></data>
+  <data name="Settings.DefaultBehaviorTitle" xml:space="preserve"><value>Default behavior</value></data>
+  <data name="Settings.RememberLast" xml:space="preserve"><value>Remember last compression settings</value></data>
+  <data name="Settings.SuppressCompressPrompt" xml:space="preserve"><value>Disable completion prompt after compressing</value></data>
+  <data name="Settings.SuppressExtractPrompt" xml:space="preserve"><value>Disable completion prompt after extracting</value></data>
+  <data name="Settings.PresetsTitle" xml:space="preserve"><value>Compression presets</value></data>
+  <data name="Settings.ManagePresets" xml:space="preserve"><value>Manage presets</value></data>
+  <data name="Settings.PresetCountFmt" xml:space="preserve"><value>{0} presets saved</value></data>
+  <data name="Settings.PresetEmpty" xml:space="preserve"><value>No presets yet. Click "Save preset" in Create Archive to add one.</value></data>
+  <data name="Settings.PasswordBookTitle" xml:space="preserve"><value>Password book</value></data>
+  <data name="Settings.ManagePasswordBook" xml:space="preserve"><value>Manage passwords</value></data>
+  <data name="Settings.PasswordCountFmt" xml:space="preserve"><value>{0} passwords saved</value></data>
+  <data name="Settings.WorkFolderTitle" xml:space="preserve"><value>Work folder</value></data>
+  <data name="Settings.WorkTemp" xml:space="preserve"><value>System temp folder</value></data>
+  <data name="Settings.WorkCurrent" xml:space="preserve"><value>Current folder</value></data>
+  <data name="Settings.WorkCustom" xml:space="preserve"><value>Custom location</value></data>
+  <data name="Settings.WorkPathPlaceholder" xml:space="preserve"><value>Choose a custom temporary work folder</value></data>
+  <data name="Settings.WorkRemovableOnly" xml:space="preserve"><value>Only for removable drives</value></data>
+  <data name="Settings.PickWorkFolder" xml:space="preserve"><value>Choose work folder</value></data>
+  <data name="Settings.OpenSecurityTitle" xml:space="preserve"><value>Open &amp; security</value></data>
+  <data name="Settings.ExtractOnOpen" xml:space="preserve"><value>Extract archives directly on open (hold Shift to browse)</value></data>
+  <data name="Settings.ZoneIdTitle" xml:space="preserve"><value>Propagate Zone.Id</value></data>
+  <data name="Settings.ZoneIdDesc" xml:space="preserve"><value>Preserve download source mark on extracted files</value></data>
+  <data name="Settings.ZoneNo" xml:space="preserve"><value>No</value></data>
+  <data name="Settings.ZoneYes" xml:space="preserve"><value>Yes</value></data>
+  <data name="Settings.ZoneOfficeExe" xml:space="preserve"><value>Office &amp; executable files only</value></data>
+  <data name="Settings.ExternalToolsTitle" xml:space="preserve"><value>External tools</value></data>
+  <data name="Settings.ViewerLabel" xml:space="preserve"><value>Viewer:</value></data>
+  <data name="Settings.EditorLabel" xml:space="preserve"><value>Editor:</value></data>
+  <data name="Settings.DiffLabel" xml:space="preserve"><value>Diff tool:</value></data>
+  <data name="Settings.PickExternalTool" xml:space="preserve"><value>Select external program</value></data>
+  <data name="Settings.ExeFilter" xml:space="preserve"><value>Executables (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|All files (*.*)|*.*</value></data>
+  <data name="Settings.ResetAllTitle" xml:space="preserve"><value>Reset to defaults</value></data>
+  <data name="Settings.ResetAllDesc" xml:space="preserve"><value>Restore appearance, font, menus, extraction strategy, work folder, and external tools to factory defaults. Saved presets and passwords are kept.</value></data>
+  <data name="Settings.ResetAllConfirm" xml:space="preserve"><value>Reset all settings to factory defaults?
+
+This resets font, appearance, menus, extraction strategy, work folder, and external tools. Saved compression presets and password book entries will be kept.</value></data>
+  <data name="Settings.ResetAllFailed" xml:space="preserve"><value>Failed to reset settings: configuration storage is read-only.</value></data>
+  <data name="Settings.SaveFailed" xml:space="preserve"><value>Failed to save settings: configuration storage is read-only.</value></data>
+  <data name="Settings.AboutVersionFmt" xml:space="preserve"><value>HelloZip {0}.{1}.{2} (x64)</value></data>
+  <data name="Settings.AboutTagline" xml:space="preserve"><value>Modern lightweight archive manager</value></data>
+  <data name="Settings.LicenseTitle" xml:space="preserve"><value>Open-source licenses</value></data>
+  <data name="Settings.LicenseDesc" xml:space="preserve"><value>HelloZip's own source code is licensed under MIT; archive engines are based on 7-Zip and 7-Zip-zstd under GNU LGPL and related licenses.</value></data>
+  <data name="Settings.OpenLicenses" xml:space="preserve"><value>Open licenses</value></data>
+  <data name="Settings.LicensesMissing" xml:space="preserve"><value>License folder was not found.</value></data>
+
+  <!-- Smart Extract Strategy -->
+  <data name="SmartStrategy.Title" xml:space="preserve"><value>Extraction strategy</value></data>
+  <data name="SmartStrategy.SingleLabel" xml:space="preserve"><value>Single archive:</value></data>
+  <data name="SmartStrategy.MultiLabel" xml:space="preserve"><value>Multiple archives:</value></data>
+  <data name="SmartStrategy.DirectIfSingle" xml:space="preserve"><value>Extract directly if single top-level item</value></data>
+  <data name="SmartStrategy.AlwaysFolder" xml:space="preserve"><value>Always create a folder with archive name</value></data>
+  <data name="SmartStrategy.EachFolder" xml:space="preserve"><value>Create a folder for each archive</value></data>
+  <data name="SmartStrategy.AllDirect" xml:space="preserve"><value>Extract all directly</value></data>
+  <data name="SmartStrategy.GroupCheck" xml:space="preserve"><value>Group results from multiple archives into one folder</value></data>
+  <data name="SmartStrategy.GroupTooltip" xml:space="preserve"><value>When enabled, all extracted results are placed inside a new folder named after the target directory.</value></data>
+
+  <!-- Archive info window -->
+  <data name="ArchiveInfo.Title" xml:space="preserve"><value>Archive info</value></data>
+  <data name="ArchiveInfo.Format" xml:space="preserve"><value>Format</value></data>
+  <data name="ArchiveInfo.Items" xml:space="preserve"><value>Items</value></data>
+  <data name="ArchiveInfo.ItemsFmt" xml:space="preserve"><value>{0} items ({1} files, {2} folders)</value></data>
+  <data name="ArchiveInfo.Unpacked" xml:space="preserve"><value>Unpacked size</value></data>
+  <data name="ArchiveInfo.Packed" xml:space="preserve"><value>Archive size</value></data>
+  <data name="ArchiveInfo.Layout" xml:space="preserve"><value>Top-level layout</value></data>
+  <data name="ArchiveInfo.SingleTop" xml:space="preserve"><value>Single top-level folder</value></data>
+  <data name="ArchiveInfo.MultiTop" xml:space="preserve"><value>Multiple top-level items</value></data>
+  <data name="ArchiveInfo.Encrypted" xml:space="preserve"><value>Encrypted</value></data>
+  <data name="ArchiveInfo.Modified" xml:space="preserve"><value>Modified</value></data>
+
+  <!-- Create Archive window -->
+  <data name="Create.Title" xml:space="preserve"><value>Create archive</value></data>
+  <data name="Create.ItemsHeader" xml:space="preserve"><value>Items to archive</value></data>
+  <data name="Create.ColPath" xml:space="preserve"><value>File path</value></data>
+  <data name="Create.SummaryWithSize" xml:space="preserve"><value>{0} items, total size: {1}</value></data>
+  <data name="Create.SummaryNoSize" xml:space="preserve"><value>{0} items</value></data>
+  <data name="Create.SettingsHeader" xml:space="preserve"><value>Archive settings</value></data>
+  <data name="Create.PresetLabel" xml:space="preserve"><value>Preset:</value></data>
+  <data name="Create.LastUsed" xml:space="preserve"><value>Last used settings</value></data>
+  <data name="Create.SavePreset" xml:space="preserve"><value>Save preset</value></data>
+  <data name="Create.SaveTo" xml:space="preserve"><value>Save to:</value></data>
+  <data name="Create.PickFolderTooltip" xml:space="preserve"><value>Choose destination folder</value></data>
+  <data name="Create.FileName" xml:space="preserve"><value>File name:</value></data>
+  <data name="Create.Format" xml:space="preserve"><value>Format:</value></data>
+  <data name="Create.Level" xml:space="preserve"><value>Level:</value></data>
+  <data name="Create.Level0" xml:space="preserve"><value>0 - Store</value></data>
+  <data name="Create.Level1" xml:space="preserve"><value>1 - Fastest</value></data>
+  <data name="Create.Level3" xml:space="preserve"><value>3 - Fast</value></data>
+  <data name="Create.Level5" xml:space="preserve"><value>5 - Normal</value></data>
+  <data name="Create.Level6" xml:space="preserve"><value>6 - High</value></data>
+  <data name="Create.Level7" xml:space="preserve"><value>7 - Maximum</value></data>
+  <data name="Create.Level9" xml:space="preserve"><value>9 - Ultra</value></data>
+  <data name="Create.Level10" xml:space="preserve"><value>10 - Very high (fast)</value></data>
+  <data name="Create.Level11" xml:space="preserve"><value>11 - Max (Brotli)</value></data>
+  <data name="Create.Level12" xml:space="preserve"><value>12 - Extra high</value></data>
+  <data name="Create.Level15" xml:space="preserve"><value>15 - Deep</value></data>
+  <data name="Create.Level19" xml:space="preserve"><value>19 - Ultra (ZSTD)</value></data>
+  <data name="Create.Level22" xml:space="preserve"><value>22 - Maximum (slow)</value></data>
+  <data name="Create.VolumeSize" xml:space="preserve"><value>Split size:</value></data>
+  <data name="Create.NoSplit" xml:space="preserve"><value>No split</value></data>
+  <data name="Create.AppendCheck" xml:space="preserve"><value>Append to existing archive</value></data>
+  <data name="Create.AppendTooltip" xml:space="preserve"><value>Supported for existing 7z / zip / tar / wim archives (password required if encrypted). Sources are not deleted when appending.</value></data>
+  <data name="Create.Password" xml:space="preserve"><value>Password:</value></data>
+  <data name="Create.EncryptHeaders" xml:space="preserve"><value>Encrypt file names</value></data>
+  <data name="Create.DeleteAfter" xml:space="preserve"><value>Delete sources after compressing</value></data>
+  <data name="Create.DeleteAfterTooltip" xml:space="preserve"><value>Moves source files to the Recycle Bin after compression succeeds</value></data>
+  <data name="Create.CompressEach" xml:space="preserve"><value>Compress each item separately</value></data>
+  <data name="Create.CompressEachTooltip" xml:space="preserve"><value>Creates a separate archive for each file or folder in the list</value></data>
+  <data name="Create.FormatSettingsFmt" xml:space="preserve"><value>{0} settings</value></data>
+  <data name="Create.TarSettings" xml:space="preserve"><value>TAR settings</value></data>
+  <data name="Create.WimSettings" xml:space="preserve"><value>WIM settings</value></data>
+  <data name="Create.WimStoreOnly" xml:space="preserve"><value>Image only (WIM store)</value></data>
+  <data name="Create.TarPaxDefault" xml:space="preserve"><value>PAX (Recommended, Unicode)</value></data>
+  <data name="Create.StreamTarHint" xml:space="preserve"><value>Single-file stream format. Folders or multiple items are packed as TAR first (.tar.{0}).</value></data>
+  <data name="Create.StreamFileHint" xml:space="preserve"><value>Single-file stream format (no encryption). Original extension is kept so extracting restores it.</value></data>
+  <data name="Create.MethodLabel" xml:space="preserve"><value>Method:</value></data>
+  <data name="Create.TarMethodLabel" xml:space="preserve"><value>Mode:</value></data>
+  <data name="Create.TarStoreOnly" xml:space="preserve"><value>Archive only (no compression)</value></data>
+  <data name="Create.DictSize" xml:space="preserve"><value>Dictionary:</value></data>
+  <data name="Create.Solid" xml:space="preserve"><value>Solid mode:</value></data>
+  <data name="Create.SolidOn" xml:space="preserve"><value>Solid (On)</value></data>
+  <data name="Create.SolidOff" xml:space="preserve"><value>Non-solid (Off)</value></data>
+  <data name="Create.Threads" xml:space="preserve"><value>CPU threads:</value></data>
+  <data name="Create.MemCompress" xml:space="preserve"><value>Compress RAM:</value></data>
+  <data name="Create.MemDecompress" xml:space="preserve"><value>Extract RAM:</value></data>
+  <data name="Create.HwThreads" xml:space="preserve"><value>Hardware threads:</value></data>
+  <data name="Create.AdvancedBtn" xml:space="preserve"><value>Advanced...</value></data>
+  <data name="Create.PreviewEachFmt" xml:space="preserve"><value>Will create {0} separate {1} archives → {2}</value></data>
+  <data name="Create.PreviewSfxFmt" xml:space="preserve"><value>SFX output: {0}</value></data>
+  <data name="Create.PreviewOutputFmt" xml:space="preserve"><value>Output: {0}</value></data>
+  <data name="Create.PreviewVolumeFmt" xml:space="preserve"><value>Split output: {0}.001 ...</value></data>
+  <data name="Create.PresetTitle" xml:space="preserve"><value>Compression presets</value></data>
+  <data name="Create.PresetUnsupportedFormat" xml:space="preserve"><value>Preset "{0}" uses format "{1}", which is not supported in this version. Preset was not applied.</value></data>
+  <data name="Create.PresetUnsupportedVolume" xml:space="preserve"><value>Preset "{0}" uses split size "{1}", which cannot be represented in this version. Preset was not applied. Choose or recreate the preset.</value></data>
+  <data name="Create.ErrFolderMissing" xml:space="preserve"><value>Choose an existing destination folder.</value></data>
+  <data name="Create.ErrInvalidName" xml:space="preserve"><value>Enter a valid archive file name.</value></data>
+  <data name="Create.ErrHeaderPassword" xml:space="preserve"><value>A password is required when "Encrypt file names" is checked.</value></data>
+  <data name="Create.ErrSfxVolume" xml:space="preserve"><value>Self-extracting (SFX) archives cannot use split volumes.</value></data>
+  <data name="Create.ErrSfxModule" xml:space="preserve"><value>Choose a valid SFX module.</value></data>
+  <data name="Create.ErrVolumeExists" xml:space="preserve"><value>Split archive creation requires that the target path does not already exist.</value></data>
+  <data name="Create.ErrInvalidOutput" xml:space="preserve"><value>Invalid output path: {0}</value></data>
+  <data name="Create.ErrOutputSameAsInput" xml:space="preserve"><value>Output path cannot be the same as a source file:
+{0}
+Choose a different file name or folder.</value></data>
+  <data name="Create.ErrOutputInsideDeleted" xml:space="preserve"><value>"Delete sources after compressing" is enabled, but the output file is inside a source folder that would be deleted:
+{0}
+Choose another location or uncheck "Delete sources after compressing".</value></data>
+
+  <!-- Advanced Options window -->
+  <data name="Adv.Title" xml:space="preserve"><value>Advanced options</value></data>
+  <data name="Adv.TypeFmt" xml:space="preserve"><value>Type: {0}</value></data>
+  <data name="Adv.BehaviorCard" xml:space="preserve"><value>Behavior &amp; encryption</value></data>
+  <data name="Adv.UpdateMode" xml:space="preserve"><value>Update mode:</value></data>
+  <data name="Adv.ModeReplace" xml:space="preserve"><value>Create or replace archive</value></data>
+  <data name="Adv.ModeAppend" xml:space="preserve"><value>Append to existing archive (keep contents)</value></data>
+  <data name="Adv.Encryption" xml:space="preserve"><value>Encryption:</value></data>
+  <data name="Adv.AesRecommended" xml:space="preserve"><value>AES-256 (Recommended)</value></data>
+  <data name="Adv.ZipCryptoLegacy" xml:space="preserve"><value>ZipCrypto (Legacy compatibility)</value></data>
+  <data name="Adv.AesDefault" xml:space="preserve"><value>AES-256 (Default)</value></data>
+  <data name="Adv.NoEncryption" xml:space="preserve"><value>Encryption not supported</value></data>
+  <data name="Adv.DeleteAfter" xml:space="preserve"><value>Move source files to Recycle Bin after compressing</value></data>
+  <data name="Adv.CreateSfx" xml:space="preserve"><value>Create self-extracting archive (SFX .exe, requires external 7z.sfx / 7zCon.sfx)</value></data>
+  <data name="Adv.SfxModule" xml:space="preserve"><value>SFX module:</value></data>
+  <data name="Adv.SfxPlaceholder" xml:space="preserve"><value>Use official 7z.sfx / 7zCon.sfx (7zSD.sfx requires installer config and is unsupported)</value></data>
+  <data name="Adv.PickSfxTitle" xml:space="preserve"><value>Choose SFX module (7z.sfx / 7zCon.sfx recommended; 7zSD.sfx is unsupported)</value></data>
+  <data name="Adv.PickSfxFilter" xml:space="preserve"><value>Recommended SFX modules (7z.sfx;7zCon.sfx;*.sfx)|7z.sfx;7zCon.sfx;*.sfx|All files (*.*)|*.*</value></data>
+  <data name="Adv.AlgoCard" xml:space="preserve"><value>Algorithm &amp; performance</value></data>
+  <data name="Adv.WordSize" xml:space="preserve"><value>Word size:</value></data>
+  <data name="Adv.CustomParams" xml:space="preserve"><value>Parameters:</value></data>
+  <data name="Adv.CustomParamsPlaceholder" xml:space="preserve"><value>e.g. s=off mt=on</value></data>
+  <data name="Adv.TimeCard" xml:space="preserve"><value>Time &amp; metadata</value></data>
+  <data name="Adv.StoreMTime" xml:space="preserve"><value>Store modified time (tm)</value></data>
+  <data name="Adv.StoreCTime" xml:space="preserve"><value>Store created time (tc)</value></data>
+  <data name="Adv.StoreATime" xml:space="preserve"><value>Store accessed time (ta)</value></data>
+  <data name="Adv.MetadataNote" xml:space="preserve"><value>Symlinks, hard links, ADS, and NT security descriptors are not supported in this version; only basic timestamp options are provided.</value></data>
+
+  <!-- Extract window -->
+  <data name="Extract.Title" xml:space="preserve"><value>Extract</value></data>
+  <data name="Extract.SummaryAll" xml:space="preserve"><value>Archive: {0}</value></data>
+  <data name="Extract.SummarySelected" xml:space="preserve"><value>Archive: {0} · Extracting {1} selected items</value></data>
+  <data name="Extract.DestLabel" xml:space="preserve"><value>Extract to:</value></data>
+  <data name="Extract.PickDest" xml:space="preserve"><value>Choose destination folder</value></data>
+  <data name="Extract.OverwriteLabel" xml:space="preserve"><value>Overwrite:</value></data>
+  <data name="Extract.ModeAsk" xml:space="preserve"><value>Ask before overwriting</value></data>
+  <data name="Extract.ModeOverwrite" xml:space="preserve"><value>Overwrite existing files</value></data>
+  <data name="Extract.ModeSkip" xml:space="preserve"><value>Skip existing files</value></data>
+  <data name="Extract.ModeRename" xml:space="preserve"><value>Auto-rename existing files</value></data>
+  <data name="Extract.PasswordLabel" xml:space="preserve"><value>Password:</value></data>
+  <data name="Extract.SubfolderCheck" xml:space="preserve"><value>Extract to a subfolder:</value></data>
+  <data name="Extract.StripFolder" xml:space="preserve"><value>Remove duplicate top-level folder</value></data>
+  <data name="Extract.OpenAfter" xml:space="preserve"><value>Open folder when done</value></data>
+  <data name="Extract.HintSingleTop" xml:space="preserve"><value>This archive has a single top-level folder. Checking "Remove duplicate top-level folder" extracts its contents directly to the destination.</value></data>
+  <data name="Extract.HintMultiTop" xml:space="preserve"><value>This archive contains multiple top-level items. Its directory structure will be preserved.</value></data>
+  <data name="Extract.ErrDestEmpty" xml:space="preserve"><value>Choose a destination folder.</value></data>
+  <data name="Extract.ErrSubfolderInvalid" xml:space="preserve"><value>Invalid subfolder name: it cannot be empty, "." or "..", end with a dot or space, or contain path separators, invalid characters, or Windows reserved device names.</value></data>
+  <data name="Extract.ErrDestInvalid" xml:space="preserve"><value>The destination folder path is invalid.</value></data>
+
+  <!-- Hash window -->
+  <data name="Hash.Title" xml:space="preserve"><value>File hashes</value></data>
+  <data name="Hash.FilePathLabel" xml:space="preserve"><value>File path:</value></data>
+  <data name="Hash.ColAlgo" xml:space="preserve"><value>Algorithm</value></data>
+  <data name="Hash.ColResult" xml:space="preserve"><value>Hash (hex)</value></data>
+  <data name="Hash.ComputeBtn" xml:space="preserve"><value>Compute</value></data>
+  <data name="Hash.CopyBtn" xml:space="preserve"><value>Copy</value></data>
+  <data name="Hash.PickFile" xml:space="preserve"><value>Choose a file to hash</value></data>
+  <data name="Hash.ErrNoFile" xml:space="preserve"><value>Choose an existing file.</value></data>
+  <data name="Hash.ErrNoAlgo" xml:space="preserve"><value>Select at least one hash algorithm.</value></data>
+  <data name="Hash.ErrFailed" xml:space="preserve"><value>Calculation failed: {0}</value></data>
+  <data name="Hash.ErrClipboard" xml:space="preserve"><value>Unable to access the clipboard.</value></data>
+
+  <!-- Progress window -->
+  <data name="Progress.Elapsed" xml:space="preserve"><value>Elapsed</value></data>
+  <data name="Progress.Remaining" xml:space="preserve"><value>Remaining</value></data>
+  <data name="Progress.Speed" xml:space="preserve"><value>Speed</value></data>
+  <data name="Progress.TotalSize" xml:space="preserve"><value>Total size</value></data>
+  <data name="Progress.Processed" xml:space="preserve"><value>Processed</value></data>
+  <data name="Progress.Ratio" xml:space="preserve"><value>Ratio</value></data>
+  <data name="Progress.Background" xml:space="preserve"><value>Background</value></data>
+  <data name="Progress.Foreground" xml:space="preserve"><value>Foreground</value></data>
+  <data name="Progress.Pause" xml:space="preserve"><value>Pause</value></data>
+  <data name="Progress.Resume" xml:space="preserve"><value>Resume</value></data>
+  <data name="Progress.Paused" xml:space="preserve"><value>Paused</value></data>
+  <data name="Progress.Cancelling" xml:space="preserve"><value>Cancelling...</value></data>
+
+  <!-- Overwrite window -->
+  <data name="Overwrite.Title" xml:space="preserve"><value>Confirm file replace</value></data>
+  <data name="Overwrite.Header" xml:space="preserve"><value>A file with the same name already exists in the destination folder:</value></data>
+  <data name="Overwrite.ExistingFile" xml:space="preserve"><value>Existing file</value></data>
+  <data name="Overwrite.NewFile" xml:space="preserve"><value>Replace with new file</value></data>
+  <data name="Overwrite.Yes" xml:space="preserve"><value>Yes (Replace)</value></data>
+  <data name="Overwrite.No" xml:space="preserve"><value>No (Skip)</value></data>
+  <data name="Overwrite.YesAll" xml:space="preserve"><value>Yes to all</value></data>
+  <data name="Overwrite.NoAll" xml:space="preserve"><value>No to all</value></data>
+  <data name="Overwrite.Rename" xml:space="preserve"><value>Auto-rename</value></data>
+
+  <!-- Password Book & Entry Dialog -->
+  <data name="PwdBook.Title" xml:space="preserve"><value>Password book</value></data>
+  <data name="PwdBook.ColName" xml:space="preserve"><value>Name</value></data>
+  <data name="PwdBook.ColPassword" xml:space="preserve"><value>Password</value></data>
+  <data name="PwdBook.AddTitle" xml:space="preserve"><value>Add password</value></data>
+  <data name="PwdBook.EditTitle" xml:space="preserve"><value>Edit password</value></data>
+  <data name="PwdBook.OverwriteConfirm" xml:space="preserve"><value>An entry named "{0}" already exists. Overwrite it?</value></data>
+  <data name="PwdBook.DuplicateName" xml:space="preserve"><value>An entry named "{0}" already exists.</value></data>
+  <data name="PwdBook.SaveFailed" xml:space="preserve"><value>Unable to save the password book.</value></data>
+  <data name="PwdEntry.NameLabel" xml:space="preserve"><value>Name:</value></data>
+  <data name="PwdEntry.PasswordLabel" xml:space="preserve"><value>Password:</value></data>
+  <data name="PwdEntry.ErrRequired" xml:space="preserve"><value>Both name and password are required.</value></data>
+
+  <!-- Preset Manager & Save Preset -->
+  <data name="Preset.Title" xml:space="preserve"><value>Compression presets</value></data>
+  <data name="Preset.ColName" xml:space="preserve"><value>Preset name</value></data>
+  <data name="Preset.ColSummary" xml:space="preserve"><value>Summary</value></data>
+  <data name="Preset.Empty" xml:space="preserve"><value>No presets saved yet. Click "Save preset" in Create Archive to add one.</value></data>
+  <data name="Preset.RenameTitle" xml:space="preserve"><value>Rename preset</value></data>
+  <data name="Preset.RenameLabel" xml:space="preserve"><value>Preset name:</value></data>
+  <data name="Preset.DuplicateName" xml:space="preserve"><value>A preset named "{0}" already exists.</value></data>
+  <data name="Preset.ClearConfirm" xml:space="preserve"><value>Clear all {0} compression presets?</value></data>
+  <data name="Preset.WriteFailed" xml:space="preserve"><value>Unable to save compression presets.</value></data>
+  <data name="SavePreset.Title" xml:space="preserve"><value>Save preset</value></data>
+  <data name="SavePreset.NameLabel" xml:space="preserve"><value>Preset name:</value></data>
+  <data name="SavePreset.Placeholder" xml:space="preserve"><value>e.g. Video archive</value></data>
+  <data name="SavePreset.SavedHeader" xml:space="preserve"><value>Saved presets</value></data>
+  <data name="SavePreset.ErrNameRequired" xml:space="preserve"><value>Enter a preset name.</value></data>
+  <data name="SavePreset.ErrSaveFailed" xml:space="preserve"><value>Unable to save the preset.</value></data>
+  <data name="SavePreset.DeleteTitle" xml:space="preserve"><value>Delete preset</value></data>
+  <data name="SavePreset.DeleteConfirm" xml:space="preserve"><value>Delete preset "{0}"?</value></data>
+
+  <!-- Split / Combine window -->
+  <data name="Split.TitleSplit" xml:space="preserve"><value>Split file</value></data>
+  <data name="Split.TitleCombine" xml:space="preserve"><value>Combine volumes</value></data>
+  <data name="Split.SourceFmt" xml:space="preserve"><value>Source file: {0}</value></data>
+  <data name="Split.DestSplit" xml:space="preserve"><value>Output folder:</value></data>
+  <data name="Split.DestCombine" xml:space="preserve"><value>Output file:</value></data>
+  <data name="Split.VolumeLabel" xml:space="preserve"><value>Volume size (e.g. 10m, 64m, 1g):</value></data>
+  <data name="Split.PickOutputFile" xml:space="preserve"><value>Choose output file</value></data>
+  <data name="Split.PickOutputFolder" xml:space="preserve"><value>Choose output folder</value></data>
+  <data name="Split.ErrInvalidSize" xml:space="preserve"><value>Enter a valid volume size (at least 1024 bytes, e.g. 10m, 64m, 1g).</value></data>
+  <data name="Split.ErrEmptyCombine" xml:space="preserve"><value>Specify an output file path.</value></data>
+  <data name="Split.ErrEmptySplit" xml:space="preserve"><value>Specify an output folder.</value></data>
+  <data name="Split.ErrMustBe001" xml:space="preserve"><value>Only the first volume (.001) can be used to combine. Select the .001 file.</value></data>
+  <data name="Split.ErrInvalidDest" xml:space="preserve"><value>The output file path is invalid.</value></data>
+  <data name="Split.ErrSameAsSource" xml:space="preserve"><value>The output file cannot be the same as the input .001 volume. Choose another file name.</value></data>
+  <data name="Split.ErrDestIsDir" xml:space="preserve"><value>The output path is a folder. Enter a full file name.</value></data>
+  <data name="Split.ErrDestExists" xml:space="preserve"><value>Output file "{0}" already exists. Choose a different file name (a unique default is pre-filled).</value></data>
+
+</root>

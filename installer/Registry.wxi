@@ -1,0 +1,262 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Include xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="InstallLocationState" Guid="{A1B66D9E-3E84-49C5-B2D7-48D3C27A9E11}">
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\InstallerState" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string" KeyPath="yes" />
+      </Component>
+      <Component Id="ShellIntegration" Guid="{98E138CA-B634-4709-8212-5DCD002D33FF}">
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551001}" Value="HelloZip Root Menu" Type="string" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551001}\InprocServer32" Value="[INSTALLFOLDER]shell\$(var.Version)\HelloZip.ShellExtension.dll" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551001}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551002}" Value="HelloZip Open" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551002}\InprocServer32" Value="[INSTALLFOLDER]shell\$(var.Version)\HelloZip.ShellExtension.dll" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551002}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551003}" Value="HelloZip Test" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551003}\InprocServer32" Value="[INSTALLFOLDER]shell\$(var.Version)\HelloZip.ShellExtension.dll" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551003}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551004}" Value="HelloZip Smart Extract" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551004}\InprocServer32" Value="[INSTALLFOLDER]shell\$(var.Version)\HelloZip.ShellExtension.dll" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551004}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551005}" Value="HelloZip Smart Extract To Folder" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551005}\InprocServer32" Value="[INSTALLFOLDER]shell\$(var.Version)\HelloZip.ShellExtension.dll" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551005}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551006}" Value="HelloZip Compress" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551006}\InprocServer32" Value="[INSTALLFOLDER]shell\$(var.Version)\HelloZip.ShellExtension.dll" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551006}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551007}" Value="HelloZip Hash" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551007}\InprocServer32" Value="[INSTALLFOLDER]shell\$(var.Version)\HelloZip.ShellExtension.dll" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551007}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip" Value="HelloZip" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip" Name="MUIVerb" Value="HelloZip" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551001}" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip" Name="MultiSelectModel" Value="Player" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.01.Open" Value="HelloZip Open" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.01.Open" Name="MUIVerb" Value="HelloZip Open" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.01.Open" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551002}" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.01.Open" Name="MultiSelectModel" Value="Player" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.02.Test" Value="HelloZip Test" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.02.Test" Name="MUIVerb" Value="HelloZip Test" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.02.Test" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551003}" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.02.Test" Name="MultiSelectModel" Value="Player" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.03.SmartExtract" Value="HelloZip Smart Extract" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.03.SmartExtract" Name="MUIVerb" Value="HelloZip Smart Extract" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.03.SmartExtract" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551004}" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.03.SmartExtract" Name="MultiSelectModel" Value="Player" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.04.SmartExtractToFolder" Value="HelloZip Smart Extract To Folder" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.04.SmartExtractToFolder" Name="MUIVerb" Value="HelloZip Smart Extract To Folder" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.04.SmartExtractToFolder" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551005}" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.04.SmartExtractToFolder" Name="MultiSelectModel" Value="Player" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.05.Compress" Value="HelloZip Compress" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.05.Compress" Name="MUIVerb" Value="HelloZip Compress" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.05.Compress" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551006}" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.05.Compress" Name="MultiSelectModel" Value="Player" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.06.Hash" Value="HelloZip Hash" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.06.Hash" Name="MUIVerb" Value="HelloZip Hash" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.06.Hash" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551007}" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.06.Hash" Name="MultiSelectModel" Value="Player" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip" Value="HelloZip" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip" Name="MUIVerb" Value="HelloZip" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551001}" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip" Name="MultiSelectModel" Value="Player" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.01.Open" Value="HelloZip Open" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.01.Open" Name="MUIVerb" Value="HelloZip Open" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.01.Open" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551002}" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.01.Open" Name="MultiSelectModel" Value="Player" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.02.Test" Value="HelloZip Test" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.02.Test" Name="MUIVerb" Value="HelloZip Test" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.02.Test" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551003}" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.02.Test" Name="MultiSelectModel" Value="Player" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.03.SmartExtract" Value="HelloZip Smart Extract" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.03.SmartExtract" Name="MUIVerb" Value="HelloZip Smart Extract" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.03.SmartExtract" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551004}" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.03.SmartExtract" Name="MultiSelectModel" Value="Player" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.04.SmartExtractToFolder" Value="HelloZip Smart Extract To Folder" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.04.SmartExtractToFolder" Name="MUIVerb" Value="HelloZip Smart Extract To Folder" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.04.SmartExtractToFolder" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551005}" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.04.SmartExtractToFolder" Name="MultiSelectModel" Value="Player" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.05.Compress" Value="HelloZip Compress" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.05.Compress" Name="MUIVerb" Value="HelloZip Compress" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.05.Compress" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551006}" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.05.Compress" Name="MultiSelectModel" Value="Player" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.06.Hash" Value="HelloZip Hash" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.06.Hash" Name="MUIVerb" Value="HelloZip Hash" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.06.Hash" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551007}" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.06.Hash" Name="MultiSelectModel" Value="Player" Type="string" />
+      </Component>
+      <Component Id="FileAssociations" Guid="{CAEBE343-9D1B-43AD-AC1D-FA339632051F}">
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive" Value="HelloZip Archive" Type="string" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive\DefaultIcon" Value="[INSTALLFOLDER]HelloZip.exe,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.7z" Value="HelloZip 7Z Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.7z\DefaultIcon" Value="[INSTALLFOLDER]icons\7z.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.7z\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.apfs" Value="HelloZip APFS Image" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.apfs\DefaultIcon" Value="[INSTALLFOLDER]icons\apfs.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.apfs\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.arj" Value="HelloZip ARJ Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.arj\DefaultIcon" Value="[INSTALLFOLDER]icons\arj.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.arj\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.bz2" Value="HelloZip BZ2 Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.bz2\DefaultIcon" Value="[INSTALLFOLDER]icons\bz2.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.bz2\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.cab" Value="HelloZip CAB Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.cab\DefaultIcon" Value="[INSTALLFOLDER]icons\cab.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.cab\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.cpio" Value="HelloZip CPIO Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.cpio\DefaultIcon" Value="[INSTALLFOLDER]icons\cpio.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.cpio\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.deb" Value="HelloZip DEB Package" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.deb\DefaultIcon" Value="[INSTALLFOLDER]icons\deb.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.deb\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.dmg" Value="HelloZip DMG Image" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.dmg\DefaultIcon" Value="[INSTALLFOLDER]icons\dmg.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.dmg\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.fat" Value="HelloZip FAT Image" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.fat\DefaultIcon" Value="[INSTALLFOLDER]icons\fat.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.fat\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.gz" Value="HelloZip GZ Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.gz\DefaultIcon" Value="[INSTALLFOLDER]icons\gz.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.gz\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.hfs" Value="HelloZip HFS Image" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.hfs\DefaultIcon" Value="[INSTALLFOLDER]icons\hfs.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.hfs\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.iso" Value="HelloZip ISO Image" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.iso\DefaultIcon" Value="[INSTALLFOLDER]icons\iso.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.iso\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.jar" Value="HelloZip JAR Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.jar\DefaultIcon" Value="[INSTALLFOLDER]icons\jar.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.jar\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.lzh" Value="HelloZip LZH Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.lzh\DefaultIcon" Value="[INSTALLFOLDER]icons\lzh.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.lzh\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.lzma" Value="HelloZip LZMA Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.lzma\DefaultIcon" Value="[INSTALLFOLDER]icons\lzma.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.lzma\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.ntfs" Value="HelloZip NTFS Image" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.ntfs\DefaultIcon" Value="[INSTALLFOLDER]icons\ntfs.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.ntfs\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.rar" Value="HelloZip RAR Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.rar\DefaultIcon" Value="[INSTALLFOLDER]icons\rar.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.rar\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.rpm" Value="HelloZip RPM Package" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.rpm\DefaultIcon" Value="[INSTALLFOLDER]icons\rpm.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.rpm\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.split" Value="HelloZip Split Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.split\DefaultIcon" Value="[INSTALLFOLDER]icons\split.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.split\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.squashfs" Value="HelloZip SquashFS Image" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.squashfs\DefaultIcon" Value="[INSTALLFOLDER]icons\squashfs.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.squashfs\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.tar" Value="HelloZip TAR Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.tar\DefaultIcon" Value="[INSTALLFOLDER]icons\tar.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.tar\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.vhd" Value="HelloZip Virtual Disk Image" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.vhd\DefaultIcon" Value="[INSTALLFOLDER]icons\vhd.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.vhd\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.war" Value="HelloZip WAR Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.war\DefaultIcon" Value="[INSTALLFOLDER]icons\war.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.war\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.wim" Value="HelloZip WIM Image" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.wim\DefaultIcon" Value="[INSTALLFOLDER]icons\wim.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.wim\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.xar" Value="HelloZip XAR Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.xar\DefaultIcon" Value="[INSTALLFOLDER]icons\xar.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.xar\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.xz" Value="HelloZip XZ Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.xz\DefaultIcon" Value="[INSTALLFOLDER]icons\xz.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.xz\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.z" Value="HelloZip Z Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.z\DefaultIcon" Value="[INSTALLFOLDER]icons\z.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.z\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.zip" Value="HelloZip ZIP Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.zip\DefaultIcon" Value="[INSTALLFOLDER]icons\zip.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.zip\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.zst" Value="HelloZip ZSTD Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.zst\DefaultIcon" Value="[INSTALLFOLDER]icons\zst.ico,0" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive.zst\shell\open\command" Value="&quot;[INSTALLFOLDER]HelloZip.exe&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities" Name="ApplicationName" Value="HelloZip" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities" Name="ApplicationDescription" Value="HelloZip Modern Archive Manager" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".001" Value="HelloZip.Archive.split" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".7z" Value="HelloZip.Archive.7z" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".apfs" Value="HelloZip.Archive.apfs" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".arj" Value="HelloZip.Archive.arj" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".avhdx" Value="HelloZip.Archive.vhd" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".b64" Value="HelloZip.Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".br" Value="HelloZip.Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".brotli" Value="HelloZip.Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".bz2" Value="HelloZip.Archive.bz2" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".bzip2" Value="HelloZip.Archive.bz2" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".cab" Value="HelloZip.Archive.cab" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".cb7" Value="HelloZip.Archive.7z" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".cbr" Value="HelloZip.Archive.rar" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".cbz" Value="HelloZip.Archive.zip" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".cpio" Value="HelloZip.Archive.cpio" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".deb" Value="HelloZip.Archive.deb" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".dmg" Value="HelloZip.Archive.dmg" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".esd" Value="HelloZip.Archive.wim" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".fat" Value="HelloZip.Archive.fat" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".gz" Value="HelloZip.Archive.gz" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".gzip" Value="HelloZip.Archive.gz" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".hfs" Value="HelloZip.Archive.hfs" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".hfsx" Value="HelloZip.Archive.hfs" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".iso" Value="HelloZip.Archive.iso" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".jar" Value="HelloZip.Archive.jar" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".lha" Value="HelloZip.Archive.lzh" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".liz" Value="HelloZip.Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".lz" Value="HelloZip.Archive.lzma" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".lz4" Value="HelloZip.Archive.lzma" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".lz5" Value="HelloZip.Archive.lzma" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".lzh" Value="HelloZip.Archive.lzh" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".lzma" Value="HelloZip.Archive.lzma" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".lzma2" Value="HelloZip.Archive.lzma" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".lzma86" Value="HelloZip.Archive.lzma" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".ntfs" Value="HelloZip.Archive.ntfs" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".nupkg" Value="HelloZip.Archive.zip" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".ova" Value="HelloZip.Archive.tar" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".rar" Value="HelloZip.Archive.rar" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".rpm" Value="HelloZip.Archive.rpm" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".sfs" Value="HelloZip.Archive.squashfs" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".squashfs" Value="HelloZip.Archive.squashfs" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".tar" Value="HelloZip.Archive.tar" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".taz" Value="HelloZip.Archive.z" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".tbr" Value="HelloZip.Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".tbz" Value="HelloZip.Archive.bz2" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".tbz2" Value="HelloZip.Archive.bz2" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".tgz" Value="HelloZip.Archive.gz" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".tliz" Value="HelloZip.Archive" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".tlz" Value="HelloZip.Archive.lzma" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".tlz4" Value="HelloZip.Archive.lzma" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".tlz5" Value="HelloZip.Archive.lzma" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".tpz" Value="HelloZip.Archive.gz" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".txz" Value="HelloZip.Archive.xz" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".tz" Value="HelloZip.Archive.z" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".tzst" Value="HelloZip.Archive.zst" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".tzstd" Value="HelloZip.Archive.zst" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".udf" Value="HelloZip.Archive.iso" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".vdi" Value="HelloZip.Archive.vhd" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".vhd" Value="HelloZip.Archive.vhd" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".vhdx" Value="HelloZip.Archive.vhd" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".vmdk" Value="HelloZip.Archive.vhd" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".war" Value="HelloZip.Archive.war" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".wim" Value="HelloZip.Archive.wim" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".xar" Value="HelloZip.Archive.xar" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".xpi" Value="HelloZip.Archive.jar" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".xz" Value="HelloZip.Archive.xz" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".z" Value="HelloZip.Archive.z" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".zip" Value="HelloZip.Archive.zip" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".zipx" Value="HelloZip.Archive.zip" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".zst" Value="HelloZip.Archive.zst" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\Capabilities\FileAssociations" Name=".zstd" Value="HelloZip.Archive.zst" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\RegisteredApplications" Name="HelloZip" Value="Software\HelloZip\Capabilities" Type="string" />
+      </Component>
+    </DirectoryRef>
+    <DirectoryRef Id="ProgramMenuDir">
+      <Component Id="StartMenuShortcut" Guid="{DC997C63-78B4-4E63-ADFE-104ED7E2C458}">
+        <Shortcut Id="StartMenuShortcut" Name="HelloZip" Description="HelloZip Modern Archive Manager" Target="[INSTALLFOLDER]HelloZip.exe" WorkingDirectory="INSTALLFOLDER" Icon="HelloZip.ico" />
+        <RemoveFolder Id="RemoveProgramMenuDir" Directory="ProgramMenuDir" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\HelloZip\InstallerState" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Include>

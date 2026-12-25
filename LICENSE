@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 CMOS4000
+Copyright (c) 2026 太极 & CMOS4000
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +19,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+Note: This MIT License applies only to HelloZip's own original source code and
+assets. Bundled third-party binaries (including 7-Zip and 7-Zip-zstd `7z.dll`
+libraries) and third-party notices/assets listed in `THIRD_PARTY_NOTICES.md`
+and `PROVENANCE.md` remain governed by their respective original licenses.

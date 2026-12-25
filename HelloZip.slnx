@@ -1,0 +1,13 @@
+<Solution>
+  <Project Path="src/HelloZip.Engine/HelloZip.Engine.vcxproj" />
+  <Project Path="src/HelloZip.ShellExtension/HelloZip.ShellExtension.vcxproj" />
+  <Project Path="src/HelloZip.Core/HelloZip.Core.csproj" />
+  <Project Path="src/HelloZip.Cli/HelloZip.Cli.csproj" />
+  <Project Path="src/HelloZip.Worker/HelloZip.Worker.csproj" />
+  <Project Path="src/HelloZip/HelloZip.csproj" />
+  <Project Path="tests/HelloZip.Core.Tests/HelloZip.Core.Tests.csproj" />
+  <Project Path="tests/HelloZip.Engine.Tests/HelloZip.Engine.Tests.csproj" />
+  <Project Path="tests/HelloZip.Tests/HelloZip.Tests.csproj" />
+  <Project Path="tests/HelloZip.ShellExtension.Tests/HelloZip.ShellExtension.Tests.csproj" />
+  <Project Path="tests/HelloZip.Cli.Tests/HelloZip.Cli.Tests.csproj" />
+</Solution>

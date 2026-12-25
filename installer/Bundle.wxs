@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+  <Bundle Name="HelloZip"
+          Version="$(var.Version)"
+          Manufacturer="HelloZip"
+          UpgradeCode="{223351CC-09B5-47BB-B8F7-5763036CE55B}"
+          IconSourceFile="$(var.IconFile)"
+          Compressed="yes">
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl="" />
+    </BootstrapperApplication>
+    <Chain>
+      <MsiPackage Id="HelloZipMsi" SourceFile="$(var.MsiPath)" Compressed="yes" Vital="yes" Visible="no" />
+    </Chain>
+  </Bundle>
+</Wix>

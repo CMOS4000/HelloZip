@@ -1,0 +1,144 @@
+using System.IO;
+using System.Windows;
+using HelloZip.Services;
+using HelloZip.Core;
+using HelloZip.Core.Settings;
+using HelloZip.Core.Storage;
+
+namespace HelloZip;
+
+public sealed class AppSession : IDisposable
+{
+    private readonly string? _temporaryDataDirectory;
+    private readonly object _tempLock = new();
+    private readonly List<string> _trackedTempDirectories = [];
+    private IArchiveEngine? _engine;
+    private string? _engineError;
+    private bool _disposed;
+
+    public AppSession(IRegistryBackend backend, string? temporaryDataDirectory = null)
+    {
+        Backend = backend;
+        _temporaryDataDirectory = temporaryDataDirectory;
+        SettingsStore = new SettingsStore(backend);
+        PasswordBook = new PasswordBookStore(backend);
+        PresetStore = new CompressPresetStore(backend);
+        Settings = SettingsStore.Load();
+        Localization = new LocalizationService(baseDirectory: null, initialLocale: Settings.Language, uiOnly: true);
+        // Security: old HelloZip builds left readable passwords in profile.json or
+        // HKCU\Software\HelloZip\PasswordBook\Entries. Migrate them to DPAPI as soon
+        // as the session starts, without failing startup when the backend is read-only.
+        _ = PasswordBook.MigrateLegacyPlaintext();
+        EnginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        OfficialEnginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
+    }
+
+    public IRegistryBackend Backend { get; }
+    public SettingsStore SettingsStore { get; }
+    public PasswordBookStore PasswordBook { get; }
+    public CompressPresetStore PresetStore { get; }
+    public LocalizationService Localization { get; }
+    public HelloZipSettings Settings { get; private set; }
+    public string EnginePath { get; }
+    public string OfficialEnginePath { get; }
+
+    public event EventHandler? SettingsChanged;
+
+    public void RegisterTempDirectory(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+        lock (_tempLock)
+        {
+            if (!_trackedTempDirectories.Contains(path, StringComparer.OrdinalIgnoreCase))
+                _trackedTempDirectories.Add(path);
+        }
+    }
+
+    public IArchiveEngine? GetEngine()
+    {
+        if (_engine is not null || _engineError is not null)
+            return _engine;
+        try
+        {
+            var worker = ArchiveEngineFactory.CreateDefaultLazy();
+            _engine = worker;
+            if (worker is HelloZip.Core.Worker.WorkerEngine lazyWorker)
+                lazyWorker.WarmUp();
+        }
+        catch (Exception exception)
+        {
+            _engineError = exception.Message;
+        }
+        return _engine;
+    }
+
+    public string? EngineError => _engineError;
+
+    public void ApplyResources()
+    {
+        Localization.ApplyUi(Settings.Language);
+        Localization.ApplyToResources(Application.Current.Resources);
+        FontHelper.ApplyToResources(Application.Current.Resources, Settings.FontFamily, Settings.FontSizeTenths);
+    }
+
+    public bool PersistSettings(HelloZipSettings settings)
+    {
+        var normalized = SettingsStore.Normalize(settings);
+        if (!SettingsStore.Save(normalized))
+            return false;
+        Settings = normalized;
+        ApplyResources();
+        SettingsChanged?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
+
+    /// <summary>Resets all HelloZipSettings values to factory defaults while keeping user presets and password book intact.</summary>
+    public bool ResetSettingsToDefaults() => PersistSettings(new HelloZipSettings());
+
+    public void ReloadSettings()
+    {
+        Settings = SettingsStore.Load();
+        ApplyResources();
+        SettingsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        _engine?.Dispose();
+        _engine = null;
+        List<string> temps;
+        lock (_tempLock)
+        {
+            temps = new List<string>(_trackedTempDirectories);
+            _trackedTempDirectories.Clear();
+        }
+        foreach (var dir in temps)
+        {
+            try
+            {
+                if (Directory.Exists(dir))
+                    Directory.Delete(dir, recursive: true);
+            }
+            catch
+            {
+                // best-effort cleanup (an external viewer may still hold the file open)
+            }
+        }
+        if (!string.IsNullOrEmpty(_temporaryDataDirectory))
+        {
+            try
+            {
+                if (Directory.Exists(_temporaryDataDirectory))
+                    Directory.Delete(_temporaryDataDirectory, recursive: true);
+            }
+            catch
+            {
+                // best-effort cleanup for self-test profile
+            }
+        }
+    }
+}

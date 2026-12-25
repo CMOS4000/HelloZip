@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="HelloZip"
+           Manufacturer="HelloZip"
+           Version="$(var.Version)"
+           UpgradeCode="{EC77C8CD-8327-4017-983A-FDF21863DB13}"
+           Scope="perUser"
+           Language="2052"
+           Compressed="yes"
+           InstallerVersion="500">
+    <!-- Install new files (including versioned shell\<version>\HelloZip.ShellExtension.dll)
+         BEFORE removing the previous version, so Explorer locking an old shell DLL never
+         blocks upgrading or forces an Explorer restart prompt. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  Schedule="afterInstallExecute"
+                  DowngradeErrorMessage="已安装更新版本的 HelloZip。" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Property Id="REBOOT" Value="ReallySuppress" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <Property Id="ARPCOMMENTS" Value="HelloZip 压缩管理器" />
+    <Icon Id="HelloZip.ico" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="HelloZip.ico" />
+
+    <!-- Remember the user's chosen install folder across upgrades. -->
+    <Property Id="INSTALLFOLDER">
+      <RegistrySearch Id="SavedInstallDir"
+                      Root="HKCU"
+                      Key="Software\HelloZip\InstallerState"
+                      Name="InstallDir"
+                      Type="raw" />
+    </Property>
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="HelloZip" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ProgramMenuDir" Name="HelloZip" />
+    </StandardDirectory>
+
+    <Feature Id="ProductFeature" Title="HelloZip" Level="1">
+      <ComponentGroupRef Id="PayloadComponents" />
+      <ComponentRef Id="InstallLocationState" />
+      <ComponentRef Id="ShellIntegration" />
+      <ComponentRef Id="FileAssociations" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+
+    <!-- Reuse WiX's standard InstallDir wizard (supports custom path selection and Browse...)
+         while skipping the unnecessary LicenseAgreementDlg screen. -->
+    <UI>
+      <ui:WixUI Id="WixUI_InstallDir" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="99" Condition="NOT Installed" />
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="99" />
+    </UI>
+  </Package>
+  <?include Registry.wxi ?>
+  <?include Payload.wxi ?>
+</Wix>
