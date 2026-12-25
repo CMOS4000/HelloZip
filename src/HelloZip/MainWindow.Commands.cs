@@ -22,22 +22,49 @@ public partial class MainWindow
 {
     public void HandleExternalArgs(string[] args)
     {
-        var options = AppOptions.Parse(args);
-        if (options.SelfTest)
-            return;
-        if (options.Error is not null)
+        try
         {
-            MessageDialog.Error(DialogOwner, options.Error, "HelloZip");
-            return;
+            if (args is null)
+                return;
+            if (args.Length == 0)
+            {
+                // Secondary launch without arguments only asks the primary instance to surface.
+                EnsureShownForInteractive();
+                return;
+            }
+            var options = AppOptions.Parse(args);
+            if (options.SelfTest)
+                return;
+            if (options.Error is not null)
+            {
+                MessageDialog.Error(DialogOwner, options.Error, "HelloZip");
+                return;
+            }
+            if (options.IsHeadlessCommand)
+            {
+                _ = RunHeadlessCommandAsync(options);
+                return;
+            }
+            EnsureShownForInteractive();
+            if (options.Command != CliCommand.None)
+                _ = ExecuteSafeAsync(() => RunCliCommandAsync(options));
         }
-        if (options.IsHeadlessCommand)
+        catch (Exception exception)
         {
-            _ = RunHeadlessCommandAsync(options);
-            return;
+            // Arguments forwarded from a second launch are untrusted input: a malformed request
+            // must never escape the dispatcher callback and take down the UI thread (HZ-22).
+            try
+            {
+                MessageDialog.Error(
+                    DialogOwner,
+                    LocalizationService.F("Msg.ExternalArgsFailed", "无法处理转交的启动参数：{0}", exception.Message),
+                    "HelloZip");
+            }
+            catch
+            {
+                // The main window may already be closing.
+            }
         }
-        EnsureShownForInteractive();
-        if (options.Command != CliCommand.None)
-            _ = ExecuteSafeAsync(() => RunCliCommandAsync(options));
     }
 
     private async Task RunHeadlessCommandAsync(AppOptions commandOptions)
@@ -185,7 +212,7 @@ public partial class MainWindow
                 {
                     deleteAfterBlockedMessage = LocalizationService.T(
                         "Cmd.DeleteSourceSkippedInside",
-                        "已跳过“压缩后删除源”：输出归档位于选中的源文件/文件夹内（或与源文件相同），回收源会把刚生成的归档一并删除，因此所有源文件均已保留。");
+                        "已跳过“压缩后删除源”：输出归档位于选中的源文件/文件夹内（或与源文件相同），删除源会把刚生成的归档一并删除，因此所有源文件均已保留。");
                     request = request with { DeleteAfterToRecycleBin = false };
                     break;
                 }
@@ -291,7 +318,10 @@ public partial class MainWindow
                     if (request.CreateSfx)
                     {
                         ctx.SetStatus(LocalizationService.T("Cmd.BuildingSfx", "正在合成 SFX 自解压可执行文件…"));
-                        SfxBuilder.Build(archiveTarget, request.OutputArchivePath, request.SfxModulePath, deleteSourceArchive: true);
+                        // Only the pre-checked target the user explicitly confirmed replacing may be
+                        // overwritten; a target that appeared after the check must fail the build.
+                        SfxBuilder.Build(archiveTarget, request.OutputArchivePath, request.SfxModulePath,
+                            deleteSourceArchive: true, overwriteExisting: overwrite);
                     }
                     ctx.SetStatus(LocalizationService.T("Cmd.CompressDoneTitle", "压缩完成"));
                 }
@@ -310,8 +340,11 @@ public partial class MainWindow
             {
                 if (DeleteSourcePolicy.ArchiveOutputExists(request.OutputArchivePath, request.CreateSfx, request.Options))
                 {
-                    foreach (var src in request.InputPaths)
-                        RecycleSourcePath(src);
+                    // Auto deletion reports per-item failures as a warning in the completion
+                    // dialog instead of claiming success (HZ-07).
+                    var deletion = SourceDeletionService.Delete(request.InputPaths, _session.Settings.DeleteSourceToRecycleBin);
+                    if (!deletion.Succeeded)
+                        deleteAfterBlockedMessage = DescribeAutoDeletionFailure(deletion, _session.Settings.DeleteSourceToRecycleBin);
                 }
                 else
                 {
@@ -347,20 +380,25 @@ public partial class MainWindow
                         WarningText: deleteAfterBlockedMessage,
                         DeleteButtonText: canOfferDeleteSources ? LocalizationService.T("Cmd.DeleteSourcesBtn", "删除源文件") : null,
                         DeleteConfirmTitle: LocalizationService.T("Cmd.DeleteSourcesBtn", "删除源文件"),
-                        DeleteConfirmMessage: canOfferDeleteSources
-                            ? LocalizationService.F("Cmd.DeleteSourcesConfirm", "确定将此次压缩的 {0} 个源项目移至回收站吗？", request.InputPaths.Count)
+                        // Built on every attempt from the number of items still on disk (R2-03).
+                        DeleteConfirmMessageFactory: remaining => _session.Settings.DeleteSourceToRecycleBin
+                            ? LocalizationService.F("Cmd.DeleteSourcesConfirm", "确定将此次压缩的 {0} 个源项目移至回收站吗？", remaining)
+                            : LocalizationService.F("Cmd.DeleteSourcesPermanentConfirm", "确定永久删除此次压缩的 {0} 个源项目吗？\n\n永久删除不会将文件放入回收站，无法恢复。", remaining),
+                        DeleteItemCount: request.InputPaths.Count,
+                        DeleteConfirmButtonText: _session.Settings.DeleteSourceToRecycleBin
+                            ? LocalizationService.T("Cmd.RecycleButton", "移至回收站")
+                            : LocalizationService.T("Cmd.DeletePermanentButton", "永久删除"),
+                        OnDelete: canOfferDeleteSources
+                            ? () => DeleteSourcesWithFeedback(request.InputPaths, _session.Settings.DeleteSourceToRecycleBin)
                             : null,
-                        OnDelete: canOfferDeleteSources ? () =>
-                        {
-                            foreach (var src in request.InputPaths)
-                                RecycleSourcePath(src);
-                            return true;
-                        } : null,
-                        DeleteDoneText: LocalizationService.T("Cmd.SourcesRecycled", "已将源文件移至回收站。"),
+                        DeleteDoneText: _session.Settings.DeleteSourceToRecycleBin
+                            ? LocalizationService.T("Cmd.SourcesRecycled", "已将源文件移至回收站。")
+                            : LocalizationService.T("Cmd.SourcesDeleted", "已永久删除源文件。"),
                         HashTargetPath: hashTarget,
                         HashButtonText: LocalizationService.T("Cmd.CompressHashBtn", "压缩包哈希")));
                 completeDialog.ShowDialog();
-                if (completeDialog.DeletedItems && IsVisible && _mode == ViewMode.FileSystem)
+                // Refresh when anything was deleted, including a partially failed attempt (R2-03).
+                if (completeDialog.DeletedAny && IsVisible && _mode == ViewMode.FileSystem)
                     LoadFileSystem(Path.GetDirectoryName(request.OutputArchivePath) ?? _currentDirectory);
             }
         }
@@ -384,26 +422,16 @@ public partial class MainWindow
         var outDir = string.IsNullOrWhiteSpace(request.OutputDirectory)
             ? request.OutputArchivePath
             : request.OutputDirectory;
-        var isStream = ArchiveOptionBuilder.IsStreamFormat(request.FormatName);
         var targets = new List<(string Input, string Output, bool Exists, bool WrapTar)>();
         try
         {
             foreach (var src in request.InputPaths)
             {
-                var trimmed = src.TrimEnd('\\', '/');
-                var isDir = Directory.Exists(trimmed);
-                var wrapTar = isStream && isDir;
-                var ext = (request.FormatName.Equals("7z", StringComparison.OrdinalIgnoreCase) && request.CreateSfx)
-                    ? ".exe"
-                    : ArchiveOptionBuilder.GetExtension(request.FormatName, wrapTar);
-                var stem = isDir
-                    ? Path.GetFileName(trimmed)
-                    : isStream
-                        ? Path.GetFileName(trimmed)
-                        : Path.GetFileNameWithoutExtension(trimmed);
-                if (string.IsNullOrWhiteSpace(stem))
-                    stem = "Archive";
-                var dst = Path.Combine(outDir, stem + ext);
+                // Shared naming rule with CreateArchiveWindow: stream formats keep a regular
+                // file's extension, directories get a TAR layer, and a name ending in ".tar"
+                // (or ".tar.<ext>") is never doubled (HZ-15).
+                var (dst, wrapTar) = OutputPathSafety.GetIndividualOutputTarget(
+                    src, outDir, request.FormatName, request.CreateSfx);
                 // Volume/SFX-aware: an existing first volume (.001) counts as an existing
                 // target (the volume+overwrite combination is rejected just below).
                 targets.Add((src, dst, DeleteSourcePolicy.ArchiveOutputExists(dst, request.CreateSfx, request.Options), wrapTar));
@@ -527,7 +555,11 @@ public partial class MainWindow
                                 }),
                             new CreateArchiveOptions { Control = ctx.Control });
                         if (request.CreateSfx)
-                            SfxBuilder.Build(targetPath, dst, request.SfxModulePath, deleteSourceArchive: true);
+                            // existedAtCheck is true only for targets that existed at the pre-check and
+                            // were covered by the single user confirmation; a target that appears later
+                            // is never authorized to be replaced.
+                            SfxBuilder.Build(targetPath, dst, request.SfxModulePath,
+                                deleteSourceArchive: true, overwriteExisting: existedAtCheck);
                         if (!DeleteSourcePolicy.ArchiveOutputExists(dst, request.CreateSfx, request.Options))
                         {
                             // Volume creation writes only "<dst>.001/.002/…", not the base path.
@@ -559,6 +591,8 @@ public partial class MainWindow
             errors.Add(dialog.ErrorMessage);
 
         var skippedRecycle = new List<string>();
+        var deleteFailures = new List<string>();
+        var deleteToRecycleBin = _session.Settings.DeleteSourceToRecycleBin;
         if (request.DeleteAfterToRecycleBin)
         {
             foreach (var (src, dst) in succeeded)
@@ -575,12 +609,14 @@ public partial class MainWindow
                     skippedRecycle.Add(LocalizationService.F("Cmd.EachRecycleInside", "{0}（输出归档位于其目录树内或与其相同）", Path.GetFileName(src)));
                     continue;
                 }
-                RecycleSourcePath(src);
+                var deletion = SourceDeletionService.Delete([src], deleteToRecycleBin);
+                foreach (var failure in deletion.Failures)
+                    deleteFailures.Add(LocalizationService.F("Cmd.EachDeleteFailedItem", "{0}（{1}）", Path.GetFileName(src), failure.Message));
             }
         }
         if (IsVisible && _mode == ViewMode.FileSystem)
             LoadFileSystem(outDir);
-        if (errors.Count > 0 || skippedRecycle.Count > 0)
+        if (errors.Count > 0 || skippedRecycle.Count > 0 || deleteFailures.Count > 0)
         {
             var summary = new StringBuilder();
             if (errors.Count > 0)
@@ -591,10 +627,17 @@ public partial class MainWindow
             {
                 summary.Append(LocalizationService.F(
                     "Cmd.EachRecycleHeader",
-                    "\n\n以下源文件/文件夹未回收（回收会删除刚生成的归档或没有对应输出）：\n{0}",
+                    "\n\n以下源文件/文件夹未删除（删除会移除刚生成的归档或没有对应输出）：\n{0}",
                     string.Join("\n", skippedRecycle)));
             }
-            if (errors.Count > 0)
+            if (deleteFailures.Count > 0)
+            {
+                summary.Append(LocalizationService.F(
+                    "Cmd.EachDeleteFailedHeader",
+                    "\n\n以下源文件/文件夹未能删除（仍保留在磁盘上）：\n{0}",
+                    string.Join("\n", deleteFailures)));
+            }
+            if (errors.Count > 0 || deleteFailures.Count > 0)
                 MessageDialog.Error(DialogOwner, summary.ToString(), LocalizationService.T("Cmd.EachTitle", "分别压缩"));
             else
                 MessageDialog.Info(DialogOwner, summary.ToString(), LocalizationService.T("Cmd.EachTitle", "分别压缩"));
@@ -616,20 +659,25 @@ public partial class MainWindow
                     LocalizationService.F("Cmd.CompressEachSummaryCounts", "已生成 {0} 个压缩包 · {1} 个文件夹，{2} 个文件已压缩", succeeded.Count, totalFolders, totalFiles),
                     DeleteButtonText: recyclable.Count > 0 ? LocalizationService.T("Cmd.DeleteSourcesBtn", "删除源文件") : null,
                     DeleteConfirmTitle: LocalizationService.T("Cmd.DeleteSourcesBtn", "删除源文件"),
-                    DeleteConfirmMessage: recyclable.Count > 0
-                        ? LocalizationService.F("Cmd.DeleteSourcesConfirm", "确定将此次压缩的 {0} 个源项目移至回收站吗？", recyclable.Count)
+                    // Built on every attempt from the number of items still on disk (R2-03).
+                    DeleteConfirmMessageFactory: remaining => deleteToRecycleBin
+                        ? LocalizationService.F("Cmd.DeleteSourcesConfirm", "确定将此次压缩的 {0} 个源项目移至回收站吗？", remaining)
+                        : LocalizationService.F("Cmd.DeleteSourcesPermanentConfirm", "确定永久删除此次压缩的 {0} 个源项目吗？\n\n永久删除不会将文件放入回收站，无法恢复。", remaining),
+                    DeleteItemCount: recyclable.Count,
+                    DeleteConfirmButtonText: deleteToRecycleBin
+                        ? LocalizationService.T("Cmd.RecycleButton", "移至回收站")
+                        : LocalizationService.T("Cmd.DeletePermanentButton", "永久删除"),
+                    OnDelete: recyclable.Count > 0
+                        ? () => DeleteSourcesWithFeedback(recyclable, deleteToRecycleBin)
                         : null,
-                    OnDelete: recyclable.Count > 0 ? () =>
-                    {
-                        foreach (var src in recyclable)
-                            RecycleSourcePath(src);
-                        return true;
-                    } : null,
-                    DeleteDoneText: LocalizationService.T("Cmd.SourcesRecycled", "已将源文件移至回收站。"),
+                    DeleteDoneText: deleteToRecycleBin
+                        ? LocalizationService.T("Cmd.SourcesRecycled", "已将源文件移至回收站。")
+                        : LocalizationService.T("Cmd.SourcesDeleted", "已永久删除源文件。"),
                     HashTargetPath: hashTarget,
                     HashButtonText: LocalizationService.T("Cmd.CompressHashBtn", "压缩包哈希")));
             completeDialog.ShowDialog();
-            if (completeDialog.DeletedItems && IsVisible && _mode == ViewMode.FileSystem)
+            // Refresh when anything was deleted, including a partially failed attempt (R2-03).
+            if (completeDialog.DeletedAny && IsVisible && _mode == ViewMode.FileSystem)
                 LoadFileSystem(outDir);
         }
         await Task.CompletedTask;
@@ -762,20 +810,50 @@ public partial class MainWindow
         return dirs.Count;
     }
 
-    /// <summary>Moves one source file/directory to the recycle bin; failures are not fatal.</summary>
-    private static void RecycleSourcePath(string path)
+    /// <summary>
+    /// Deletes or recycles source items on request of the completion dialog and reports every
+    /// failure. The outcome carries how many items were deleted (so a partial failure still
+    /// refreshes the list) and how many remain (so the next confirmation shows the real number);
+    /// on failure the dialog's button stays enabled for a retry of the remaining items (HZ-07 / R2-03).
+    /// </summary>
+    private OperationDeleteResult DeleteSourcesWithFeedback(IReadOnlyList<string> sources, bool toRecycleBin)
     {
-        try
+        var result = SourceDeletionService.Delete(sources, toRecycleBin);
+        if (!result.Succeeded)
         {
-            if (Directory.Exists(path))
-                VBFileSystem.DeleteDirectory(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
-            else if (File.Exists(path))
-                VBFileSystem.DeleteFile(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
+            MessageDialog.Error(
+                DialogOwner,
+                toRecycleBin
+                    ? LocalizationService.F("Cmd.DeleteSourcesRecycleFailed", "有 {0} 个源项目未能移至回收站：\n{1}", result.FailedCount, DescribeDeletionFailures(result))
+                    : LocalizationService.F("Cmd.DeleteSourcesDeleteFailed", "有 {0} 个源项目未能永久删除（仍保留在磁盘上）：\n{1}", result.FailedCount, DescribeDeletionFailures(result)),
+                LocalizationService.T("Cmd.DeleteFailedTitle", "删除失败"));
         }
-        catch
+        return OperationDeleteResult.FromDeletion(result);
+    }
+
+    /// <summary>Recycles original archive files; failures are reported instead of swallowed.</summary>
+    private OperationDeleteResult RecycleArchiveFilesWithFeedback(IReadOnlyList<string> archiveFiles)
+    {
+        var result = SourceDeletionService.Delete(archiveFiles, toRecycleBin: true);
+        if (!result.Succeeded)
         {
-            // Best effort: the archive itself was created successfully.
+            MessageDialog.Error(
+                DialogOwner,
+                LocalizationService.F("Cmd.DeleteArchiveFailed", "有 {0} 个原压缩包文件未能移至回收站：\n{1}", result.FailedCount, DescribeDeletionFailures(result)),
+                LocalizationService.T("Cmd.DeleteFailedTitle", "删除失败"));
         }
+        return OperationDeleteResult.FromDeletion(result);
+    }
+
+    private static string DescribeDeletionFailures(SourceDeletionResult result)
+        => string.Join("\n", result.Failures.Select(failure => $"{failure.Path}: {failure.Message}"));
+
+    private string? DescribeAutoDeletionFailure(SourceDeletionResult result, bool toRecycleBin)
+    {
+        var details = DescribeDeletionFailures(result);
+        return toRecycleBin
+            ? LocalizationService.F("Cmd.AutoRecycleSourcesFailed", "压缩已完成，但有 {0} 个源项目未能移至回收站：\n{1}", result.FailedCount, details)
+            : LocalizationService.F("Cmd.AutoDeleteSourcesFailed", "压缩已完成，但有 {0} 个源项目未能永久删除（仍保留在磁盘上）：\n{1}", result.FailedCount, details);
     }
 
     private async void ExtractButton_Click(object sender, RoutedEventArgs e)
@@ -923,6 +1001,11 @@ public partial class MainWindow
         // failure/cancellation, so committed files are marked even when the dialog does not succeed.
         var committed = new List<string>();
         var committedLock = new object();
+        // Zone.Identifier is written inside FileCommitted while the engine still holds the native
+        // handles pinning the freshly written file/directories. A later path-based pass could be
+        // redirected by a junction swapped into an intermediate directory (HZ-08).
+        var zonePropagator = new ZoneIdPropagator(request.ArchivePath, _session.Settings.PropagateZoneId);
+        var zoneFailures = 0;
         var dialog = new ProgressWindow(
             DialogOwner, LocalizationService.T("Cmd.ExtractingTitle", "正在解压"), $"{Path.GetFileName(request.ArchivePath)} → {request.DestinationDirectory}",
             ctx =>
@@ -936,6 +1019,9 @@ public partial class MainWindow
                     {
                         lock (committedLock)
                             committed.Add(path);
+                        var failed = zonePropagator.Propagate(path);
+                        if (failed > 0)
+                            Interlocked.Add(ref zoneFailures, failed);
                     },
                 };
                 var archive = engine.OpenArchive(request.ArchivePath, passwordProvider);
@@ -976,22 +1062,6 @@ public partial class MainWindow
         var extractedFolderCount = CountRelativeDirectories(request.DestinationDirectory, committedPaths);
         _lastExtractFolderCount = extractedFolderCount;
         _lastExtractFileCount = extractedFileCount;
-        var zoneFailures = 0;
-        if (committedPaths.Count > 0)
-        {
-            // Propagate only to committed outputs, off the UI thread; never enumerate the
-            // destination directory (that could tag unrelated pre-existing files).
-            var archivePathForZone = request.ArchivePath;
-            var zoneMode = _session.Settings.PropagateZoneId;
-            try
-            {
-                zoneFailures = await Task.Run(() => ZoneIdHelper.PropagateToFiles(archivePathForZone, committedPaths, zoneMode));
-            }
-            catch
-            {
-                zoneFailures = committedPaths.Count;
-            }
-        }
         if (extractSucceeded)
         {
             if (IsVisible && _mode == ViewMode.FileSystem)
@@ -1026,18 +1096,17 @@ public partial class MainWindow
                         WarningText: warning,
                         DeleteButtonText: archiveFiles.Count > 0 ? LocalizationService.T("Cmd.DeleteArchiveBtn", "删除原压缩包") : null,
                         DeleteConfirmTitle: LocalizationService.T("Cmd.DeleteArchiveBtn", "删除原压缩包"),
-                        DeleteConfirmMessage: archiveFiles.Count > 0
-                            ? LocalizationService.F("Cmd.DeleteArchiveConfirm", "确定将原压缩包（共 {0} 个文件）移至回收站吗？", archiveFiles.Count)
+                        // Built on every attempt from the number of archive files still on disk (R2-03).
+                        DeleteConfirmMessageFactory: remaining => LocalizationService.F("Cmd.DeleteArchiveConfirm", "确定将原压缩包（共 {0} 个文件）移至回收站吗？", remaining),
+                        DeleteItemCount: archiveFiles.Count,
+                        DeleteConfirmButtonText: LocalizationService.T("Cmd.RecycleButton", "移至回收站"),
+                        OnDelete: archiveFiles.Count > 0
+                            ? () => RecycleArchiveFilesWithFeedback(archiveFiles)
                             : null,
-                        OnDelete: archiveFiles.Count > 0 ? () =>
-                        {
-                            foreach (var arcFile in archiveFiles)
-                                RecycleSourcePath(arcFile);
-                            return true;
-                        } : null,
                         DeleteDoneText: LocalizationService.T("Cmd.ArchiveRecycled", "已将原压缩包移至回收站。")));
                 completeDialog.ShowDialog();
-                if (completeDialog.DeletedItems && IsVisible && _mode == ViewMode.FileSystem)
+                // Refresh when anything was deleted, including a partially failed attempt (R2-03).
+                if (completeDialog.DeletedAny && IsVisible && _mode == ViewMode.FileSystem)
                     LoadFileSystem(_currentDirectory);
             }
             return true;
@@ -1094,14 +1163,23 @@ public partial class MainWindow
                 continue;
             var hasMultipleTopLevel = !_archive.HasSingleTopLevelItem;
             var plan = SmartExtractPolicy.Decide(isMulti, hasMultipleTopLevel, settings);
-            if (isMulti && plan.GroupIntoFolder && groupRoot is null)
-                groupRoot = Path.Combine(baseOut, SmartExtractPolicy.GetGroupSubfolderName(baseOut));
-            var archiveStem = Path.GetFileNameWithoutExtension(archivePath);
             string destination;
-            if (groupRoot is not null)
-                destination = plan.CreateSubFolder ? Path.Combine(groupRoot, archiveStem) : groupRoot;
-            else
-                destination = plan.CreateSubFolder ? Path.Combine(baseOut, archiveStem) : baseOut;
+            try
+            {
+                if (isMulti && plan.GroupIntoFolder && groupRoot is null)
+                    groupRoot = SmartExtractPlanner.ResolveGroupRoot(baseOut);
+                // Safe stem + normalized containment live in Core (SmartExtractPolicy): an archive
+                // named "...zip" (raw stem "..") can never resolve to the parent of baseOut (HZ-01).
+                destination = SmartExtractPlanner.ResolveDestination(baseOut, groupRoot, archivePath, plan.CreateSubFolder);
+            }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or InvalidOperationException or IOException)
+            {
+                MessageDialog.Error(
+                    DialogOwner,
+                    LocalizationService.F("Cmd.SmartExtractUnsafeDestination", "无法为“{0}”确定安全的解压目标文件夹：{1}", Path.GetFileName(archivePath), exception.Message),
+                    LocalizationService.T("Cmd.SmartExtractTitle", "智能解压"));
+                continue;
+            }
             var strip = plan.CreateSubFolder && _archive.HasSingleTopLevelItem;
             var ok = await ExecuteExtractAsync(
                 new ExtractRequest(
@@ -1137,18 +1215,17 @@ public partial class MainWindow
                         success, existing.Count, totalExtractedFolders, totalExtractedFiles),
                     DeleteButtonText: archiveFiles.Count > 0 ? LocalizationService.T("Cmd.DeleteArchiveBtn", "删除原压缩包") : null,
                     DeleteConfirmTitle: LocalizationService.T("Cmd.DeleteArchiveBtn", "删除原压缩包"),
-                    DeleteConfirmMessage: archiveFiles.Count > 0
-                        ? LocalizationService.F("Cmd.DeleteArchiveConfirm", "确定将原压缩包（共 {0} 个文件）移至回收站吗？", archiveFiles.Count)
+                    // Built on every attempt from the number of archive files still on disk (R2-03).
+                    DeleteConfirmMessageFactory: remaining => LocalizationService.F("Cmd.DeleteArchiveConfirm", "确定将原压缩包（共 {0} 个文件）移至回收站吗？", remaining),
+                    DeleteItemCount: archiveFiles.Count,
+                    DeleteConfirmButtonText: LocalizationService.T("Cmd.RecycleButton", "移至回收站"),
+                    OnDelete: archiveFiles.Count > 0
+                        ? () => RecycleArchiveFilesWithFeedback(archiveFiles)
                         : null,
-                    OnDelete: archiveFiles.Count > 0 ? () =>
-                    {
-                        foreach (var arcFile in archiveFiles)
-                            RecycleSourcePath(arcFile);
-                        return true;
-                    } : null,
                     DeleteDoneText: LocalizationService.T("Cmd.ArchiveRecycled", "已将原压缩包移至回收站。")));
             completeDialog.ShowDialog();
-            if (completeDialog.DeletedItems && IsVisible && _mode == ViewMode.FileSystem)
+            // Refresh when anything was deleted, including a partially failed attempt (R2-03).
+            if (completeDialog.DeletedAny && IsVisible && _mode == ViewMode.FileSystem)
                 LoadFileSystem(_currentDirectory);
         }
     }
@@ -1710,6 +1787,9 @@ public partial class MainWindow
         var opened = false;
         var committed = new List<string>();
         var committedLock = new object();
+        // Mark-of-the-Web is applied inside the commit callback while the native handles pin the
+        // temporary file; a post-extraction path-based pass would be redirectable (HZ-08).
+        var zonePropagator = new ZoneIdPropagator(archivePath, _session.Settings.PropagateZoneId);
         for (var attempt = 0; attempt < 3 && !opened; attempt++)
         {
             // Data-only encrypted archives open without a password; ask right before extraction.
@@ -1740,6 +1820,7 @@ public partial class MainWindow
                                 {
                                     lock (committedLock)
                                         committed.Add(path);
+                                    zonePropagator.Propagate(path);
                                 },
                             },
                         });
@@ -1778,8 +1859,7 @@ public partial class MainWindow
             extracted = committed.FirstOrDefault() ?? Path.Combine(tempRoot, relativePath);
         if (File.Exists(extracted))
         {
-            // Mark the temporary file with the archive's zone before launching it.
-            PropagateZoneToExtractedFile(archivePath, extracted);
+            // The zone marker was already written in FileCommitted before the handle was released.
             try
             {
                 var viewer = _session.Settings.ViewerPath;

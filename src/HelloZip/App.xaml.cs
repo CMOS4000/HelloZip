@@ -147,7 +147,7 @@ public partial class Program : Application
         // A damaged portable / --data-dir profile is protected by FileRegistryBackend: reads
         // show an empty profile but every write is refused so the original bytes are never
         // replaced. Warn the user once, before the main window appears, so the empty-looking
-        // settings, presets and password book are not mistaken for a genuinely empty profile.
+        // settings and password book are not mistaken for a genuinely empty profile.
         // Self-tests and non-file backends (registry / in-memory) never show this prompt.
         if (!Options.SelfTest && backend is FileRegistryBackend fileBackend && fileBackend.LoadFailed)
         {
@@ -156,14 +156,28 @@ public partial class Program : Application
                 : fileBackend.LoadFailureReason;
             MessageBox.Show(
                 LocalizationService.StartupText(
-                    "无法读取配置文件，当前显示的设置、预设和密码本可能为空。\n\n" +
+                    "无法读取配置文件，当前显示的设置和密码本可能为空。\n\n" +
                     "配置文件：" + fileBackend.FilePath + "\n" +
                     "失败原因：" + reason + "\n\n" +
                     "为防止覆盖损坏的配置，本次运行将拒绝保存修改；原文件不会被覆盖。请修复/恢复该文件后重新启动。",
-                    "Could not read the profile file. Displayed settings, presets, and password book entries may be empty.\n\n" +
+                    "Could not read the profile file. Displayed settings and password book entries may be empty.\n\n" +
                     "Profile file: " + fileBackend.FilePath + "\n" +
                     "Reason: " + reason + "\n\n" +
                     "To prevent overwriting a corrupted profile, changes will not be saved during this session and the original file remains untouched. Repair or restore the file, then restart HelloZip."),
+                "HelloZip",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
+        if (!Options.SelfTest && Session.PasswordMigrationFailed)
+        {
+            // Never fail startup for a read-only/failed migration, but don't silently leave
+            // legacy plaintext credentials on disk either (CORE-R03).
+            MessageBox.Show(
+                LocalizationService.StartupText(
+                    "无法将旧版明文密码本迁移为 Windows DPAPI 保护，且旧明文值可能仍未清除。\n\n" +
+                    "请检查当前配置文件/注册表写入权限，确认 PasswordBook 下的旧 Entries 值是否已移除，然后重新保存密码本。",
+                    "Could not migrate the legacy plaintext password book to Windows DPAPI protection, and the old plaintext value may still remain.\n\n" +
+                    "Check write permissions for the profile/registry, verify that the legacy Entries value under PasswordBook is removed, then save the password book again."),
                 "HelloZip",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);

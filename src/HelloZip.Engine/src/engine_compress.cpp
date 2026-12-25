@@ -7,6 +7,7 @@
 #include <cwctype>
 #include <new>
 #include <set>
+#include <unordered_map>
 
 namespace {
 
@@ -43,12 +44,42 @@ std::atomic<uint64_t> g_tempSequence{0};
 std::wstring MakeTempSuffix(const wchar_t* tag)
 {
     const uint64_t seq = g_tempSequence.fetch_add(1, std::memory_order_relaxed) + 1;
-    wchar_t suffix[128]{};
+    std::wstring randomHex;
+    // A random component keeps staging names unguessable in shared output
+    // directories; pid/tick/sequence still guarantee uniqueness if the RNG
+    // were ever unavailable.
+    if (!hz::GenerateRandomHex(&randomHex, 16))
+        randomHex.clear();
+    wchar_t suffix[192]{};
     swprintf_s(
-        suffix, L".%s-%lu-%llu-%llu", tag, ::GetCurrentProcessId(),
+        suffix, L".%s-%lu-%llu-%llu%s%s", tag, ::GetCurrentProcessId(),
         static_cast<unsigned long long>(::GetTickCount64()),
-        static_cast<unsigned long long>(seq));
+        static_cast<unsigned long long>(seq),
+        randomHex.empty() ? L"" : L"-", randomHex.c_str());
     return suffix;
+}
+
+std::wstring NormalizeRelArchivePath(const wchar_t* raw)
+{
+    std::wstring out = raw ? raw : L"";
+    for (auto& ch : out) {
+        if (ch == L'\\')
+            ch = L'/';
+    }
+    while (!out.empty() && out.back() == L'/')
+        out.pop_back();
+    return out;
+}
+
+// Canonical comparison key for archive entry paths: separators unified to '/',
+// trailing separators removed, and Unicode simple-uppercase folding via
+// LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE). This makes keys agree
+// with how NTFS compares names (e.g. "Ä" and "ä", Cyrillic/Greek variants) and
+// makes paths reported by handlers with '\' separators comparable with the
+// '/'-normalized rename targets (R2-N1 / R2-N3).
+std::wstring ArchivePathKey(const std::wstring& path)
+{
+    return hz::FoldUnicodeCase(NormalizeRelArchivePath(path.c_str()));
 }
 
 bool HasVolumeSetSuffix(const std::wstring& path)
@@ -599,6 +630,12 @@ public:
         : engine_(engine), items_(items), control_(control), progressCb_(progressCb),
           userData_(userData), password_(password), passwordDefined_(passwordDefined) {}
 
+    ~UpdateCallback()
+    {
+        if (!password_.empty())
+            ::SecureZeroMemory(password_.data(), password_.size() * sizeof(wchar_t));
+    }
+
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override
     {
         if (!ppvObject)
@@ -859,13 +896,93 @@ private:
     uint32_t errorCount_ = 0;
 };
 
+// Cross-process exclusive lock for archive read-modify-write operations
+// (append / overwrite of an existing archive, delete and rename). It is a
+// sidecar file "<archive>.hz-update.lock" in the archive's directory opened
+// with share mode 0 (exclusive), FILE_FLAG_DELETE_ON_CLOSE and
+// FILE_FLAG_OPEN_REPARSE_POINT. The handle is held from before the old archive
+// is read until after the replacement has been published. The kernel closes
+// the handle - and therefore deletes the lock file - when the process exits for
+// any reason (including TerminateProcess), so a killed worker can never leave
+// a permanent lock behind. A second updater fails immediately with
+// ERROR_SHARING_VIOLATION instead of silently overwriting a concurrent update.
+class ArchiveUpdateLock
+{
+public:
+    ArchiveUpdateLock() = default;
+    ~ArchiveUpdateLock() { Release(); }
+    ArchiveUpdateLock(const ArchiveUpdateLock&) = delete;
+    ArchiveUpdateLock& operator=(const ArchiveUpdateLock&) = delete;
+
+    HRESULT Acquire(HZ_Engine* engine, const std::wstring& archiveAbs)
+    {
+        Release();
+        if (archiveAbs.empty())
+            return E_INVALIDARG;
+        const std::wstring lockPath = archiveAbs + L".hz-update.lock";
+        HANDLE handle = ::CreateFileW(
+            ToExtendedPath(lockPath).c_str(),
+            GENERIC_READ | GENERIC_WRITE | DELETE,
+            0, // exclusive: no other open of the lock file is allowed
+            nullptr, OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT,
+            nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
+            const DWORD error = ::GetLastError();
+            if (error == ERROR_SHARING_VIOLATION) {
+                return FailEngine(
+                    engine, HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION),
+                    L"Archive '%s' is being updated by another operation; retry when it has finished "
+                    L"(lock file '%s')",
+                    archiveAbs.c_str(), lockPath.c_str());
+            }
+            return FailEngine(
+                engine, HRESULT_FROM_WIN32(error),
+                L"Could not create archive update lock '%s': %s",
+                lockPath.c_str(), FormatLastWin32Error(error).c_str());
+        }
+        // OPEN_REPARSE_POINT opens a pre-existing symlink/junction at the lock
+        // name itself (never its target); refuse it instead of treating it as a
+        // lock. Closing the handle removes only that reparse entry.
+        FILE_ATTRIBUTE_TAG_INFO tag{};
+        if (!::GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof(tag)) ||
+            (tag.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+            ::CloseHandle(handle);
+            return FailEngine(
+                engine, HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE),
+                L"Archive update lock path '%s' is not a regular file", lockPath.c_str());
+        }
+        handle_ = handle;
+        return S_OK;
+    }
+
+    void Release() noexcept
+    {
+        if (handle_ != INVALID_HANDLE_VALUE) {
+            ::CloseHandle(handle_);
+            handle_ = INVALID_HANDLE_VALUE;
+        }
+    }
+
+    bool Held() const noexcept { return handle_ != INVALID_HANDLE_VALUE; }
+
+private:
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+};
+
 struct ArchiveHandleGuard
 {
     HZ_Archive* archive = nullptr;
+    // Held for delete/rename from before the archive is opened until this guard
+    // is destroyed (after the replacement was published or the operation
+    // failed). Not acquired for HZ_CreateOrUpdateArchive's oldArchive guard:
+    // that path holds its own outer ArchiveUpdateLock.
+    ArchiveUpdateLock updateLock;
     ~ArchiveHandleGuard()
     {
         if (archive)
             HZ_CloseArchive(archive);
+        // updateLock is released by its destructor after the archive is closed.
     }
 };
 
@@ -917,6 +1034,15 @@ HRESULT SplitArchiveIntoVolumes(
             static_cast<unsigned long long>(volumeSize));
     }
     const uint32_t count = static_cast<uint32_t>(count64);
+    std::vector<std::wstring> finalVolumes;
+    finalVolumes.reserve(count);
+    for (uint32_t i = 1; i <= count; ++i)
+        finalVolumes.push_back(VolumePath(outputBase, i));
+
+    // Refuse early when any final volume name (or a stale volume from an older
+    // split) already exists. This check is advisory: the authoritative
+    // protection against clobbering an external file is the non-replacing
+    // publish below, which fails if a name appeared after this point.
     for (uint32_t i = 1; i <= 9999; ++i) {
         const std::wstring path = VolumePath(outputBase, i);
         if (::GetFileAttributesW(ToExtendedPath(path).c_str()) != INVALID_FILE_ATTRIBUTES) {
@@ -927,75 +1053,165 @@ HRESULT SplitArchiveIntoVolumes(
         }
     }
 
-    std::vector<std::wstring> created;
-    created.reserve(count);
+    // The whole set is first written to random temporary volume names
+    // ("<outputBase>.hz-vol-<pid>-<tick>-<seq>-<random>.NNN"). No final `.NNN`
+    // name exists until every volume has been written, flushed and closed, so a
+    // killed worker / crash during the split leaves only uniquely named temp
+    // files and never a partial `.001` that looks like a usable archive (R2-04).
+    enum class Stage { None, Create, Read, Write, Flush };
+    std::vector<std::wstring> tempVolumes;
+    tempVolumes.reserve(count);
     constexpr DWORD bufferSize = 1 << 20;
     std::vector<unsigned char> buffer(bufferSize);
-    uint64_t remaining = total;
-    for (uint32_t i = 1; i <= count; ++i) {
-        const std::wstring path = VolumePath(outputBase, i);
-        HANDLE destination = ::CreateFileW(
-            ToExtendedPath(path).c_str(), GENERIC_WRITE, 0, nullptr,
-            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (destination == INVALID_HANDLE_VALUE) {
-            const DWORD error = ::GetLastError();
-            ::CloseHandle(source);
-            for (const auto& item : created)
-                ::DeleteFileW(ToExtendedPath(item).c_str());
-            return FailEngine(
-                engine, HRESULT_FROM_WIN32(error),
-                L"Could not create volume '%s': %s", path.c_str(),
-                FormatLastWin32Error(error).c_str());
-        }
-        created.push_back(path);
-        uint64_t partRemaining = std::min(volumeSize, remaining);
-        while (partRemaining > 0) {
-            const DWORD request = static_cast<DWORD>(
-                std::min<uint64_t>(partRemaining, static_cast<uint64_t>(buffer.size())));
-            DWORD got = 0;
-            if (!::ReadFile(source, buffer.data(), request, &got, nullptr) || got == 0) {
-                const DWORD error = got == 0 && ::GetLastError() == ERROR_SUCCESS
-                    ? ERROR_HANDLE_EOF : ::GetLastError();
-                ::CloseHandle(destination);
-                ::CloseHandle(source);
-                for (const auto& item : created)
-                    ::DeleteFileW(ToExtendedPath(item).c_str());
-                return FailEngine(
-                    engine, HRESULT_FROM_WIN32(error),
-                    L"Reading staged archive failed while writing volume '%s'", path.c_str());
-            }
-            DWORD written = 0;
-            while (written < got) {
-                DWORD chunk = 0;
-                if (!::WriteFile(destination, buffer.data() + written, got - written, &chunk, nullptr)) {
-                    const DWORD error = ::GetLastError();
-                    ::CloseHandle(destination);
-                    ::CloseHandle(source);
-                    for (const auto& item : created)
-                        ::DeleteFileW(ToExtendedPath(item).c_str());
-                    return FailEngine(
-                        engine, HRESULT_FROM_WIN32(error),
-                        L"Writing volume '%s' failed: %s", path.c_str(),
-                        FormatLastWin32Error(error).c_str());
+    Stage stage = Stage::None;
+    DWORD failure = ERROR_SUCCESS;
+    std::wstring failurePath;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const std::wstring tempBase = outputBase + MakeTempSuffix(L"hz-vol");
+        tempVolumes.clear();
+        stage = Stage::None;
+        failure = ERROR_SUCCESS;
+        uint64_t remaining = total;
+        bool retry = false;
+        for (uint32_t i = 1; i <= count; ++i) {
+            const std::wstring tempPath = VolumePath(tempBase, i);
+            HANDLE destination = ::CreateFileW(
+                ToExtendedPath(tempPath).c_str(), GENERIC_WRITE, 0, nullptr,
+                CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (destination == INVALID_HANDLE_VALUE) {
+                failure = ::GetLastError();
+                if (i == 1 && (failure == ERROR_FILE_EXISTS || failure == ERROR_ALREADY_EXISTS)) {
+                    // A stale temp name collided; retry with a fresh random base.
+                    retry = true;
+                    break;
                 }
-                written += chunk;
+                stage = Stage::Create;
+                failurePath = finalVolumes[i - 1];
+                break;
             }
-            partRemaining -= got;
-            remaining -= got;
-        }
-        if (!::FlushFileBuffers(destination)) {
-            const DWORD error = ::GetLastError();
+            tempVolumes.push_back(tempPath);
+            uint64_t partRemaining = std::min(volumeSize, remaining);
+            while (partRemaining > 0) {
+                const DWORD request = static_cast<DWORD>(
+                    std::min<uint64_t>(partRemaining, static_cast<uint64_t>(buffer.size())));
+                DWORD got = 0;
+                if (!::ReadFile(source, buffer.data(), request, &got, nullptr) || got == 0) {
+                    failure = got == 0 && ::GetLastError() == ERROR_SUCCESS
+                        ? ERROR_HANDLE_EOF : ::GetLastError();
+                    stage = Stage::Read;
+                    break;
+                }
+                DWORD written = 0;
+                while (written < got) {
+                    DWORD chunk = 0;
+                    if (!::WriteFile(destination, buffer.data() + written, got - written, &chunk, nullptr)) {
+                        failure = ::GetLastError();
+                        stage = Stage::Write;
+                        break;
+                    }
+                    written += chunk;
+                }
+                if (stage != Stage::None)
+                    break;
+                partRemaining -= got;
+                remaining -= got;
+            }
+            if (stage == Stage::None && !::FlushFileBuffers(destination)) {
+                failure = ::GetLastError();
+                stage = Stage::Flush;
+            }
             ::CloseHandle(destination);
-            ::CloseHandle(source);
-            for (const auto& item : created)
-                ::DeleteFileW(ToExtendedPath(item).c_str());
-            return FailEngine(
-                engine, HRESULT_FROM_WIN32(error),
-                L"Flushing volume '%s' failed", path.c_str());
+            if (stage != Stage::None) {
+                failurePath = finalVolumes[i - 1];
+                break;
+            }
         }
-        ::CloseHandle(destination);
+        if (retry) {
+            for (const auto& item : tempVolumes)
+                ::DeleteFileW(ToExtendedPath(item).c_str());
+            continue;
+        }
+        break;
+    }
+    if (stage == Stage::None && tempVolumes.size() != count) {
+        // All random temp bases collided (practically impossible).
+        ::CloseHandle(source);
+        for (const auto& item : tempVolumes)
+            ::DeleteFileW(ToExtendedPath(item).c_str());
+        return FailEngine(
+            engine, HRESULT_FROM_WIN32(ERROR_FILE_EXISTS),
+            L"Could not allocate unique temporary volume names for '%s'", outputBase.c_str());
+    }
+    if (stage != Stage::None) {
+        ::CloseHandle(source);
+        for (const auto& item : tempVolumes)
+            ::DeleteFileW(ToExtendedPath(item).c_str());
+        const std::wstring& path = failurePath;
+        switch (stage) {
+        case Stage::Create:
+            return FailEngine(
+                engine, HRESULT_FROM_WIN32(failure),
+                L"Could not create volume '%s': %s", path.c_str(),
+                FormatLastWin32Error(failure).c_str());
+        case Stage::Read:
+            return FailEngine(
+                engine, HRESULT_FROM_WIN32(failure),
+                L"Reading staged archive failed while writing volume '%s'", path.c_str());
+        case Stage::Write:
+            return FailEngine(
+                engine, HRESULT_FROM_WIN32(failure),
+                L"Writing volume '%s' failed: %s", path.c_str(),
+                FormatLastWin32Error(failure).c_str());
+        case Stage::Flush:
+            return FailEngine(
+                engine, HRESULT_FROM_WIN32(failure),
+                L"Flushing volume '%s' failed", path.c_str());
+        default:
+            break;
+        }
     }
     ::CloseHandle(source);
+
+    // Publish .002..N first and .001 last, never replacing an existing file. The
+    // `.001` name (the one users open) only appears once every other volume is
+    // in place. If any publish fails, every volume published by this call and
+    // all remaining temporary volumes are removed; a file that caused the
+    // conflict belongs to someone else and is left untouched.
+    std::vector<std::wstring> published;
+    published.reserve(count);
+    DWORD publishError = ERROR_SUCCESS;
+    std::wstring publishPath;
+    for (uint32_t i = 2; i <= count; ++i) {
+        if (!::MoveFileExW(
+                ToExtendedPath(tempVolumes[i - 1]).c_str(),
+                ToExtendedPath(finalVolumes[i - 1]).c_str(), MOVEFILE_WRITE_THROUGH)) {
+            publishError = ::GetLastError();
+            publishPath = finalVolumes[i - 1];
+            break;
+        }
+        published.push_back(finalVolumes[i - 1]);
+    }
+    if (publishError == ERROR_SUCCESS) {
+        if (!::MoveFileExW(
+                ToExtendedPath(tempVolumes[0]).c_str(),
+                ToExtendedPath(finalVolumes[0]).c_str(), MOVEFILE_WRITE_THROUGH)) {
+            publishError = ::GetLastError();
+            publishPath = finalVolumes[0];
+        } else {
+            published.push_back(finalVolumes[0]);
+        }
+    }
+    if (publishError != ERROR_SUCCESS) {
+        for (const auto& item : published)
+            ::DeleteFileW(ToExtendedPath(item).c_str());
+        for (const auto& item : tempVolumes)
+            ::DeleteFileW(ToExtendedPath(item).c_str());
+        return FailEngine(
+            engine, HRESULT_FROM_WIN32(publishError),
+            L"Could not publish volume '%s': %s; the partial volume set was removed",
+            publishPath.c_str(), FormatLastWin32Error(publishError).c_str());
+    }
+    // Only after the complete set is published is the staged full archive removed.
     ::DeleteFileW(ToExtendedPath(fullPath).c_str());
     return S_OK;
 }
@@ -1211,6 +1427,16 @@ int32_t HZ_CreateOrUpdateArchive(
             engine, E_NOTIMPL,
             L"Single-stream format '%s' cannot be appended", formatName);
     }
+    if (!overwriteOutput && !appendOutput && volumeSize == 0 &&
+        ::GetFileAttributesW(ToExtendedPath(outputAbs).c_str()) != INVALID_FILE_ATTRIBUTES) {
+        // Fast-fail for the common case. The authoritative "never overwrite a
+        // concurrently created target" guarantee is the non-replacing publish
+        // (MoveFileExW without MOVEFILE_REPLACE_EXISTING) below.
+        return FailEngine(
+            engine, HRESULT_FROM_WIN32(ERROR_FILE_EXISTS),
+            L"Could not create output archive '%s' (it must not already exist)",
+            outputAbs.c_str());
+    }
     const size_t slash = outputAbs.find_last_of(L'\\');
     if (slash != std::wstring::npos && slash >= 3) {
         const std::wstring parent = outputAbs.substr(0, slash);
@@ -1218,6 +1444,27 @@ int32_t HZ_CreateOrUpdateArchive(
             return FailEngine(
                 engine, HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND),
                 L"Could not create output directory '%s'", parent.c_str());
+        }
+    }
+
+    // Serialize updates of an existing archive (append=1 / overwrite=1) across
+    // processes. The exclusive sidecar lock is taken BEFORE the old archive is
+    // read (append) or replaced (overwrite) and held until this function returns,
+    // i.e. after the replacement was published or the operation failed. A
+    // target that does not exist is not locked: plain creation (also overwrite=1
+    // on a missing target) is published WITHOUT replacing, so a concurrently
+    // appearing file is never overwritten and no lock file is left behind.
+    ArchiveUpdateLock updateLock;
+    bool replacingExisting = false;
+    if (overwriteOutput || appendOutput) {
+        if (::GetFileAttributesW(ToExtendedPath(outputAbs).c_str()) != INVALID_FILE_ATTRIBUTES) {
+            const HRESULT lockHr = updateLock.Acquire(engine, outputAbs);
+            if (FAILED(lockHr))
+                return lockHr;
+            // Re-check under the lock: another updater may have removed the file
+            // between the probe and the acquisition.
+            replacingExisting =
+                ::GetFileAttributesW(ToExtendedPath(outputAbs).c_str()) != INVALID_FILE_ATTRIBUTES;
         }
     }
 
@@ -1287,7 +1534,10 @@ int32_t HZ_CreateOrUpdateArchive(
             existing.size = info.size;
             existing.mtime = static_cast<uint64_t>(info.mtimeUtcFileTime);
             existing.attrib = info.attrib;
-            seen.insert(Lower(existing.archivePath));
+            // Normalized key: handlers may report '\' separators while new
+            // input items use '/', and NTFS compares names with Unicode case
+            // folding (R2-N1 / R2-N3).
+            seen.insert(ArchivePathKey(existing.archivePath));
             combined.push_back(std::move(existing));
         }
         // H2: appending to an archive that still holds plaintext data items must
@@ -1357,7 +1607,7 @@ int32_t HZ_CreateOrUpdateArchive(
         outArchive.reset(rawOut);
 
         for (auto& added : items) {
-            if (!seen.insert(Lower(added.archivePath)).second) {
+            if (!seen.insert(ArchivePathKey(added.archivePath)).second) {
                 return FailEngine(
                     engine, HRESULT_FROM_WIN32(ERROR_DUP_NAME),
                     L"Archive already contains an item named '%s'", added.archivePath.c_str());
@@ -1386,10 +1636,12 @@ int32_t HZ_CreateOrUpdateArchive(
     if (FAILED(hr))
         return hr;
 
-    std::wstring writeAbs = outputAbs;
-    if (overwriteOutput || appendOutput || volumeSize > 0) {
-        writeAbs += MakeTempSuffix(L"hz-tmp");
-    }
+    // Every creation path (plain new, overwrite, append and volume staging)
+    // writes to a unique sibling temporary file first. The final name only
+    // appears after the handler finished successfully and the stream was
+    // closed, so a terminated worker/crash can never leave a half-written
+    // archive under the final name.
+    const std::wstring writeAbs = outputAbs + MakeTempSuffix(L"hz-tmp");
 
     hz::ComPtr<hz::IOutStream> outStream;
     hr = CreateOutFileStream(writeAbs, false, outStream.put());
@@ -1430,6 +1682,22 @@ int32_t HZ_CreateOrUpdateArchive(
             engine, hr, L"Creating '%s' as a %s archive failed",
             outputAbs.c_str(), formatName);
     }
+    {
+        // The handler reported success; make sure a non-empty archive was
+        // actually produced before it becomes visible under the final name.
+        WIN32_FILE_ATTRIBUTE_DATA staged{};
+        if (!::GetFileAttributesExW(
+                ToExtendedPath(writeAbs).c_str(), GetFileExInfoStandard, &staged) ||
+            (staged.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+            (staged.nFileSizeHigh == 0 && staged.nFileSizeLow == 0)) {
+            const DWORD error = ::GetLastError();
+            ::DeleteFileW(ToExtendedPath(writeAbs).c_str());
+            return FailEngine(
+                engine, error ? HRESULT_FROM_WIN32(error) : E_FAIL,
+                L"Creating '%s' as a %s archive produced no usable output",
+                outputAbs.c_str(), formatName);
+        }
+    }
     if (volumeSize > 0) {
         hr = SplitArchiveIntoVolumes(engine, writeAbs, outputAbs, volumeSize);
         if (FAILED(hr)) {
@@ -1438,18 +1706,33 @@ int32_t HZ_CreateOrUpdateArchive(
         }
         return S_OK;
     }
-    if (overwriteOutput || appendOutput) {
-        if (!::MoveFileExW(
-                ToExtendedPath(writeAbs).c_str(),
-                ToExtendedPath(outputAbs).c_str(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            const DWORD error = ::GetLastError();
-            ::DeleteFileW(ToExtendedPath(writeAbs).c_str());
+    // Only a target that existed when the update lock was taken is replaced.
+    // overwrite=1 on a missing target behaves like a plain new archive
+    // (non-replacing publish); append requires an existing archive and failed
+    // earlier if it was missing.
+    const bool replaceExisting = replacingExisting;
+    const DWORD moveFlags = MOVEFILE_WRITE_THROUGH |
+        (replaceExisting ? MOVEFILE_REPLACE_EXISTING : 0u);
+    if (!::MoveFileExW(
+            ToExtendedPath(writeAbs).c_str(),
+            ToExtendedPath(outputAbs).c_str(), moveFlags)) {
+        const DWORD error = ::GetLastError();
+        ::DeleteFileW(ToExtendedPath(writeAbs).c_str());
+        if (!replaceExisting && (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS)) {
+            // A file appeared at the destination after the fast-fail check. It
+            // belongs to someone else and must not be replaced by this create.
             return FailEngine(
-                engine, HRESULT_FROM_WIN32(error),
-                L"Could not replace existing archive '%s': %s",
-                outputAbs.c_str(), FormatLastWin32Error(error).c_str());
+                engine, HRESULT_FROM_WIN32(ERROR_FILE_EXISTS),
+                L"Could not create output archive '%s' (it must not already exist); "
+                L"the destination appeared while the archive was being written",
+                outputAbs.c_str());
         }
+        return FailEngine(
+            engine, HRESULT_FROM_WIN32(error),
+            replaceExisting
+                ? L"Could not replace existing archive '%s': %s"
+                : L"Could not publish archive '%s': %s",
+            outputAbs.c_str(), FormatLastWin32Error(error).c_str());
     }
     return S_OK;
 }
@@ -1457,41 +1740,6 @@ int32_t HZ_CreateOrUpdateArchive(
 } // extern "C"
 
 namespace {
-
-bool IsSafeRelativeArchivePath(const std::wstring& path)
-{
-    if (path.empty() || path[0] == L'/' || path[0] == L'\\' || path.find(L':') != std::wstring::npos)
-        return false;
-    size_t start = 0;
-    while (start <= path.size()) {
-        size_t end = path.find(L'/', start);
-        if (end == std::wstring::npos)
-            end = path.size();
-        const std::wstring part = path.substr(start, end - start);
-        if (part.empty() || part == L".." || part == L"." || part.back() == L'.' || part.back() == L' ')
-            return false;
-        for (wchar_t ch : part) {
-            if (ch < 32 || ch == L'<' || ch == L'>' || ch == L'"' || ch == L'|' || ch == L'?' || ch == L'*')
-                return false;
-        }
-        if (end == path.size())
-            break;
-        start = end + 1;
-    }
-    return true;
-}
-
-std::wstring NormalizeRelArchivePath(const wchar_t* raw)
-{
-    std::wstring out = raw ? raw : L"";
-    for (auto& ch : out) {
-        if (ch == L'\\')
-            ch = L'/';
-    }
-    while (!out.empty() && out.back() == L'/')
-        out.pop_back();
-    return out;
-}
 
 HRESULT PrepareMutableArchive(
     HZ_Engine* engine, const wchar_t* archivePath, const wchar_t* password,
@@ -1521,6 +1769,17 @@ HRESULT PrepareMutableArchive(
         return FailEngine(
             engine, E_INVALIDARG, L"Password is too long; the maximum is %zu characters",
             kMaxPasswordLength);
+    }
+
+    // Serialize the whole read-modify-write-publish cycle of delete/rename:
+    // acquire the exclusive sidecar lock BEFORE the archive is opened and keep
+    // it in the guard until the replacement was published (or the operation
+    // failed). A missing target is not locked; HZ_OpenArchive below reports the
+    // error exactly as before and no lock file is created for it.
+    if (::GetFileAttributesW(ToExtendedPath(*outOutputAbs).c_str()) != INVALID_FILE_ATTRIBUTES) {
+        const HRESULT lockHr = outGuard->updateLock.Acquire(engine, *outOutputAbs);
+        if (FAILED(lockHr))
+            return lockHr;
     }
 
     HRESULT hr = HZ_OpenArchive(
@@ -1661,9 +1920,14 @@ int32_t HZ_RenameArchiveItemEx(
             engine, E_INVALIDARG, L"Engine, archive path, and new relative path are required");
     }
     const std::wstring targetPath = NormalizeRelArchivePath(newRelPath);
-    if (!IsSafeRelativeArchivePath(targetPath)) {
+    // Same per-segment rules as extraction (SanitizeEntryPath): reserved Windows
+    // device names, trailing dots/spaces, ADS colons, wildcards, invalid
+    // characters and relative/absolute segments are all rejected here too.
+    std::wstring invalidReason;
+    if (!hz::ValidateStrictArchiveRelativePath(targetPath, &invalidReason)) {
         return FailEngine(
-            engine, E_INVALIDARG, L"Invalid target archive path '%s'", newRelPath);
+            engine, E_INVALIDARG, L"Invalid target archive path '%s': %s",
+            newRelPath, invalidReason.c_str());
     }
     std::wstring outputAbs;
     std::wstring passwordText;
@@ -1683,10 +1947,12 @@ int32_t HZ_RenameArchiveItemEx(
     if (FAILED(hr))
         return hr;
     const std::wstring oldNorm = NormalizeRelArchivePath(targetInfo.relPath ? targetInfo.relPath : L"");
-    const std::wstring oldPrefix = oldNorm + L"/";
+    const std::wstring oldKey = ArchivePathKey(oldNorm);
+    const std::wstring oldPrefixKey = oldKey + L"/";
+    const std::wstring targetKey = ArchivePathKey(targetPath);
     const bool isDir = targetInfo.isDir != 0;
-    if (isDir && targetPath.size() > oldPrefix.size() &&
-        _wcsnicmp(targetPath.c_str(), oldPrefix.c_str(), oldPrefix.size()) == 0) {
+    if (isDir && targetKey.size() > oldPrefixKey.size() &&
+        targetKey.compare(0, oldPrefixKey.size(), oldPrefixKey) == 0) {
         return FailEngine(
             engine, E_INVALIDARG,
             L"Cannot rename directory '%s' into its own descendant '%s'",
@@ -1696,7 +1962,14 @@ int32_t HZ_RenameArchiveItemEx(
     bool anyEncrypted = guard.archive->headersEncrypted;
     std::vector<InputItem> items;
     items.reserve(guard.archive->itemCount);
-    std::set<std::wstring> seen;
+    // Canonical keys (separator + Unicode case normalized) of every entry before
+    // and after this rename. They are used for duplicate detection, for matching
+    // directory descendants and to distinguish conflicts that already existed in
+    // the archive from conflicts newly introduced by the rename.
+    std::vector<std::wstring> oldKeys;
+    std::vector<std::wstring> newKeys;
+    oldKeys.reserve(guard.archive->itemCount);
+    newKeys.reserve(guard.archive->itemCount);
     for (uint32_t i = 0; i < guard.archive->itemCount; ++i) {
         HZ_EntryInfo info{};
         hr = HZ_GetItemInfo(guard.archive, i, &info);
@@ -1711,34 +1984,102 @@ int32_t HZ_RenameArchiveItemEx(
         item.size = info.size;
         item.mtime = static_cast<uint64_t>(info.mtimeUtcFileTime);
         item.attrib = info.attrib;
+        const std::wstring beforeKey = ArchivePathKey(item.archivePath);
 
         if (i == index) {
             item.archivePath = targetPath;
             item.renameOnly = true;
         } else if (isDir) {
-            const std::wstring normCur = NormalizeRelArchivePath(item.archivePath.c_str());
-            if (normCur.size() > oldPrefix.size() &&
-                _wcsnicmp(normCur.c_str(), oldPrefix.c_str(), oldPrefix.size()) == 0) {
-                item.archivePath = targetPath + L"/" + normCur.substr(oldPrefix.size());
+            // Descendants are matched on the folded key so a child stored with a
+            // different Unicode case (or '\' separators) is renamed with its
+            // directory; the original spelling of the suffix is preserved.
+            if (beforeKey.size() > oldPrefixKey.size() &&
+                beforeKey.compare(0, oldPrefixKey.size(), oldPrefixKey) == 0) {
+                const std::wstring normCur = NormalizeRelArchivePath(item.archivePath.c_str());
+                // Prefer the original spelling of the suffix; the folded key is
+                // only a fallback for the (theoretical) case where Unicode
+                // uppercasing changed the prefix length.
+                const std::wstring suffix =
+                    (normCur.size() > oldNorm.size() && normCur[oldNorm.size()] == L'/')
+                        ? normCur.substr(oldNorm.size() + 1)
+                        : beforeKey.substr(oldPrefixKey.size());
+                item.archivePath = targetPath + L"/" + suffix;
                 item.renameOnly = true;
             }
         }
         // Every path this rename would write (the renamed entry itself and every
-        // descendant of a renamed directory) must be re-validated: an archive can
-        // contain legacy names with '..' segments that were never sanitised. If the
-        // new composite path is unsafe, reject before any rewrite (archive intact).
-        if (item.renameOnly && !IsSafeRelativeArchivePath(item.archivePath)) {
-            return FailEngine(
-                engine, E_INVALIDARG,
-                L"Renaming would produce an unsafe archive path '%s'; the archive was not modified",
-                item.archivePath.c_str());
+        // descendant of a renamed directory) must be re-validated with the shared
+        // extraction rules: an archive can contain legacy names that were never
+        // sanitised. Reject before any rewrite (archive intact).
+        if (item.renameOnly) {
+            std::wstring reason;
+            if (!hz::ValidateStrictArchiveRelativePath(item.archivePath, &reason)) {
+                return FailEngine(
+                    engine, E_INVALIDARG,
+                    L"Renaming would produce an unsafe archive path '%s' (%s); the archive was not modified",
+                    item.archivePath.c_str(), reason.c_str());
+            }
         }
-        if (!seen.insert(Lower(item.archivePath)).second) {
-            return FailEngine(
-                engine, HRESULT_FROM_WIN32(ERROR_DUP_NAME),
-                L"Target path '%s' collides with an existing entry", item.archivePath.c_str());
-        }
+        oldKeys.push_back(beforeKey);
+        newKeys.push_back(ArchivePathKey(item.archivePath));
         items.push_back(std::move(item));
+    }
+    // Validate the resulting path set on the canonical keys. Only conflicts that
+    // this rename NEWLY introduces are rejected: an archive that already carries
+    // a file-as-ancestor conflict (e.g. a file 'a' plus 'a\b.txt') can still have
+    // unrelated entries renamed, and renaming the conflicting file itself is
+    // allowed because it does not create a new conflict.
+    {
+        std::unordered_map<std::wstring, std::vector<size_t>> byKey;
+        byKey.reserve(items.size() * 2 + 1);
+        for (size_t i = 0; i < items.size(); ++i)
+            byKey[newKeys[i]].push_back(i);
+
+        // 1) New duplicates: two entries with the same resulting key that did
+        //    not already share that key before the rename.
+        for (const auto& bucket : byKey) {
+            const auto& list = bucket.second;
+            if (list.size() < 2)
+                continue;
+            for (size_t a = 0; a < list.size(); ++a) {
+                for (size_t b = a + 1; b < list.size(); ++b) {
+                    if (oldKeys[list[a]] != oldKeys[list[b]]) {
+                        return FailEngine(
+                            engine, HRESULT_FROM_WIN32(ERROR_DUP_NAME),
+                            L"Target path '%s' collides with existing entry '%s'; the archive was not modified",
+                            items[list[a]].archivePath.c_str(), items[list[b]].archivePath.c_str());
+                    }
+                }
+            }
+        }
+
+        // 2) New file-as-ancestor conflicts: a non-directory entry may not have
+        //    any other entry below it (even when the intermediate directory is
+        //    only implicit). Walk each entry's strict ancestors in the new set
+        //    and ignore a pair that was already in the same relationship before
+        //    the rename.
+        for (size_t q = 0; q < items.size(); ++q) {
+            const std::wstring& key = newKeys[q];
+            for (size_t slash = key.find(L'/'); slash != std::wstring::npos;
+                 slash = key.find(L'/', slash + 1)) {
+                const auto found = byKey.find(key.substr(0, slash));
+                if (found == byKey.end())
+                    continue;
+                for (size_t p : found->second) {
+                    if (p == q || items[p].isDir)
+                        continue;
+                    const std::wstring oldPrefix = oldKeys[p] + L"/";
+                    const bool preexisting = oldKeys[q].size() > oldPrefix.size() &&
+                        oldKeys[q].compare(0, oldPrefix.size(), oldPrefix) == 0;
+                    if (preexisting)
+                        continue;
+                    return FailEngine(
+                        engine, E_INVALIDARG,
+                        L"Renaming would place '%s' below file entry '%s'; the archive was not modified",
+                        items[q].archivePath.c_str(), items[p].archivePath.c_str());
+                }
+            }
+        }
     }
     if (anyEncrypted && !passwordDefined) {
         return FailEngine(

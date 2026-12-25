@@ -13,6 +13,29 @@ public static class WorkerProtocol
     public const int EntryBatchSize = 512;
     public const int ProgressThrottleMilliseconds = 50;
 
+    /// <summary>
+    /// Conservative byte budget for one getEntries response batch (well below MaxFrameBytes).
+    /// Long entry names are split across several non-empty batches instead of producing one
+    /// frame that exceeds the protocol limit (R2-CORE-02).
+    /// </summary>
+    public const int EntryBatchByteBudget = 8 * 1024 * 1024;
+
+    /// <summary>Estimated fixed JSON cost of one EntryInfo object (property names, numbers, braces).</summary>
+    public const int EntryEstimateFixedBytes = 256;
+
+    /// <summary>
+    /// Worst-case UTF-8/JSON bytes produced per UTF-16 code unit of RelativePath: up to 6 bytes
+    /// for a control character escaped as \uXXXX (surrogate pairs need 4 bytes for 2 units).
+    /// </summary>
+    public const int EntryEstimateMaxBytesPerChar = 6;
+
+    /// <summary>Conservative serialized-size estimate for one EntryInfo in a getEntries response.</summary>
+    public static long EstimateEntryJsonBytes(EntryInfo entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        return EntryEstimateFixedBytes + (long)(entry.RelativePath?.Length ?? 0) * EntryEstimateMaxBytesPerChar;
+    }
+
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -62,6 +85,17 @@ public sealed class JsonFrameStream : IDisposable
     public async Task WriteAsync(object payload, CancellationToken cancellationToken = default)
     {
         var bytes = WorkerProtocol.Serialize(payload);
+        if (bytes.Length <= 0 || bytes.Length > WorkerProtocol.MaxFrameBytes)
+            throw new InvalidDataException($"Worker protocol frame is too large ({bytes.Length} bytes).");
+        await WriteSerializedAsync(bytes, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Writes an already serialized frame. Callers validate the size before enqueueing pending
+    /// work; an over-limit frame is still rejected here before a single byte reaches the pipe.
+    /// </summary>
+    internal async Task WriteSerializedAsync(byte[] bytes, CancellationToken cancellationToken = default)
+    {
         if (bytes.Length <= 0 || bytes.Length > WorkerProtocol.MaxFrameBytes)
             throw new InvalidDataException($"Worker protocol frame is too large ({bytes.Length} bytes).");
         await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);

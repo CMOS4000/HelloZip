@@ -82,8 +82,11 @@ public static class ArchiveWorkflowHelper
         var stem = ArchivePathSplitter.StripKnownArchiveSuffix(Path.GetFileName(outputArchivePath));
         if (string.IsNullOrWhiteSpace(stem))
             stem = "archive";
+        // R2-09: the temporary directory must never be created inside an input tree, otherwise
+        // the engine's input scan picks the empty .hz-tar-* directory up as an archive member.
+        var safeTempParent = ResolveSafeTarTempParent(tempParentDirectory, inputs);
         var tempTarDirectory = Path.Combine(
-            tempParentDirectory,
+            safeTempParent,
             $".hz-tar-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}");
         Directory.CreateDirectory(tempTarDirectory);
         try
@@ -104,5 +107,56 @@ public static class ArchiveWorkflowHelper
                 // Best-effort cleanup of our private temp tar directory.
             }
         }
+    }
+
+    /// <summary>
+    /// Chooses the parent directory for the private tar-wrap temp directory. The requested parent
+    /// is used only when it lies outside every directory input tree. File inputs do not make
+    /// their parent folder part of the archive scan, so a temp directory beside a single file
+    /// cannot become a member. Otherwise the shared system temp root is used; if that
+    /// root is itself inside an input tree, packaging cannot be done without polluting the
+    /// archive, so a clear <see cref="InvalidOperationException"/> is thrown instead.
+    /// </summary>
+    private static string ResolveSafeTarTempParent(string? requestedParent, IReadOnlyList<string> inputs)
+    {
+        if (!string.IsNullOrWhiteSpace(requestedParent) && !IsInsideAnyInputTree(requestedParent, inputs))
+            return requestedParent;
+        var safeRoot = Path.Combine(Path.GetTempPath(), "HelloZip", "Tar");
+        if (!IsInsideAnyInputTree(safeRoot, inputs))
+            return safeRoot;
+        throw new InvalidOperationException(
+            "无法安全创建 tar 包装临时目录：临时目录 \"" + safeRoot + "\" 位于待压缩输入树内，继续操作会把临时目录写进归档。" +
+            "请更改输出位置，或不要将包含系统临时目录的路径整体作为输入。");
+    }
+
+    private static bool IsInsideAnyInputTree(string? directory, IReadOnlyList<string> inputs)
+    {
+        var candidate = PathSafety.Normalize(directory);
+        if (candidate is null)
+            return true; // unusable path: never choose it as a temp parent
+        foreach (var input in inputs)
+        {
+            if (string.IsNullOrWhiteSpace(input))
+                continue;
+            string full;
+            try
+            {
+                full = Path.GetFullPath(input);
+            }
+            catch
+            {
+                continue;
+            }
+            // Only a directory input is scanned recursively. A regular-file input archives just
+            // that file, so placing the private tar directory beside it cannot pollute the
+            // archive; treating its parent as an input tree would unnecessarily reject files
+            // under %TEMP% (or a drive root) whose fallback temp root is also below that parent.
+            if (!Directory.Exists(full))
+                continue;
+            var treeRoot = Path.TrimEndingDirectorySeparator(full);
+            if (PathSafety.IsSameOrDescendant(candidate, treeRoot))
+                return true;
+        }
+        return false;
     }
 }

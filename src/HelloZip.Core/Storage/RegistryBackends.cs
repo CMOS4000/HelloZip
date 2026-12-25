@@ -300,7 +300,7 @@ public sealed class FileRegistryBackend : IRegistryBackend
     }
 }
 
-/// <summary>Production per-user settings backend. Many UI actions (column widths, presets, password book) persist immediately.</summary>
+/// <summary>Production per-user settings backend. Many UI actions (column widths, password book) persist immediately.</summary>
 public sealed class WindowsRegistryBackend : IRegistryBackend
 {
     public string? GetString(string subKey, string valueName)

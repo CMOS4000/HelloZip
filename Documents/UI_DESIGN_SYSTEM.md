@@ -13,7 +13,7 @@
    - 选项按钮不加无意义的末尾 `...`（仅保留纯省略号浏览按钮 `...`）。
    - 不在中文标签后冗余附加 `(Y)` / `(N)`、`HASH` 等旧式快捷键标记。
    - 默认只保留真正帮助理解的一行灰色说明。
-5. **字体全局一致**：所有内容控件（含 `BenchmarkWindow` 结果框等只读区域）一律使用 `{DynamicResource AppFontFamily}`、`{DynamicResource AppFontWeight}`、`{DynamicResource AppFontSize}`，数字列启用 `Typography.NumeralAlignment="Tabular"`。
+5. **字体全局一致**：所有内容控件（含结果框等只读区域）一律使用 `{DynamicResource AppFontFamily}`、`{DynamicResource AppFontWeight}`、`{DynamicResource AppFontSize}`，数字列启用 `Typography.NumeralAlignment="Tabular"`。
 
 ---
 
@@ -84,14 +84,15 @@
 </StackPanel>
 ```
 
-### 3. 设置页导航结构（6 大分类）
+### 3. 设置页导航结构（左侧 `NavList`，5 大分类）
 
-1. **常规**：默认文件关联、资源管理器右键菜单、精简后的软件内右键菜单
+1. **常规**：默认文件关联、资源管理器右键菜单、精简后的软件内右键菜单、恢复默认设置（页底，红色危险动作按钮）
 2. **外观**：文件列表显示、界面语言、字体 / 字重 / 字号与实时预览
-3. **压缩与预设**：默认行为、压缩参数预设管理、密码本
+3. **压缩与密码**：默认行为（抑制压缩/解压提示、“删除源文件时将其放入回收站”开关）、密码本
 4. **文件与工具**：工作文件夹、打开与安全、外部工具
-5. **高级**：性能基准测试、配置存储
-6. **关于**：版本信息、后端引擎信息、开源许可详情
+5. **关于**：版本与项目链接、开源许可
+
+> 旧版的“高级”分类（性能基准测试、配置存储）与“压缩预设”管理入口已移除，不要再加回导航或文案。
 
 ---
 
@@ -146,5 +147,5 @@
 - **选项窗口（`SettingsWindow`）与纯参数子窗口（`SmartExtractStrategyWindow`）不放“确定 / 取消”按钮栏**：改动即时生效并自动保存，按 `Esc` 或点击窗口关闭按钮即可退出。
 - **离散控件**（`CheckBox` / `RadioButton` / `ComboBox` / 局部恢复默认按钮）改动后立即持久化；**连续输入控件**（`FontSizeSlider`、路径 `TextBox`）即时刷新预览，落盘采用约 200ms 防抖并在 `LostFocus` / 浏览选中 / `Window.Closing` 立即刷新写入。
 - **主窗口实时同步**：通过 `AppSession.SettingsChanged` 广播变更，仅在 `ShowRealFileIcons` 或 `FileSizeUnit` 实际变化时重刷目录列表，其余选项（字体、语言、菜单、列显隐等）零闪烁即时应用。
-- **恢复默认设置**：位于 `高级` 选项卡下，经一次确认后将全部 `HelloZipSettings` 恢复为出厂默认值（保留已保存的压缩预设与密码本）。
-- 仅在会触发实际操作、修改集合或具有破坏性的窗口（新建压缩、解压、重命名、编辑预设/密码、分卷、覆盖确认、恢复默认确认等）保留确认/取消按钮。完整工程规范见 [DEVELOPMENT_GUIDE.md](DEVELOPMENT_GUIDE.md)。
+- **恢复默认设置**：位于 `常规` 页底部（`SettingsDangerActionButtonStyle` 红色按钮），经一次确认后将全部 `HelloZipSettings` 恢复为出厂默认值（仅保留已保存的密码本）。
+- 仅在会触发实际操作、修改集合或具有破坏性的窗口（新建压缩、解压、重命名、编辑密码本条目/密码、分卷、覆盖确认、恢复默认确认等）保留确认/取消按钮。完整工程规范见 [CONTRIBUTING.md](../CONTRIBUTING.md)。

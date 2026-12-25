@@ -41,6 +41,9 @@ public partial class ProgressWindow : Window
     private bool _windowClosed;
     private bool _cancelRequested;
     private bool _backgroundMode;
+    // Set by the background work itself (Interlocked) before the UI continuation runs. Closing in
+    // that gap must not be mistaken for a user cancellation of a still-running operation (HZ-27).
+    private int _workCompleted;
     private ProcessPriorityClass _originalPriority = ProcessPriorityClass.Normal;
 
     public ProgressWindow(
@@ -62,6 +65,14 @@ public partial class ProgressWindow : Window
             {
                 _finished = true;
                 return; // closed before the work started
+            }
+            if (Volatile.Read(ref _workCompleted) != 0)
+            {
+                // The background work already finished and only its UI continuation is queued.
+                // Keep the dialog open for that continuation, which applies the real outcome
+                // (success / error) instead of misreporting it as cancelled.
+                args.Cancel = true;
+                return;
             }
             args.Cancel = true;
             _cancelRequested = true;
@@ -101,7 +112,19 @@ public partial class ProgressWindow : Window
         _lastUiUpdate = DateTime.MinValue;
         try
         {
-            await Task.Run(() => _work(_context));
+            await Task.Run(async () =>
+            {
+                try
+                {
+                    await _work(_context);
+                }
+                finally
+                {
+                    // Signal completion from the background task itself: the UI continuation may
+                    // not have run yet when the user clicks close/cancel.
+                    Interlocked.Exchange(ref _workCompleted, 1);
+                }
+            });
             // Some composite operations (notably "compress each item separately") end their
             // loop normally when cancelled. Treat that as cancellation, never success.
             if (_cancelRequested || _context.Control.IsCancellationRequested)
@@ -278,7 +301,7 @@ public partial class ProgressWindow : Window
 
     private void Cancel_Click(object sender, RoutedEventArgs e)
     {
-        if (_finished || _context is null)
+        if (_finished || _context is null || Volatile.Read(ref _workCompleted) != 0)
             return;
         _cancelRequested = true;
         _context.Control.Cancel();

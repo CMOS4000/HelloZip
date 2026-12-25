@@ -100,6 +100,11 @@ public partial class MainWindow : Window
     private ListDisplayMode _displayMode = ListDisplayMode.Details;
     private GridView? _detailsView;
     private bool _startupHandled;
+    // True once the original launch command has been scheduled: either headless startup in
+    // EnableHeadlessMode or the first interactive MainWindow_Loaded. A later interactive Show of
+    // a headless primary instance must initialize the UI but never replay that command (R2-04).
+    private bool _startupCommandConsumed;
+    private int _startupCommandScheduledCount;
     private bool _selfTestRunning;
     private bool _refreshingList;
     private bool _headlessMode;
@@ -116,7 +121,35 @@ public partial class MainWindow : Window
     internal void EnableHeadlessMode()
     {
         _headlessMode = true;
+        // The original command is scheduled right here; a later Show/Loaded (for example a
+        // secondary "[]" activation) must not schedule it again (R2-04).
+        _startupCommandConsumed = true;
         Dispatcher.BeginInvoke(new Action(async () => await RunHeadlessCommandAsync(_options)), DispatcherPriority.Normal);
+    }
+
+    /// <summary>Test hook mirroring what <see cref="EnableHeadlessMode"/> does to the flag.</summary>
+    internal void MarkStartupCommandConsumedForHeadless() => _startupCommandConsumed = true;
+
+    internal bool StartupCommandConsumed => _startupCommandConsumed;
+    internal bool StartupHandled => _startupHandled;
+    internal int StartupCommandScheduledCount => _startupCommandScheduledCount;
+
+    /// <summary>
+    /// Returns true exactly once when the window should schedule the original launch command:
+    /// only for an interactive first start with a command that was not already handled headlessly.
+    /// </summary>
+    internal bool TryConsumeStartupCommand()
+    {
+        if (_startupCommandConsumed || _options.Command == CliCommand.None)
+            return false;
+        _startupCommandConsumed = true;
+        return true;
+    }
+
+    private void ScheduleStartupCommand()
+    {
+        _startupCommandScheduledCount++;
+        Dispatcher.BeginInvoke(new Action(async () => await RunStartupCommandAsync()), DispatcherPriority.ApplicationIdle);
     }
 
     private void EnsureInteractiveUiInitialized()
@@ -153,6 +186,8 @@ public partial class MainWindow : Window
         Application.Current.ShutdownMode = ShutdownMode.OnMainWindowClose;
         if (!IsVisible)
             Show();
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
         Activate();
     }
 
@@ -260,8 +295,11 @@ public partial class MainWindow : Window
         }
 
         LoadFileSystem(startDir);
-        if (_options.Command != CliCommand.None)
-            Dispatcher.BeginInvoke(new Action(async () => await RunStartupCommandAsync()), DispatcherPriority.ApplicationIdle);
+        // Only an interactive first start schedules the original command, and only once. A headless
+        // primary that is later shown by a secondary activation already consumed it in
+        // EnableHeadlessMode, so the UI initializes and loads the directory but nothing replays (R2-04).
+        if (TryConsumeStartupCommand())
+            ScheduleStartupCommand();
     }
 
     private void Session_SettingsChanged(object? sender, EventArgs e)
@@ -530,13 +568,17 @@ public partial class MainWindow : Window
         var password = initialPassword;
         for (var attempt = 0; attempt < 3; attempt++)
         {
+            // The opened session is disposed in finally unless ownership is transferred to _archive;
+            // otherwise a failing GetEntries() on a damaged archive would leak worker handles (HZ-26).
+            IArchiveSession? opened = null;
             try
             {
-                var opened = _engine.OpenArchive(fullPath, string.IsNullOrEmpty(password) ? null : () => password);
+                opened = _engine.OpenArchive(fullPath, string.IsNullOrEmpty(password) ? null : () => password);
                 var entries = opened.GetEntries();
                 RecordNavigationTarget(fullPath + " :: /");
                 var old = _archive;
                 _archive = opened;
+                opened = null;
                 _archiveEntries = entries;
                 _archivePath = fullPath;
                 _archivePassword = password ?? string.Empty;
@@ -573,6 +615,10 @@ public partial class MainWindow : Window
             {
                 MessageDialog.Error(DialogOwner, LocalizationService.F("Msg.OpenArchiveFailed", "无法打开压缩包：{0}", exception.Message), LocalizationService.T("Msg.OpenArchiveTitle", "打开压缩包"));
                 break;
+            }
+            finally
+            {
+                opened?.Dispose();
             }
         }
         RestoreAddressText();

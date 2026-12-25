@@ -364,24 +364,6 @@ public partial class MainWindow
         return entered;
     }
 
-    /// <summary>
-    /// Best-effort Zone.Identifier propagation to exactly the temporary file just extracted for
-    /// opening/dragging/launching with an external tool. Never enumerates the temp directory.
-    /// </summary>
-    private void PropagateZoneToExtractedFile(string archivePath, string extractedPath)
-    {
-        try
-        {
-            if (string.IsNullOrEmpty(extractedPath))
-                return;
-            ZoneIdHelper.PropagateToFiles(archivePath, [extractedPath], _session.Settings.PropagateZoneId);
-        }
-        catch
-        {
-            // Mark-of-the-Web propagation is best effort and must not block using the file.
-        }
-    }
-
     private void FileList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _dragArmed = false;
@@ -473,6 +455,10 @@ public partial class MainWindow
         var session = _session;
         var seen = new HashSet<uint>();
         var basePrefix = _archivePrefix;
+        // One thread-safe propagator per drag: reads the archive's zone stream once and is
+        // invoked from FileCommitted while the engine still holds the extracted file's handle
+        // (HZ-08: a later path-based pass could be redirected through a junction).
+        var zonePropagator = new ZoneIdPropagator(archivePath, session.Settings.PropagateZoneId);
 
         void AddEntry(EntryInfo entry, string displayName)
         {
@@ -508,6 +494,7 @@ public partial class MainWindow
                                     {
                                         lock (committedLock)
                                             committed.Add(path);
+                                        zonePropagator.Propagate(path);
                                     },
                                 },
                             });
@@ -517,8 +504,7 @@ public partial class MainWindow
                             extractedPath = committed.FirstOrDefault() ?? Path.Combine(tempRoot, rel);
                         if (!File.Exists(extractedPath))
                             throw new FileNotFoundException(LocalizationService.T("Msg.DragEntryMissing", "无法从压缩包提取拖出文件。"), extractedPath);
-                        // Mark the actual output with the archive's zone before returning the stream.
-                        PropagateZoneToExtractedFile(archivePath, extractedPath);
+                        // The actual output was marked in FileCommitted before returning the stream.
                         return new FileStream(extractedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
                     }
                     catch
@@ -628,6 +614,9 @@ public partial class MainWindow
         var tempRoot = Path.Combine(ResolveWorkBaseDirectory(), "HelloZip", "Tool", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
         _session.RegisterTempDirectory(tempRoot);
+        // Zone.Identifier is written in FileCommitted while the extracted file is still pinned by
+        // the engine; never after the extraction returns (HZ-08).
+        var zonePropagator = new ZoneIdPropagator(archivePath, _session.Settings.PropagateZoneId);
         for (var attempt = 0; attempt < 3; attempt++)
         {
             // Data-only encrypted archives: ask for the password right before extraction.
@@ -655,6 +644,7 @@ public partial class MainWindow
                             {
                                 lock (committedLock)
                                     committed.Add(path);
+                                zonePropagator.Propagate(path);
                             },
                         },
                     });
@@ -667,8 +657,7 @@ public partial class MainWindow
                     extracted = committed.FirstOrDefault() ?? Path.Combine(tempRoot, item.RelativePath.Replace('/', '\\'));
                 if (!File.Exists(extracted))
                     return null;
-                // Mark the actual output before the external tool is launched with it.
-                PropagateZoneToExtractedFile(archivePath, extracted);
+                // The actual output was marked in FileCommitted before the external tool runs.
                 return extracted;
             }
             // A failed read of an encrypted archive most likely means a wrong password.

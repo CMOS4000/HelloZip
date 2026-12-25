@@ -5,6 +5,7 @@
 #include <cwchar>
 #include <cwctype>
 #include <new>
+#include <unordered_map>
 
 namespace {
 
@@ -36,7 +37,13 @@ std::wstring Lower(std::wstring value)
 
 bool EqualsNoCase(const std::wstring& a, const std::wstring& b)
 {
-    return _wcsicmp(a.c_str(), b.c_str()) == 0;
+    // NTFS-style comparison: BMP code units are folded with the Unicode simple
+    // uppercase table, astral (surrogate pair) code units are compared verbatim
+    // (CompareStringOrdinal would fold e.g. Deseret U+10428/U+10400, which NTFS
+    // keeps distinct). FoldUnicodeCase is 1:1 per UTF-16 code unit.
+    if (a.size() != b.size())
+        return false;
+    return hz::FoldUnicodeCase(a) == hz::FoldUnicodeCase(b);
 }
 
 std::wstring ArchiveExtensionOf(const std::wstring& absolutePath)
@@ -162,30 +169,6 @@ bool ComputeSingleTopFolder(HZ_Archive* archive)
     return result;
 }
 
-bool IsReservedWindowsDeviceName(const std::wstring& segment)
-{
-    const size_t dot = segment.find(L'.');
-    const std::wstring stem = (dot == std::wstring::npos) ? segment : segment.substr(0, dot);
-    std::wstring base = stem;
-    while (!base.empty() && base.back() == L' ')
-        base.pop_back();
-    if (base.size() == 3) {
-        if (_wcsicmp(base.c_str(), L"CON") == 0 ||
-            _wcsicmp(base.c_str(), L"PRN") == 0 ||
-            _wcsicmp(base.c_str(), L"AUX") == 0 ||
-            _wcsicmp(base.c_str(), L"NUL") == 0)
-            return true;
-    } else if (base.size() == 4) {
-        const wchar_t last = base[3];
-        if ((last >= L'1' && last <= L'9') || last == 0x00B9 || last == 0x00B2 || last == 0x00B3) {
-            if (_wcsnicmp(base.c_str(), L"COM", 3) == 0 ||
-                _wcsnicmp(base.c_str(), L"LPT", 3) == 0)
-                return true;
-        }
-    }
-    return false;
-}
-
 bool SanitizeEntryPath(
     const std::wstring& raw, bool stripSingleFolder, bool isSingleFolder,
     std::wstring* outRelative, bool* outSkipped)
@@ -232,16 +215,10 @@ bool SanitizeEntryPath(
             slash = s.size();
         const std::wstring segment = s.substr(pos, slash - pos);
         if (!segment.empty() && segment != L".") {
-            if (segment == L"..")
-                return false;
-            if (segment.back() == L'.' || segment.back() == L' ')
-                return false;
-            for (wchar_t c : segment) {
-                if (c < 0x20 || c == L':' || c == L'<' || c == L'>' ||
-                    c == L'"' || c == L'|' || c == L'?' || c == L'*')
-                    return false;
-            }
-            if (IsReservedWindowsDeviceName(segment))
+            // Same per-segment rules as HZ_RenameArchiveItemEx: '..', trailing
+            // dot/space, ADS colons, wildcards, invalid characters and Windows
+            // reserved device names are rejected for both paths.
+            if (!hz::ValidateArchivePathSegment(segment, nullptr))
                 return false;
             if (!clean.empty())
                 clean.push_back(L'\\');
@@ -388,6 +365,10 @@ struct ItemMetadata
 
 struct PendingDirectory
 {
+    // Borrowed handle to the directory object created/opened by GuardDirectory.
+    // It stays valid (and open) until the ExtractCallback is destroyed, and the
+    // metadata is written through it instead of re-opening a path.
+    HANDLE handle = INVALID_HANDLE_VALUE;
     std::wstring path;
     std::wstring display;
     ItemMetadata metadata;
@@ -438,28 +419,6 @@ HRESULT ApplyItemMetadataHandle(
     if (!::SetFileInformationByHandle(handle, FileBasicInfo, &basic, sizeof(basic)))
         return HRESULT_FROM_WIN32(::GetLastError());
     return S_OK;
-}
-
-HRESULT ApplyItemMetadata(
-    const std::wstring& fullPath, bool isDirectory, const ItemMetadata& metadata)
-{
-    if (!metadata.HasAny())
-        return S_OK;
-    // Never follow a final-component reparse point. Callers hold non-deletable
-    // directory handles for every ancestor, so this path cannot be redirected
-    // by swapping a parent directory between the check and the open.
-    const DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT |
-        (isDirectory ? FILE_FLAG_BACKUP_SEMANTICS : 0);
-    HANDLE handle = ::CreateFileW(
-        ToExtendedPath(fullPath).c_str(),
-        FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-        OPEN_EXISTING, flags, nullptr);
-    if (handle == INVALID_HANDLE_VALUE)
-        return HRESULT_FROM_WIN32(::GetLastError());
-    const HRESULT result = ApplyItemMetadataHandle(handle, isDirectory, metadata);
-    ::CloseHandle(handle);
-    return result;
 }
 
 bool LooksLikePeImage(const unsigned char* data, size_t size)
@@ -696,80 +655,85 @@ public:
     ~ExtractCallback()
     {
         if (currentStream_) {
+            // Cancellation/abort can bypass SetOperationResult; mark only our
+            // own temporary file for deletion through the handle we still own.
+            if (currentHasPendingTemp_ && currentFileHandle_ != INVALID_HANDLE_VALUE)
+                DeleteFileByHandle(currentFileHandle_);
             currentStream_->Release();
             currentStream_ = nullptr;
         }
-        // Cancellation/abort can bypass SetOperationResult; discard only our temp file.
-        if (!currentTempPath_.empty())
-            DeleteTempFileSafely(currentTempPath_);
         for (const auto& held : heldDirectories_) {
             if (held.handle != INVALID_HANDLE_VALUE)
                 ::CloseHandle(held.handle);
         }
         heldDirectories_.clear();
+        heldIndex_.clear();
     }
 
-    // Opens (and optionally creates) every directory component and keeps a
-    // handle open without FILE_SHARE_DELETE. As long as the guard lives, other
-    // processes cannot rename/delete a guarded directory or swap it for a
-    // junction. The final handle is returned for handle-relative operations.
+    // Opens (and optionally creates) every directory component relative to the
+    // previous component's handle, starting at the volume/share root, and keeps
+    // every handle open without FILE_SHARE_DELETE. That blocks rename/delete of
+    // a guarded directory, but it does NOT block an in-place
+    // FSCTL_SET_REPARSE_POINT conversion of an empty directory. The security
+    // boundary is therefore handle-relative I/O: every later create, rename and
+    // metadata write is expressed relative to one of these handles, and the
+    // kernel fails such an operation (STATUS_REPARSE_POINT_ENCOUNTERED) if the
+    // directory object was turned into a junction after it was opened.
     bool GuardDirectory(
         const std::wstring& directory, bool createMissing,
-        HANDLE* outHandle, DWORD* outError)
+        HANDLE* outHandle, HRESULT* outError)
     {
         if (outHandle)
             *outHandle = INVALID_HANDLE_VALUE;
         if (outError)
-            *outError = ERROR_INVALID_PARAMETER;
+            *outError = E_INVALIDARG;
         if (directory.empty())
             return false;
         const std::wstring full = GetFullPathString(directory);
         if (full.empty()) {
             if (outError)
-                *outError = ::GetLastError();
+                *outError = HRESULT_FROM_WIN32(::GetLastError());
             return false;
         }
         std::wstring root;
         std::vector<std::wstring> parts;
         if (!SplitAbsolutePathComponents(full, &root, &parts)) {
             if (outError)
-                *outError = ERROR_INVALID_NAME;
+                *outError = HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
             return false;
         }
         HANDLE rootHandle = FindHeldDirectory(root);
         if (rootHandle == INVALID_HANDLE_VALUE) {
-            DWORD error = ERROR_SUCCESS;
-            rootHandle = OpenOrCreateGuardedDirectory(root, false, &error);
-            if (rootHandle == INVALID_HANDLE_VALUE) {
+            const HRESULT rootHr = OpenRootDirectory(root, &rootHandle);
+            if (FAILED(rootHr)) {
                 if (outError)
-                    *outError = error;
+                    *outError = rootHr;
                 return false;
             }
-            heldDirectories_.push_back(HeldDirectory{Lower(root), rootHandle});
+            RememberHeldDirectory(root, rootHandle);
         }
         std::wstring current = root;
-        HANDLE last = rootHandle;
+        HANDLE parent = rootHandle;
         for (const auto& part : parts) {
             if (current.empty() || current.back() != L'\\')
                 current.push_back(L'\\');
             current += part;
             HANDLE held = FindHeldDirectory(current);
             if (held == INVALID_HANDLE_VALUE) {
-                DWORD error = ERROR_SUCCESS;
-                held = OpenOrCreateGuardedDirectory(current, createMissing, &error);
-                if (held == INVALID_HANDLE_VALUE) {
+                const HRESULT openHr = OpenDirectoryRelative(parent, part, createMissing, &held);
+                if (FAILED(openHr)) {
                     if (outError)
-                        *outError = error;
+                        *outError = openHr;
                     return false;
                 }
-                heldDirectories_.push_back(HeldDirectory{Lower(current), held});
+                RememberHeldDirectory(current, held);
             }
-            last = held;
+            parent = held;
         }
         if (outHandle)
-            *outHandle = last;
+            *outHandle = parent;
         if (outError)
-            *outError = ERROR_SUCCESS;
+            *outError = S_OK;
         return true;
     }
 
@@ -863,13 +827,17 @@ public:
         if (!outStream)
             return E_POINTER;
         *outStream = nullptr;
-        ReleaseCurrentStream();
+        DiscardCurrentTemp();
         ResetCurrentItem();
 
         const HRESULT controlHr = PollControl(control_);
         if (FAILED(controlHr))
             return controlHr;
-        if (askExtractMode != static_cast<Int32>(kAskExtract))
+        const bool extract = askExtractMode == static_cast<Int32>(kAskExtract);
+        // kAskExtract (0) writes the item, kAskTest (1) verifies it. Both modes
+        // validate the archive path; every other mode is a skip.
+        if (askExtractMode != static_cast<Int32>(kAskExtract) &&
+            askExtractMode != static_cast<Int32>(kAskTest))
             return S_OK;
         if (!archive_ || !archive_->iface)
             return E_FAIL;
@@ -882,26 +850,29 @@ public:
         hz::PropGuard pathProp;
         hr = archive_->iface->GetProperty(index, kPidPath, &pathProp.value);
         if (FAILED(hr))
-            return FailEngine(archive_->engine, hr, L"Could not read path of item %u", index);
+            return FailItem(hr, L"Could not read path of item %u", index);
         std::wstring rawPath;
         if ((!PropVariantToString(pathProp.value, &rawPath) || rawPath.empty()) &&
             !isDir && archive_->itemCount == 1) {
             rawPath = SynthesizeFallbackEntryName(archive_);
         }
         if (rawPath.empty()) {
-            return FailEngine(
-                archive_->engine, E_FAIL, L"Item %u has no usable UTF-16 path", index);
+            return FailItem(E_FAIL, L"Item %u has no usable UTF-16 path", index);
         }
 
         std::wstring rel;
         bool skipped = false;
         if (!SanitizeEntryPath(
                 rawPath, strip_, singleFolder_, &rel, &skipped)) {
-            return FailEngine(
-                archive_->engine, HRESULT_FROM_WIN32(ERROR_INVALID_NAME),
+            return FailItem(
+                HRESULT_FROM_WIN32(ERROR_INVALID_NAME),
                 L"Refusing unsafe archive path '%s'", rawPath.c_str());
         }
         if (skipped)
+            return S_OK;
+        // Test-only/validation pass: the same path rules as extraction apply to
+        // every selected entry, but no filesystem object is touched.
+        if (!extract)
             return S_OK;
 
         ItemMetadata metadata;
@@ -939,10 +910,10 @@ public:
 
         if (isDir) {
             HANDLE directoryHandle = INVALID_HANDLE_VALUE;
-            DWORD guardError = ERROR_SUCCESS;
+            HRESULT guardError = S_OK;
             if (!GuardDirectory(chosenPath, true, &directoryHandle, &guardError)) {
-                return FailEngine(
-                    archive_->engine, HRESULT_FROM_WIN32(guardError),
+                return FailItem(
+                    guardError,
                     L"Could not safely create directory '%s' (junction/symbolic link or access error)",
                     chosenPath.c_str());
             }
@@ -952,10 +923,12 @@ public:
                 currentDisplayPath_ = rel;
                 currentIsDir_ = true;
                 // Directory timestamps/attributes are applied only after every item has
-                // been processed (deepest first); otherwise later child creation would
-                // overwrite the directory's LastWriteTime again.
+                // been processed (deepest first), and always through the held directory
+                // handle; otherwise later child creation would overwrite the directory's
+                // LastWriteTime again.
                 if (metadata.HasAny())
-                    pendingDirectories_.push_back(PendingDirectory{chosenPath, rel, metadata});
+                    pendingDirectories_.push_back(
+                        PendingDirectory{directoryHandle, chosenPath, rel, metadata});
             }
             return S_OK;
         }
@@ -965,21 +938,30 @@ public:
         // is open must not be able to redirect the subsequent temp-file creation.
         std::wstring chosenParent = ParentDirectory(chosenPath);
         HANDLE parentHandle = INVALID_HANDLE_VALUE;
-        DWORD guardError = ERROR_SUCCESS;
+        HRESULT guardError = S_OK;
         if (chosenParent.empty() ||
             !GuardDirectory(chosenParent, true, &parentHandle, &guardError)) {
-            return FailEngine(
-                archive_->engine, HRESULT_FROM_WIN32(guardError),
+            return FailItem(
+                guardError,
                 L"Could not safely access parent directory for '%s' (junction/symbolic link or access error)",
                 chosenPath.c_str());
         }
 
         WIN32_FILE_ATTRIBUTE_DATA existing{};
         const bool exists = FileExistsAt(chosenPath, &existing);
+        // Overwrite authorization for the commit step. Replacing an existing
+        // destination is allowed ONLY when it existed at this check AND an
+        // overwrite was actually chosen for it (callback OVERWRITE /
+        // OVERWRITE_ALL, or the no-callback "overwrite existing files"
+        // default). A target that did not exist yet, a RENAME destination,
+        // SKIP/SKIP_ALL and CANCEL never authorize a replace: if a file appears
+        // at that name before commit, the non-replacing rename fails and the
+        // file is preserved (R2-01).
+        bool replaceAuthorized = false;
         if (exists) {
             if (existing.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                return FailEngine(
-                    archive_->engine, HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS),
+                return FailItem(
+                    HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS),
                     L"Cannot overwrite directory with file '%s'", chosenPath.c_str());
             }
             int32_t action = HZ_OW_OVERWRITE;
@@ -1005,14 +987,31 @@ public:
                 renameBuffer[kMaxRenameChars - 1] = L'\0';
                 if (action == HZ_OW_RENAME) {
                     if (!renameBuffer[0]) {
-                        return FailEngine(
-                            archive_->engine, E_INVALIDARG,
+                        return FailItem(
+                            E_INVALIDARG,
                             L"Overwrite callback returned RENAME without a destination path");
+                    }
+                    // The host chose this destination, but its final leaf must
+                    // still obey the same file-name rules as archive entries:
+                    // reserved device names, trailing dots/spaces, ADS colons,
+                    // wildcards and control characters are refused. An absolute
+                    // destination in another valid parent directory is allowed.
+                    // Validate the leaf the host actually supplied BEFORE
+                    // GetFullPathString: GetFullPathNameW silently strips trailing
+                    // dots and spaces, which would otherwise turn "trail." into
+                    // "trail" and defeat the rule.
+                    const std::wstring renameLeaf = LeafName(renameBuffer);
+                    const wchar_t* leafReason = nullptr;
+                    if (!hz::ValidateArchivePathSegment(renameLeaf, &leafReason)) {
+                        return FailItem(
+                            E_INVALIDARG,
+                            L"Overwrite callback returned an unsafe rename destination '%s' (%s)",
+                            renameBuffer, leafReason ? leafReason : L"invalid file name");
                     }
                     chosenPath = GetFullPathString(renameBuffer);
                     if (chosenPath.empty()) {
-                        return FailEngine(
-                            archive_->engine, E_FAIL,
+                        return FailItem(
+                            E_FAIL,
                             L"Rename destination '%s' is invalid", renameBuffer);
                     }
                 }
@@ -1029,45 +1028,65 @@ public:
             if (action == HZ_OW_SKIP)
                 return S_OK;
             if (action != HZ_OW_OVERWRITE && action != HZ_OW_RENAME) {
-                return FailEngine(
-                    archive_->engine, E_INVALIDARG,
+                return FailItem(
+                    E_INVALIDARG,
                     L"Overwrite callback returned unknown action %d", action);
             }
+            replaceAuthorized = action == HZ_OW_OVERWRITE;
         }
 
         // RENAME can choose a different parent outside the original destination.
         // Guard that parent chain as well before using the handle-relative rename.
         const std::wstring finalParent = ParentDirectory(chosenPath);
         if (finalParent.empty()) {
-            return FailEngine(
-                archive_->engine, HRESULT_FROM_WIN32(ERROR_INVALID_NAME),
+            return FailItem(
+                HRESULT_FROM_WIN32(ERROR_INVALID_NAME),
                 L"Could not resolve parent directory for '%s'", chosenPath.c_str());
         }
         if (!EqualsNoCase(finalParent, chosenParent) ||
             parentHandle == INVALID_HANDLE_VALUE) {
-            guardError = ERROR_SUCCESS;
+            guardError = S_OK;
             if (!GuardDirectory(finalParent, true, &parentHandle, &guardError)) {
-                return FailEngine(
-                    archive_->engine, HRESULT_FROM_WIN32(guardError),
+                return FailItem(
+                    guardError,
                     L"Could not safely access parent directory for '%s' (junction/symbolic link or access error)",
                     chosenPath.c_str());
             }
             chosenParent = finalParent;
         }
 
-        // Write to a unique sibling temp file; only promote it to the real name after
-        // 7-Zip reports a fully verified item. A corrupt item or mid-file cancellation
-        // must never truncate or delete the user's pre-existing destination file.
-        const std::wstring tempDirectory = chosenParent.empty() ? destAbs_ : chosenParent;
-        std::wstring tempPath;
+        // The final name is a leaf below the guarded parent handle; RENAME
+        // callbacks may pick another absolute destination, whose parent chain was
+        // just guarded above.
+        const std::wstring finalLeaf = LeafName(chosenPath);
+        if (finalLeaf.empty() || finalLeaf == L"." || finalLeaf == L"..") {
+            return FailItem(
+                HRESULT_FROM_WIN32(ERROR_INVALID_NAME),
+                L"Destination '%s' does not name a file", chosenPath.c_str());
+        }
+
+        // Write to a unique sibling temp file created relative to the guarded
+        // parent handle (FILE_CREATE, never overwriting); only promote it to the
+        // real name after 7-Zip reports a fully verified item. The name carries
+        // a 128-bit BCryptGenRandom component so an attacker cannot predict and
+        // pre-create the 64 retry candidates. A corrupt item or mid-file
+        // cancellation must never truncate or delete a pre-existing target.
         hz::IOutStream* stream = nullptr;
         HANDLE fileHandle = INVALID_HANDLE_VALUE;
+        hr = E_FAIL;
         for (uint32_t attempt = 0; attempt < 64 && !stream; ++attempt) {
-            tempPath = tempDirectory + L"\\hz-ext-" +
+            std::wstring randomHex;
+            if (!hz::GenerateRandomHex(&randomHex, 32)) {
+                return FailItem(
+                    E_FAIL,
+                    L"Could not generate a random temporary name for '%s'", chosenPath.c_str());
+            }
+            const std::wstring tempLeaf = L"hz-ext-" +
                 std::to_wstring(::GetCurrentProcessId()) + L"-" +
-                std::to_wstring(++nextTempId_) + L".tmp";
+                std::to_wstring(++nextTempId_) + L"-" + randomHex + L".tmp";
             fileHandle = INVALID_HANDLE_VALUE;
-            hr = CreateTransactionalOutFileStream(tempPath, &stream, &fileHandle);
+            hr = CreateTransactionalOutFileStreamRelative(
+                parentHandle, tempLeaf, &stream, &fileHandle);
             if (SUCCEEDED(hr) && stream)
                 break;
             const bool tempAlreadyExists = hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) ||
@@ -1077,12 +1096,12 @@ public:
             stream = nullptr;
         }
         if (FAILED(hr)) {
-            return FailEngine(
-                archive_->engine, hr, L"Could not create temporary output file for '%s'", chosenPath.c_str());
+            return FailItem(
+                hr, L"Could not create temporary output file for '%s'", chosenPath.c_str());
         }
         if (!stream) {
-            return FailEngine(
-                archive_->engine, E_FAIL, L"Could not allocate temporary output for '%s'", chosenPath.c_str());
+            return FailItem(
+                E_FAIL, L"Could not allocate temporary output for '%s'", chosenPath.c_str());
         }
         stream->AddRef();
         currentStream_ = stream;
@@ -1090,7 +1109,8 @@ public:
         {
             std::lock_guard<std::mutex> lock(progressMutex_);
             currentPathAbs_ = chosenPath;
-            currentTempPath_ = tempPath;
+            currentHasPendingTemp_ = true;
+            currentReplaceAuthorized_ = replaceAuthorized;
             currentDisplayPath_ = rel;
             currentIsDir_ = false;
             currentMetadata_ = metadata;
@@ -1109,51 +1129,91 @@ public:
     {
         const bool ok = opRes == kOpOK;
         std::wstring finalPath;
-        std::wstring tempPath;
         std::wstring display;
         bool isDir = false;
+        bool hasPendingTemp = false;
+        bool replaceAuthorized = false;
         ItemMetadata metadata;
         HANDLE fileHandle = INVALID_HANDLE_VALUE;
         HANDLE parentHandle = INVALID_HANDLE_VALUE;
         {
             std::lock_guard<std::mutex> lock(progressMutex_);
             finalPath = currentPathAbs_;
-            tempPath = currentTempPath_;
             display = currentDisplayPath_;
             isDir = currentIsDir_;
+            hasPendingTemp = currentHasPendingTemp_;
+            replaceAuthorized = currentReplaceAuthorized_;
             metadata = currentMetadata_;
             fileHandle = currentFileHandle_;
             parentHandle = currentParentHandle_;
         }
         if (!ok) {
-            ReleaseCurrentStream();
-            if (!tempPath.empty())
-                DeleteTempFileSafely(tempPath);
+            DiscardCurrentTemp();
             RecordFailure(OperationResultToHResult(opRes), OperationResultText(opRes), display);
         } else if (!isDir && !finalPath.empty()) {
             const std::wstring leaf = LeafName(finalPath);
-            if (tempPath.empty() || fileHandle == INVALID_HANDLE_VALUE ||
+            if (!hasPendingTemp || fileHandle == INVALID_HANDLE_VALUE ||
                 parentHandle == INVALID_HANDLE_VALUE || leaf.empty()) {
-                ReleaseCurrentStream();
-                if (!tempPath.empty())
-                    DeleteTempFileSafely(tempPath);
+                DiscardCurrentTemp();
                 RecordFailure(E_FAIL, L"internal error: missing temporary output", display);
             } else {
-                // Rename through the already-open temp-file handle relative to the
-                // guarded parent directory. There is no check-then-MoveFileEx window:
-                // neither the temp file nor any ancestor can be swapped by another
-                // process while this call runs.
-                const HRESULT renameHr = RenameOutFileStreamHandle(
-                    fileHandle, finalPath, true);
+                // Promote the already-open temp-file handle with a leaf name
+                // relative to the guarded parent directory handle
+                // (FILE_RENAME_INFO::RootDirectory). The destination is never
+                // re-parsed from a path, so an in-place junction conversion of the
+                // parent makes this call fail instead of redirecting the file.
+                // ReplaceIfExists is used ONLY when the target existed at the
+                // check and an overwrite was explicitly authorized; otherwise the
+                // rename cannot replace a file that appeared in the meantime.
+                HRESULT renameHr = RenameOutFileStreamHandle(
+                    fileHandle, parentHandle, leaf, replaceAuthorized);
+                if (FAILED(renameHr) && replaceAuthorized &&
+                    renameHr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)) {
+                    // Explicit overwrite of an existing read-only target: clear
+                    // ONLY the READONLY bit on the target itself (handle-relative,
+                    // never following a link) and retry the replace once. The
+                    // old content is untouched until the rename succeeds.
+                    bool cleared = false;
+                    const HRESULT clearHr = SetReadOnlyAttributeRelative(
+                        parentHandle, leaf, false, &cleared);
+                    if (SUCCEEDED(clearHr) && cleared) {
+                        renameHr = RenameOutFileStreamHandle(
+                            fileHandle, parentHandle, leaf, true);
+                        if (FAILED(renameHr)) {
+                            // Best effort: put the READONLY bit back so a failed
+                            // retry leaves the original target as it was.
+                            bool restored = false;
+                            SetReadOnlyAttributeRelative(parentHandle, leaf, true, &restored);
+                        }
+                    }
+                }
                 if (FAILED(renameHr)) {
-                    ReleaseCurrentStream();
-                    DeleteTempFileSafely(tempPath);
-                    RecordFailure(
-                        renameHr,
-                        L"Could not replace destination file (" +
-                            FormatHResult(renameHr) + L")",
-                        display);
+                    DiscardCurrentTemp();
+                    // A non-authorized commit may also fail with ACCESS_DENIED when
+                    // the destination that appeared is open/read-only. If the final
+                    // path exists now, report the refusal to overwrite rather than a
+                    // misleading "could not replace" error.
+                    const bool destinationNowExists = !replaceAuthorized &&
+                        ::GetFileAttributesW(ToExtendedPath(finalPath).c_str()) != INVALID_FILE_ATTRIBUTES;
+                    const bool refusedOverwrite =
+                        !replaceAuthorized &&
+                        (destinationNowExists ||
+                         renameHr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) ||
+                         renameHr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS));
+                    if (refusedOverwrite) {
+                        RecordFailure(
+                            renameHr,
+                            L"Refusing to overwrite destination that appeared during extraction (not authorized for replace)",
+                            display);
+                    } else {
+                        RecordFailure(
+                            renameHr,
+                            L"Could not replace destination file (" +
+                                FormatHResult(renameHr) + L")",
+                            display);
+                    }
                 } else {
+                    MarkTempPublished();
                     // Keep the file handle open while reporting the committed path.
                     // Zone.Identifier writes use FILE_SHARE_READ|WRITE|DELETE, so the
                     // callback can attach the ADS. Metadata is then applied through
@@ -1178,7 +1238,9 @@ public:
                 }
             }
         } else {
-            ReleaseCurrentStream();
+            // Directories and skipped/no-op items never own a temp file, but use
+            // the handle-based discard so a stray pending temp can never leak.
+            DiscardCurrentTemp();
         }
         ResetCurrentItem();
         return S_OK;
@@ -1223,7 +1285,13 @@ public:
                 return depthOf(a.path) > depthOf(b.path);
             });
         for (const auto& entry : pending) {
-            const HRESULT hr = ApplyItemMetadata(entry.path, true, entry.metadata);
+            if (entry.handle == INVALID_HANDLE_VALUE)
+                continue;
+            // Apply through the directory handle obtained when the directory was
+            // created/opened; no path is resolved again. ApplyItemMetadataHandle
+            // re-reads FileAttributeTagInfo first, so a directory converted in
+            // place to a junction is rejected instead of written through.
+            const HRESULT hr = ApplyItemMetadataHandle(entry.handle, true, entry.metadata);
             if (FAILED(hr)) {
                 RecordFailure(
                     hr,
@@ -1241,83 +1309,60 @@ private:
         HANDLE handle = INVALID_HANDLE_VALUE;
     };
 
+    void RememberHeldDirectory(const std::wstring& path, HANDLE handle)
+    {
+        const std::wstring key = hz::FoldUnicodeCase(path);
+        heldIndex_.emplace(key, heldDirectories_.size());
+        heldDirectories_.push_back(HeldDirectory{key, handle});
+    }
+
     HANDLE FindHeldDirectory(const std::wstring& path) const noexcept
     {
-        const std::wstring key = Lower(path);
-        for (const auto& held : heldDirectories_) {
-            if (held.key == key)
-                return held.handle;
-        }
-        return INVALID_HANDLE_VALUE;
+        const std::wstring key = hz::FoldUnicodeCase(path);
+        const auto found = heldIndex_.find(key);
+        if (found == heldIndex_.end() || found->second >= heldDirectories_.size())
+            return INVALID_HANDLE_VALUE;
+        return heldDirectories_[found->second].handle;
     }
 
-    static HANDLE OpenGuardedDirectory(
-        const std::wstring& path, DWORD* error) noexcept
+    // Marks the current temporary file for deletion through the handle that owns
+    // it (FileDispositionInfo) and releases the stream. Cleanup never re-resolves
+    // a path, so a junction cannot redirect the delete.
+    void DiscardCurrentTemp()
     {
-        HANDLE handle = ::CreateFileW(
-            ToExtendedPath(path).c_str(),
-            FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-        if (handle == INVALID_HANDLE_VALUE) {
-            if (error)
-                *error = ::GetLastError();
-            return INVALID_HANDLE_VALUE;
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        bool pending = false;
+        {
+            std::lock_guard<std::mutex> lock(progressMutex_);
+            handle = currentFileHandle_;
+            pending = currentHasPendingTemp_;
+            currentHasPendingTemp_ = false;
         }
-        FILE_ATTRIBUTE_TAG_INFO tag{};
-        if (!::GetFileInformationByHandleEx(
-                handle, FileAttributeTagInfo, &tag, sizeof(tag))) {
-            const DWORD queryError = ::GetLastError();
-            ::CloseHandle(handle);
-            if (error)
-                *error = queryError;
-            return INVALID_HANDLE_VALUE;
-        }
-        if ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-            ::CloseHandle(handle);
-            if (error)
-                *error = ERROR_CANT_ACCESS_FILE;
-            return INVALID_HANDLE_VALUE;
-        }
-        if ((tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-            ::CloseHandle(handle);
-            if (error)
-                *error = ERROR_DIRECTORY;
-            return INVALID_HANDLE_VALUE;
-        }
-        if (error)
-            *error = ERROR_SUCCESS;
-        return handle;
+        if (pending && handle != INVALID_HANDLE_VALUE)
+            DeleteFileByHandle(handle);
+        ReleaseCurrentStream();
     }
 
-    static HANDLE OpenOrCreateGuardedDirectory(
-        const std::wstring& path, bool createMissing, DWORD* error) noexcept
+    void MarkTempPublished()
     {
-        HANDLE handle = OpenGuardedDirectory(path, error);
-        if (handle != INVALID_HANDLE_VALUE)
-            return handle;
-        const DWORD openError = error ? *error : ERROR_SUCCESS;
-        if (!createMissing ||
-            (openError != ERROR_FILE_NOT_FOUND && openError != ERROR_PATH_NOT_FOUND))
-            return INVALID_HANDLE_VALUE;
-        if (!::CreateDirectoryW(ToExtendedPath(path).c_str(), nullptr)) {
-            const DWORD createError = ::GetLastError();
-            if (createError != ERROR_ALREADY_EXISTS) {
-                if (error)
-                    *error = createError;
-                return INVALID_HANDLE_VALUE;
-            }
-        }
-        return OpenGuardedDirectory(path, error);
+        std::lock_guard<std::mutex> lock(progressMutex_);
+        currentHasPendingTemp_ = false;
     }
 
-    // The parent directory is held without FILE_SHARE_DELETE for the whole
-    // extraction, so this path cannot be redirected through a swapped ancestor.
-    void DeleteTempFileSafely(const std::wstring& tempPath)
+    // Records the detailed reason as the first callback error (so it survives
+    // the generic "extract failed" wrapper in HZ_ExtractArchiveEx) and also sets
+    // it as the engine's last error.
+    HRESULT FailItem(HRESULT hr, const wchar_t* format, ...)
     {
-        if (tempPath.empty())
-            return;
-        ::DeleteFileW(ToExtendedPath(tempPath).c_str());
+        wchar_t buffer[1800];
+        buffer[0] = L'\0';
+        va_list args;
+        va_start(args, format);
+        _vsnwprintf_s(buffer, _countof(buffer), _TRUNCATE, format, args);
+        va_end(args);
+        const std::wstring text(buffer);
+        RecordFailure(hr, text, std::wstring());
+        return FailEngine(archive_->engine, hr, L"%s", text.c_str());
     }
 
     void ReleaseCurrentStream() noexcept
@@ -1334,9 +1379,10 @@ private:
     {
         std::lock_guard<std::mutex> lock(progressMutex_);
         currentPathAbs_.clear();
-        currentTempPath_.clear();
         currentDisplayPath_.clear();
         currentIsDir_ = false;
+        currentHasPendingTemp_ = false;
+        currentReplaceAuthorized_ = false;
         currentMetadata_ = ItemMetadata{};
         currentFileHandle_ = INVALID_HANDLE_VALUE;
         currentParentHandle_ = INVALID_HANDLE_VALUE;
@@ -1367,6 +1413,7 @@ private:
     HZ_FileCommittedCallback fileCommittedCb_ = nullptr;
     void* fileUserData_ = nullptr;
     std::vector<HeldDirectory> heldDirectories_;
+    std::unordered_map<std::wstring, size_t> heldIndex_;
 
     uint64_t total_ = 0;
     uint64_t startedTick_ = 0;
@@ -1379,7 +1426,8 @@ private:
     HANDLE currentFileHandle_ = INVALID_HANDLE_VALUE;
     HANDLE currentParentHandle_ = INVALID_HANDLE_VALUE;
     std::wstring currentPathAbs_;
-    std::wstring currentTempPath_;
+    bool currentHasPendingTemp_ = false;
+    bool currentReplaceAuthorized_ = false;
     std::wstring currentDisplayPath_;
     bool currentIsDir_ = false;
     ItemMetadata currentMetadata_;
@@ -1586,6 +1634,10 @@ HRESULT OpenOnBackend(
                                 out->iface = std::move(candidateHolder);
                                 out->formatName = L"7z";
                                 out->headersEncrypted = callback->PasswordRequested();
+                                if (callback->HasCachedPassword()) {
+                                    out->hasCachedPassword = true;
+                                    out->cachedPassword = callback->CachedPassword();
+                                }
                                 out->pePrefixedContainer = true;
                                 opened = true;
                             } else {
@@ -1682,11 +1734,14 @@ HRESULT PasswordFromCallback(
         return E_ABORT;
     wchar_t buffer[kMaxPasswordChars]{};
     const int32_t result = callback(userData, buffer, kMaxPasswordChars);
-    if (result != 1)
+    if (result != 1) {
+        ::SecureZeroMemory(buffer, sizeof(buffer));
         return E_ABORT;
+    }
     buffer[kMaxPasswordChars - 1] = L'\0';
     const size_t length = std::wcslen(buffer);
     *outPassword = SysAllocStringLen(buffer, static_cast<UINT>(length));
+    ::SecureZeroMemory(buffer, sizeof(buffer));
     return *outPassword ? S_OK : E_OUTOFMEMORY;
 }
 
@@ -2074,14 +2129,14 @@ int32_t HZ_ExtractArchiveEx(
         return E_OUTOFMEMORY;
     hz::ComPtr<hz::IArchiveExtractCallback> holder(callback);
     if (!testOnly) {
-        // Create/open the destination chain only through guarded directory handles.
-        // This also rejects a destination root that is itself a junction/symlink
-        // and prevents a missing root from being created through a swapped ancestor.
+        // Create/open the destination chain component by component, each relative
+        // to the previously validated directory handle. This also rejects a
+        // destination root that is itself a junction/symlink.
         HANDLE rootHandle = INVALID_HANDLE_VALUE;
-        DWORD guardError = ERROR_SUCCESS;
+        HRESULT guardError = S_OK;
         if (!callback->GuardDirectory(destAbs, true, &rootHandle, &guardError)) {
             return FailEngine(
-                archive->engine, HRESULT_FROM_WIN32(guardError),
+                archive->engine, guardError,
                 L"Could not safely create destination directory '%s' (junction/symbolic link or access error)",
                 destAbs.c_str());
         }
@@ -2101,16 +2156,13 @@ int32_t HZ_ExtractArchiveEx(
     // item has been created, so they cannot be overwritten by later children.
     callback->ApplyPendingDirectoryMetadata();
 
-    if (extractHr != S_OK) {
-        if (extractHr == E_ABORT) {
-            return FailEngine(archive->engine, extractHr, L"Archive operation was cancelled");
-        }
-        const HRESULT failure = FAILED(extractHr) ? extractHr : E_FAIL;
-        return FailEngine(
-            archive->engine, failure, L"%s failed (native status %s)",
-            testOnly ? L"Testing archive" : L"Extracting archive",
-            FormatHResult(extractHr).c_str());
+    if (extractHr == E_ABORT) {
+        return FailEngine(archive->engine, extractHr, L"Archive operation was cancelled");
     }
+    // A failure recorded while producing an item (unsafe archive path, refused
+    // junction, failed handle-relative create/promote, ...) carries the concrete
+    // reason. Report it instead of letting the generic extractHr text below
+    // overwrite the diagnostic.
     if (callback->GetErrorCount() > 0) {
         std::wstring message = callback->GetFirstErrorText();
         if (!callback->GetFirstErrorPath().empty())
@@ -2118,6 +2170,13 @@ int32_t HZ_ExtractArchiveEx(
         return FailEngine(
             archive->engine, callback->GetFirstError(), L"%s",
             message.c_str());
+    }
+    if (extractHr != S_OK) {
+        const HRESULT failure = FAILED(extractHr) ? extractHr : E_FAIL;
+        return FailEngine(
+            archive->engine, failure, L"%s failed (native status %s)",
+            testOnly ? L"Testing archive" : L"Extracting archive",
+            FormatHResult(extractHr).c_str());
     }
     return S_OK;
 }

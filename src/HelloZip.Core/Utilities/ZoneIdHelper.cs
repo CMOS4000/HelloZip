@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 
 namespace HelloZip.Core.Utilities;
@@ -15,7 +16,7 @@ public static class ZoneIdHelper
     private const uint FILE_SHARE_ALL = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
 
-    private static string ToExtendedPath(string path)
+    internal static string ToExtendedPath(string path)
     {
         if (string.IsNullOrEmpty(path))
             return path;
@@ -107,6 +108,15 @@ public static class ZoneIdHelper
     /// are preserved) and always restored after the ADS write attempt. Returns the number of files
     /// that could not be marked; mode 0 or an archive without a zone stream returns 0.
     /// </summary>
+    /// <remarks>
+    /// SECURITY: propagation must happen while the destination is still protected by the native
+    /// extraction handles, i.e. synchronously from the <c>FileCommitted</c> callback, and the
+    /// archive's zone stream is read once. This method only checks the final component of each
+    /// path; a caller that defers it until after extraction (or passes arbitrary paths) lets a
+    /// concurrently swapped intermediate junction redirect the ADS write outside the destination.
+    /// New code should create one <see cref="ZoneIdPropagator"/> and call
+    /// <see cref="ZoneIdPropagator.Propagate"/> inside the callback for every committed file.
+    /// </remarks>
     public static int PropagateToFiles(string archivePath, IEnumerable<string> files, uint mode)
     {
         ArgumentNullException.ThrowIfNull(files);
@@ -114,19 +124,7 @@ public static class ZoneIdHelper
             return 0;
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
 
-        byte[]? zoneBytes;
-        try
-        {
-            zoneBytes = ReadZoneStream(archivePath);
-        }
-        catch
-        {
-            return 0;
-        }
-        if (zoneBytes is null || zoneBytes.Length == 0)
-            return 0;
-
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var propagator = new ZoneIdPropagator(archivePath, mode);
         var failures = 0;
         foreach (var rawPath in files)
         {
@@ -135,45 +133,8 @@ public static class ZoneIdHelper
                 failures++;
                 continue;
             }
-
-            string fullPath;
-            try
-            {
-                fullPath = Path.GetFullPath(rawPath);
-            }
-            catch
-            {
+            if (propagator.Propagate(rawPath) != 0)
                 failures++;
-                continue;
-            }
-            if (!seen.Add(fullPath))
-                continue;
-
-            if (mode == 2 && !IsMode2Extension(Path.GetExtension(fullPath)))
-                continue;
-
-            try
-            {
-                var extended = ToExtendedPath(fullPath);
-                var attributes = File.GetAttributes(extended);
-                // Only regular files are expected here. Directories are skipped (never recursed)
-                // and reparse points are skipped rather than writing through a symlink/junction.
-                if ((attributes & FileAttributes.Directory) != 0)
-                    continue;
-                if ((attributes & FileAttributes.ReparsePoint) != 0)
-                {
-                    failures++;
-                    continue;
-                }
-                if (!TryWriteZoneStreamPreservingAttributes(extended, attributes, zoneBytes))
-                    failures++;
-            }
-            catch
-            {
-                // Missing file, permission denied, non-NTFS volume, etc.: report as a failure but
-                // keep processing the remaining committed files.
-                failures++;
-            }
         }
         return failures;
     }
@@ -230,7 +191,7 @@ public static class ZoneIdHelper
         }
     }
 
-    private static bool TryWriteZoneStreamPreservingAttributes(
+    internal static bool TryWriteZoneStreamPreservingAttributes(
         string filePath, FileAttributes originalAttributes, byte[] zoneBytes)
     {
         var readOnly = (originalAttributes & FileAttributes.ReadOnly) != 0;
@@ -259,5 +220,97 @@ public static class ZoneIdHelper
             }
         }
         return writeSucceeded;
+    }
+}
+
+/// <summary>
+/// Stateless-per-instance, thread-safe Zone.Identifier propagator for one archive and mode.
+/// The archive's zone stream is read once at construction (never re-read per file), so one
+/// instance can be created before extraction and reused for every committed file. Instances do
+/// not hold handles or mutate shared state beyond their own per-path dedupe set; concurrent
+/// calls to <see cref="Propagate"/> are safe.
+/// </summary>
+/// <remarks>
+/// SECURITY CONTRACT: <see cref="Propagate"/> performs path-based ADS I/O and only verifies the
+/// final path component. It MUST be called from inside the native <c>FileCommitted</c> callback
+/// (or while the destination's parent directories are otherwise pinned by protected handles),
+/// synchronously for each file, never as a deferred post-extraction pass over collected paths.
+/// Once extraction has returned and the native handles are released, an intermediate directory
+/// can be swapped for a junction and the ADS write would land outside the destination.
+/// </remarks>
+public sealed class ZoneIdPropagator
+{
+    private readonly uint _mode;
+    private readonly byte[]? _zoneBytes;
+    private readonly ConcurrentDictionary<string, byte> _seen = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Reads the archive's Zone.Identifier stream once. A missing/empty stream (or a non-NTFS
+    /// source, mode 0) leaves the propagator as a no-op that reports no failures.
+    /// </summary>
+    public ZoneIdPropagator(string archivePath, uint mode)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
+        _mode = mode;
+        if (mode == 0)
+            return;
+        try
+        {
+            var bytes = ZoneIdHelper.ReadZoneStream(archivePath);
+            if (bytes is { Length: > 0 })
+                _zoneBytes = bytes;
+        }
+        catch
+        {
+            _zoneBytes = null;
+        }
+    }
+
+    /// <summary>
+    /// Propagates the cached zone bytes to one committed file. Returns 0 when the file was marked,
+    /// skipped (mode 0, no zone stream, filtered extension, directory, or a duplicate path seen
+    /// earlier on this instance), and 1 when marking failed (invalid/missing path, reparse point,
+    /// or a write/attribute failure). Never throws for filesystem failures.
+    /// </summary>
+    public int Propagate(string filePath)
+    {
+        if (_mode == 0 || _zoneBytes is null)
+            return 0;
+        if (string.IsNullOrWhiteSpace(filePath))
+            return 1;
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(filePath);
+        }
+        catch
+        {
+            return 1;
+        }
+        if (!_seen.TryAdd(fullPath, 0))
+            return 0;
+
+        if (_mode == 2 && !ZoneIdHelper.IsMode2Extension(Path.GetExtension(fullPath)))
+            return 0;
+
+        try
+        {
+            var extended = ZoneIdHelper.ToExtendedPath(fullPath);
+            var attributes = File.GetAttributes(extended);
+            // Only regular files are expected here. Directories are skipped (never recursed)
+            // and reparse points are skipped rather than writing through a symlink/junction.
+            if ((attributes & FileAttributes.Directory) != 0)
+                return 0;
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                return 1;
+            return ZoneIdHelper.TryWriteZoneStreamPreservingAttributes(extended, attributes, _zoneBytes) ? 0 : 1;
+        }
+        catch
+        {
+            // Missing file, permission denied, non-NTFS volume, etc.: report as a failure but
+            // keep the propagator usable for the remaining committed files.
+            return 1;
+        }
     }
 }

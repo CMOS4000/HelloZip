@@ -27,8 +27,8 @@
   <data name="Common.Replace" xml:space="preserve"><value>替换</value></data>
   <data name="Common.Yes" xml:space="preserve"><value>是</value></data>
   <data name="Common.No" xml:space="preserve"><value>否</value></data>
-  <data name="Common.Auto" xml:space="preserve"><value>* 自动</value></data>
-  <data name="Common.AutoThreads" xml:space="preserve"><value>* {0}（自动）</value></data>
+  <data name="Common.Auto" xml:space="preserve"><value>自动</value></data>
+  <data name="Common.AutoThreads" xml:space="preserve"><value>{0}（自动）</value></data>
   <data name="Common.MoveUp" xml:space="preserve"><value>上移</value></data>
   <data name="Common.MoveDown" xml:space="preserve"><value>下移</value></data>
   <data name="Common.ResetDefault" xml:space="preserve"><value>恢复默认</value></data>
@@ -43,7 +43,7 @@
   <data name="Common.WrongPasswordTitle" xml:space="preserve"><value>密码可能不正确</value></data>
   <data name="Common.PasswordBookEmpty" xml:space="preserve"><value>密码本为空</value></data>
   <data name="Common.PasswordBookPickTooltip" xml:space="preserve"><value>从密码本选择已保存密码</value></data>
-  <data name="Common.PasswordBookButton" xml:space="preserve"><value>密码本...</value></data>
+  <data name="Common.PasswordBookButton" xml:space="preserve"><value>密码本</value></data>
   <data name="Common.ShowPassword" xml:space="preserve"><value>显示密码</value></data>
   <data name="Common.BusyMessage" xml:space="preserve"><value>当前已有任务正在执行，请等待其完成。</value></data>
   <data name="Common.EmptyNotAllowed" xml:space="preserve"><value>内容不能为空。</value></data>
@@ -107,11 +107,14 @@
 {0}</value></data>
   <data name="Msg.DragExtractFailed" xml:space="preserve"><value>拖出失败：{0}</value></data>
   <data name="Msg.DragEntryMissing" xml:space="preserve"><value>无法从压缩包提取拖出文件。</value></data>
+<data name="Msg.ExternalArgsFailed" xml:space="preserve"><value>无法处理转交的启动参数：{0}</value></data>
 
   <data name="Cmd.AddSelectFirst" xml:space="preserve"><value>请先选择要压缩的文件或文件夹。</value></data>
   <data name="Cmd.InputMissing" xml:space="preserve"><value>部分输入路径不存在。</value></data>
-  <data name="Cmd.DeleteSourceSkippedInside" xml:space="preserve"><value>已跳过“压缩后删除源”：输出归档位于选中的源文件/文件夹内（或与源文件相同），回收源会把刚生成的归档一并删除，因此所有源文件均已保留。</value></data>
+  <data name="Cmd.DeleteSourceSkippedInside" xml:space="preserve"><value>已跳过“压缩后删除源”：输出归档位于选中的源文件/文件夹内（或与源文件相同），删除源会把刚生成的归档一并删除，因此所有源文件均已保留。</value></data>
   <data name="Cmd.DeleteSourceSkippedMissing" xml:space="preserve"><value>未找到刚生成的输出归档，已跳过“压缩后删除源”并将所有源文件保留。</value></data>
+<data name="Cmd.DeleteSourceEmptyPath" xml:space="preserve"><value>路径为空。</value></data>
+<data name="Cmd.DeleteSourceStillExists" xml:space="preserve"><value>项目仍然存在（可能被占用或权限不足）。</value></data>
   <data name="Cmd.VolumeTargetExists" xml:space="preserve"><value>分卷创建要求目标归档尚不存在（已存在同名分卷文件，例如 .001）。请先移走或重命名已有分卷，或更改输出名称/位置。</value></data>
   <data name="Cmd.ConfirmReplaceArchive" xml:space="preserve"><value>目标文件“{0}”已存在。
 替换会保留原归档，直到新归档完整写入成功后才会生效。</value></data>
@@ -122,20 +125,33 @@
   <data name="Cmd.PackingTar" xml:space="preserve"><value>正在打包为 TAR…</value></data>
   <data name="Cmd.BuildingSfx" xml:space="preserve"><value>正在合成 SFX 自解压可执行文件…</value></data>
   <data name="Cmd.CompressDoneTitle" xml:space="preserve"><value>压缩完成</value></data>
-  <data name="Cmd.CompressDoneMsg" xml:space="preserve"><value>压缩完成：
-{0}</value></data>
   <data name="Cmd.CompressSummaryCounts" xml:space="preserve"><value>{0} 个文件夹，{1} 个文件已压缩</value></data>
   <data name="Cmd.CompressSizeFmt" xml:space="preserve"><value>压缩包大小：{0}</value></data>
   <data name="Cmd.CompressEachSummaryCounts" xml:space="preserve"><value>已生成 {0} 个压缩包 · {1} 个文件夹，{2} 个文件已压缩</value></data>
   <data name="Cmd.CompressHashBtn" xml:space="preserve"><value>压缩包哈希</value></data>
   <data name="Cmd.DeleteSourcesBtn" xml:space="preserve"><value>删除源文件</value></data>
   <data name="Cmd.DeleteSourcesConfirm" xml:space="preserve"><value>确定将此次压缩的 {0} 个源项目移至回收站吗？</value></data>
+  <data name="Cmd.DeleteSourcesPermanentConfirm" xml:space="preserve"><value>确定永久删除此次压缩的 {0} 个源项目吗？
+
+永久删除不会将文件放入回收站，无法恢复。</value></data>
+<data name="Cmd.DeletePermanentButton" xml:space="preserve"><value>永久删除</value></data>
+<data name="Cmd.DeleteSourcesRecycleFailed" xml:space="preserve"><value>有 {0} 个源项目未能移至回收站：
+{1}</value></data>
+<data name="Cmd.DeleteSourcesDeleteFailed" xml:space="preserve"><value>有 {0} 个源项目未能永久删除（仍保留在磁盘上）：
+{1}</value></data>
+<data name="Cmd.AutoRecycleSourcesFailed" xml:space="preserve"><value>压缩已完成，但有 {0} 个源项目未能移至回收站：
+{1}</value></data>
+<data name="Cmd.AutoDeleteSourcesFailed" xml:space="preserve"><value>压缩已完成，但有 {0} 个源项目未能永久删除（仍保留在磁盘上）：
+{1}</value></data>
   <data name="Cmd.SourcesRecycled" xml:space="preserve"><value>已将源文件移至回收站。</value></data>
+  <data name="Cmd.SourcesDeleted" xml:space="preserve"><value>已永久删除源文件。</value></data>
   <data name="Cmd.ExtractSummaryCounts" xml:space="preserve"><value>{0} 个文件夹，{1} 个文件已解压</value></data>
   <data name="Cmd.SmartExtractSummaryCounts" xml:space="preserve"><value>{0} / {1} 个压缩包 · {2} 个文件夹，{3} 个文件已解压</value></data>
   <data name="Cmd.DeleteArchiveBtn" xml:space="preserve"><value>删除原压缩包</value></data>
   <data name="Cmd.DeleteArchiveConfirm" xml:space="preserve"><value>确定将原压缩包（共 {0} 个文件）移至回收站吗？</value></data>
   <data name="Cmd.ArchiveRecycled" xml:space="preserve"><value>已将原压缩包移至回收站。</value></data>
+<data name="Cmd.DeleteArchiveFailed" xml:space="preserve"><value>有 {0} 个原压缩包文件未能移至回收站：
+{1}</value></data>
   <data name="Cmd.CompressFailedTitle" xml:space="preserve"><value>压缩失败</value></data>
 
   <data name="Cmd.EachTitle" xml:space="preserve"><value>分别压缩</value></data>
@@ -159,8 +175,13 @@
 {1}</value></data>
   <data name="Cmd.EachRecycleHeader" xml:space="preserve"><value>
 
-以下源文件/文件夹未回收（回收会删除刚生成的归档或没有对应输出）：
+以下源文件/文件夹未删除（删除会移除刚生成的归档或没有对应输出）：
 {0}</value></data>
+<data name="Cmd.EachDeleteFailedHeader" xml:space="preserve"><value>
+
+以下源文件/文件夹未能删除（仍保留在磁盘上）：
+{0}</value></data>
+<data name="Cmd.EachDeleteFailedItem" xml:space="preserve"><value>{0}（{1}）</value></data>
 
   <data name="Cmd.ExtractSelectFirst" xml:space="preserve"><value>请先打开一个压缩包，或选择要解压的压缩包文件。</value></data>
   <data name="Cmd.NoExtractableItems" xml:space="preserve"><value>所选项目没有可提取的文件。</value></data>
@@ -169,8 +190,6 @@
   <data name="Cmd.ExtractingTitle" xml:space="preserve"><value>正在解压</value></data>
   <data name="Cmd.WritingExtracted" xml:space="preserve"><value>正在写入解压结果…</value></data>
   <data name="Cmd.ExtractDoneTitle" xml:space="preserve"><value>解压完成</value></data>
-  <data name="Cmd.ExtractDoneMsg" xml:space="preserve"><value>解压完成：
-{0}</value></data>
   <data name="Cmd.ExtractZoneWarning" xml:space="preserve"><value>
 
 有 {0} 个已解压文件未能写入来源区域标记（Zone.Identifier）。</value></data>
@@ -179,9 +198,8 @@
 
   <data name="Cmd.SmartExtractTitle" xml:space="preserve"><value>智能解压</value></data>
   <data name="Cmd.SmartExtractNone" xml:space="preserve"><value>没有找到可解压的压缩包。</value></data>
+<data name="Cmd.SmartExtractUnsafeDestination" xml:space="preserve"><value>无法为“{0}”确定安全的解压目标文件夹：{1}</value></data>
   <data name="Cmd.SmartExtractPickFolder" xml:space="preserve"><value>选择智能解压目标文件夹</value></data>
-  <data name="Cmd.SmartExtractDone" xml:space="preserve"><value>智能解压完成：{0} / {1} 个压缩包。
-目标位置：{2}</value></data>
 
   <data name="Cmd.TestSelectFirst" xml:space="preserve"><value>请先打开一个压缩包，或选择要测试的压缩包文件。</value></data>
   <data name="Cmd.TestingTitle" xml:space="preserve"><value>正在测试</value></data>
@@ -208,16 +226,11 @@
   <data name="Cmd.RenamingTitle" xml:space="preserve"><value>正在重命名条目</value></data>
   <data name="Cmd.RenameFailedTitle" xml:space="preserve"><value>重命名失败</value></data>
   <data name="Cmd.ItemExists" xml:space="preserve"><value>同名项目已存在。</value></data>
-  <data name="Cmd.ItemExistsNamed" xml:space="preserve"><value>同名项目已存在：{0}</value></data>
   <data name="Cmd.RenameFailedMsg" xml:space="preserve"><value>重命名失败：{0}</value></data>
   <data name="Cmd.NewFolderTitle" xml:space="preserve"><value>新建文件夹</value></data>
   <data name="Cmd.NewFolderLabel" xml:space="preserve"><value>文件夹名称：</value></data>
   <data name="Cmd.NewFolderDefault" xml:space="preserve"><value>新建文件夹</value></data>
   <data name="Cmd.NewFolderFailed" xml:space="preserve"><value>无法创建文件夹：{0}</value></data>
-  <data name="Cmd.NewFileTitle" xml:space="preserve"><value>新建文件</value></data>
-  <data name="Cmd.NewFileLabel" xml:space="preserve"><value>文件名称：</value></data>
-  <data name="Cmd.NewFileDefault" xml:space="preserve"><value>新建文件.txt</value></data>
-  <data name="Cmd.NewFileFailed" xml:space="preserve"><value>无法创建文件：{0}</value></data>
 
   <data name="Cmd.ClipboardTitle" xml:space="preserve"><value>剪贴板</value></data>
   <data name="Cmd.ClipboardWriteFailed" xml:space="preserve"><value>无法写入剪贴板：{0}</value></data>
@@ -232,12 +245,6 @@
 {0}
 
 是否覆盖该文件？</value></data>
-  <data name="Cmd.MoveToFolder" xml:space="preserve"><value>移动到文件夹</value></data>
-  <data name="Cmd.CopyToFolder" xml:space="preserve"><value>复制到文件夹</value></data>
-  <data name="Cmd.MoveTitle" xml:space="preserve"><value>移动</value></data>
-  <data name="Cmd.CopyTitle" xml:space="preserve"><value>复制</value></data>
-  <data name="Cmd.CopyMovePartialFailed" xml:space="preserve"><value>部分项目无法处理：
-{0}</value></data>
 
   <data name="Cmd.OpeningEntryTitle" xml:space="preserve"><value>正在打开条目</value></data>
   <data name="Cmd.OpenEntryFailedTitle" xml:space="preserve"><value>打开条目失败</value></data>
@@ -287,7 +294,7 @@
   <data name="Settings.Title" xml:space="preserve"><value>选项</value></data>
   <data name="Settings.NavGeneral" xml:space="preserve"><value>常规</value></data>
   <data name="Settings.NavAppearance" xml:space="preserve"><value>外观</value></data>
-  <data name="Settings.NavCompress" xml:space="preserve"><value>压缩与预设</value></data>
+  <data name="Settings.NavCompress" xml:space="preserve"><value>压缩与密码</value></data>
   <data name="Settings.NavFilesTools" xml:space="preserve"><value>文件与工具</value></data>
   <data name="Settings.NavAbout" xml:space="preserve"><value>关于</value></data>
   <data name="Settings.PortableTitle" xml:space="preserve"><value>安装版集成功能</value></data>
@@ -333,13 +340,9 @@
   <data name="Settings.PreviewLabel" xml:space="preserve"><value>预览</value></data>
   <data name="Settings.PreviewSample" xml:space="preserve"><value>HelloZip 字体预览 0123456789 · 压缩与解压</value></data>
   <data name="Settings.DefaultBehaviorTitle" xml:space="preserve"><value>默认行为</value></data>
-  <data name="Settings.RememberLast" xml:space="preserve"><value>记忆上次压缩参数</value></data>
   <data name="Settings.SuppressCompressPrompt" xml:space="preserve"><value>压缩完成后关闭提示</value></data>
   <data name="Settings.SuppressExtractPrompt" xml:space="preserve"><value>解压完成后关闭提示</value></data>
-  <data name="Settings.PresetsTitle" xml:space="preserve"><value>压缩参数预设</value></data>
-  <data name="Settings.ManagePresets" xml:space="preserve"><value>管理预设</value></data>
-  <data name="Settings.PresetCountFmt" xml:space="preserve"><value>已保存 {0} 个预设</value></data>
-  <data name="Settings.PresetEmpty" xml:space="preserve"><value>暂无预设，可在新建压缩时点击“保存参数”添加</value></data>
+  <data name="Settings.DeleteSourceToRecycleBin" xml:space="preserve"><value>删除源文件时放入回收站（关闭后永久删除，不进回收站）</value></data>
   <data name="Settings.PasswordBookTitle" xml:space="preserve"><value>密码本</value></data>
   <data name="Settings.ManagePasswordBook" xml:space="preserve"><value>管理密码本</value></data>
   <data name="Settings.PasswordCountFmt" xml:space="preserve"><value>已保存 {0} 条密码</value></data>
@@ -364,10 +367,10 @@
   <data name="Settings.PickExternalTool" xml:space="preserve"><value>选择外部程序</value></data>
   <data name="Settings.ExeFilter" xml:space="preserve"><value>可执行文件 (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|所有文件 (*.*)|*.*</value></data>
   <data name="Settings.ResetAllTitle" xml:space="preserve"><value>恢复默认设置</value></data>
-  <data name="Settings.ResetAllDesc" xml:space="preserve"><value>将外观、字体、菜单、解压策略、工作文件夹及外部工具等恢复为出厂默认值（保留已保存的预设与密码本）。</value></data>
+  <data name="Settings.ResetAllDesc" xml:space="preserve"><value>将外观、字体、菜单、解压策略、工作文件夹及外部工具等恢复为出厂默认值（保留已保存的密码本）。</value></data>
   <data name="Settings.ResetAllConfirm" xml:space="preserve"><value>确定要将所有设置恢复为出厂默认值吗？
 
-此操作会重置字体、外观、右键菜单、解压策略、工作文件夹与外部工具等选项；已保存的压缩预设和密码本会保留。</value></data>
+此操作会重置字体、外观、右键菜单、解压策略、工作文件夹与外部工具等选项；已保存的密码本会保留。</value></data>
   <data name="Settings.ResetAllFailed" xml:space="preserve"><value>恢复默认设置失败：配置存储不可写。</value></data>
   <data name="Settings.SaveFailed" xml:space="preserve"><value>保存设置失败：配置存储不可写。</value></data>
   <data name="Settings.AboutVersionFmt" xml:space="preserve"><value>HelloZip {0}.{1}.{2}（x64）</value></data>
@@ -403,41 +406,31 @@
 
   <!-- Create Archive window -->
   <data name="Create.Title" xml:space="preserve"><value>新建压缩文件</value></data>
-  <data name="Create.ItemsHeader" xml:space="preserve"><value>添加到压缩文件</value></data>
   <data name="Create.ColPath" xml:space="preserve"><value>文件路径</value></data>
   <data name="Create.SummaryWithSize" xml:space="preserve"><value>共 {0} 个项目，总大小：{1}</value></data>
   <data name="Create.SummaryNoSize" xml:space="preserve"><value>共 {0} 个项目</value></data>
-  <data name="Create.SettingsHeader" xml:space="preserve"><value>压缩文件设置</value></data>
-  <data name="Create.PresetLabel" xml:space="preserve"><value>压缩参数：</value></data>
-  <data name="Create.LastUsed" xml:space="preserve"><value>上次使用的参数</value></data>
-  <data name="Create.SavePreset" xml:space="preserve"><value>保存参数</value></data>
   <data name="Create.SaveTo" xml:space="preserve"><value>保存到：</value></data>
   <data name="Create.PickFolderTooltip" xml:space="preserve"><value>选择保存文件夹</value></data>
   <data name="Create.FileName" xml:space="preserve"><value>文件名：</value></data>
   <data name="Create.Format" xml:space="preserve"><value>压缩格式：</value></data>
   <data name="Create.Level" xml:space="preserve"><value>压缩等级：</value></data>
-  <data name="Create.Level0" xml:space="preserve"><value>0 - 仅存储</value></data>
-  <data name="Create.Level1" xml:space="preserve"><value>1 - 最快压缩</value></data>
-  <data name="Create.Level3" xml:space="preserve"><value>3 - 较快压缩</value></data>
-  <data name="Create.Level5" xml:space="preserve"><value>5 - 标准压缩</value></data>
-  <data name="Create.Level6" xml:space="preserve"><value>6 - 较高压缩</value></data>
-  <data name="Create.Level7" xml:space="preserve"><value>7 - 较高压缩</value></data>
-  <data name="Create.Level9" xml:space="preserve"><value>9 - 极限压缩</value></data>
-  <data name="Create.Level10" xml:space="preserve"><value>10 - 极高压缩（快速）</value></data>
-  <data name="Create.Level11" xml:space="preserve"><value>11 - 最高压缩（Brotli）</value></data>
-  <data name="Create.Level12" xml:space="preserve"><value>12 - 超高压缩</value></data>
-  <data name="Create.Level15" xml:space="preserve"><value>15 - 深度压缩</value></data>
-  <data name="Create.Level19" xml:space="preserve"><value>19 - 极限压缩（ZSTD）</value></data>
-  <data name="Create.Level22" xml:space="preserve"><value>22 - 最大压缩（极慢）</value></data>
+  <data name="Create.LevelStore" xml:space="preserve"><value>打包文件</value></data>
+  <data name="Create.LevelUltraFast" xml:space="preserve"><value>极速压缩</value></data>
+  <data name="Create.LevelFast" xml:space="preserve"><value>快速压缩</value></data>
+  <data name="Create.LevelStandard" xml:space="preserve"><value>标准压缩</value></data>
+  <data name="Create.LevelHigh" xml:space="preserve"><value>较高压缩</value></data>
+  <data name="Create.LevelMax" xml:space="preserve"><value>极限压缩</value></data>
   <data name="Create.VolumeSize" xml:space="preserve"><value>分卷大小：</value></data>
   <data name="Create.NoSplit" xml:space="preserve"><value>不分卷</value></data>
-  <data name="Create.AppendCheck" xml:space="preserve"><value>追加到已有归档</value></data>
-  <data name="Create.AppendTooltip" xml:space="preserve"><value>支持已存在的 7z / zip / tar / wim 归档（加密归档需填写密码）；追加时不会删除源文件</value></data>
   <data name="Create.Password" xml:space="preserve"><value>输入密码：</value></data>
   <data name="Create.EncryptHeaders" xml:space="preserve"><value>加密文件名</value></data>
-  <data name="Create.DeleteAfter" xml:space="preserve"><value>压缩后删除原文件</value></data>
-  <data name="Create.DeleteAfterTooltip" xml:space="preserve"><value>压缩完成后将源文件移至回收站</value></data>
-  <data name="Create.CompressEach" xml:space="preserve"><value>将每个文件单独压缩</value></data>
+  <data name="Create.CreateSfx" xml:space="preserve"><value>创建自解压文件</value></data>
+  <data name="Create.CreateSfxTooltip" xml:space="preserve"><value>生成 .exe 自解压文件（需要外部 7z.sfx / 7zCon.sfx 模块，可在“高级选项”中指定）</value></data>
+  <data name="Create.DeleteAfter" xml:space="preserve"><value>压缩后删除源文件</value></data>
+<data name="Create.DeleteAfterPermanent" xml:space="preserve"><value>压缩后永久删除源文件（不进回收站）</value></data>
+<data name="Create.DeleteAfterTooltipRecycle" xml:space="preserve"><value>压缩完成后将源文件移至回收站，可从回收站还原。</value></data>
+<data name="Create.DeleteAfterTooltipPermanent" xml:space="preserve"><value>压缩完成后将永久删除源文件：不进入回收站，删除后无法恢复。</value></data>
+  <data name="Create.CompressEach" xml:space="preserve"><value>单独压缩每个文件</value></data>
   <data name="Create.CompressEachTooltip" xml:space="preserve"><value>为列表中的每个文件/文件夹分别创建一个独立的压缩包</value></data>
   <data name="Create.FormatSettingsFmt" xml:space="preserve"><value>{0} 压缩设置</value></data>
   <data name="Create.TarSettings" xml:space="preserve"><value>TAR 打包设置</value></data>
@@ -446,9 +439,8 @@
   <data name="Create.TarPaxDefault" xml:space="preserve"><value>PAX（推荐，兼容 Unicode）</value></data>
   <data name="Create.StreamTarHint" xml:space="preserve"><value>当前格式为单文件流；压缩文件夹或多个项目时将先打包为 TAR（.tar.{0}）。</value></data>
   <data name="Create.StreamFileHint" xml:space="preserve"><value>当前格式为单文件流（不含加密）；已保留原扩展名以免解压后丢失后缀。</value></data>
-  <data name="Create.MethodLabel" xml:space="preserve"><value>压缩方法：</value></data>
+  <data name="Create.MethodLabel" xml:space="preserve"><value>压缩算法：</value></data>
   <data name="Create.TarMethodLabel" xml:space="preserve"><value>打包方式：</value></data>
-  <data name="Create.TarStoreOnly" xml:space="preserve"><value>仅打包（不压缩）</value></data>
   <data name="Create.DictSize" xml:space="preserve"><value>字典大小：</value></data>
   <data name="Create.Solid" xml:space="preserve"><value>固实压缩：</value></data>
   <data name="Create.SolidOn" xml:space="preserve"><value>固实（开启）</value></data>
@@ -462,9 +454,7 @@
   <data name="Create.PreviewSfxFmt" xml:space="preserve"><value>SFX 自解压输出：{0}</value></data>
   <data name="Create.PreviewOutputFmt" xml:space="preserve"><value>输出：{0}</value></data>
   <data name="Create.PreviewVolumeFmt" xml:space="preserve"><value>分卷输出：{0}.001 …</value></data>
-  <data name="Create.PresetTitle" xml:space="preserve"><value>压缩参数预设</value></data>
-  <data name="Create.PresetUnsupportedFormat" xml:space="preserve"><value>预设“{0}”的压缩格式“{1}”在当前版本不受支持，未套用该预设。</value></data>
-  <data name="Create.PresetUnsupportedVolume" xml:space="preserve"><value>预设“{0}”的分卷大小“{1}”在当前版本无法表示，未套用该预设。请选择其他预设或新建该预设。</value></data>
+  <data name="Create.PreviewTagAppend" xml:space="preserve"><value>追加</value></data>
   <data name="Create.ErrFolderMissing" xml:space="preserve"><value>请选择存在的输出文件夹。</value></data>
   <data name="Create.ErrInvalidName" xml:space="preserve"><value>请输入有效的压缩文件名。</value></data>
   <data name="Create.ErrHeaderPassword" xml:space="preserve"><value>勾选“加密文件名”时必须输入密码。</value></data>
@@ -472,6 +462,10 @@
   <data name="Create.ErrSfxModule" xml:space="preserve"><value>请选择有效的 SFX 模块。</value></data>
   <data name="Create.ErrVolumeExists" xml:space="preserve"><value>分卷创建要求目标归档路径尚不存在。</value></data>
   <data name="Create.ErrInvalidOutput" xml:space="preserve"><value>输出路径无效：{0}</value></data>
+<data name="Create.ErrInvalidOptions" xml:space="preserve"><value>压缩参数无效，请检查高级选项中的自定义参数（多个参数请用空格分隔，不能包含分号或换行）。</value></data>
+<data name="Create.ConfirmPermanentDelete" xml:space="preserve"><value>确定在压缩完成后永久删除这 {0} 个源项目吗？
+
+永久删除不会将文件放入回收站，删除后无法恢复。</value></data>
   <data name="Create.ErrOutputSameAsInput" xml:space="preserve"><value>输出路径不能与源文件相同：
 {0}
 请更改输出名称或保存位置。</value></data>
@@ -491,8 +485,6 @@
   <data name="Adv.ZipCryptoLegacy" xml:space="preserve"><value>ZipCrypto（兼容旧软件）</value></data>
   <data name="Adv.AesDefault" xml:space="preserve"><value>AES-256（默认）</value></data>
   <data name="Adv.NoEncryption" xml:space="preserve"><value>不支持加密</value></data>
-  <data name="Adv.DeleteAfter" xml:space="preserve"><value>压缩完成后将源文件移至回收站</value></data>
-  <data name="Adv.CreateSfx" xml:space="preserve"><value>创建自解压文件（SFX .exe，需要外部 7z.sfx / 7zCon.sfx 模块）</value></data>
   <data name="Adv.SfxModule" xml:space="preserve"><value>SFX 模块：</value></data>
   <data name="Adv.SfxPlaceholder" xml:space="preserve"><value>推荐官方 7z.sfx / 7zCon.sfx；7zSD.sfx 需要安装器配置，不作为 SFX 模块</value></data>
   <data name="Adv.PickSfxTitle" xml:space="preserve"><value>选择 SFX 模块（推荐 7z.sfx / 7zCon.sfx；7zSD.sfx 需要安装器配置，不支持）</value></data>
@@ -501,6 +493,7 @@
   <data name="Adv.WordSize" xml:space="preserve"><value>单词大小：</value></data>
   <data name="Adv.CustomParams" xml:space="preserve"><value>自定义参数：</value></data>
   <data name="Adv.CustomParamsPlaceholder" xml:space="preserve"><value>例如：s=off mt=on</value></data>
+<data name="Adv.ErrCustomParams" xml:space="preserve"><value>自定义参数格式无效：不能包含分号（;）、回车或换行。多个参数请用空格分隔，例如 s=off mt=on。</value></data>
   <data name="Adv.TimeCard" xml:space="preserve"><value>时间与元数据</value></data>
   <data name="Adv.StoreMTime" xml:space="preserve"><value>存储修改时间（tm）</value></data>
   <data name="Adv.StoreCTime" xml:space="preserve"><value>存储创建时间（tc）</value></data>
@@ -578,25 +571,6 @@
   <data name="PwdEntry.NameLabel" xml:space="preserve"><value>显示名称：</value></data>
   <data name="PwdEntry.PasswordLabel" xml:space="preserve"><value>密码：</value></data>
   <data name="PwdEntry.ErrRequired" xml:space="preserve"><value>显示名称和密码都不能为空。</value></data>
-
-  <!-- Preset Manager & Save Preset -->
-  <data name="Preset.Title" xml:space="preserve"><value>压缩参数预设</value></data>
-  <data name="Preset.ColName" xml:space="preserve"><value>预设名称</value></data>
-  <data name="Preset.ColSummary" xml:space="preserve"><value>参数摘要</value></data>
-  <data name="Preset.Empty" xml:space="preserve"><value>暂无已保存的预设（可在“新建压缩文件”中点击“保存参数”添加）</value></data>
-  <data name="Preset.RenameTitle" xml:space="preserve"><value>重命名预设</value></data>
-  <data name="Preset.RenameLabel" xml:space="preserve"><value>预设名称：</value></data>
-  <data name="Preset.DuplicateName" xml:space="preserve"><value>预设“{0}”已存在。</value></data>
-  <data name="Preset.ClearConfirm" xml:space="preserve"><value>确定清空全部 {0} 个压缩参数预设吗？</value></data>
-  <data name="Preset.WriteFailed" xml:space="preserve"><value>无法写入压缩参数预设。</value></data>
-  <data name="SavePreset.Title" xml:space="preserve"><value>保存压缩参数</value></data>
-  <data name="SavePreset.NameLabel" xml:space="preserve"><value>参数名称：</value></data>
-  <data name="SavePreset.Placeholder" xml:space="preserve"><value>例如：视频打包</value></data>
-  <data name="SavePreset.SavedHeader" xml:space="preserve"><value>已保存的参数</value></data>
-  <data name="SavePreset.ErrNameRequired" xml:space="preserve"><value>请输入参数名称。</value></data>
-  <data name="SavePreset.ErrSaveFailed" xml:space="preserve"><value>无法保存压缩参数预设。</value></data>
-  <data name="SavePreset.DeleteTitle" xml:space="preserve"><value>删除参数</value></data>
-  <data name="SavePreset.DeleteConfirm" xml:space="preserve"><value>确定删除参数预设“{0}”吗？</value></data>
 
   <!-- Split / Combine window -->
   <data name="Split.TitleSplit" xml:space="preserve"><value>分卷文件</value></data>

@@ -30,6 +30,7 @@ public partial class MainWindow
         var virtualDragOk = CheckVirtualDragDescriptor(out var vdoError);
         var uiFixesOk = CheckUiRegressionFixes(out var uiFixesError);
         var cancelWorkflowOk = CheckProgressCancellationWorkflow(out var cancelWorkflowError);
+        var startupCommandOk = CheckStartupCommandNoReplay(out var startupCommandError);
         if (!string.IsNullOrEmpty(workflowError))
             dialogError = string.IsNullOrEmpty(dialogError) ? workflowError : dialogError + " | " + workflowError;
         if (!string.IsNullOrEmpty(vdoError))
@@ -38,8 +39,10 @@ public partial class MainWindow
             dialogError = string.IsNullOrEmpty(dialogError) ? uiFixesError : dialogError + " | " + uiFixesError;
         if (!string.IsNullOrEmpty(cancelWorkflowError))
             dialogError = string.IsNullOrEmpty(dialogError) ? cancelWorkflowError : dialogError + " | " + cancelWorkflowError;
+        if (!string.IsNullOrEmpty(startupCommandError))
+            dialogError = string.IsNullOrEmpty(dialogError) ? startupCommandError : dialogError + " | " + startupCommandError;
         var passed = _engine is not null && formats.Count > 0 && methods.Count > 0 && IsVisible &&
-                     dialogsOk && workflowOk && virtualDragOk && uiFixesOk && cancelWorkflowOk;
+                     dialogsOk && workflowOk && virtualDragOk && uiFixesOk && cancelWorkflowOk && startupCommandOk;
         var screenshotOk = true;
         if (passed && !string.IsNullOrWhiteSpace(_options.ScreenshotPath))
         {
@@ -98,6 +101,7 @@ public partial class MainWindow
         report.AppendLine($"virtual_drag_ok={virtualDragOk}");
         report.AppendLine($"ui_fixes_ok={uiFixesOk}");
         report.AppendLine($"cancel_workflow_ok={cancelWorkflowOk}");
+        report.AppendLine($"startup_command_ok={startupCommandOk}");
         var langSwitchOk = CheckLanguageSwitchRoundtrip(out var langSwitchError);
         report.AppendLine($"language_switch_ok={langSwitchOk}");
         if (langSwitchError is not null)
@@ -198,8 +202,6 @@ public partial class MainWindow
             windows.Add(new ExtractWindow(this, _session, Path.Combine(AppContext.BaseDirectory, "demo.7z"), null, true, "demo-password"));
             windows.Add(new PasswordBookWindow(this, _session));
             windows.Add(new PasswordEntryDialog(this, "编辑密码", "示例密码", "demo-password"));
-            windows.Add(new PresetManagerWindow(this, _session));
-            windows.Add(new SavePresetWindow(this, _session, new CompressPreset { Name = "检查" }));
             windows.Add(new HashWindow(this));
             windows.Add(new ArchiveInfoWindow(this, "demo.7z", "7z", 1, 1, 0, 1, 1, false, false, 0));
             windows.Add(new SettingsWindow(this, _session));
@@ -216,7 +218,7 @@ public partial class MainWindow
                     LocalizationService.F("Cmd.CompressSummaryCounts", "{0} 个文件夹，{1} 个文件已压缩", 2, 12),
                     LocalizationService.F("Cmd.CompressSizeFmt", "压缩包大小：{0}", "1.5 MB"),
                     DeleteButtonText: LocalizationService.T("Cmd.DeleteSourcesBtn", "删除源文件"),
-                    OnDelete: () => true,
+                    OnDelete: () => new OperationDeleteResult(Succeeded: true, DeletedCount: 1, RemainingCount: 0),
                     HashTargetPath: typeof(MainWindow).Assembly.Location,
                     HashButtonText: LocalizationService.T("Cmd.CompressHashBtn", "压缩包哈希"))));
             if (!string.IsNullOrWhiteSpace(_options.ScreenshotPath))
@@ -229,8 +231,6 @@ public partial class MainWindow
                         ExtractWindow => "dialog-extract",
                         PasswordBookWindow => "dialog-passwordbook",
                         PasswordEntryDialog => "dialog-passwordentry",
-                        PresetManagerWindow => "dialog-presets",
-                        SavePresetWindow => "dialog-preset",
                         HashWindow => "dialog-hash",
                         SettingsWindow => "dialog-settings",
                         ArchiveInfoWindow => "dialog-info",
@@ -518,6 +518,61 @@ public partial class MainWindow
         {
             error = exception.Message;
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Regression probe for R2-04: a headless primary that is later shown by a secondary "[]"
+    /// activation must initialize its interactive UI and load a directory without scheduling the
+    /// original startup command a second time. The command used for the probe targets a missing
+    /// file, so even a regressed replay would return without opening a modal dialog.
+    /// </summary>
+    private bool CheckStartupCommandNoReplay(out string? error)
+    {
+        MainWindow? freshProbe = null;
+        MainWindow? headlessProbe = null;
+        try
+        {
+            var missingArchive = Path.Combine(
+                Path.GetTempPath(), "HelloZip.SelfTest", "missing-" + Guid.NewGuid().ToString("N") + ".zip");
+            var commandOptions = AppOptions.Parse(["--test", "--", missingArchive]);
+            if (!commandOptions.IsHeadlessCommand || commandOptions.Command != CliCommand.Test)
+                throw new Exception("self-test probe options are not a headless command.");
+
+            // A fresh window with a command consumes its startup command exactly once.
+            freshProbe = new MainWindow(_session, commandOptions);
+            if (!freshProbe.TryConsumeStartupCommand())
+                throw new Exception("a fresh command window must schedule its startup command once.");
+            if (freshProbe.TryConsumeStartupCommand())
+                throw new Exception("the startup command must never be consumed twice.");
+
+            // Mimic a headless primary (EnableHeadlessMode marks the command as consumed) that is
+            // later shown by a secondary "[]" activation.
+            headlessProbe = new MainWindow(_session, commandOptions);
+            headlessProbe.MarkStartupCommandConsumedForHeadless();
+            headlessProbe.EnsureShownForInteractive();
+            // Let the queued Loaded handler and any (regressed) ApplicationIdle command run.
+            Dispatcher.Invoke(new Action(() => { }), DispatcherPriority.ApplicationIdle);
+            if (!headlessProbe.IsVisible || !headlessProbe.StartupHandled)
+                throw new Exception("secondary activation must show the window and run its Loaded initialization.");
+            if (!headlessProbe.StartupCommandConsumed)
+                throw new Exception("the startup command must stay consumed after the interactive show.");
+            if (headlessProbe.StartupCommandScheduledCount != 0)
+                throw new Exception("the original headless command was scheduled again after a secondary activation.");
+            if (headlessProbe.TryConsumeStartupCommand())
+                throw new Exception("startup command replay was allowed after a headless start.");
+            error = null;
+            return true;
+        }
+        catch (Exception exception)
+        {
+            error = exception.Message;
+            return false;
+        }
+        finally
+        {
+            try { freshProbe?.Close(); } catch { }
+            try { headlessProbe?.Close(); } catch { }
         }
     }
 }

@@ -31,12 +31,10 @@ public partial class SplitWindow : Window
         if (combineMode)
         {
             DestLabelText.Text = LocalizationService.T("Split.DestCombine", "合并输出文件：");
-            var defaultDestination = sourcePath.EndsWith(".001", StringComparison.OrdinalIgnoreCase)
-                ? sourcePath[..^4]
-                : Path.Combine(dir, Path.GetFileNameWithoutExtension(sourcePath) + ".combined");
             // Never pre-fill the original archive (or any existing file) as the merge target;
-            // use name.merged.ext / name (N).ext instead so a confirm-less OK cannot overwrite it.
-            DestBox.Text = OutputPathSafety.MakeUniqueFilePath(defaultDestination);
+            // use name.merged / name (N) instead so a confirm-less OK cannot overwrite it. The
+            // stem is validated so "...001" never turns into a ".." path outside this directory.
+            DestBox.Text = OutputPathSafety.GetCombineDefaultOutput(sourcePath);
             VolumeSizePanel.Visibility = Visibility.Collapsed;
         }
         else

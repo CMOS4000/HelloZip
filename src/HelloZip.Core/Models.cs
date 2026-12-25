@@ -49,14 +49,21 @@ public enum OverwriteAction
 
 public readonly record struct OverwriteDecision(OverwriteAction Action, string? RenamePath = null);
 
-/// <summary>Managed callbacks used during open/extract/create. Exceptions are converted to cancellation.</summary>
+/// <summary>
+/// Managed callbacks used during open/extract/create. Exception behavior is per callback:
+/// exceptions from <see cref="Progress"/> are ignored (progress is best-effort and never cancels
+/// the operation); exceptions from <see cref="PasswordProvider"/> or <see cref="Overwrite"/> are
+/// treated as cancellation (password attempt returns null / overwrite decision becomes Cancel).
+/// </summary>
 public sealed class ArchiveCallbacks
 {
-    /// <summary>Returns the password for the current attempt, or null to cancel.</summary>
+    /// <summary>Returns the password for the current attempt, or null to cancel. Throwing also cancels the attempt.</summary>
     public Func<string?>? PasswordProvider { get; init; }
 
+    /// <summary>Best-effort progress notification. Exceptions are swallowed by the host and do not cancel or fail the operation.</summary>
     public Action<ArchiveProgress>? Progress { get; init; }
 
+    /// <summary>Overwrite decision callback. Throwing is treated as <see cref="OverwriteAction.Cancel"/>.</summary>
     public Func<OverwriteContext, OverwriteDecision>? Overwrite { get; init; }
 
     /// <summary>
@@ -64,6 +71,10 @@ public sealed class ArchiveCallbacks
     /// (not during test-only runs). The path is the final absolute destination path; callers can
     /// use it to propagate Zone.Identifier only to files produced by this extraction, even when a
     /// later item fails or the operation is canceled.
+    /// This callback runs synchronously while the engine still holds protected handles for the
+    /// committed file's parent directories: propagate Zone.Identifier here (with a
+    /// <c>ZoneIdPropagator</c>), never in a deferred path-based pass after extraction returns.
+    /// Exceptions thrown by this callback are swallowed by the native bridge and do not fail extraction.
     /// </summary>
     public Action<string>? FileCommitted { get; init; }
 }

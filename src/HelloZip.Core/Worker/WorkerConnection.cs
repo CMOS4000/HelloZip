@@ -179,6 +179,32 @@ internal sealed class WorkerConnection : IDisposable
         if (!IsAlive)
             throw CreateUnavailableException();
         var id = Interlocked.Increment(ref _nextId);
+        // Serialize and validate the frame locally BEFORE registering pending work or touching
+        // the pipe. An over-limit request is a caller error (E_INVALIDARG); the healthy worker
+        // must not be faulted or killed just because the host refused to send the frame.
+        byte[] frame;
+        try
+        {
+            frame = WorkerProtocol.Serialize(new
+            {
+                type = "request",
+                id,
+                method,
+                @params = parameters,
+            });
+        }
+        catch (Exception exception) when (exception is NotSupportedException or JsonException or InvalidOperationException)
+        {
+            throw new HelloZipException(
+                "无法序列化发送给引擎工作进程的请求。", unchecked((int)0x80070057), exception.Message);
+        }
+        if (frame.Length <= 0 || frame.Length > WorkerProtocol.MaxFrameBytes)
+        {
+            throw new HelloZipException(
+                "发送给引擎工作进程的请求过大，超过单帧 16 MiB 的协议上限。",
+                unchecked((int)0x80070057),
+                $"Request frame is {frame.Length} bytes; limit is {WorkerProtocol.MaxFrameBytes} bytes.");
+        }
         var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = tcs;
         if (callbacks is not null) _owner.RegisterCallbackContext(id, callbacks);
@@ -186,13 +212,7 @@ internal sealed class WorkerConnection : IDisposable
         {
             if (Volatile.Read(ref _closed) != 0)
                 throw CreateUnavailableException();
-            await _frames.WriteAsync(new
-            {
-                type = "request",
-                id,
-                method,
-                @params = parameters,
-            }, cancellationToken).ConfigureAwait(false);
+            await _frames.WriteSerializedAsync(frame, cancellationToken).ConfigureAwait(false);
             if (Volatile.Read(ref _closed) != 0 && !tcs.Task.IsCompleted)
                 throw CreateUnavailableException();
             using var registration = cancellationToken.Register(() => tcs.TrySetCanceled(cancellationToken));
@@ -204,6 +224,7 @@ internal sealed class WorkerConnection : IDisposable
         }
         catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidDataException)
         {
+            // Real write/protocol failures on the pipe are fatal for this worker.
             CompleteFault(exception);
             throw CreateUnavailableException();
         }

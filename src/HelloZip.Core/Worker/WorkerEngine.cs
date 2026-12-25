@@ -384,7 +384,8 @@ public sealed class WorkerEngine : IArchiveEngine
                         try { decision = handler(overwriteContext); }
                         catch { decision = new OverwriteDecision(OverwriteAction.Cancel); }
                     }
-                    if (decision.Action == OverwriteAction.Rename && !string.IsNullOrEmpty(decision.RenamePath))
+                    if (decision.Action == OverwriteAction.Rename && !string.IsNullOrEmpty(decision.RenamePath) &&
+                        IsSafeToNormalizeOverwriteRename(decision.RenamePath))
                     {
                         try
                         {
@@ -397,6 +398,10 @@ public sealed class WorkerEngine : IArchiveEngine
                             decision = new OverwriteDecision(OverwriteAction.Cancel);
                         }
                     }
+                    // R2-N4: when the raw leaf is not safe (trailing dot/space, reserved device,
+                    // ADS, wildcard, trailing separator) Path.GetFullPath must not normalize it
+                    // (that would turn "trail." into "trail" and hide the invalid name); the raw
+                    // decision is forwarded untouched so the worker engine rejects it itself.
                     return new WorkerOverwriteResult { Action = (int)decision.Action, RenamePath = decision.RenamePath };
                 }
             case "fileCommitted":
@@ -410,6 +415,25 @@ public sealed class WorkerEngine : IArchiveEngine
                 await Task.CompletedTask.ConfigureAwait(false);
                 throw new HelloZipException($"未知的工作进程回调：'{method}'。", unchecked((int)0x80004001));
         }
+    }
+
+    /// <summary>
+    /// True when <see cref="Path.GetFullPath(string)"/> can normalize the RENAME destination
+    /// without changing its final segment. Path.GetFullPath strips trailing dots and spaces,
+    /// which would turn an unsafe leaf such as "trail." into the valid name "trail" and bypass
+    /// the engine's raw-leaf validation (R2-N4). Unsafe leaves (trailing dot/space, reserved
+    /// device names, ADS colons, wildcards, invalid characters, or a trailing separator) must be
+    /// forwarded to the worker unchanged so the engine rejects them itself.
+    /// </summary>
+    internal static bool IsSafeToNormalizeOverwriteRename(string? renamePath)
+    {
+        if (string.IsNullOrEmpty(renamePath))
+            return false;
+        if (renamePath.EndsWith('\\') || renamePath.EndsWith('/'))
+            return false;
+        var lastSeparator = renamePath.LastIndexOfAny(['\\', '/']);
+        var rawLeaf = lastSeparator >= 0 ? renamePath[(lastSeparator + 1)..] : renamePath;
+        return PathNameRules.IsValidSubfolderName(rawLeaf);
     }
 
     public void Dispose()

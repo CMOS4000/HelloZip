@@ -2487,4 +2487,1855 @@ internal static class EngineTests
         _ = zsBefore;
     }
 
+    // ---------------------------------------------------------------------
+    // Audit round 2 (HZ-02 / HZ-18): handle-relative extraction I/O.
+    // ---------------------------------------------------------------------
+    public static void HandleRelativeExtractionHardening(TestContext ctx)
+    {
+        // 1) Kernel primitive used by the engine: NtCreateFile anchored at an
+        //    already-open directory handle (OBJECT_ATTRIBUTES.RootDirectory).
+        //    It creates normally while the directory is a plain directory and
+        //    fails with STATUS_REPARSE_POINT_ENCOUNTERED (0xC0000280) after the
+        //    directory object was converted in place to a junction, creating
+        //    nothing in the junction target (with or without OBJ_DONT_REPARSE).
+        var primitiveDir = ctx.PathOf("primitive-victim");
+        TestContext.EnsureDirectory(primitiveDir);
+        var primitiveOutside = ctx.PathOf("primitive-outside");
+        TestContext.EnsureDirectory(primitiveOutside);
+        var guard = NativeExtractApi.OpenGuardedDirectory(primitiveDir);
+        try
+        {
+            Assert.True(!guard.IsInvalid, "guard directory handle must open");
+            var created = NativeExtractApi.CreateFileRelative(
+                guard.DangerousGetHandle(), "before.txt", objectDontReparse: true, openReparsePoint: true);
+            Assert.True(created.Status >= 0, $"relative NtCreateFile must succeed on a plain directory (status 0x{created.Status:X8})");
+            NativeExtractApi.CloseHandle(created.Handle);
+            Assert.True(TestContext.FileExists(Path.Combine(primitiveDir, "before.txt")), "relative create lands in the guarded directory");
+            File.Delete(Path.Combine(primitiveDir, "before.txt")); // the directory must be empty for an in-place conversion
+
+            var converted = NativeExtractApi.TryConvertDirectoryToJunction(primitiveDir, primitiveOutside);
+            Assert.True(converted.Ok, $"in-place FSCTL_SET_REPARSE_POINT on the guarded empty directory must succeed (error {converted.Error})");
+            Assert.True((File.GetAttributes(primitiveDir) & FileAttributes.ReparsePoint) != 0, "primitive victim is now a junction");
+            foreach (var (leaf, dontReparse) in new[] { ("after-follow.txt", false), ("after-dont.txt", true) })
+            {
+                var result = NativeExtractApi.CreateFileRelative(
+                    guard.DangerousGetHandle(), leaf, objectDontReparse: dontReparse, openReparsePoint: true);
+                Assert.True(result.Status < 0, $"relative create after in-place conversion must fail (leaf {leaf}, status 0x{result.Status:X8})");
+                Assert.Equal(unchecked((int)0xC0000280), result.Status, $"STATUS_REPARSE_POINT_ENCOUNTERED for {leaf}");
+                if (result.Handle != IntPtr.Zero)
+                    NativeExtractApi.CloseHandle(result.Handle);
+                Assert.True(!TestContext.FileExists(Path.Combine(primitiveOutside, leaf)), $"nothing may be created in the junction target ({leaf})");
+            }
+        }
+        finally
+        {
+            guard.Dispose();
+            RemoveJunction(primitiveDir);
+        }
+        Assert.True(!Directory.EnumerateFileSystemEntries(primitiveOutside).Any(), "primitive junction target must stay empty");
+
+        // 2) Overwrite-callback variant (the audit's deterministic PoC):
+        //    targetdir/ is created and guarded, then the callback converts it in
+        //    place to a junction pointing outside destDir. The following
+        //    targetdir/evil.txt item must fail before any write happens.
+        var overwriteZip = ctx.PathOf("inplace-overwrite.zip");
+        using (var stream = new FileStream(overwriteZip, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
+        {
+            zip.CreateEntry("targetdir/");
+            using (var writer = new StreamWriter(zip.CreateEntry("trigger.txt").Open(), new UTF8Encoding(false)))
+                writer.Write("trigger");
+            using (var writer = new StreamWriter(zip.CreateEntry("targetdir/evil.txt").Open(), new UTF8Encoding(false)))
+                writer.Write("ARCHIVE-ESCAPED-OVERWRITE");
+        }
+        var overwriteDest = ctx.PathOf("inplace-overwrite-dest");
+        var overwriteTargetDir = Path.Combine(overwriteDest, "targetdir");
+        TestContext.EnsureDirectory(overwriteTargetDir);
+        TestContext.WriteText(Path.Combine(overwriteDest, "trigger.txt"), "old trigger");
+        var overwriteOutside = ctx.PathOf("inplace-overwrite-outside");
+        TestContext.EnsureDirectory(overwriteOutside);
+        var overwriteConverted = false;
+        var overwriteConvertError = 0;
+        try
+        {
+            using (var opened = ctx.Engine.OpenArchive(overwriteZip))
+            {
+                var failure = Assert.Throws<Hz.HelloZipException>(
+                    () => opened.Extract(overwriteDest, new Hz.ExtractOptions
+                    {
+                        Callbacks = new Hz.ArchiveCallbacks
+                        {
+                            Overwrite = context =>
+                            {
+                                if (!overwriteConverted && string.Equals(
+                                        context.DestinationPath, Path.Combine(overwriteDest, "trigger.txt"),
+                                        StringComparison.OrdinalIgnoreCase))
+                                {
+                                    var converted = NativeExtractApi.TryConvertDirectoryToJunction(overwriteTargetDir, overwriteOutside);
+                                    overwriteConverted = converted.Ok;
+                                    overwriteConvertError = converted.Error;
+                                }
+                                return new Hz.OverwriteDecision(Hz.OverwriteAction.Overwrite);
+                            },
+                        },
+                    }),
+                    "in-place junction conversion during the overwrite callback must make extraction fail");
+                Assert.True(overwriteConverted, $"converting the guarded empty directory in place must succeed (error {overwriteConvertError})");
+                Assert.True(failure.HResultCode < 0, "extraction must report a failure");
+                Assert.True(
+                    failure.Message.Contains("Could not create temporary output file", StringComparison.Ordinal),
+                    $"failure must come from the refused handle-relative create, got: {failure.Message}");
+            }
+            Assert.True((File.GetAttributes(overwriteTargetDir) & FileAttributes.ReparsePoint) != 0, "targetdir must have been converted to a junction");
+            Assert.True(!TestContext.FileExists(Path.Combine(overwriteOutside, "evil.txt")), "no archive payload may be written through the converted junction");
+            Assert.True(!Directory.EnumerateFileSystemEntries(overwriteOutside).Any(), "the junction target must stay completely empty");
+            Assert.True(!Directory.EnumerateFiles(overwriteDest, "hz-ext-*.tmp").Any(), "the refused temp file must not remain in destDir");
+        }
+        finally
+        {
+            RemoveJunction(overwriteTargetDir);
+        }
+
+        // 3) No overwrite callback, no pre-existing trigger file: an independent
+        //    polling helper converts the still-empty targetdir in place while a
+        //    large padding file is being extracted (audit's reparse-archive probe).
+        //    The later targetdir/evil.txt item must fail without writing outside.
+        var padding = new byte[64 * 1024 * 1024];
+        new Random(4242).NextBytes(padding);
+        var paddingZip = ctx.PathOf("inplace-padding.zip");
+        using (var stream = new FileStream(paddingZip, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
+        {
+            zip.CreateEntry("targetdir/");
+            var paddingEntry = zip.CreateEntry("padding.bin", CompressionLevel.NoCompression);
+            using (var entryStream = paddingEntry.Open())
+                entryStream.Write(padding, 0, padding.Length);
+            using (var writer = new StreamWriter(zip.CreateEntry("targetdir/evil.txt").Open(), new UTF8Encoding(false)))
+                writer.Write("ARCHIVE-ESCAPED-NO-CALLBACK");
+        }
+        var paddingDest = ctx.PathOf("inplace-padding-dest");
+        TestContext.EnsureDirectory(paddingDest);
+        var paddingOutside = ctx.PathOf("inplace-padding-outside");
+        TestContext.EnsureDirectory(paddingOutside);
+        var paddingTargetDir = Path.Combine(paddingDest, "targetdir");
+        var paddingStop = 0;
+        var paddingConverted = 0;
+        var paddingConvertError = 0;
+        var paddingHelper = Task.Run(() =>
+        {
+            var spinner = new SpinWait();
+            while (Volatile.Read(ref paddingStop) == 0)
+            {
+                if (TestContext.DirectoryExists(paddingTargetDir))
+                {
+                    var converted = NativeExtractApi.TryConvertDirectoryToJunction(paddingTargetDir, paddingOutside);
+                    if (converted.Ok)
+                    {
+                        Interlocked.Exchange(ref paddingConverted, 1);
+                        return;
+                    }
+                    paddingConvertError = converted.Error;
+                }
+                spinner.SpinOnce();
+            }
+        });
+        try
+        {
+            using (var opened = ctx.Engine.OpenArchive(paddingZip))
+            {
+                var failure = Assert.Throws<Hz.HelloZipException>(
+                    () => opened.Extract(paddingDest),
+                    "extraction must fail after the guarded directory was converted in place");
+                Assert.True(
+                    failure.Message.Contains("Could not create temporary output file", StringComparison.Ordinal),
+                    $"failure must come from the refused handle-relative create, got: {failure.Message}");
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref paddingStop, 1);
+            Assert.True(paddingHelper.Wait(TimeSpan.FromSeconds(15)), "junction conversion helper must finish");
+        }
+        Assert.True(paddingConverted == 1, $"the polling helper must have converted targetdir while padding was extracted (last error {paddingConvertError})");
+        Assert.True(!TestContext.FileExists(Path.Combine(paddingOutside, "evil.txt")), "no archive payload may be written through the converted junction");
+        Assert.True(!Directory.EnumerateFileSystemEntries(paddingOutside).Any(), "the junction target must stay completely empty");
+        Assert.True(TestContext.FileExists(Path.Combine(paddingDest, "padding.bin")), "the padding file itself was extracted into the real destination");
+        Assert.True(!Directory.EnumerateFiles(paddingDest, "hz-ext-*.tmp").Any(), "no temporary output may be left behind after the refused create");
+        RemoveJunction(paddingTargetDir);
+    }
+
+    // ---------------------------------------------------------------------
+    // Audit round 2 (HZ-09 / HZ-33): shared path validation, tree conflicts,
+    // TestOnly validation and preserved error details.
+    // ---------------------------------------------------------------------
+    public static void RenameValidationHardening(TestContext ctx)
+    {
+        foreach (var format in new[] { "7z", "zip" })
+        {
+            var sourceName = "rename-src-" + format;
+            var sourceDir = ctx.PathOf(sourceName);
+            TestContext.WriteText(Path.Combine(sourceDir, "a.txt"), "alpha");
+            TestContext.WriteText(Path.Combine(sourceDir, "b.txt"), "beta");
+            TestContext.WriteText(Path.Combine(sourceDir, "dir", "child.txt"), "child");
+            var archive = ctx.PathOf("rename-hardening." + format);
+            ctx.Engine.CreateArchive(new[] { sourceDir }, archive, format);
+            uint aIndex;
+            uint dirIndex;
+            using (var opened = ctx.Engine.OpenArchive(archive))
+            {
+                var entries = opened.GetEntries();
+                aIndex = entries.Single(e => !e.IsDirectory && e.RelativePath.Replace('\\', '/').EndsWith("/a.txt", StringComparison.OrdinalIgnoreCase)).Index;
+                dirIndex = entries.Single(e => e.IsDirectory && e.RelativePath.Replace('\\', '/').TrimEnd('/').EndsWith("/dir", StringComparison.OrdinalIgnoreCase)).Index;
+            }
+            var before = TestContext.Sha256(archive);
+
+            // Reserved device names, ADS colons, wildcards, trailing dot/space and
+            // the same rules for nested targets are rejected with E_INVALIDARG and
+            // leave the archive byte-identical.
+            foreach (var bad in new[]
+                     {
+                         "CON", "CON.txt", "NUL", "NUL.txt", "PRN", "AUX.log", "COM1", "COM1.txt", "LPT1",
+                         sourceName + "/CON", sourceName + "/NUL.log", "a*b.txt", "a?b.txt",
+                         "trail.", "trail ", "ads:stream", "../escape.txt", "/absolute.txt",
+                     })
+            {
+                var error = Assert.Throws<Hz.HelloZipException>(
+                    () => ctx.Engine.RenameArchiveItem(archive, aIndex, bad),
+                    $"{format}: renaming to '{bad}' must be rejected");
+                Assert.Equal(unchecked((int)0x80070057), error.HResultCode, $"{format}: '{bad}' maps to E_INVALIDARG");
+                Assert.Equal(before, TestContext.Sha256(archive), $"{format}: rejected rename to '{bad}' must leave the archive unchanged");
+            }
+
+            // File/directory tree conflicts in the resulting path set.
+            var existingFile = sourceName + "/b.txt";
+            var underFile = Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.RenameArchiveItem(archive, aIndex, existingFile + "/child"),
+                $"{format}: renaming a file below another file entry must be rejected");
+            Assert.Equal(unchecked((int)0x80070057), underFile.HResultCode, $"{format}: file-under-file maps to E_INVALIDARG");
+            Assert.Equal(before, TestContext.Sha256(archive), $"{format}: rejected file-under-file rename must leave the archive unchanged");
+            var dirUnderFile = Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.RenameArchiveItem(archive, dirIndex, existingFile + "/dir"),
+                $"{format}: moving a directory below a file entry must be rejected");
+            Assert.Equal(unchecked((int)0x80070057), dirUnderFile.HResultCode, $"{format}: directory-under-file maps to E_INVALIDARG");
+            Assert.Equal(before, TestContext.Sha256(archive), $"{format}: rejected directory-under-file rename must leave the archive unchanged");
+
+            // A safe rename still works on the same archive and extracts cleanly.
+            ctx.Engine.RenameArchiveItem(archive, aIndex, sourceName + "/a-renamed.txt");
+            var outDir = ctx.PathOf("rename-hardening-out-" + format);
+            using (var opened = ctx.Engine.OpenArchive(archive))
+            {
+                opened.Test();
+                opened.Extract(outDir);
+            }
+            Assert.Equal("alpha", TestContext.ReadText(Path.Combine(outDir, sourceName, "a-renamed.txt")), $"{format}: renamed file content");
+            Assert.True(TestContext.FileExists(Path.Combine(outDir, sourceName, "dir", "child.txt")), $"{format}: sibling directory survived the rename");
+        }
+
+        // A non-directory entry may not become the ancestor of existing entries
+        // even when the intermediate directory is only implicit (no directory entry).
+        var implicitZip = ctx.PathOf("rename-implicit-conflict.zip");
+        using (var stream = new FileStream(implicitZip, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
+        {
+            using (var writer = new StreamWriter(zip.CreateEntry("solo.txt").Open(), new UTF8Encoding(false)))
+                writer.Write("solo");
+            using (var writer = new StreamWriter(zip.CreateEntry("folder/child.txt").Open(), new UTF8Encoding(false)))
+                writer.Write("child");
+        }
+        uint soloIndex;
+        using (var opened = ctx.Engine.OpenArchive(implicitZip))
+            soloIndex = opened.GetEntries().Single(e => e.RelativePath.Replace('\\', '/') == "solo.txt").Index;
+        var implicitBefore = TestContext.Sha256(implicitZip);
+        Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.RenameArchiveItem(implicitZip, soloIndex, "folder"),
+            "turning a file into the implicit parent directory of existing entries must be rejected");
+        Assert.Equal(implicitBefore, TestContext.Sha256(implicitZip), "rejected implicit-tree conflict must leave the archive unchanged");
+        ctx.Engine.RenameArchiveItem(implicitZip, soloIndex, "solo-renamed.txt");
+        using (var opened = ctx.Engine.OpenArchive(implicitZip))
+            Assert.True(opened.GetEntries().Any(e => e.RelativePath.Replace('\\', '/') == "solo-renamed.txt"), "safe rename on the conflicted archive still succeeds");
+
+        // TestOnly / validation mode applies the same path rules as extraction,
+        // and the detailed unsafe-path reason survives the generic wrapper (HZ-33).
+        var reservedZip = ctx.PathOf("reserved-testonly.zip");
+        using (var stream = new FileStream(reservedZip, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
+        {
+            using (var writer = new StreamWriter(zip.CreateEntry("CON").Open(), new UTF8Encoding(false)))
+                writer.Write("reserved");
+            using (var writer = new StreamWriter(zip.CreateEntry("ok.txt").Open(), new UTF8Encoding(false)))
+                writer.Write("ok");
+        }
+        uint okIndex;
+        using (var opened = ctx.Engine.OpenArchive(reservedZip))
+        {
+            var entries = opened.GetEntries();
+            okIndex = entries.Single(e => e.RelativePath.Replace('\\', '/') == "ok.txt").Index;
+            var testError = Assert.Throws<Hz.HelloZipException>(() => opened.Test(), "TestOnly must reject a reserved-name entry");
+            Assert.Equal(unchecked((int)0x8007007B), testError.HResultCode, "unsafe archive path maps to ERROR_INVALID_NAME");
+            Assert.True(
+                testError.Message.Contains("Refusing unsafe archive path", StringComparison.Ordinal) &&
+                testError.Message.Contains("'CON'", StringComparison.Ordinal),
+                $"test error must preserve the detailed unsafe-path reason, got: {testError.Message}");
+            // Selecting only the safe entry validates and passes.
+            opened.Test(new Hz.ExtractOptions { Indices = new[] { okIndex } });
+
+            var dest = ctx.PathOf("reserved-testonly-out");
+            var extractError = Assert.Throws<Hz.HelloZipException>(() => opened.Extract(dest), "extraction must reject a reserved-name entry");
+            Assert.Equal(unchecked((int)0x8007007B), extractError.HResultCode, "extraction maps the unsafe path to ERROR_INVALID_NAME");
+            Assert.True(
+                extractError.Message.Contains("Refusing unsafe archive path", StringComparison.Ordinal) &&
+                extractError.Message.Contains("'CON'", StringComparison.Ordinal),
+                $"extraction error must preserve the detailed unsafe-path reason, got: {extractError.Message}");
+            Assert.True(
+                !TestContext.DirectoryExists(dest) || !Directory.EnumerateFileSystemEntries(dest).Any(),
+                "the unsafe first entry must be refused before anything is created in destDir");
+
+            var safeDest = ctx.PathOf("reserved-testonly-safe-out");
+            opened.Extract(safeDest, new Hz.ExtractOptions { Indices = new[] { okIndex } });
+            Assert.Equal("ok", TestContext.ReadText(Path.Combine(safeDest, "ok.txt")), "safe selection still extracts");
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Audit round 2 (HZ-10 / HZ-18): staged creation + random temp names.
+    // ---------------------------------------------------------------------
+    public static void StagedCreationAndRandomTemps(TestContext ctx)
+    {
+        var input = ctx.PathOf("stage-input.bin");
+        var bytes = new byte[32 * 1024 * 1024];
+        new Random(1717).NextBytes(bytes);
+        TestContext.WriteFile(input, bytes);
+
+        // 1) Plain new creation stages to a unique temp file and publishes the
+        //    final name only after success; no staging file remains.
+        var output = ctx.PathOf("staged.zip");
+        ctx.Engine.CreateArchive(new[] { input }, output, "zip", new Hz.CreateArchiveOptions { Options = "level=0;threads=1" });
+        Assert.True(TestContext.FileExists(output) && new FileInfo(output).Length > 0, "published archive exists");
+        Assert.True(!Directory.EnumerateFiles(ctx.Root, "staged.zip.hz-*").Any(), "no staging file after successful plain-new create");
+        using (var opened = ctx.Engine.OpenArchive(output))
+        {
+            opened.Test();
+            var outDir = ctx.PathOf("staged-out");
+            opened.Extract(outDir);
+            TestContext.SequenceEqual(bytes, TestContext.ReadFile(Path.Combine(outDir, "stage-input.bin")), "published archive content");
+        }
+
+        // 2) A cancelled plain-new creation never leaves a final-name partial or
+        //    a staging file.
+        var cancelled = ctx.PathOf("cancelled-create.7z");
+        using (var control = new Hz.ArchiveControl())
+        {
+            var cancelRequested = 0;
+            var error = Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.CreateArchive(new[] { input }, cancelled, "7z",
+                    new Hz.CreateArchiveOptions
+                    {
+                        Options = "level=1;threads=1",
+                        Control = control,
+                        Progress = progress =>
+                        {
+                            if (progress.Completed > 0 && progress.Completed < progress.Total &&
+                                Interlocked.Exchange(ref cancelRequested, 1) == 0)
+                                control.Cancel();
+                        },
+                    }),
+                "cancelling a plain-new creation must fail");
+            Assert.True(error.HResultCode < 0, "cancel reports a failure");
+            Assert.Equal(1, cancelRequested, "progress callback should have requested cancellation mid-write");
+        }
+        Assert.True(!TestContext.FileExists(cancelled), "cancelled plain-new creation must not leave a file at the final name");
+        Assert.True(!Directory.EnumerateFiles(ctx.Root, "cancelled-create.7z.hz-*").Any(), "cancelled plain-new creation must remove its staging file");
+
+        // 3) A file that appears at the destination while the archive is being
+        //    written must not be overwritten by a plain-new create.
+        var raced = ctx.PathOf("raced-create.zip");
+        var racedBytes = Encoding.UTF8.GetBytes("concurrent winner - must survive");
+        var appeared = 0;
+        var raceError = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.CreateArchive(new[] { input }, raced, "zip",
+                new Hz.CreateArchiveOptions
+                {
+                    Options = "level=0;threads=1",
+                    Progress = progress =>
+                    {
+                        if (Interlocked.Exchange(ref appeared, 1) == 0)
+                            TestContext.WriteFile(raced, racedBytes);
+                    },
+                }),
+            "a destination that appeared during creation must not be overwritten");
+        Assert.Equal(unchecked((int)0x80070050), raceError.HResultCode, "plain-new publish conflict maps to ERROR_FILE_EXISTS");
+        Assert.Equal(1, appeared, "the concurrent target should have been created mid-write");
+        Assert.True(TestContext.FileExists(raced), "concurrent target still exists");
+        TestContext.SequenceEqual(racedBytes, TestContext.ReadFile(raced), "concurrent target content must be untouched");
+        Assert.True(!Directory.EnumerateFiles(ctx.Root, "raced-create.zip.hz-*").Any(), "failed publish must remove its staging file");
+
+        // A plain new create over a pre-existing archive is still refused and
+        // leaves that archive untouched.
+        var existingBefore = TestContext.Sha256(output);
+        Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.CreateArchive(new[] { input }, output, "zip", new Hz.CreateArchiveOptions { Options = "level=0;threads=1" }),
+            "plain new creation must refuse an existing destination");
+        Assert.Equal(existingBefore, TestContext.Sha256(output), "refused plain-new creation must preserve the existing archive");
+        Assert.True(!Directory.EnumerateFiles(ctx.Root, "staged.zip.hz-*").Any(), "refused plain-new creation must not leave a staging file");
+
+        // 4) Extraction temp names carry a random component: the old 64 predictable
+        //    placeholder files (hz-ext-<pid>-1..64.tmp) can no longer block extraction.
+        var tempSrc = ctx.PathOf("temp-name-input.bin");
+        var tempBytes = new byte[32 * 1024 * 1024];
+        new Random(2929).NextBytes(tempBytes);
+        TestContext.WriteFile(tempSrc, tempBytes);
+        var tempArchive = ctx.PathOf("temp-name.zip");
+        ctx.Engine.CreateArchive(new[] { tempSrc }, tempArchive, "zip", new Hz.CreateArchiveOptions { Options = "level=0;threads=1" });
+        var tempDest = ctx.PathOf("temp-name-out");
+        TestContext.EnsureDirectory(tempDest);
+        var placeholders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 1; i <= 64; i++)
+        {
+            var name = $"hz-ext-{Environment.ProcessId}-{i}.tmp";
+            placeholders.Add(name);
+            TestContext.WriteFile(Path.Combine(tempDest, name), Array.Empty<byte>());
+        }
+        var observed = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var extractionDone = 0;
+        var observer = Task.Run(() =>
+        {
+            var spinner = new SpinWait();
+            while (Volatile.Read(ref extractionDone) == 0)
+            {
+                try
+                {
+                    foreach (var path in Directory.EnumerateFiles(tempDest, "hz-ext-*.tmp"))
+                    {
+                        var name = Path.GetFileName(path);
+                        if (!placeholders.Contains(name))
+                            observed.Add(name);
+                    }
+                }
+                catch (IOException)
+                {
+                    // The temp file may be renamed/removed while enumerating.
+                }
+                spinner.SpinOnce();
+            }
+        });
+        try
+        {
+            using (var opened = ctx.Engine.OpenArchive(tempArchive))
+                opened.Extract(tempDest);
+        }
+        finally
+        {
+            Volatile.Write(ref extractionDone, 1);
+            Assert.True(observer.Wait(TimeSpan.FromSeconds(15)), "temp-name observer must finish");
+        }
+        Assert.Equal(tempBytes.Length, TestContext.ReadFile(Path.Combine(tempDest, "temp-name-input.bin")).Length, "extraction succeeds despite the 64 old-style placeholders");
+        foreach (var placeholder in placeholders)
+            Assert.True(TestContext.FileExists(Path.Combine(tempDest, placeholder)), $"pre-existing placeholder {placeholder} must not be deleted");
+        Assert.Equal(64, Directory.EnumerateFiles(tempDest, "hz-ext-*.tmp").Count(), "only the 64 placeholders remain after the new random temp file was promoted");
+        Assert.True(observed.Count > 0, "the extraction temp file should have been observed in the destination directory");
+        var observedName = observed.First();
+        Assert.True(
+            System.Text.RegularExpressions.Regex.IsMatch(observedName, @"^hz-ext-\d+-\d+-[0-9a-f]{32}\.tmp$"),
+            $"extraction temp name must carry a 128-bit random component, got '{observedName}'");
+        Assert.True(!placeholders.Contains(observedName), "the extraction temp name must not be one of the predictable placeholders");
+    }
+
+    // ---------------------------------------------------------------------
+    // Audit round 2 dynamic (R2-01 / R2-02): commit authorization and
+    // explicit overwrite of read-only targets.
+    // ---------------------------------------------------------------------
+    public static void ExtractionCommitAuthorizationHardening(TestContext ctx)
+    {
+        // A 64 MiB stored entry keeps the temp file alive long enough for an
+        // independent polling helper to create a sentinel while it is written,
+        // i.e. after the existence check and before the commit (the dynamic
+        // audit's race-clobber scenario).
+        var payload = new byte[64 * 1024 * 1024];
+        new Random(3131).NextBytes(payload);
+        var source = ctx.PathOf("race-entry.bin");
+        TestContext.WriteFile(source, payload);
+        var archive = ctx.PathOf("commit-race.zip");
+        ctx.Engine.CreateArchive(new[] { source }, archive, "zip", new Hz.CreateArchiveOptions { Options = "level=0;threads=1" });
+
+        // 1) Target absent at the existence check; a sentinel appears while the
+        //    temp file is being written. Default, SKIP and RENAME policies must
+        //    all refuse to replace it: extraction fails, the sentinel survives
+        //    and the temp file is removed.
+        foreach (var policy in new[] { "default", "skip", "rename" })
+        {
+            var dest = ctx.PathOf("commit-race-" + policy);
+            TestContext.EnsureDirectory(dest);
+            var target = Path.Combine(dest, "race-entry.bin");
+            var sentinel = Encoding.UTF8.GetBytes("SENTINEL-" + policy + "-MUST-SURVIVE");
+            var callbackCalls = 0;
+            var stop = 0;
+            var sentinelCreated = 0;
+            var targetExistedBefore = 0;
+            var helper = Task.Run(() =>
+            {
+                var spinner = new SpinWait();
+                while (Volatile.Read(ref stop) == 0)
+                {
+                    try
+                    {
+                        if (Directory.EnumerateFiles(dest, "hz-ext-*.tmp").Any())
+                        {
+                            // The temp file exists and is being written: the
+                            // existence check has already passed.
+                            if (File.Exists(target))
+                                targetExistedBefore = 1;
+                            PublishSentinel(target, sentinel);
+                            Interlocked.Exchange(ref sentinelCreated, 1);
+                            return;
+                        }
+                    }
+                    catch (IOException)
+                    {
+                        // The temp file may be renamed/removed while enumerating.
+                    }
+                    spinner.SpinOnce();
+                }
+            });
+            var callbacks = new Hz.ArchiveCallbacks
+            {
+                Overwrite = policy == "default" ? null : context =>
+                {
+                    callbackCalls++;
+                    return policy == "skip"
+                        ? new Hz.OverwriteDecision(Hz.OverwriteAction.Skip)
+                        : new Hz.OverwriteDecision(Hz.OverwriteAction.Rename, Path.Combine(dest, "renamed-race-entry.bin"));
+                },
+            };
+            try
+            {
+                using (var opened = ctx.Engine.OpenArchive(archive))
+                {
+                    var failure = Assert.Throws<Hz.HelloZipException>(
+                        () => opened.Extract(dest, new Hz.ExtractOptions { Callbacks = callbacks }),
+                        $"{policy}: a file that appeared after the existence check must not be replaced without overwrite authorization");
+                    Assert.Equal(unchecked((int)0x80070050), failure.HResultCode, $"{policy}: commit collision maps to ERROR_FILE_EXISTS");
+                    Assert.True(
+                        failure.Message.Contains("Refusing to overwrite destination that appeared", StringComparison.Ordinal),
+                        $"{policy}: collision error must explain the refusal, got: {failure.Message}");
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref stop, 1);
+                Assert.True(helper.Wait(TimeSpan.FromSeconds(20)), $"{policy}: race helper must finish");
+            }
+            Assert.Equal(1, sentinelCreated, $"{policy}: the sentinel should have been created mid-write");
+            Assert.Equal(0, targetExistedBefore, $"{policy}: the target must not exist before the sentinel is created");
+            Assert.Equal(0, callbackCalls, $"{policy}: the overwrite callback must not be consulted for a target that did not exist at the check");
+            Assert.True(TestContext.FileExists(target), $"{policy}: sentinel must still exist");
+            TestContext.SequenceEqual(sentinel, TestContext.ReadFile(target), $"{policy}: sentinel content must be untouched");
+            Assert.True(!Directory.EnumerateFiles(dest, "hz-ext-*.tmp").Any(), $"{policy}: no temp output may remain after the refused commit");
+            Assert.True(!TestContext.FileExists(Path.Combine(dest, "renamed-race-entry.bin")), $"{policy}: no renamed output may be produced");
+            Assert.Equal(1, Directory.EnumerateFileSystemEntries(dest).Count(), $"{policy}: only the sentinel may exist in the destination");
+        }
+
+        // 2) A target that existed at the check and is explicitly authorized is
+        //    still replaced atomically (callback OVERWRITE).
+        {
+            var dest = ctx.PathOf("commit-authorized-overwrite");
+            TestContext.EnsureDirectory(dest);
+            var target = Path.Combine(dest, "race-entry.bin");
+            TestContext.WriteText(target, "OLD-CONTENT-TO-BE-REPLACED");
+            var calls = 0;
+            using (var opened = ctx.Engine.OpenArchive(archive))
+            {
+                opened.Extract(dest, new Hz.ExtractOptions
+                {
+                    Callbacks = new Hz.ArchiveCallbacks
+                    {
+                        Overwrite = context =>
+                        {
+                            calls++;
+                            return new Hz.OverwriteDecision(Hz.OverwriteAction.Overwrite);
+                        },
+                    },
+                });
+            }
+            Assert.Equal(1, calls, "overwrite callback should be consulted once for the existing target");
+            TestContext.SequenceEqual(payload, TestContext.ReadFile(target), "explicit overwrite must replace the existing target");
+            Assert.True(!Directory.EnumerateFiles(dest, "hz-ext-*.tmp").Any(), "no temp output after successful overwrite");
+        }
+
+        // 3) OVERWRITE_ALL and SKIP_ALL state machines.
+        var smallSource = ctx.PathOf("small-src");
+        TestContext.WriteText(Path.Combine(smallSource, "a.txt"), "ARCHIVE-A");
+        TestContext.WriteText(Path.Combine(smallSource, "b.txt"), "ARCHIVE-B");
+        var smallArchive = ctx.PathOf("commit-state.zip");
+        ctx.Engine.CreateArchive(new[] { smallSource }, smallArchive, "zip");
+
+        var skipAllDest = ctx.PathOf("commit-skip-all");
+        TestContext.EnsureDirectory(Path.Combine(skipAllDest, "small-src"));
+        TestContext.WriteText(Path.Combine(skipAllDest, "small-src", "a.txt"), "OLD-A");
+        TestContext.WriteText(Path.Combine(skipAllDest, "small-src", "b.txt"), "OLD-B");
+        var skipAllCalls = 0;
+        using (var opened = ctx.Engine.OpenArchive(smallArchive))
+        {
+            opened.Extract(skipAllDest, new Hz.ExtractOptions
+            {
+                Callbacks = new Hz.ArchiveCallbacks
+                {
+                    Overwrite = context =>
+                    {
+                        skipAllCalls++;
+                        return new Hz.OverwriteDecision(Hz.OverwriteAction.SkipAll);
+                    },
+                },
+            });
+        }
+        Assert.Equal(1, skipAllCalls, "SKIP_ALL must be remembered for later conflicts");
+        Assert.Equal("OLD-A", TestContext.ReadText(Path.Combine(skipAllDest, "small-src", "a.txt")), "SKIP_ALL preserves a.txt");
+        Assert.Equal("OLD-B", TestContext.ReadText(Path.Combine(skipAllDest, "small-src", "b.txt")), "SKIP_ALL preserves b.txt");
+        Assert.True(!Directory.EnumerateFiles(skipAllDest, "hz-ext-*.tmp", SearchOption.AllDirectories).Any(), "SKIP_ALL leaves no temp output");
+
+        var overwriteAllDest = ctx.PathOf("commit-overwrite-all");
+        TestContext.EnsureDirectory(Path.Combine(overwriteAllDest, "small-src"));
+        TestContext.WriteText(Path.Combine(overwriteAllDest, "small-src", "a.txt"), "OLD-A");
+        TestContext.WriteText(Path.Combine(overwriteAllDest, "small-src", "b.txt"), "OLD-B");
+        var overwriteAllCalls = 0;
+        using (var opened = ctx.Engine.OpenArchive(smallArchive))
+        {
+            opened.Extract(overwriteAllDest, new Hz.ExtractOptions
+            {
+                Callbacks = new Hz.ArchiveCallbacks
+                {
+                    Overwrite = context =>
+                    {
+                        overwriteAllCalls++;
+                        return new Hz.OverwriteDecision(Hz.OverwriteAction.OverwriteAll);
+                    },
+                },
+            });
+        }
+        Assert.Equal(1, overwriteAllCalls, "OVERWRITE_ALL must be remembered for later conflicts");
+        Assert.Equal("ARCHIVE-A", TestContext.ReadText(Path.Combine(overwriteAllDest, "small-src", "a.txt")), "OVERWRITE_ALL replaces a.txt");
+        Assert.Equal("ARCHIVE-B", TestContext.ReadText(Path.Combine(overwriteAllDest, "small-src", "b.txt")), "OVERWRITE_ALL replaces b.txt");
+
+        // 4) OVERWRITE_ALL authorizes only targets that existed at the check. A
+        //    file that appears later at a target that was absent is still refused.
+        var stateZip = ctx.PathOf("commit-overwrite-all-race.zip");
+        using (var fs = new FileStream(stateZip, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "state/a.txt", "ARCHIVE-A");
+            var entry = zip.CreateEntry("state/new.bin", CompressionLevel.NoCompression);
+            using (var entryStream = entry.Open())
+                entryStream.Write(payload, 0, payload.Length);
+        }
+        var stateDest = ctx.PathOf("commit-overwrite-all-race");
+        var stateInner = Path.Combine(stateDest, "state");
+        TestContext.EnsureDirectory(stateInner);
+        var stateAPath = Path.Combine(stateInner, "a.txt");
+        var stateNewPath = Path.Combine(stateInner, "new.bin");
+        TestContext.WriteText(stateAPath, "OLD-A");
+        var raceSentinel = Encoding.UTF8.GetBytes("SENTINEL-APPEARED-AFTER-CHECK");
+        var raceCreated = 0;
+        var overwriteAllInvoked = 0;
+        var stateStop = 0;
+        var stateHelper = Task.Run(() =>
+        {
+            var spinner = new SpinWait();
+            while (Volatile.Read(ref stateStop) == 0)
+            {
+                try
+                {
+                    // a.txt is overwritten first (OVERWRITE_ALL); while new.bin is
+                    // being written its temp file exists in the same directory.
+                    if (File.Exists(stateAPath) && File.ReadAllText(stateAPath) == "ARCHIVE-A" &&
+                        Directory.EnumerateFiles(stateInner, "hz-ext-*.tmp").Any())
+                    {
+                        PublishSentinel(stateNewPath, raceSentinel);
+                        Interlocked.Exchange(ref raceCreated, 1);
+                        return;
+                    }
+                }
+                catch (IOException)
+                {
+                }
+                spinner.SpinOnce();
+            }
+        });
+        try
+        {
+            using (var opened = ctx.Engine.OpenArchive(stateZip))
+            {
+                var failure = Assert.Throws<Hz.HelloZipException>(
+                    () => opened.Extract(stateDest, new Hz.ExtractOptions
+                    {
+                        Callbacks = new Hz.ArchiveCallbacks
+                        {
+                            Overwrite = context =>
+                            {
+                                overwriteAllInvoked++;
+                                return new Hz.OverwriteDecision(Hz.OverwriteAction.OverwriteAll);
+                            },
+                        },
+                    }),
+                    "OVERWRITE_ALL must not authorize replacing a file that appeared at a target which was absent at the check");
+                Assert.True(
+                    failure.HResultCode == unchecked((int)0x80070050),
+                    $"OVERWRITE_ALL late-appearing target collision maps to ERROR_FILE_EXISTS, got: {failure.Message}");
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref stateStop, 1);
+            Assert.True(stateHelper.Wait(TimeSpan.FromSeconds(20)), "OVERWRITE_ALL race helper must finish");
+        }
+        Assert.Equal(1, raceCreated, "sentinel must have been created while new.bin was being written");
+        Assert.Equal(1, overwriteAllInvoked, "OVERWRITE_ALL callback should only be consulted for the existing a.txt");
+        Assert.Equal("ARCHIVE-A", TestContext.ReadText(stateAPath), "the authorized existing target is overwritten");
+        TestContext.SequenceEqual(raceSentinel, TestContext.ReadFile(stateNewPath), "the late-appearing file is preserved even under OVERWRITE_ALL");
+        Assert.True(!Directory.EnumerateFiles(stateDest, "hz-ext-*.tmp", SearchOption.AllDirectories).Any(), "no temp output after the refused commit");
+
+        // 5) R2-02: an explicitly authorized overwrite of a read-only target clears
+        //    only the READONLY bit on the target itself and then replaces it.
+        var roSourceDir = ctx.PathOf("ro-src");
+        TestContext.EnsureDirectory(roSourceDir);
+        var roSource = Path.Combine(roSourceDir, "ro.txt");
+        TestContext.WriteText(roSource, "READONLY-ARCHIVE-V1");
+        File.SetAttributes(roSource, FileAttributes.ReadOnly | FileAttributes.Archive);
+        var roArchiveV1 = ctx.PathOf("readonly-v1.zip");
+        ctx.Engine.CreateArchive(new[] { roSource }, roArchiveV1, "zip");
+        File.SetAttributes(roSource, FileAttributes.Normal);
+        TestContext.WriteText(roSource, "READONLY-ARCHIVE-V2");
+        var roArchiveV2 = ctx.PathOf("readonly-v2.zip");
+        ctx.Engine.CreateArchive(new[] { roSource }, roArchiveV2, "zip");
+
+        var roDest = ctx.PathOf("readonly-out");
+        TestContext.EnsureDirectory(roDest);
+        var roTarget = Path.Combine(roDest, "ro.txt");
+        var roRenamed = Path.Combine(roDest, "ro-renamed.txt");
+        var roRaceDest = ctx.PathOf("readonly-race-out");
+        TestContext.EnsureDirectory(roRaceDest);
+        var roRaceTarget = Path.Combine(roRaceDest, "ro.txt");
+        try
+        {
+            using (var opened = ctx.Engine.OpenArchive(roArchiveV1))
+                opened.Extract(roDest);
+            Assert.Equal("READONLY-ARCHIVE-V1", TestContext.ReadText(roTarget), "first extraction writes V1");
+            Assert.True((File.GetAttributes(roTarget) & FileAttributes.ReadOnly) != 0, "archive ReadOnly attribute must be restored on first extraction");
+
+            // Explicit overwrite (callback OVERWRITE) of the read-only target succeeds.
+            var calls = 0;
+            using (var opened = ctx.Engine.OpenArchive(roArchiveV2))
+            {
+                opened.Extract(roDest, new Hz.ExtractOptions
+                {
+                    Callbacks = new Hz.ArchiveCallbacks
+                    {
+                        Overwrite = context =>
+                        {
+                            calls++;
+                            return new Hz.OverwriteDecision(Hz.OverwriteAction.Overwrite);
+                        },
+                    },
+                });
+            }
+            Assert.Equal(1, calls, "overwrite callback should be consulted for the read-only target");
+            Assert.Equal("READONLY-ARCHIVE-V2", TestContext.ReadText(roTarget), "explicit overwrite must update a read-only target");
+            Assert.True((File.GetAttributes(roTarget) & FileAttributes.ReadOnly) == 0, "new metadata (non-readonly) must be applied after the overwrite");
+            Assert.True(!Directory.EnumerateFiles(roDest, "hz-ext-*.tmp").Any(), "no temp output after overwriting the read-only target");
+
+            void ResetReadOnlyV1()
+            {
+                if ((File.GetAttributes(roTarget) & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(roTarget, FileAttributes.Normal);
+                TestContext.WriteText(roTarget, "READONLY-ARCHIVE-V1");
+                File.SetAttributes(roTarget, FileAttributes.ReadOnly | FileAttributes.Archive);
+            }
+
+            // Unauthorized: SKIP leaves the read-only target and its attribute alone.
+            ResetReadOnlyV1();
+            var skipCalls = 0;
+            using (var opened = ctx.Engine.OpenArchive(roArchiveV2))
+            {
+                opened.Extract(roDest, new Hz.ExtractOptions
+                {
+                    Callbacks = new Hz.ArchiveCallbacks
+                    {
+                        Overwrite = context =>
+                        {
+                            skipCalls++;
+                            return new Hz.OverwriteDecision(Hz.OverwriteAction.Skip);
+                        },
+                    },
+                });
+            }
+            Assert.Equal(1, skipCalls, "SKIP callback should be consulted for the read-only target");
+            Assert.Equal("READONLY-ARCHIVE-V1", TestContext.ReadText(roTarget), "SKIP must preserve the read-only target");
+            Assert.True((File.GetAttributes(roTarget) & FileAttributes.ReadOnly) != 0, "SKIP must not clear the READONLY attribute");
+
+            // Unauthorized: RENAME leaves the read-only target alone and writes the
+            // new content to the chosen destination.
+            ResetReadOnlyV1();
+            using (var opened = ctx.Engine.OpenArchive(roArchiveV2))
+            {
+                opened.Extract(roDest, new Hz.ExtractOptions
+                {
+                    Callbacks = new Hz.ArchiveCallbacks
+                    {
+                        Overwrite = context => new Hz.OverwriteDecision(Hz.OverwriteAction.Rename, roRenamed),
+                    },
+                });
+            }
+            Assert.Equal("READONLY-ARCHIVE-V1", TestContext.ReadText(roTarget), "RENAME must preserve the read-only target");
+            Assert.True((File.GetAttributes(roTarget) & FileAttributes.ReadOnly) != 0, "RENAME must not clear the READONLY attribute of the original target");
+            Assert.Equal("READONLY-ARCHIVE-V2", TestContext.ReadText(roRenamed), "RENAME destination receives the new content");
+
+            // No callback: overwriting an existing target is the documented
+            // default and also succeeds for a read-only target.
+            ResetReadOnlyV1();
+            using (var opened = ctx.Engine.OpenArchive(roArchiveV2))
+                opened.Extract(roDest);
+            Assert.Equal("READONLY-ARCHIVE-V2", TestContext.ReadText(roTarget), "default overwrite (no callback) updates a read-only target");
+            Assert.True((File.GetAttributes(roTarget) & FileAttributes.ReadOnly) == 0, "default overwrite applies the new non-readonly metadata");
+
+            // An unauthorized read-only sentinel that appears after the existence
+            // check must neither be replaced nor have its READONLY bit cleared.
+            var roRaceZip = ctx.PathOf("readonly-race.zip");
+            using (var fs = new FileStream(roRaceZip, FileMode.CreateNew, FileAccess.ReadWrite))
+            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("ro.txt", CompressionLevel.NoCompression);
+                using var entryStream = entry.Open();
+                entryStream.Write(payload, 0, payload.Length);
+            }
+            var raceSentinelRo = Encoding.UTF8.GetBytes("READONLY-SENTINEL-MUST-SURVIVE");
+            var raceCreatedRo = 0;
+            var roRaceStop = 0;
+            var roRaceHelper = Task.Run(() =>
+            {
+                var spinner = new SpinWait();
+                while (Volatile.Read(ref roRaceStop) == 0)
+                {
+                    try
+                    {
+                        if (Directory.EnumerateFiles(roRaceDest, "hz-ext-*.tmp").Any())
+                        {
+                            PublishSentinel(roRaceTarget, raceSentinelRo, readOnly: true);
+                            Interlocked.Exchange(ref raceCreatedRo, 1);
+                            return;
+                        }
+                    }
+                    catch (IOException)
+                    {
+                    }
+                    spinner.SpinOnce();
+                }
+            });
+            try
+            {
+                using (var opened = ctx.Engine.OpenArchive(roRaceZip))
+                {
+                    var failure = Assert.Throws<Hz.HelloZipException>(
+                        () => opened.Extract(roRaceDest),
+                        "an unauthorized read-only target that appeared after the check must not be replaced");
+                    Assert.Equal(unchecked((int)0x80070050), failure.HResultCode, "unauthorized read-only collision maps to ERROR_FILE_EXISTS");
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref roRaceStop, 1);
+                Assert.True(roRaceHelper.Wait(TimeSpan.FromSeconds(20)), "read-only race helper must finish");
+            }
+            Assert.Equal(1, raceCreatedRo, "read-only sentinel must have been created mid-write");
+            TestContext.SequenceEqual(raceSentinelRo, TestContext.ReadFile(roRaceTarget), "read-only sentinel content must be untouched");
+            Assert.True((File.GetAttributes(roRaceTarget) & FileAttributes.ReadOnly) != 0, "unauthorized path must not clear the READONLY attribute");
+            Assert.True(!Directory.EnumerateFiles(roRaceDest, "hz-ext-*.tmp").Any(), "no temp output after the refused commit");
+        }
+        finally
+        {
+            foreach (var path in new[] { roTarget, roRenamed, roRaceTarget })
+            {
+                if (File.Exists(path))
+                    File.SetAttributes(path, FileAttributes.Normal);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Audit round 2 native (R2-N4): overwrite-callback RENAME leaf rules.
+    // ---------------------------------------------------------------------
+    public static void OverwriteRenameLeafValidation(TestContext ctx)
+    {
+        var sourceDir = ctx.PathOf("renamecb-src");
+        TestContext.WriteText(Path.Combine(sourceDir, "x.txt"), "NEW-X");
+        var archive = ctx.PathOf("renamecb.zip");
+        ctx.Engine.CreateArchive(new[] { sourceDir }, archive, "zip");
+
+        // The full leaf matrix is exercised against a raw in-process engine: the
+        // worker transport normalizes the host's RENAME path with
+        // Path.GetFullPath (which silently strips trailing dots/spaces) before it
+        // reaches the native engine, so trailing-dot leaves can only be observed
+        // by the engine directly. CON / ADS / wildcard leaves are also checked
+        // through ctx.Engine (the transport under test) below.
+        using var raw = Hz.Engine.Create(
+            Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll"),
+            Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll"));
+        foreach (var badLeaf in new[] { "CON", "CON.txt", "NUL", "trail.", "trail ", "ads:stream", "wild*.txt", "que?.txt" })
+        {
+            var dest = ctx.PathOf("renamecb-bad-" + Guid.NewGuid().ToString("N"));
+            TestContext.EnsureDirectory(Path.Combine(dest, "renamecb-src"));
+            var original = Path.Combine(dest, "renamecb-src", "x.txt");
+            TestContext.WriteText(original, "OLD-X");
+            var badPath = Path.Combine(dest, "renamecb-src", badLeaf);
+            using (var opened = raw.OpenArchive(archive))
+            {
+                var failure = Assert.Throws<Hz.HelloZipException>(
+                    () => opened.Extract(dest, new Hz.ExtractOptions
+                    {
+                        Callbacks = new Hz.ArchiveCallbacks
+                        {
+                            Overwrite = context => new Hz.OverwriteDecision(Hz.OverwriteAction.Rename, badPath),
+                        },
+                    }),
+                    $"RENAME to unsafe leaf '{badLeaf}' must be rejected");
+                Assert.Equal(unchecked((int)0x80070057), failure.HResultCode, $"unsafe rename leaf '{badLeaf}' maps to E_INVALIDARG");
+                Assert.True(
+                    failure.Message.Contains("unsafe rename destination", StringComparison.Ordinal),
+                    $"error must mention the unsafe rename destination, got: {failure.Message}");
+            }
+            Assert.Equal("OLD-X", TestContext.ReadText(original), $"original target must be untouched after refusing RENAME to '{badLeaf}'");
+            Assert.True(!Directory.EnumerateFiles(dest, "hz-ext-*.tmp", SearchOption.AllDirectories).Any(), $"no temp output after refusing RENAME to '{badLeaf}'");
+            Assert.Equal(1, Directory.EnumerateFileSystemEntries(Path.Combine(dest, "renamecb-src")).Count(), $"no file with the unsafe leaf '{badLeaf}' may be created");
+            Assert.True(!TestContext.FileExists(badPath), $"the literal unsafe leaf '{badLeaf}' must not exist");
+        }
+
+        // Transport-level check: a reserved device name survives the worker's
+        // path normalization and must still be refused by the engine.
+        var transportDest = ctx.PathOf("renamecb-transport-bad");
+        TestContext.EnsureDirectory(Path.Combine(transportDest, "renamecb-src"));
+        var transportOriginal = Path.Combine(transportDest, "renamecb-src", "x.txt");
+        TestContext.WriteText(transportOriginal, "OLD-X");
+        using (var opened = ctx.Engine.OpenArchive(archive))
+        {
+            var failure = Assert.Throws<Hz.HelloZipException>(
+                () => opened.Extract(transportDest, new Hz.ExtractOptions
+                {
+                    Callbacks = new Hz.ArchiveCallbacks
+                    {
+                        Overwrite = context => new Hz.OverwriteDecision(
+                            Hz.OverwriteAction.Rename, Path.Combine(transportDest, "renamecb-src", "CON")),
+                    },
+                }),
+                "RENAME to the reserved leaf 'CON' must be rejected through the active transport");
+            Assert.Equal(unchecked((int)0x80070057), failure.HResultCode, "unsafe rename leaf maps to E_INVALIDARG through the transport");
+        }
+        Assert.Equal("OLD-X", TestContext.ReadText(transportOriginal), "original target must be untouched after the transport-level refusal");
+
+        // A RENAME to another valid parent directory (absolute path) still works.
+        var okDest = ctx.PathOf("renamecb-ok-dest");
+        TestContext.EnsureDirectory(Path.Combine(okDest, "renamecb-src"));
+        var okOriginal = Path.Combine(okDest, "renamecb-src", "x.txt");
+        TestContext.WriteText(okOriginal, "OLD-X");
+        var movedDir = ctx.PathOf("renamecb-elsewhere");
+        var moved = Path.Combine(movedDir, "moved.txt");
+        using (var opened = ctx.Engine.OpenArchive(archive))
+        {
+            opened.Extract(okDest, new Hz.ExtractOptions
+            {
+                Callbacks = new Hz.ArchiveCallbacks
+                {
+                    Overwrite = context => new Hz.OverwriteDecision(Hz.OverwriteAction.Rename, moved),
+                },
+            });
+        }
+        Assert.Equal("OLD-X", TestContext.ReadText(okOriginal), "original target must stay untouched when RENAME moves the new file elsewhere");
+        Assert.Equal("NEW-X", TestContext.ReadText(moved), "RENAME to another valid parent directory must still succeed");
+        Assert.True(!Directory.EnumerateFiles(okDest, "hz-ext-*.tmp", SearchOption.AllDirectories).Any(), "no temp output after a valid RENAME");
+    }
+
+    // ---------------------------------------------------------------------
+    // Audit round 2 native (R2-N1 / R2-N2 / R2-N3): normalized rename keys,
+    // pre-existing conflicts and Unicode case folding.
+    // ---------------------------------------------------------------------
+    public static void RenameNormalizationAndConflictRegression(TestContext ctx)
+    {
+        // R2-N1: nested duplicate. zip handlers report '\' separators while the
+        // rename target is normalized to '/'; both must compare equal.
+        var nestedDup = ctx.PathOf("rename-nested-dup.zip");
+        using (var fs = new FileStream(nestedDup, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "dir/a.txt", "OLD-A");
+            WriteZipEntry(zip, "dir/b.txt", "B");
+            WriteZipEntry(zip, "x.txt", "X");
+        }
+        var dupBefore = TestContext.Sha256(nestedDup);
+        uint bIndex;
+        using (var opened = ctx.Engine.OpenArchive(nestedDup))
+        {
+            bIndex = FindEntryIndex(opened, "dir/b.txt", false);
+            Assert.True(
+                opened.GetEntries().Any(e => e.RelativePath.Contains('\\')),
+                "fixture check: the zip handler should report '\\' separators for this archive");
+        }
+        foreach (var target in new[] { "dir/a.txt", "dir\\a.txt" })
+        {
+            var dupError = Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.RenameArchiveItem(nestedDup, bIndex, target),
+                $"nested rename to existing '{target}' must be rejected");
+            Assert.Equal(unchecked((int)0x80070034), dupError.HResultCode, "nested duplicate maps to ERROR_DUP_NAME");
+            Assert.Equal(dupBefore, TestContext.Sha256(nestedDup), "rejected nested duplicate must leave the archive unchanged");
+        }
+        using (var opened = ctx.Engine.OpenArchive(nestedDup))
+        {
+            var names = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+            Assert.Equal(1, names.Count(n => n == "dir/a.txt"), "no duplicate dir/a.txt may be produced");
+            Assert.Equal(1, names.Count(n => n == "dir/b.txt"), "dir/b.txt stays unchanged");
+        }
+        ctx.Engine.RenameArchiveItem(nestedDup, bIndex, "dir/b-renamed.txt");
+        using (var opened = ctx.Engine.OpenArchive(nestedDup))
+            Assert.True(opened.GetEntries().Any(e => e.RelativePath.Replace('\\', '/') == "dir/b-renamed.txt"), "safe nested rename still succeeds");
+
+        // R2-N2: an archive that already contains a file-as-ancestor conflict
+        // (file "a" + "a/b.txt") must still allow unrelated safe renames.
+        var conflicted = ctx.PathOf("rename-preexisting-conflict.zip");
+        using (var fs = new FileStream(conflicted, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "a", "A");
+            WriteZipEntry(zip, "a/b.txt", "B");
+            WriteZipEntry(zip, "z.txt", "Z");
+            WriteZipEntry(zip, "d/c.txt", "C");
+        }
+        using (var opened = ctx.Engine.OpenArchive(conflicted))
+        {
+            var names = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+            Assert.True(names.Contains("a") && names.Contains("a/b.txt"), "fixture must contain the pre-existing file-as-ancestor conflict");
+        }
+        ctx.Engine.RenameArchiveItem(conflicted, FindEntryIndexFor(ctx, conflicted, "z.txt", false), "z2.txt");
+        ctx.Engine.RenameArchiveItem(conflicted, FindEntryIndexFor(ctx, conflicted, "d/c.txt", false), "d2/c.txt");
+        using (var opened = ctx.Engine.OpenArchive(conflicted))
+        {
+            var names = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+            Assert.True(names.Contains("z2.txt") && !names.Contains("z.txt"), "unrelated top-level rename succeeds despite the pre-existing conflict");
+            Assert.True(names.Contains("d2/c.txt") && !names.Contains("d/c.txt"), "unrelated nested rename succeeds despite the pre-existing conflict");
+            Assert.True(names.Contains("a") && names.Contains("a/b.txt"), "pre-existing conflict entries are unchanged");
+        }
+        var conflictBefore = TestContext.Sha256(conflicted);
+        // A rename that NEWLY places an entry below the conflicting file is rejected.
+        var newConflict = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.RenameArchiveItem(conflicted, FindEntryIndexFor(ctx, conflicted, "d2/c.txt", false), "a/c.txt"),
+            "renaming an entry below the existing file 'a' introduces a new conflict and must be rejected");
+        Assert.Equal(unchecked((int)0x80070057), newConflict.HResultCode, "newly introduced file-as-ancestor conflict maps to E_INVALIDARG");
+        Assert.True(newConflict.Message.Contains("below file entry", StringComparison.Ordinal), $"conflict error must explain the new conflict, got: {newConflict.Message}");
+        Assert.Equal(conflictBefore, TestContext.Sha256(conflicted), "rejected new conflict must leave the archive unchanged");
+
+        // Implicit directory: "a/b.txt" only. Renaming z.txt to "a" would make the
+        // file "a" the ancestor of "a/b.txt" -> new conflict, rejected.
+        var implicitZip = ctx.PathOf("rename-implicit-ancestor.zip");
+        using (var fs = new FileStream(implicitZip, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "a/b.txt", "B");
+            WriteZipEntry(zip, "z.txt", "Z");
+        }
+        var implicitBefore = TestContext.Sha256(implicitZip);
+        var implicitError = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.RenameArchiveItem(implicitZip, FindEntryIndexFor(ctx, implicitZip, "z.txt", false), "a"),
+            "turning a file into the ancestor of existing entries must be rejected");
+        Assert.Equal(unchecked((int)0x80070057), implicitError.HResultCode, "new file-as-ancestor conflict maps to E_INVALIDARG");
+        Assert.Equal(implicitBefore, TestContext.Sha256(implicitZip), "rejected implicit-ancestor rename must leave the archive unchanged");
+
+        // Renaming the conflicting file itself removes the conflict (it does not
+        // introduce a new one) and is allowed; the archive then extracts cleanly.
+        ctx.Engine.RenameArchiveItem(conflicted, FindEntryIndexFor(ctx, conflicted, "a", false), "a-renamed");
+        var conflictOut = ctx.PathOf("rename-preexisting-conflict-out");
+        using (var opened = ctx.Engine.OpenArchive(conflicted))
+        {
+            var names = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+            Assert.True(names.Contains("a-renamed") && !names.Contains("a"), "the conflicting file was renamed away");
+            opened.Test();
+            opened.Extract(conflictOut);
+        }
+        Assert.Equal("A", TestContext.ReadText(Path.Combine(conflictOut, "a-renamed")), "renamed conflicting file content");
+        Assert.Equal("B", TestContext.ReadText(Path.Combine(conflictOut, "a", "b.txt")), "previously conflicting child now extracts cleanly");
+
+        // R2-N3: NTFS treats "Ä" (U+00C4) and "ä" (U+00E4) as the same name.
+        // (a) "Ä" is a file: renaming x.txt to "ä" is a duplicate.
+        var caseFileZip = ctx.PathOf("rename-case-file.zip");
+        using (var fs = new FileStream(caseFileZip, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "\u00C4", "OLD-CONTENT");
+            WriteZipEntry(zip, "x.txt", "X");
+        }
+        var caseFileBefore = TestContext.Sha256(caseFileZip);
+        var caseDup = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.RenameArchiveItem(caseFileZip, FindEntryIndexFor(ctx, caseFileZip, "x.txt", false), "\u00E4"),
+            "renaming x.txt to 'ä' must collide with the existing file 'Ä'");
+        Assert.Equal(unchecked((int)0x80070034), caseDup.HResultCode, "Unicode case duplicate maps to ERROR_DUP_NAME");
+        Assert.Equal(caseFileBefore, TestContext.Sha256(caseFileZip), "rejected Unicode case duplicate must leave the archive unchanged");
+        using (var opened = ctx.Engine.OpenArchive(caseFileZip))
+        {
+            opened.Test();
+            var outDir = ctx.PathOf("rename-case-file-out");
+            opened.Extract(outDir);
+            Assert.Equal("OLD-CONTENT", TestContext.ReadText(Path.Combine(outDir, "\u00C4")), "original 'Ä' entry keeps its content");
+        }
+
+        // (b) "Ä" is an implicit directory ("Ä/b.txt"): renaming x.txt to "ä"
+        // would turn the file into the ancestor of "Ä/b.txt" -> new conflict.
+        var caseDirZip = ctx.PathOf("rename-case-dir.zip");
+        using (var fs = new FileStream(caseDirZip, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "\u00C4/b.txt", "B");
+            WriteZipEntry(zip, "x.txt", "X");
+        }
+        var caseDirBefore = TestContext.Sha256(caseDirZip);
+        var caseTree = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.RenameArchiveItem(caseDirZip, FindEntryIndexFor(ctx, caseDirZip, "x.txt", false), "\u00E4"),
+            "renaming x.txt to 'ä' must not shadow the existing directory 'Ä'");
+        Assert.Equal(unchecked((int)0x80070057), caseTree.HResultCode, "Unicode case file/directory conflict maps to E_INVALIDARG");
+        Assert.Equal(caseDirBefore, TestContext.Sha256(caseDirZip), "rejected Unicode case tree conflict must leave the archive unchanged");
+
+        // (c) A child stored with a different Unicode case spelling moves with its
+        // renamed directory.
+        var caseRenameZip = ctx.PathOf("rename-case-dir-move.zip");
+        using (var fs = new FileStream(caseRenameZip, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "\u00C4/", null);
+            WriteZipEntry(zip, "\u00E4/b.txt", "B");
+            WriteZipEntry(zip, "x.txt", "X");
+        }
+        ctx.Engine.RenameArchiveItem(caseRenameZip, FindEntryIndexFor(ctx, caseRenameZip, "\u00C4", true), "Moved");
+        var caseOut = ctx.PathOf("rename-case-dir-move-out");
+        using (var opened = ctx.Engine.OpenArchive(caseRenameZip))
+        {
+            var names = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+            Assert.True(names.Contains("Moved/b.txt"), $"descendant stored with a different case spelling must move with its directory, got: {string.Join(", ", names)}");
+            Assert.True(!names.Any(n => n.StartsWith("\u00C4/", StringComparison.Ordinal) || n.StartsWith("\u00E4/", StringComparison.Ordinal)), "old directory prefix is gone");
+            opened.Test();
+            opened.Extract(caseOut);
+        }
+        Assert.Equal("B", TestContext.ReadText(Path.Combine(caseOut, "Moved", "b.txt")), "renamed Unicode directory content extracts under the new name");
+    }
+
+    // ---------------------------------------------------------------------
+    // Audit round 2 dynamic (R2-04): volumes are staged under random temp
+    // names and published .002..N first, .001 last, without replacing.
+    // ---------------------------------------------------------------------
+    public static void VolumeStagingPublishHardening(TestContext ctx)
+    {
+        var input = ctx.PathOf("vol-input.bin");
+        var bytes = new byte[8 * 1024 * 1024];
+        new Random(5151).NextBytes(bytes);
+        TestContext.WriteFile(input, bytes);
+
+        // 1) Pre-existing final volume files are never touched; the failed split
+        //    leaves no other volume, temp volume or staging archive behind.
+        foreach (var blockingIndex in new[] { 1, 2 })
+        {
+            var output = ctx.PathOf($"vol-pre-{blockingIndex}.zip");
+            var blocker = $"{output}.{blockingIndex:000}";
+            TestContext.WriteText(blocker, $"pre-existing external volume {blockingIndex}");
+            var before = TestContext.Sha256(blocker);
+            Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.CreateArchive(new[] { input }, output, "zip", new Hz.CreateArchiveOptions { Options = "level=0;threads=1;volume=16k" }),
+                $"pre-existing .{blockingIndex:000} must reject the split");
+            Assert.Equal(before, TestContext.Sha256(blocker), "pre-existing volume must be untouched");
+            Assert.True(!TestContext.FileExists(output), "base archive must not exist after a refused split");
+            var leftovers = Directory.EnumerateFiles(ctx.Root, $"vol-pre-{blockingIndex}.zip.*").Select(Path.GetFileName).ToArray();
+            Assert.Equal(1, leftovers.Length, $"only the pre-existing volume may remain, got: {string.Join(", ", leftovers)}");
+            Assert.Equal($"vol-pre-{blockingIndex}.zip.{blockingIndex:000}", leftovers[0], "the remaining file must be the pre-existing volume");
+        }
+
+        // 2) A normal split produces only the final .001..N names and the
+        //    payload round-trips.
+        var normal = ctx.PathOf("vol-normal.zip");
+        ctx.Engine.CreateArchive(new[] { input }, normal, "zip", new Hz.CreateArchiveOptions { Options = "level=0;threads=1;volume=128k" });
+        var volumes = Directory.GetFiles(ctx.Root, "vol-normal.zip.*").OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
+        Assert.True(volumes.Length >= 2, $"expected multiple volumes, got {volumes.Length}");
+        Assert.True(
+            volumes.All(v => System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(v), @"^vol-normal\.zip\.\d{3}$")),
+            $"volumes must use the final .NNN names, got: {string.Join(", ", volumes.Select(Path.GetFileName))}");
+        Assert.True(!Directory.EnumerateFiles(ctx.Root, "vol-normal.zip.hz-*").Any(), "no temp volume or staging archive may remain after success");
+        Assert.True(!TestContext.FileExists(normal), "base archive must not exist after a split");
+        using (var opened = ctx.Engine.OpenArchive(volumes[0]))
+        {
+            opened.Test();
+            var outDir = ctx.PathOf("vol-normal-out");
+            opened.Extract(outDir);
+            TestContext.SequenceEqual(bytes, TestContext.ReadFile(Path.Combine(outDir, "vol-input.bin")), "split volume payload roundtrip");
+        }
+
+        // 3) Publish phase: a final volume that appears after the pre-check (while
+        //    the temp volumes are still being written) must not be overwritten.
+        //    The failed split removes every temp volume, the staging archive and
+        //    every volume it published itself; .001 is published last.
+        foreach (var blocked in new[] { 2, 1 })
+        {
+            var output = ctx.PathOf($"vol-race-{blocked}.zip");
+            var sentinelPath = $"{output}.{blocked:000}";
+            var sentinel = Encoding.UTF8.GetBytes($"external sentinel for volume {blocked}");
+            var stop = 0;
+            var helperCreated = 0;
+            var finalExistedBeforeSentinel = 0;
+            var final001SeenDuringWrite = 0;
+            var helper = Task.Run(() =>
+            {
+                var spinner = new SpinWait();
+                while (Volatile.Read(ref stop) == 0)
+                {
+                    try
+                    {
+                        if (Directory.EnumerateFiles(ctx.Root, $"vol-race-{blocked}.zip.hz-vol-*.001").Any())
+                        {
+                            if (File.Exists(sentinelPath))
+                                finalExistedBeforeSentinel = 1;
+                            if (File.Exists(output + ".001"))
+                                final001SeenDuringWrite = 1;
+                            TestContext.WriteFile(sentinelPath, sentinel);
+                            Interlocked.Exchange(ref helperCreated, 1);
+                            return;
+                        }
+                    }
+                    catch (IOException)
+                    {
+                    }
+                    spinner.SpinOnce();
+                }
+            });
+            try
+            {
+                var error = Assert.Throws<Hz.HelloZipException>(
+                    () => ctx.Engine.CreateArchive(new[] { input }, output, "zip", new Hz.CreateArchiveOptions { Options = "level=0;threads=1;volume=16k" }),
+                    $"a final volume .{blocked:000} appearing during the split must fail the create");
+                Assert.True(error.HResultCode < 0, "publish conflict reports a failure");
+            }
+            finally
+            {
+                Volatile.Write(ref stop, 1);
+                Assert.True(helper.Wait(TimeSpan.FromSeconds(20)), "volume race helper must finish");
+            }
+            Assert.Equal(1, helperCreated, "helper must have observed a temp volume during the split");
+            Assert.Equal(0, finalExistedBeforeSentinel, "final volume names must not exist while the temp volumes are being written");
+            Assert.Equal(0, final001SeenDuringWrite, "the .001 name must not be published while the split is still writing temp volumes");
+            TestContext.SequenceEqual(sentinel, TestContext.ReadFile(sentinelPath), $"external .{blocked:000} sentinel must be untouched");
+            var remaining = Directory.GetFiles(ctx.Root, $"vol-race-{blocked}.zip.*").Select(Path.GetFileName).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToArray();
+            Assert.Equal(1, remaining.Length, $"only the external sentinel may remain, got: {string.Join(", ", remaining)}");
+            Assert.Equal($"vol-race-{blocked}.zip.{blocked:000}", remaining[0], "the remaining file must be the external sentinel");
+            Assert.True(!Directory.EnumerateFiles(ctx.Root, $"vol-race-{blocked}.zip.hz-*").Any(), "all temp volumes and the staging archive must be cleaned up");
+            Assert.True(!TestContext.FileExists(output), "base archive must not exist after a failed split");
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Audit round 3: archive updates are serialized across processes by an
+    // exclusive sidecar lock (<archive>.hz-update.lock, share mode 0,
+    // DELETE_ON_CLOSE). Covers append / overwrite(existing) / rename / delete.
+    // ---------------------------------------------------------------------
+    public static void ArchiveUpdateLockHeldFailsCleanly(TestContext ctx)
+    {
+        var pad = ctx.PathOf("lock-pad.bin");
+        TestContext.WriteText(pad, "base payload for lock tests");
+        var addA = ctx.PathOf("lock-add-a.txt");
+        TestContext.WriteText(addA, "ADD-A");
+        var archive = ctx.PathOf("lock-shared.7z");
+        ctx.Engine.CreateArchive(new[] { pad }, archive, "7z");
+        Assert.True(!TestContext.FileExists(archive + ".hz-update.lock"), "a plain new archive must not leave an update lock file");
+        var before = TestContext.Sha256(archive);
+        var lockPath = archive + ".hz-update.lock";
+        uint padIndex;
+        using (var opened = ctx.Engine.OpenArchive(archive))
+            padIndex = opened.GetEntries().Single(e => e.RelativePath.Replace('\\', '/') == "lock-pad.bin").Index;
+
+        // A second handle (same process, any process) holds the exclusive lock.
+        using (var held = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            var appendError = Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.CreateArchive(new[] { addA }, archive, "7z", new Hz.CreateArchiveOptions { Options = "append=1" }),
+                "append must fail while another handle holds the update lock");
+            Assert.Equal(unchecked((int)0x80070020), appendError.HResultCode, "append lock conflict maps to ERROR_SHARING_VIOLATION");
+            Assert.True(appendError.Message.Contains("being updated by another operation", StringComparison.Ordinal),
+                $"append lock error must be clear, got: {appendError.Message}");
+            Assert.Equal(before, TestContext.Sha256(archive), "failed locked append must leave the archive unchanged");
+
+            var overwriteError = Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.CreateArchive(new[] { addA }, archive, "7z", new Hz.CreateArchiveOptions { Options = "overwrite=1" }),
+                "overwrite=1 of an existing archive must fail while another handle holds the update lock");
+            Assert.Equal(unchecked((int)0x80070020), overwriteError.HResultCode, "overwrite lock conflict maps to ERROR_SHARING_VIOLATION");
+            Assert.True(overwriteError.Message.Contains("being updated by another operation", StringComparison.Ordinal),
+                $"overwrite lock error must be clear, got: {overwriteError.Message}");
+            Assert.Equal(before, TestContext.Sha256(archive), "failed locked overwrite must leave the archive unchanged");
+
+            var renameError = Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.RenameArchiveItem(archive, padIndex, "lock-pad-renamed.bin"),
+                "rename must fail while another handle holds the update lock");
+            Assert.Equal(unchecked((int)0x80070020), renameError.HResultCode, "rename lock conflict maps to ERROR_SHARING_VIOLATION");
+            Assert.True(renameError.Message.Contains("being updated by another operation", StringComparison.Ordinal),
+                $"rename lock error must be clear, got: {renameError.Message}");
+            Assert.Equal(before, TestContext.Sha256(archive), "failed locked rename must leave the archive unchanged");
+
+            var deleteError = Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.DeleteArchiveItems(archive, new[] { padIndex }),
+                "delete must fail while another handle holds the update lock");
+            Assert.Equal(unchecked((int)0x80070020), deleteError.HResultCode, "delete lock conflict maps to ERROR_SHARING_VIOLATION");
+            Assert.True(deleteError.Message.Contains("being updated by another operation", StringComparison.Ordinal),
+                $"delete lock error must be clear, got: {deleteError.Message}");
+            Assert.Equal(before, TestContext.Sha256(archive), "failed locked delete must leave the archive unchanged");
+
+            Assert.True(!Directory.EnumerateFiles(ctx.Root, "lock-shared.7z.hz-tmp*").Any(), "failed locked updates must not leave staging archives");
+            Assert.True(!Directory.EnumerateFiles(ctx.Root, "lock-shared.7z.hz-ren*").Any() && !Directory.EnumerateFiles(ctx.Root, "lock-shared.7z.hz-del*").Any(),
+                "failed locked updates must not leave rewrite staging files");
+            Assert.True(TestContext.FileExists(lockPath), "the externally held lock file still exists while held");
+        }
+
+        // Once the external holder is gone, the engine adopts the stale empty
+        // lock file, holds it for the whole update and deletes it on release.
+        ctx.Engine.CreateArchive(new[] { addA }, archive, "7z", new Hz.CreateArchiveOptions { Options = "append=1" });
+        Assert.True(!TestContext.FileExists(lockPath), "the engine must remove the lock file when it releases it");
+        uint addIndex;
+        using (var opened = ctx.Engine.OpenArchive(archive))
+        {
+            var names = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+            Assert.True(names.Contains("lock-pad.bin") && names.Contains("lock-add-a.txt"), "append succeeds after the lock is released");
+            addIndex = opened.GetEntries().Single(e => e.RelativePath.Replace('\\', '/') == "lock-add-a.txt").Index;
+            opened.Test();
+        }
+        ctx.Engine.RenameArchiveItem(archive, addIndex, "lock-add-a-renamed.txt");
+        Assert.True(!TestContext.FileExists(lockPath), "no lock file remains after rename");
+        uint renamedIndex;
+        using (var opened = ctx.Engine.OpenArchive(archive))
+        {
+            var names = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+            Assert.True(names.Contains("lock-add-a-renamed.txt") && !names.Contains("lock-add-a.txt"), "rename succeeds after the lock is released");
+            renamedIndex = opened.GetEntries().Single(e => e.RelativePath.Replace('\\', '/') == "lock-add-a-renamed.txt").Index;
+        }
+        ctx.Engine.DeleteArchiveItems(archive, new[] { renamedIndex });
+        Assert.True(!TestContext.FileExists(lockPath), "no lock file remains after delete");
+        using (var opened = ctx.Engine.OpenArchive(archive))
+        {
+            var names = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+            Assert.True(names.Contains("lock-pad.bin") && !names.Contains("lock-add-a-renamed.txt"), "delete succeeds after the lock is released");
+            opened.Test();
+        }
+
+        // Plain creation of a new archive neither takes the update lock nor
+        // leaves a lock file behind (and is not blocked by a stale lock file).
+        var fresh = ctx.PathOf("lock-fresh.7z");
+        var freshLock = fresh + ".hz-update.lock";
+        using (var stale = new FileStream(freshLock, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            ctx.Engine.CreateArchive(new[] { pad }, fresh, "7z");
+        Assert.True(TestContext.FileExists(fresh), "plain new creation must succeed without taking the update lock");
+        using (var opened = ctx.Engine.OpenArchive(fresh))
+            opened.Test();
+        File.Delete(freshLock); // the test's own stale file; plain creation never touches it
+    }
+
+    public static void ConcurrentArchiveUpdatesSerialized(TestContext ctx)
+    {
+        // 16 MiB stored base entry: an append copies the compressed stream, so
+        // barrier-started concurrent updates have a real chance to overlap.
+        var padBytes = new byte[16 * 1024 * 1024];
+        new Random(6061).NextBytes(padBytes);
+        var pad = ctx.PathOf("concurrent-pad.bin");
+        TestContext.WriteFile(pad, padBytes);
+
+        // 1) Two appends to the same archive. Any append that reported success
+        //    must be present in the final archive; a loser must fail with the
+        //    lock error (never silently report success).
+        for (var round = 0; round < 4; round++)
+        {
+            var archive = ctx.PathOf($"concurrent-append-{round}.7z");
+            ctx.Engine.CreateArchive(new[] { pad }, archive, "7z", new Hz.CreateArchiveOptions { Options = "level=0;threads=1" });
+            var bytesA = Encoding.UTF8.GetBytes("ADD-A-" + round);
+            var bytesB = Encoding.UTF8.GetBytes("ADD-B-" + round);
+            var names = new[] { $"concurrent-add-a-{round}.bin", $"concurrent-add-b-{round}.bin" };
+            var inputs = new[]
+            {
+                ctx.PathOf($"concurrent-add-a-{round}.bin"),
+                ctx.PathOf($"concurrent-add-b-{round}.bin"),
+            };
+            TestContext.WriteFile(inputs[0], bytesA);
+            TestContext.WriteFile(inputs[1], bytesB);
+            var contents = new[] { bytesA, bytesB };
+            var errors = new Exception?[2];
+            using (var barrier = new Barrier(2))
+            {
+                var tasks = new Task[2];
+                for (var i = 0; i < 2; i++)
+                {
+                    var slot = i;
+                    tasks[slot] = Task.Run(() =>
+                    {
+                        barrier.SignalAndWait();
+                        try
+                        {
+                            ctx.Engine.CreateArchive(new[] { inputs[slot] }, archive, "7z", new Hz.CreateArchiveOptions { Options = "append=1" });
+                        }
+                        catch (Exception ex)
+                        {
+                            errors[slot] = ex;
+                        }
+                    });
+                }
+                Assert.True(Task.WaitAll(tasks, TimeSpan.FromSeconds(180)), "concurrent append tasks must finish");
+            }
+            var successes = 0;
+            for (var i = 0; i < 2; i++)
+            {
+                if (errors[i] is null)
+                {
+                    successes++;
+                    continue;
+                }
+                var lockError = errors[i] as Hz.HelloZipException;
+                Assert.True(lockError is not null, $"round {round}: unexpected exception type {errors[i]!.GetType().Name}: {errors[i]!.Message}");
+                Assert.Equal(unchecked((int)0x80070020), lockError!.HResultCode, $"round {round}: a losing concurrent append must fail with the lock error, got: {lockError.Message}");
+                Assert.True(lockError.Message.Contains("being updated by another operation", StringComparison.Ordinal),
+                    $"round {round}: lock failure must be clear, got: {lockError.Message}");
+            }
+            Assert.True(successes >= 1, $"round {round}: at least one concurrent append must succeed");
+            Assert.True(!TestContext.FileExists(archive + ".hz-update.lock"), $"round {round}: no lock file may remain after concurrent appends");
+            Assert.True(!Directory.EnumerateFiles(ctx.Root, $"concurrent-append-{round}.7z.hz-*").Any(), $"round {round}: no staging/temp file may remain");
+
+            var outDir = ctx.PathOf($"concurrent-append-out-{round}");
+            using (var opened = ctx.Engine.OpenArchive(archive))
+            {
+                var entryNames = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+                Assert.True(entryNames.Contains("concurrent-pad.bin"), $"round {round}: base entry must survive every concurrent append");
+                for (var i = 0; i < 2; i++)
+                {
+                    if (errors[i] is null)
+                        Assert.True(entryNames.Contains(names[i]), $"round {round}: reported-successful append '{names[i]}' must be present in the final archive");
+                }
+                opened.Test();
+                opened.Extract(outDir);
+            }
+            TestContext.SequenceEqual(padBytes, TestContext.ReadFile(Path.Combine(outDir, "concurrent-pad.bin")), $"round {round}: base payload must be intact");
+            for (var i = 0; i < 2; i++)
+            {
+                if (errors[i] is null)
+                    TestContext.SequenceEqual(contents[i], TestContext.ReadFile(Path.Combine(outDir, names[i])), $"round {round}: content of {names[i]}");
+            }
+
+            // Retrying the failed append sequentially must now add the missing entry.
+            for (var i = 0; i < 2; i++)
+            {
+                if (errors[i] is not null)
+                    ctx.Engine.CreateArchive(new[] { inputs[i] }, archive, "7z", new Hz.CreateArchiveOptions { Options = "append=1" });
+            }
+            using (var opened = ctx.Engine.OpenArchive(archive))
+            {
+                var entryNames = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+                Assert.True(entryNames.Contains(names[0]) && entryNames.Contains(names[1]), $"round {round}: after retrying the failed append both updates are present");
+                opened.Test();
+            }
+            Assert.True(!TestContext.FileExists(archive + ".hz-update.lock"), $"round {round}: no lock file remains after the retried append");
+        }
+
+        // 2) Mixed updates on the same archive. Entry indices are positional, so
+        //    the scenarios only combine operations whose indices stay valid
+        //    regardless of the order in which the lock lets them run:
+        //    - append only adds entries at the end;
+        //    - rename keeps the entry count and order;
+        //    - the delete scenario removes the highest-index entry (nothing shifts).
+        //    Each operation's reported result must match the final state; failures
+        //    are lock conflicts and can be retried sequentially.
+
+        // 2a) append + rename
+        for (var round = 0; round < 3; round++)
+        {
+            var archive = ctx.PathOf($"concurrent-rename-{round}.7z");
+            var rInput = ctx.PathOf($"mixed-r-{round}.txt");
+            var aInput = ctx.PathOf($"mixed-a-{round}.txt");
+            TestContext.WriteText(rInput, "R" + round);
+            TestContext.WriteText(aInput, "A" + round);
+            ctx.Engine.CreateArchive(new[] { pad, rInput }, archive, "7z", new Hz.CreateArchiveOptions { Options = "level=0;threads=1" });
+            var oldName = $"mixed-r-{round}.txt";
+            var newName = $"mixed-r-renamed-{round}.txt";
+            var appendedName = $"mixed-a-{round}.txt";
+            uint rIndex;
+            using (var opened = ctx.Engine.OpenArchive(archive))
+                rIndex = opened.GetEntries().Single(e => e.RelativePath.Replace('\\', '/') == oldName).Index;
+            Exception? appendError = null;
+            Exception? renameError = null;
+            using (var barrier = new Barrier(2))
+            {
+                var tasks = new[]
+                {
+                    Task.Run(() =>
+                    {
+                        barrier.SignalAndWait();
+                        try { ctx.Engine.CreateArchive(new[] { aInput }, archive, "7z", new Hz.CreateArchiveOptions { Options = "append=1" }); }
+                        catch (Exception ex) { appendError = ex; }
+                    }),
+                    Task.Run(() =>
+                    {
+                        barrier.SignalAndWait();
+                        try { ctx.Engine.RenameArchiveItem(archive, rIndex, newName); }
+                        catch (Exception ex) { renameError = ex; }
+                    }),
+                };
+                Assert.True(Task.WaitAll(tasks, TimeSpan.FromSeconds(180)), $"round {round}: concurrent append/rename must finish");
+            }
+            Assert.True(appendError is null || renameError is null, $"round {round}: at least one of append/rename must succeed");
+            foreach (var (opName, error) in new[] { ("append", appendError), ("rename", renameError) })
+            {
+                if (error is null)
+                    continue;
+                var lockError = error as Hz.HelloZipException;
+                Assert.True(lockError is not null, $"round {round} {opName}: unexpected exception type {error.GetType().Name}: {error.Message}");
+                Assert.Equal(unchecked((int)0x80070020), lockError!.HResultCode, $"round {round} {opName}: a losing update must fail with the lock error, got: {lockError.Message}");
+            }
+            using (var opened = ctx.Engine.OpenArchive(archive))
+            {
+                var entryNames = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+                opened.Test();
+                Assert.True(entryNames.Contains("concurrent-pad.bin"), $"round {round}: base entry survives append+rename");
+                Assert.True((appendError is null) == entryNames.Contains(appendedName),
+                    $"round {round}: append effect must match its reported result; entries=[{string.Join(",", entryNames)}] appendError={appendError?.Message ?? "<none>"} renameError={renameError?.Message ?? "<none>"}");
+                Assert.True((renameError is null) == (entryNames.Contains(newName) && !entryNames.Contains(oldName)),
+                    $"round {round}: rename effect must match its reported result; entries=[{string.Join(",", entryNames)}] appendError={appendError?.Message ?? "<none>"} renameError={renameError?.Message ?? "<none>"}");
+            }
+            if (appendError is not null)
+                ctx.Engine.CreateArchive(new[] { aInput }, archive, "7z", new Hz.CreateArchiveOptions { Options = "append=1" });
+            if (renameError is not null)
+                ctx.Engine.RenameArchiveItem(archive, rIndex, newName);
+            using (var opened = ctx.Engine.OpenArchive(archive))
+            {
+                var entryNames = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+                Assert.True(entryNames.Contains(appendedName) && entryNames.Contains(newName) && !entryNames.Contains(oldName), $"round {round}: retried append+rename both applied");
+                opened.Test();
+            }
+            Assert.True(!TestContext.FileExists(archive + ".hz-update.lock"), $"round {round}: no lock file remains after append+rename");
+        }
+
+        // 2b) append + delete (the highest-index entry is deleted; no other index shifts)
+        for (var round = 0; round < 3; round++)
+        {
+            var archive = ctx.PathOf($"concurrent-delete-{round}.7z");
+            var rInput = ctx.PathOf($"mixed-r-{round}.txt");
+            var aInput = ctx.PathOf($"mixed-a-{round}.txt");
+            TestContext.WriteText(rInput, "R" + round);
+            TestContext.WriteText(aInput, "A" + round);
+            ctx.Engine.CreateArchive(new[] { pad, rInput }, archive, "7z", new Hz.CreateArchiveOptions { Options = "level=0;threads=1" });
+            uint deleteIndex;
+            string deleteName;
+            string keepName;
+            using (var opened = ctx.Engine.OpenArchive(archive))
+            {
+                var entries = opened.GetEntries();
+                var last = entries.OrderBy(e => e.Index).Last();
+                deleteIndex = last.Index;
+                deleteName = last.RelativePath.Replace('\\', '/');
+                keepName = entries.Single(e => e.Index != last.Index).RelativePath.Replace('\\', '/');
+            }
+            var appendedName = $"mixed-a-{round}.txt";
+            Exception? appendError = null;
+            Exception? deleteError = null;
+            using (var barrier = new Barrier(2))
+            {
+                var tasks = new[]
+                {
+                    Task.Run(() =>
+                    {
+                        barrier.SignalAndWait();
+                        try { ctx.Engine.CreateArchive(new[] { aInput }, archive, "7z", new Hz.CreateArchiveOptions { Options = "append=1" }); }
+                        catch (Exception ex) { appendError = ex; }
+                    }),
+                    Task.Run(() =>
+                    {
+                        barrier.SignalAndWait();
+                        try { ctx.Engine.DeleteArchiveItems(archive, new[] { deleteIndex }); }
+                        catch (Exception ex) { deleteError = ex; }
+                    }),
+                };
+                Assert.True(Task.WaitAll(tasks, TimeSpan.FromSeconds(180)), $"round {round}: concurrent append/delete must finish");
+            }
+            Assert.True(appendError is null || deleteError is null, $"round {round}: at least one of append/delete must succeed");
+            foreach (var (opName, error) in new[] { ("append", appendError), ("delete", deleteError) })
+            {
+                if (error is null)
+                    continue;
+                var lockError = error as Hz.HelloZipException;
+                Assert.True(lockError is not null, $"round {round} {opName}: unexpected exception type {error.GetType().Name}: {error.Message}");
+                Assert.Equal(unchecked((int)0x80070020), lockError!.HResultCode, $"round {round} {opName}: a losing update must fail with the lock error, got: {lockError.Message}");
+            }
+            using (var opened = ctx.Engine.OpenArchive(archive))
+            {
+                var entryNames = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+                opened.Test();
+                Assert.True(entryNames.Contains("concurrent-pad.bin") && entryNames.Contains(keepName), $"round {round}: untouched entries survive append+delete");
+                Assert.True((appendError is null) == entryNames.Contains(appendedName),
+                    $"round {round}: append effect must match its reported result; entries=[{string.Join(",", entryNames)}] appendError={appendError?.Message ?? "<none>"} deleteError={deleteError?.Message ?? "<none>"}");
+                Assert.True((deleteError is null) == !entryNames.Contains(deleteName),
+                    $"round {round}: delete effect must match its reported result; entries=[{string.Join(",", entryNames)}] appendError={appendError?.Message ?? "<none>"} deleteError={deleteError?.Message ?? "<none>"}");
+            }
+            if (appendError is not null)
+                ctx.Engine.CreateArchive(new[] { aInput }, archive, "7z", new Hz.CreateArchiveOptions { Options = "append=1" });
+            if (deleteError is not null)
+            {
+                uint current;
+                using (var opened = ctx.Engine.OpenArchive(archive))
+                    current = opened.GetEntries().Single(e => e.RelativePath.Replace('\\', '/') == deleteName).Index;
+                ctx.Engine.DeleteArchiveItems(archive, new[] { current });
+            }
+            using (var opened = ctx.Engine.OpenArchive(archive))
+            {
+                var entryNames = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+                Assert.True(entryNames.Contains(appendedName) && !entryNames.Contains(deleteName) && entryNames.Contains(keepName), $"round {round}: retried append+delete both applied");
+                opened.Test();
+            }
+            Assert.True(!TestContext.FileExists(archive + ".hz-update.lock"), $"round {round}: no lock file remains after append+delete");
+        }
+    }
+
+    public static void WorkerKilledDuringUpdateReleasesLock(TestContext ctx)
+    {
+        // A dedicated worker process appends to a large archive. As soon as the
+        // sidecar lock file is observed the worker is terminated without any
+        // cleanup chance. DELETE_ON_CLOSE guarantees the OS removes the lock with
+        // the process; the archive stays a valid archive and a later append works.
+        var padBytes = new byte[64 * 1024 * 1024];
+        new Random(7070).NextBytes(padBytes);
+        var pad = ctx.PathOf("kill-lock-pad.bin");
+        TestContext.WriteFile(pad, padBytes);
+        var archive = ctx.PathOf("kill-lock-shared.7z");
+        ctx.Engine.CreateArchive(new[] { pad }, archive, "7z", new Hz.CreateArchiveOptions { Options = "level=0;threads=1" });
+        var addA = ctx.PathOf("kill-lock-add.txt");
+        TestContext.WriteText(addA, "ADDED-AFTER-KILL");
+        var lockPath = archive + ".hz-update.lock";
+
+        using (var worker = new Hz.Worker.WorkerEngine(Program.FindWorkerExecutable()))
+        {
+            var sawLock = 0;
+            var stop = 0;
+            var watcher = Task.Run(() =>
+            {
+                var spinner = new SpinWait();
+                while (Volatile.Read(ref stop) == 0)
+                {
+                    if (File.Exists(lockPath))
+                    {
+                        Interlocked.Exchange(ref sawLock, 1);
+                        return;
+                    }
+                    spinner.SpinOnce();
+                }
+            });
+            Exception? appendError = null;
+            var appendCompleted = 0;
+            var appendTask = Task.Run(() =>
+            {
+                try
+                {
+                    worker.CreateArchive(new[] { addA }, archive, "7z", new Hz.CreateArchiveOptions { Options = "append=1" });
+                    Interlocked.Exchange(ref appendCompleted, 1);
+                }
+                catch (Exception ex)
+                {
+                    appendError = ex;
+                }
+            });
+            try
+            {
+                var deadline = DateTime.UtcNow.AddSeconds(30);
+                while (Volatile.Read(ref sawLock) == 0 && !appendTask.IsCompleted && DateTime.UtcNow < deadline)
+                    Thread.Sleep(1);
+                Assert.Equal(1, sawLock, "the sidecar lock file must be observed while the worker updates the archive");
+                if (!appendTask.IsCompleted)
+                {
+                    using var process = System.Diagnostics.Process.GetProcessById(worker.WorkerProcessId);
+                    process.Kill();
+                    process.WaitForExit(10000);
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref stop, 1);
+                watcher.Wait(TimeSpan.FromSeconds(10));
+            }
+            Assert.True(appendTask.Wait(TimeSpan.FromSeconds(30)), "the killed append request must complete");
+            Assert.True(!File.Exists(lockPath), "no lock file may remain after the worker was killed");
+            using (var opened = ctx.Engine.OpenArchive(archive))
+            {
+                opened.Test();
+                var entryNames = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+                Assert.True(entryNames.Contains("kill-lock-pad.bin"), "base entry must still be present after the killed update");
+                if (appendError is null && Volatile.Read(ref appendCompleted) == 1)
+                    Assert.True(entryNames.Contains("kill-lock-add.txt"), "if the killed append completed successfully its entry must exist");
+            }
+            // A later append succeeds and finds no stale lock.
+            ctx.Engine.CreateArchive(new[] { addA }, archive, "7z", new Hz.CreateArchiveOptions { Options = "append=1" });
+            using (var opened = ctx.Engine.OpenArchive(archive))
+            {
+                opened.Test();
+                Assert.True(opened.GetEntries().Any(e => e.RelativePath.Replace('\\', '/') == "kill-lock-add.txt"), "append after the kill succeeds");
+            }
+            Assert.True(!File.Exists(lockPath), "no lock file remains after the follow-up append");
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Audit round 2 native follow-up: NTFS $UpCase only folds BMP code units.
+    // Astral (surrogate pair) letters such as Deseret U+10428/U+10400 are
+    // distinct names on NTFS and must stay distinct for the guard cache, rename
+    // duplicate/tree checks and append duplicate checks.
+    // ---------------------------------------------------------------------
+    public static void AstralCaseIsNotFoldedRegression(TestContext ctx)
+    {
+        const string smallDeseret = "\U00010428";   // DESERET SMALL LETTER LONG I
+        const string capitalDeseret = "\U00010400"; // DESERET CAPITAL LETTER LONG I
+
+        // 1) Extraction: two astral directories that differ only by a case pair
+        //    the Unicode tables know (but NTFS does not fold) must stay two
+        //    directories, each containing only its own file.
+        var zipPath = ctx.PathOf("astral-dirs.zip");
+        using (var fs = new FileStream(zipPath, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, smallDeseret + "/a.txt", "LOWER-A");
+            WriteZipEntry(zip, capitalDeseret + "/b.txt", "UPPER-B");
+        }
+        var dest = ctx.PathOf("astral-dirs-out");
+        using (var opened = ctx.Engine.OpenArchive(zipPath))
+        {
+            opened.Test();
+            opened.Extract(dest);
+        }
+        var lowerDir = Path.Combine(dest, smallDeseret);
+        var upperDir = Path.Combine(dest, capitalDeseret);
+        Assert.True(TestContext.DirectoryExists(lowerDir) && TestContext.DirectoryExists(upperDir), "both astral directories must exist after extraction");
+        Assert.Equal("LOWER-A", TestContext.ReadText(Path.Combine(lowerDir, "a.txt")), "lower astral directory keeps its own file");
+        Assert.Equal("UPPER-B", TestContext.ReadText(Path.Combine(upperDir, "b.txt")), "upper astral directory keeps its own file");
+        Assert.True(!TestContext.FileExists(Path.Combine(lowerDir, "b.txt")), "the upper-directory file must not be written into the lower directory");
+        Assert.True(!TestContext.FileExists(Path.Combine(upperDir, "a.txt")), "the lower-directory file must not be written into the upper directory");
+        Assert.Equal(2, Directory.GetDirectories(dest).Length, "extraction must create exactly two directories");
+
+        // 2) Rename: a name that differs from an existing entry only by an astral
+        //    case pair is NOT a duplicate on NTFS and must be accepted.
+        var renameZip = ctx.PathOf("astral-rename.zip");
+        using (var fs = new FileStream(renameZip, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, smallDeseret, "SMALL");
+            WriteZipEntry(zip, "x.txt", "X");
+        }
+        uint xIndex;
+        using (var opened = ctx.Engine.OpenArchive(renameZip))
+            xIndex = FindEntryIndex(opened, "x.txt", false);
+        ctx.Engine.RenameArchiveItem(renameZip, xIndex, capitalDeseret);
+        var renameOut = ctx.PathOf("astral-rename-out");
+        using (var opened = ctx.Engine.OpenArchive(renameZip))
+        {
+            var entryNames = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+            Assert.True(entryNames.Contains(smallDeseret) && entryNames.Contains(capitalDeseret), "both astral names must coexist after the rename");
+            opened.Test();
+            opened.Extract(renameOut);
+        }
+        Assert.Equal("SMALL", TestContext.ReadText(Path.Combine(renameOut, smallDeseret)), "existing astral entry content is untouched");
+        Assert.Equal("X", TestContext.ReadText(Path.Combine(renameOut, capitalDeseret)), "renamed astral entry keeps its own content");
+
+        // 3) No astral-case tree conflict: a file named with the capital Deseret
+        //    letter is not an ancestor of the small-letter directory's child.
+        var treeZip = ctx.PathOf("astral-tree.zip");
+        using (var fs = new FileStream(treeZip, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, smallDeseret + "/child.txt", "CHILD");
+            WriteZipEntry(zip, "x.txt", "X");
+        }
+        uint treeX;
+        using (var opened = ctx.Engine.OpenArchive(treeZip))
+            treeX = FindEntryIndex(opened, "x.txt", false);
+        ctx.Engine.RenameArchiveItem(treeZip, treeX, capitalDeseret);
+        var treeOut = ctx.PathOf("astral-tree-out");
+        using (var opened = ctx.Engine.OpenArchive(treeZip))
+        {
+            var entryNames = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+            Assert.True(entryNames.Contains(capitalDeseret) && entryNames.Contains(smallDeseret + "/child.txt"), "file 'capital' and directory 'small' coexist (NTFS distinct names)");
+            opened.Test();
+            opened.Extract(treeOut);
+        }
+        Assert.Equal("X", TestContext.ReadText(Path.Combine(treeOut, capitalDeseret)), "astral file and directory extract as distinct names");
+        Assert.Equal("CHILD", TestContext.ReadText(Path.Combine(treeOut, smallDeseret, "child.txt")), "astral directory child extracts under its own directory");
+
+        // 4) Append: a new input whose name differs from an existing entry only
+        //    by an astral case pair is not a duplicate and must be appended.
+        var appendZip = ctx.PathOf("astral-append.7z");
+        var smallInputDir = ctx.PathOf("astral-small-input");
+        TestContext.EnsureDirectory(smallInputDir);
+        TestContext.WriteText(Path.Combine(smallInputDir, smallDeseret), "SMALL-7Z");
+        ctx.Engine.CreateArchive(new[] { Path.Combine(smallInputDir, smallDeseret) }, appendZip, "7z");
+        var capitalInputDir = ctx.PathOf("astral-capital-input");
+        TestContext.EnsureDirectory(capitalInputDir);
+        var capitalInput = Path.Combine(capitalInputDir, capitalDeseret);
+        TestContext.WriteText(capitalInput, "CAPITAL-7Z");
+        ctx.Engine.CreateArchive(new[] { capitalInput }, appendZip, "7z", new Hz.CreateArchiveOptions { Options = "append=1" });
+        var appendOut = ctx.PathOf("astral-append-out");
+        using (var opened = ctx.Engine.OpenArchive(appendZip))
+        {
+            var entryNames = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+            Assert.True(entryNames.Contains(smallDeseret) && entryNames.Contains(capitalDeseret), "append must keep both astral-named entries");
+            opened.Test();
+            opened.Extract(appendOut);
+        }
+        Assert.Equal("SMALL-7Z", TestContext.ReadText(Path.Combine(appendOut, smallDeseret)), "appended archive: original astral entry intact");
+        Assert.Equal("CAPITAL-7Z", TestContext.ReadText(Path.Combine(appendOut, capitalDeseret)), "appended archive: astral-named addition present");
+
+        // 5) BMP folding is unchanged: "Ä" and "ä" are the same NTFS name.
+        var bmpZip = ctx.PathOf("astral-bmp-control.zip");
+        using (var fs = new FileStream(bmpZip, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "\u00C4", "OLD");
+            WriteZipEntry(zip, "x.txt", "X");
+        }
+        uint bmpX;
+        using (var opened = ctx.Engine.OpenArchive(bmpZip))
+            bmpX = FindEntryIndex(opened, "x.txt", false);
+        var bmpError = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.RenameArchiveItem(bmpZip, bmpX, "\u00E4"),
+            "BMP case pair Ä/ä must still be rejected as a duplicate");
+        Assert.Equal(unchecked((int)0x80070034), bmpError.HResultCode, "BMP duplicate still maps to ERROR_DUP_NAME");
+    }
+
+    private static void WriteZipEntry(ZipArchive zip, string name, string? content)
+    {
+        if (content is null)
+        {
+            zip.CreateEntry(name.EndsWith("/", StringComparison.Ordinal) ? name : name + "/");
+            return;
+        }
+        using var writer = new StreamWriter(zip.CreateEntry(name).Open(), new UTF8Encoding(false));
+        writer.Write(content);
+    }
+
+    // Publishes a sentinel atomically: content is written and closed under a
+    // private staging name and then renamed into place, so the engine never
+    // observes a half-written or still-open target (which would turn the
+    // expected collision into a transient access/sharing error).
+    private static void PublishSentinel(string targetPath, byte[] content, bool readOnly = false)
+    {
+        var staging = targetPath + ".sentinel-" + Guid.NewGuid().ToString("N") + ".part";
+        TestContext.WriteFile(staging, content);
+        if (readOnly)
+            File.SetAttributes(staging, FileAttributes.ReadOnly | FileAttributes.Archive);
+        File.Move(staging, targetPath);
+    }
+
+    private static uint FindEntryIndex(Hz.IArchiveSession opened, string relativePath, bool? isDirectory = null)
+    {
+        var normalized = relativePath.Replace('\\', '/').TrimEnd('/');
+        return opened.GetEntries().Single(e =>
+            e.RelativePath.Replace('\\', '/').TrimEnd('/') == normalized &&
+            (isDirectory is null || e.IsDirectory == isDirectory.Value)).Index;
+    }
+
+    private static uint FindEntryIndexFor(TestContext ctx, string archivePath, string relativePath, bool isDirectory)
+    {
+        using var opened = ctx.Engine.OpenArchive(archivePath);
+        return FindEntryIndex(opened, relativePath, isDirectory);
+    }
+
 }

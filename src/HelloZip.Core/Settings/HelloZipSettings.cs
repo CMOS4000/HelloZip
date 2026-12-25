@@ -89,7 +89,7 @@ public sealed class HelloZipSettings
     public string SmartExtractLastFolder { get; set; } = string.Empty;
     public bool SmartExtractGroupIntoFolder { get; set; }
     public bool CompressSingleArchive { get; set; }
-    public bool RememberLastCompressParams { get; set; } = true;
+    public bool DeleteSourceToRecycleBin { get; set; } = true;
 
     // Display and column layout values persisted under HKCU\Software\HelloZip\FM
     public bool ShowRealFileIcons { get; set; } = true;
@@ -98,7 +98,6 @@ public sealed class HelloZipSettings
     public uint ColumnNameWidth { get; set; } = 560;
     public uint ColumnSizeWidth { get; set; } = 136;
     public uint ColumnModifiedWidth { get; set; } = 180;
-    public string LastCompressPreset { get; set; } = string.Empty;
 
     // Integration and advanced options persisted under HKCU\Software\HelloZip\Options and FM
     public uint ExplorerMenuMask { get; set; } = HelloZipDefaults.DefaultExplorerMenuMask;

@@ -48,6 +48,8 @@ internal static class Program
             ("operation failures map to exit 1", OperationFailures),
             ("append and overwrite create/update modes", AppendAndOverwrite),
             ("compression options and split volumes", CompressionOptionsAndVolumes),
+            ("dictionary/volume values reject option injection", OptionValueInjectionRejected),
+            ("single-file .tar.* names wrap a real tar (ustar)", SingleFileTarCompoundWraps),
             ("ACL access denied is not misreported as a password failure", FileAccessDeniedIsOperationFailure),
             ("hz.deps.json has no WPF dependencies", NoWpfDependencies),
         };
@@ -568,6 +570,114 @@ internal static class Program
         Expect(0, "extract split volume set", "x", part1, "-o", volumeOut);
         Equal(40_000L, new FileInfo(Path.Combine(volumeOut, "volume-input.bin")).Length, "extracted volume payload size");
         Expect(2, "volume with overwrite is rejected as usage", "a", volumeBase, volInput, "-f", "zip", "-v", "16k", "--overwrite");
+    }
+
+    private static void OptionValueInjectionRejected()
+    {
+        var input = PathOf("inject-input.txt");
+        WriteText(input, "injection " + new string('x', 256));
+        var archive = PathOf("inject-existing.7z");
+        Expect(0, "create injection baseline", "a", archive, input, "-f", "7z", "-m", "LZMA2", "-d", "1m");
+        var before = Sha256File(archive);
+
+        foreach (var (option, value) in new[]
+                 {
+                     ("-d", "16m;overwrite=1"),
+                     ("-d", "16m;append=1"),
+                     ("-d", "16m;raw=s=off"),
+                     ("-d", "16m\nappend=1"),
+                     ("-v", "16k;overwrite=1"),
+                     ("-v", "16k;append=1"),
+                 })
+        {
+            var result = RunCli("a", archive, input, option, value);
+            Equal(2, result.ExitCode, $"{option} \"{value}\" must be rejected as a usage error\n" + result.Both);
+            Check(result.StandardError.Contains("hz:", StringComparison.Ordinal), "usage error must explain itself on stderr");
+            Equal(before, Sha256File(archive), $"{option} \"{value}\" must leave the existing archive unchanged");
+        }
+
+        // The same rejection applies to a brand-new output: no archive may appear.
+        var newOutput = PathOf("inject-new.7z");
+        var newResult = RunCli("a", newOutput, input, "-d", "16m;overwrite=1");
+        Equal(2, newResult.ExitCode, "injected overwrite on a new output is a usage error\n" + newResult.Both);
+        Check(!File.Exists(newOutput), "a rejected dictionary value must not create an archive");
+        var newAppendOutput = PathOf("inject-new-append.7z");
+        var newAppendResult = RunCli("a", newAppendOutput, input, "-d", "16m;append=1");
+        Equal(2, newAppendResult.ExitCode, "injected append on a new output is a usage error\n" + newAppendResult.Both);
+        Check(!File.Exists(newAppendOutput), "an injected append must not create an archive");
+        var newVolumeOutput = PathOf("inject-volume.zip");
+        var newVolumeResult = RunCli("a", newVolumeOutput, input, "-f", "zip", "-v", "16k;overwrite=1");
+        Equal(2, newVolumeResult.ExitCode, "injected volume value is a usage error\n" + newVolumeResult.Both);
+        Check(!File.Exists(newVolumeOutput + ".001"), "an injected volume value must not create a volume");
+
+        // Valid values still work.
+        var valid = PathOf("inject-valid.7z");
+        Expect(0, "valid dictionary value still works", "a", valid, input, "-f", "7z", "-m", "LZMA2", "-d", "4m");
+        Check(File.Exists(valid), "a valid dictionary value creates the archive");
+        using (var listing = Json(Expect(0, "list valid dictionary archive", "l", valid, "--json")))
+            Equal("7z", listing.RootElement.GetProperty("format").GetString(), "valid dictionary output format");
+        var validVolumeBase = PathOf("inject-valid-volume.zip");
+        Expect(0, "valid volume value still works", "a", validVolumeBase, input, "-f", "zip", "-v", "16k");
+        Check(File.Exists(validVolumeBase + ".001"), "a valid volume value still creates .001");
+    }
+
+    private static bool HasUstarMagic(string path)
+    {
+        using var stream = File.OpenRead(path);
+        var header = new byte[512];
+        var read = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+        if (read < 262)
+            return false;
+        return header[257] == (byte)'u' && header[258] == (byte)'s' && header[259] == (byte)'t' &&
+               header[260] == (byte)'a' && header[261] == (byte)'r';
+    }
+
+    private static void SingleFileTarCompoundWraps()
+    {
+        var single = PathOf("single-compound.txt");
+        const string content = "one regular file that must become a real tar layer";
+        WriteText(single, content);
+
+        // Explicit -f zstd with a single regular input: ".tar.zst" promises a tar, so wrap it.
+        var zst = PathOf("single-compound.tar.zst");
+        Expect(0, "create single-file .tar.zst", "a", zst, single, "-f", "zstd", "-l", "3");
+        var zstOut = PathOf("single-compound-zst-out");
+        Expect(0, "extract single-file .tar.zst", "x", zst, "-o", zstOut);
+        var innerZstTar = Path.Combine(zstOut, "single-compound.tar");
+        Check(File.Exists(innerZstTar), "extracting single-compound.tar.zst must yield single-compound.tar (no doubled suffix)");
+        Check(HasUstarMagic(innerZstTar), "the inner .tar must carry ustar magic (a real tar, not raw file bytes)");
+        var tarOut = PathOf("single-compound-tar-out");
+        Expect(0, "extract the inner tar", "x", innerZstTar, "-o", tarOut);
+        Equal(content, ReadText(Path.Combine(tarOut, "single-compound.txt")), "tar layer preserves the original file");
+
+        // The format can also be inferred from the compound extension; gzip behaves the same.
+        var gz = PathOf("single-gzip.tar.gz");
+        Expect(0, "create single-file .tar.gz with inferred format", "a", gz, single, "-l", "3");
+        var gzOut = PathOf("single-compound-gz-out");
+        Expect(0, "extract single-file .tar.gz", "x", gz, "-o", gzOut);
+        var innerGzTar = Path.Combine(gzOut, "single-gzip.tar");
+        Check(File.Exists(innerGzTar), "extracting single-gzip.tar.gz must yield single-gzip.tar (no doubled suffix)");
+        Check(HasUstarMagic(innerGzTar), "the inner gzip tar must be a real tar");
+        var gzTarOut = PathOf("single-compound-gz-tar-out");
+        Expect(0, "extract the inner gzip tar", "x", innerGzTar, "-o", gzTarOut);
+        Equal(content, ReadText(Path.Combine(gzTarOut, "single-compound.txt")), "gzip tar layer preserves the original file");
+
+        // Control: an ordinary stream name for the same single file stays a bare stream (no tar layer).
+        var plain = PathOf("plain-single.zst");
+        Expect(0, "create plain single-file .zst", "a", plain, single, "-f", "zstd", "-l", "3");
+        using (var listing = Json(Expect(0, "list plain single-file zst", "l", plain, "--json")))
+        {
+            var entries = listing.RootElement.GetProperty("entries");
+            Equal(1, entries.GetArrayLength(), "bare stream contains exactly one entry");
+            Check(!entries[0].GetProperty("path").GetString()!.EndsWith(".tar", StringComparison.OrdinalIgnoreCase),
+                "a plain .zst name must not produce a tar entry");
+        }
+        var plainOut = PathOf("plain-single-out");
+        Expect(0, "extract plain single-file .zst", "x", plain, "-o", plainOut);
+        var extracted = Directory.GetFiles(plainOut);
+        Equal(1, extracted.Length, "bare stream extracts exactly one file");
+        Equal(content, ReadText(extracted[0]), "bare stream payload is the original file bytes");
+        Check(!HasUstarMagic(extracted[0]), "bare stream output must not be a tar");
     }
 
     private static void NoWpfDependencies()

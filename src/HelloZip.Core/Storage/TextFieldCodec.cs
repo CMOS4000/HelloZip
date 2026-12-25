@@ -2,7 +2,7 @@ using System.Text;
 
 namespace HelloZip.Core.Storage;
 
-/// <summary>Backslash escape rules for PasswordBook and CompressPresets registry values.</summary>
+/// <summary>Backslash escape rules for PasswordBook registry/file values.</summary>
 public static class TextFieldCodec
 {
     public static string Escape(string? value)

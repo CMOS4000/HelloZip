@@ -22,13 +22,12 @@ public sealed class AppSession : IDisposable
         _temporaryDataDirectory = temporaryDataDirectory;
         SettingsStore = new SettingsStore(backend);
         PasswordBook = new PasswordBookStore(backend);
-        PresetStore = new CompressPresetStore(backend);
         Settings = SettingsStore.Load();
         Localization = new LocalizationService(baseDirectory: null, initialLocale: Settings.Language, uiOnly: true);
         // Security: old HelloZip builds left readable passwords in profile.json or
         // HKCU\Software\HelloZip\PasswordBook\Entries. Migrate them to DPAPI as soon
         // as the session starts, without failing startup when the backend is read-only.
-        _ = PasswordBook.MigrateLegacyPlaintext();
+        PasswordMigrationFailed = !PasswordBook.MigrateLegacyPlaintext();
         EnginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
         OfficialEnginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
     }
@@ -36,9 +35,10 @@ public sealed class AppSession : IDisposable
     public IRegistryBackend Backend { get; }
     public SettingsStore SettingsStore { get; }
     public PasswordBookStore PasswordBook { get; }
-    public CompressPresetStore PresetStore { get; }
     public LocalizationService Localization { get; }
     public HelloZipSettings Settings { get; private set; }
+    /// <summary>True when an old plaintext password book could not be migrated or cleared.</summary>
+    public bool PasswordMigrationFailed { get; }
     public string EnginePath { get; }
     public string OfficialEnginePath { get; }
 
@@ -93,7 +93,7 @@ public sealed class AppSession : IDisposable
         return true;
     }
 
-    /// <summary>Resets all HelloZipSettings values to factory defaults while keeping user presets and password book intact.</summary>
+    /// <summary>Resets all HelloZipSettings values to factory defaults while keeping the saved password book intact.</summary>
     public bool ResetSettingsToDefaults() => PersistSettings(new HelloZipSettings());
 
     public void ReloadSettings()

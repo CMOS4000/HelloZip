@@ -39,7 +39,10 @@ public sealed class SettingsStore
             SmartExtractLastFolder = _backend.GetString(opt, "SmartExtractLastFolder") ?? string.Empty,
             SmartExtractGroupIntoFolder = (_backend.GetDWord(opt, "SmartExtractGroupIntoFolder") ?? 0) != 0,
             CompressSingleArchive = (_backend.GetDWord(opt, "CompressSingleArchive") ?? 0) != 0,
-            RememberLastCompressParams = (_backend.GetDWord(fm, "RememberLastCompressParams") ?? 1) != 0,
+            // Missing value (fresh install or upgrade from a build before the option existed)
+            // keeps the historical, recoverable Recycle Bin behavior. Only an explicit stored 0
+            // opts into permanent deletion.
+            DeleteSourceToRecycleBin = (_backend.GetDWord(opt, "DeleteSourceToRecycleBin") ?? 1) != 0,
 
             ShowRealFileIcons = (_backend.GetDWord(fm, "ShowRealFileIcons") ?? 1) != 0,
             ShowTypeColumn = (_backend.GetDWord(fm, "ShowTypeColumn") ?? 0) != 0,
@@ -47,7 +50,6 @@ public sealed class SettingsStore
             ColumnNameWidth = NormalizeColumnWidth(_backend.GetDWord(fm, "XamlColumnNameWidth"), 560, 120),
             ColumnSizeWidth = NormalizeColumnWidth(_backend.GetDWord(fm, "XamlColumnSizeWidth"), 136, 72),
             ColumnModifiedWidth = NormalizeColumnWidth(_backend.GetDWord(fm, "XamlColumnModifiedWidth"), 180, 100),
-            LastCompressPreset = _backend.GetString(fm, "LastCompressPreset") ?? string.Empty,
 
             ExplorerMenuMask = explorerMenuMask.Value & (uint)ExplorerMenuCommands.All,
             CascadedExplorerMenu = (_backend.GetDWord(opt, "CascadedExplorerMenu") ?? 1) != 0,
@@ -81,16 +83,15 @@ public sealed class SettingsStore
         ok &= _backend.SetDWord(_root + "\\FontSettings", "SizeTenths", s.FontSizeTenths);
         ok &= _backend.SetDWord(fm, "FileSizeUnit", s.FileSizeUnit);
         ok &= _backend.SetDWord(fm, "XamlContextMenuMask", s.ContextMenuMask);
-        ok &= _backend.SetDWord(fm, "RememberLastCompressParams", s.RememberLastCompressParams ? 1u : 0u);
         ok &= _backend.SetDWord(fm, "ShowRealFileIcons", s.ShowRealFileIcons ? 1u : 0u);
         ok &= _backend.SetDWord(fm, "ShowTypeColumn", s.ShowTypeColumn ? 1u : 0u);
         ok &= _backend.SetString(fm, "XamlColumnOrder", s.ColumnOrder);
         ok &= _backend.SetDWord(fm, "XamlColumnNameWidth", s.ColumnNameWidth);
         ok &= _backend.SetDWord(fm, "XamlColumnSizeWidth", s.ColumnSizeWidth);
         ok &= _backend.SetDWord(fm, "XamlColumnModifiedWidth", s.ColumnModifiedWidth);
-        ok &= _backend.SetString(fm, "LastCompressPreset", s.LastCompressPreset);
 
         ok &= _backend.SetDWord(opt, "CompressSingleArchive", s.CompressSingleArchive ? 1u : 0u);
+        ok &= _backend.SetDWord(opt, "DeleteSourceToRecycleBin", s.DeleteSourceToRecycleBin ? 1u : 0u);
         ok &= _backend.SetDWord(opt, "SmartExtractSingleMode", s.SmartExtractSingleMode);
         ok &= _backend.SetDWord(opt, "SmartExtractMultiMode", s.SmartExtractMultiMode);
         ok &= _backend.SetDWord(opt, "SmartExtractGroupIntoFolder", s.SmartExtractGroupIntoFolder ? 1u : 0u);
@@ -159,7 +160,6 @@ public sealed class SettingsStore
         r.ColumnNameWidth = NormalizeColumnWidth(r.ColumnNameWidth, 560, 120);
         r.ColumnSizeWidth = NormalizeColumnWidth(r.ColumnSizeWidth, 136, 72);
         r.ColumnModifiedWidth = NormalizeColumnWidth(r.ColumnModifiedWidth, 180, 100);
-        r.LastCompressPreset ??= string.Empty;
         r.ExplorerMenuMask &= (uint)ExplorerMenuCommands.All;
         r.PropagateZoneId = NormalizeZoneId(r.PropagateZoneId);
         r.WorkFolderMode = NormalizeWorkFolderMode(r.WorkFolderMode);
@@ -181,9 +181,6 @@ public sealed class SettingsStore
 
     public static bool SaveColumnOrder(IRegistryBackend backend, string order, string root = HelloZipDefaults.RegistryRoot)
         => backend.SetString(root.TrimEnd('\\') + "\\FM", "XamlColumnOrder", NormalizeColumnOrder(order));
-
-    public static bool SaveLastCompressPreset(IRegistryBackend backend, string serialized, string root = HelloZipDefaults.RegistryRoot)
-        => backend.SetString(root.TrimEnd('\\') + "\\FM", "LastCompressPreset", serialized ?? string.Empty);
 
     public static bool SaveSmartExtractLastFolder(IRegistryBackend backend, string folder, string root = HelloZipDefaults.RegistryRoot)
         => backend.SetString(root.TrimEnd('\\') + "\\Options", "SmartExtractLastFolder", folder ?? string.Empty);

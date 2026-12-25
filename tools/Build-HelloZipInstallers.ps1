@@ -187,13 +187,15 @@ function Add-DirNode($node, [string]$indent) {
 Add-DirNode $rootNode '      '
 
 # Dedicated cleanup component so RemoveFolder/RemoveRegistryKey are never tied
-# to an arbitrary payload file component.
+# to an arbitrary payload file component. It removes only INSTALLFOLDER and the
+# product-owned subdirectories below it: the shared %LOCALAPPDATA%\Programs
+# directory (ProgramsFolder) is not owned by HelloZip and must never be removed
+# by this component (HZ-30; also true for custom INSTALLFOLDER locations).
 $cleanupGuid = Get-StableGuid 'HelloZip.Payload.Component.Cleanup'
 [void]$components.Add('HZPayloadCleanup')
 [void]$sb.AppendLine("      <Component Id=`"HZPayloadCleanup`" Guid=`"{$cleanupGuid}`">")
 [void]$sb.AppendLine('        <RegistryValue Root="HKCU" Key="Software\HelloZip\InstallerState" Name="PayloadLayout" Type="integer" Value="1" KeyPath="yes" />')
 [void]$sb.AppendLine('        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />')
-[void]$sb.AppendLine('        <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />')
 foreach ($dirId in $allDirIds) {
     if ($dirId -eq 'INSTALLFOLDER') { continue }
     [void]$sb.AppendLine("        <RemoveFolder Id=`"Remove_$dirId`" Directory=`"$dirId`" On=`"uninstall`" />")
@@ -207,7 +209,11 @@ foreach ($c in $components) { [void]$sb.AppendLine("      <ComponentRef Id=`"$c`
 [void]$sb.AppendLine('    </ComponentGroup>')
 [void]$sb.AppendLine('  </Fragment>')
 [void]$sb.AppendLine('</Include>')
-[System.IO.File]::WriteAllText($payloadWxi, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
+$payloadWxiText = $sb.ToString()
+if ($payloadWxiText -match 'RemoveFolder[^>]*Directory="ProgramsFolder"') {
+    throw 'Payload cleanup must not remove the shared ProgramsFolder; only INSTALLFOLDER and product-owned subdirectories may be cleaned.'
+}
+[System.IO.File]::WriteAllText($payloadWxi, $payloadWxiText, (New-Object System.Text.UTF8Encoding($false)))
 Write-Host "Generated Payload.wxi from $($payloadFiles.Count) files / $($allDirIds.Count) directories"
 
 $msiPath = Join-Path $OutputDirectory ("HelloZip-$Version-x64.msi")
@@ -248,7 +254,10 @@ try {
         # ICE91: expected for per-user installs into LocalAppDataFolder.
         # ICE61: expected because MajorUpgrade sets AllowSameVersionUpgrades="yes"
         # so re-packaged builds with the same version can overwrite directly.
-        Invoke-Wix @('msi', 'validate', '-sice', 'ICE91', '-sice', 'ICE61', $tempMsi) 'MSI ICE validation'
+        # ICE64: ProgramsFolder (%LOCALAPPDATA%\Programs) is a shared user-profile directory
+        # deliberately not scheduled for removal (HZ-30); only INSTALLFOLDER and its
+        # product-owned children are in the cleanup component.
+        Invoke-Wix @('msi', 'validate', '-sice', 'ICE91', '-sice', 'ICE61', '-sice', 'ICE64', $tempMsi) 'MSI ICE validation'
         if (-not (Test-Path -LiteralPath $tempMsi -PathType Leaf)) {
             throw "MSI build did not produce '$tempMsi'."
         }

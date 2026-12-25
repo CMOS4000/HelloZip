@@ -4,10 +4,10 @@
         xmlns:svc="clr-namespace:HelloZip.Services"
         Title="{DynamicResource Loc.Create.Title}"
         Icon="../Assets/HelloZip.ico"
-        Width="1000"
-        Height="686"
-        MinWidth="860"
-        MinHeight="610"
+        Width="980"
+        Height="590"
+        MinWidth="960"
+        MinHeight="550"
         ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner"
         Background="{StaticResource WindowBackgroundBrush}"
@@ -19,6 +19,128 @@
         SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Ideal"
         TextOptions.TextRenderingMode="Auto">
+    <Window.Resources>
+        <!-- Gray right-end cap button matching the fixed-width format badge -->
+        <Style x:Key="JoinedCapButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#EFEFEF" />
+            <Setter Property="BorderBrush" Value="{StaticResource HelloZipInputBorder}" />
+            <Setter Property="BorderThickness" Value="0,1,1,1" />
+            <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Width" Value="72" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="0,4,4,0"
+                                SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#E5E5E5" />
+                                <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#DCDCDC" />
+                                <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource HelloZipInputBackgroundDisabled}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderDisabled}" />
+                                <Setter Property="Foreground" Value="{StaticResource TextDisabledBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Seamless borderless PasswordBox inside the ComboBox-styled password control (masked input) -->
+        <Style x:Key="PasswordInputStyle" TargetType="PasswordBox">
+            <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
+            <Setter Property="FontWeight" Value="{DynamicResource AppFontWeight}" />
+            <Setter Property="FontSize" Value="{DynamicResource AppFontSize}" />
+            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="10,0,2,0" />
+            <Setter Property="CaretBrush" Value="{StaticResource TextPrimaryBrush}" />
+            <Setter Property="SelectionBrush" Value="{StaticResource AccentBrush}" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="PasswordBox">
+                        <ScrollViewer x:Name="PART_ContentHost"
+                                      Margin="0"
+                                      VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                      HorizontalScrollBarVisibility="Hidden"
+                                      VerticalScrollBarVisibility="Hidden"
+                                      Focusable="False" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- ComboBox-like wrapper border so Password + dropdown visually matches the other combo boxes -->
+        <Style x:Key="PasswordComboBorderStyle" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource ControlFillBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource ControlElevationBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{StaticResource ControlFillHoverBrush}" />
+                </Trigger>
+                <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                    <Setter Property="Background" Value="{StaticResource SurfaceBaseBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Background" Value="{StaticResource ControlFillDisabledBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource HelloZipInputBorderDisabled}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="ComboChevronButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="0,3,3,0">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleFillSecondaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleFillTertiaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.35" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -30,37 +152,31 @@
         <TextBlock Grid.Row="0"
                    Text="{DynamicResource Loc.Create.Title}"
                    Style="{StaticResource DialogTitleStyle}"
-                   Margin="24,14,24,10" />
+                   Margin="24,14,24,12" />
 
-        <!-- Two-pane main area (NO outer ScrollViewer, panes flush at bottom) -->
+        <!-- Two-pane main area (aligned top & bottom) -->
         <Grid Grid.Row="1" Margin="24,0,24,16">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="16" />
-                <ColumnDefinition Width="288" />
+                <ColumnDefinition Width="300" />
             </Grid.ColumnDefinitions>
 
-            <!-- Left Pane: File Preview Table + Core Settings -->
+            <!-- Left Pane: File Preview Table + Output + Two Balanced Option Columns -->
             <Grid Grid.Column="0">
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" MinHeight="110" />
+                    <RowDefinition Height="*" MinHeight="140" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <TextBlock Grid.Row="0"
-                           Text="{DynamicResource Loc.Create.ItemsHeader}"
-                           Style="{StaticResource SectionTitleStyle}"
-                           Margin="0,0,0,6" />
-
-                <!-- Archive contents preview -->
-                <Border Grid.Row="1"
+                <!-- Archive contents preview (inner header uses matching top CornerRadius so background never bleeds) -->
+                <Border Grid.Row="0"
                         Background="{StaticResource SurfaceBaseBrush}"
                         BorderBrush="{StaticResource BorderBrushSoft}"
                         BorderThickness="1"
                         CornerRadius="6"
-                        ClipToBounds="True">
+                        SnapsToDevicePixels="True">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -70,6 +186,7 @@
                                 Background="{StaticResource HeaderBackgroundBrush}"
                                 BorderBrush="{StaticResource DividerBrush}"
                                 BorderThickness="0,0,0,1"
+                                CornerRadius="5,5,0,0"
                                 Padding="10,6">
                             <Grid>
                                 <Grid.ColumnDefinitions>
@@ -84,6 +201,7 @@
                         </Border>
                         <ListView x:Name="PreviewList"
                                   Grid.Row="1"
+                                  Margin="0,0,0,4"
                                   BorderThickness="0"
                                   Background="Transparent"
                                   ScrollViewer.HorizontalScrollBarVisibility="Disabled">
@@ -133,33 +251,16 @@
                 </Border>
 
                 <TextBlock x:Name="PreviewSummaryText"
-                           Grid.Row="2"
+                           Grid.Row="1"
                            Margin="2,6,0,12"
                            Style="{StaticResource CaptionTextStyle}" />
 
-                <!-- Core archive settings: responsive two-column layout -->
-                <StackPanel Grid.Row="3" Grid.IsSharedSizeScope="True">
-                    <!-- Section Header + Preset Dropdown + Save Preset -->
+                <!-- Output + Balanced 2-Column Options Area -->
+                <StackPanel Grid.Row="2" Grid.IsSharedSizeScope="True">
+                    <!-- Output Folder (joined gray folder cap matching suffix badge width) -->
                     <Grid Margin="0,0,0,10">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.SettingsHeader}" Style="{StaticResource SectionTitleStyle}" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="2" Text="{DynamicResource Loc.Create.PresetLabel}" Foreground="{StaticResource TextSecondaryBrush}"
-                                   VerticalAlignment="Center" Margin="0,0,6,0" />
-                        <ComboBox x:Name="PresetCombo" Grid.Column="3" MinWidth="168" MaxWidth="230"
-                                  DisplayMemberPath="Name" SelectionChanged="PresetCombo_SelectionChanged" />
-                        <Button Grid.Column="4" Content="{DynamicResource Loc.Create.SavePreset}" MinWidth="78" Margin="8,0,0,0" Click="SavePreset_Click" />
-                    </Grid>
-
-                    <!-- Row 0: Save Folder (Full Width, top-left) + Folder Icon Button -->
-                    <Grid Margin="0,0,0,10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" SharedSizeGroup="CreateLabel" />
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="CreateLeftLabel" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
@@ -167,15 +268,11 @@
                         <TextBox x:Name="TargetFolderBox"
                                  Grid.Column="1"
                                  Style="{StaticResource FlatTextBoxStyle}"
+                                 svc:InputAssist.CornerRadius="4,0,0,4"
                                  svc:InputAssist.ShowClearButton="True"
                                  TextChanged="TargetFolderBox_TextChanged" />
                         <Button Grid.Column="2"
-                                Style="{StaticResource SecondaryButtonStyle}"
-                                Width="36"
-                                Height="32"
-                                MinHeight="32"
-                                Padding="0"
-                                Margin="8,0,0,0"
+                                Style="{StaticResource JoinedCapButtonStyle}"
                                 ToolTip="{DynamicResource Loc.Create.PickFolderTooltip}"
                                 AutomationProperties.Name="{DynamicResource Loc.Create.PickFolderTooltip}"
                                 Click="BrowseFolder_Click">
@@ -183,10 +280,10 @@
                         </Button>
                     </Grid>
 
-                    <!-- Row 1: Archive base name + immutable neutral suffix badge -->
-                    <Grid Margin="0,0,0,10">
+                    <!-- Archive File Name (fixed-width centered extension badge matching folder button width) -->
+                    <Grid Margin="0,0,0,12">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" SharedSizeGroup="CreateLabel" />
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="CreateLeftLabel" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
@@ -198,141 +295,182 @@
                                  svc:InputAssist.ShowClearButton="True"
                                  TextChanged="NameBox_TextChanged" />
                         <Border Grid.Column="2"
+                                Width="72"
+                                Height="32"
                                 Background="#EFEFEF"
                                 BorderBrush="{StaticResource HelloZipInputBorder}"
                                 BorderThickness="0,1,1,1"
-                                CornerRadius="0,4,4,0"
-                                Padding="12,0">
+                                CornerRadius="0,4,4,0">
                             <TextBlock x:Name="SuffixText"
                                        Text=".7z"
                                        Foreground="{StaticResource TextSecondaryBrush}"
+                                       HorizontalAlignment="Center"
+                                       TextAlignment="Center"
                                        VerticalAlignment="Center" />
                         </Border>
                     </Grid>
 
-                    <!-- Row 2: Format | Compression Level -->
-                    <Grid Margin="0,0,0,10">
+                    <Border Height="1" Background="{StaticResource DividerBrush}" Margin="0,0,0,12" />
+
+                    <!-- Two side-by-side balanced columns -->
+                    <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="14" />
-                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="1*" />
+                            <ColumnDefinition Width="18" />
+                            <ColumnDefinition Width="1.18*" />
                         </Grid.ColumnDefinitions>
-                        <Grid Grid.Column="0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" SharedSizeGroup="CreateLabel" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.Format}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                            <ComboBox x:Name="FormatCombo" Grid.Column="1" SelectionChanged="FormatCombo_SelectionChanged" />
-                        </Grid>
-                        <Grid Grid.Column="2">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.Level}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                            <ComboBox x:Name="LevelCombo" Grid.Column="1" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
-                        </Grid>
+
+                        <!-- Lower-Left: Common format / level -->
+                        <StackPanel Grid.Column="0">
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="CreateLeftLabel" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.Format}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                                <ComboBox x:Name="FormatCombo" Grid.Column="1" SelectionChanged="FormatCombo_SelectionChanged" />
+                            </Grid>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="CreateLeftLabel" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.Level}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                                <ComboBox x:Name="LevelCombo" Grid.Column="1" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
+                            </Grid>
+                        </StackPanel>
+
+                        <!-- Lower-Right: Volume Size & Password -->
+                        <StackPanel Grid.Column="2">
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="CreateRightLabel" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.VolumeSize}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                                <ComboBox x:Name="VolumeCombo" Grid.Column="1" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
+                            </Grid>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="CreateRightLabel" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.Password}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                                <Border x:Name="PasswordComboBorder" Grid.Column="1" Style="{StaticResource PasswordComboBorderStyle}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <PasswordBox x:Name="PasswordInput"
+                                                     Grid.Column="0"
+                                                     Style="{StaticResource PasswordInputStyle}"
+                                                     BorderThickness="0"
+                                                     Background="Transparent"
+                                                     MaxLength="4096"
+                                                     PasswordChanged="PasswordInput_PasswordChanged" />
+                                        <Button x:Name="PasswordDropdownButton"
+                                                Grid.Column="1"
+                                                Style="{StaticResource ComboChevronButtonStyle}"
+                                                ToolTip="{DynamicResource Loc.Common.PasswordBookPickTooltip}"
+                                                Click="PasswordDropdownButton_Click">
+                                            <TextBlock Text="&#xE70D;" FontFamily="{DynamicResource AppIconFont}" FontSize="10"
+                                                       Foreground="{StaticResource TextSecondaryBrush}" />
+                                        </Button>
+                                    </Grid>
+                                </Border>
+                                <Button Grid.Column="2" Content="{DynamicResource Loc.Common.PasswordBookButton}" MinWidth="78" Margin="8,0,0,0" Click="PasswordBook_Click" />
+                            </Grid>
+                        </StackPanel>
                     </Grid>
 
-                    <!-- Row 3: Volume Size | Append to existing -->
-                    <Grid Margin="0,0,0,10">
+                    <!-- Evenly spaced bottom checkbox row with breathing room on both ends -->
+                    <Grid Margin="0,12,0,0">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="14" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Grid Grid.Column="0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" SharedSizeGroup="CreateLabel" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.VolumeSize}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                            <ComboBox x:Name="VolumeCombo" Grid.Column="1" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
-                        </Grid>
-                        <CheckBox x:Name="AppendCheck"
-                                  Grid.Column="2"
-                                  Content="{DynamicResource Loc.Create.AppendCheck}"
-                                  VerticalAlignment="Center"
-                                  ToolTip="{DynamicResource Loc.Create.AppendTooltip}"
-                                  Checked="AppendCheck_Changed" Unchecked="AppendCheck_Changed"
-                                   />
-                    </Grid>
-
-                    <!-- Row 4: Password + Inline Dropdown Picker | Password Book button -->
-                    <Grid Margin="0,0,0,10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" SharedSizeGroup="CreateLabel" />
-                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="0.7*" />
                             <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="1*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="1*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="1*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="0.7*" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.Password}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                        <Grid Grid.Column="1">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <PasswordBox x:Name="PasswordInput"
-                                         Style="{StaticResource FlatPasswordBoxStyle}"
-                                         MaxLength="4096"
-                                         svc:InputAssist.CornerRadius="4,0,0,4"
-                                         PasswordChanged="PasswordInput_PasswordChanged" />
-                            <TextBox x:Name="PasswordPlain"
-                                     Style="{StaticResource FlatTextBoxStyle}"
-                                     MaxLength="4096"
-                                     svc:InputAssist.CornerRadius="4,0,0,4"
-                                     Visibility="Collapsed"
-                                     TextChanged="PasswordPlain_TextChanged" />
-                            <Button x:Name="PasswordDropdownButton"
-                                    Grid.Column="1"
-                                    Style="{StaticResource JoinedInputButtonStyle}"
-                                    Width="32"
-                                    ToolTip="{DynamicResource Loc.Common.PasswordBookPickTooltip}"
-                                    Click="PasswordDropdownButton_Click">
-                                <TextBlock Text="&#xE70D;" FontFamily="{DynamicResource AppIconFont}" FontSize="10"
-                                           Foreground="{StaticResource TextSecondaryBrush}" />
-                            </Button>
-                        </Grid>
-                        <Button Grid.Column="2" Content="{DynamicResource Loc.Common.PasswordBookButton}" MinWidth="84" Margin="8,0,0,0" Click="PasswordBook_Click" />
-                    </Grid>
-
-                    <!-- Row 5: Additional compression options -->
-                    <WrapPanel Margin="0,2,0,0">
-                        <CheckBox x:Name="ShowPasswordCheck" Content="{DynamicResource Loc.Common.ShowPassword}" Margin="0,0,18,6"
-                                  Checked="ShowPassword_Changed" Unchecked="ShowPassword_Changed" />
-                        <CheckBox x:Name="EncryptHeadersCheck" Content="{DynamicResource Loc.Create.EncryptHeaders}" Margin="0,0,18,6" />
-                        <CheckBox x:Name="DeleteAfterCheck" Content="{DynamicResource Loc.Create.DeleteAfter}" Margin="0,0,18,6"
-                                  ToolTip="{DynamicResource Loc.Create.DeleteAfterTooltip}"
-                                  Checked="DeleteAfterCheck_Changed" Unchecked="DeleteAfterCheck_Changed" />
-                        <CheckBox x:Name="CompressEachCheck" Content="{DynamicResource Loc.Create.CompressEach}" Margin="0,0,0,6"
+                        <CheckBox x:Name="CompressEachCheck"
+                                  Grid.Column="1"
+                                  VerticalAlignment="Center"
+                                  Content="{DynamicResource Loc.Create.CompressEach}"
                                   ToolTip="{DynamicResource Loc.Create.CompressEachTooltip}"
                                   Checked="CompressEachCheck_Changed" Unchecked="CompressEachCheck_Changed" />
-                    </WrapPanel>
+                        <CheckBox x:Name="DeleteAfterCheck"
+                                  Grid.Column="3"
+                                  VerticalAlignment="Center"
+                                  Content="{DynamicResource Loc.Create.DeleteAfter}"
+                                  Checked="DeleteAfterCheck_Changed" Unchecked="DeleteAfterCheck_Changed" />
+                        <CheckBox x:Name="CreateSfxCheck"
+                                  Grid.Column="5"
+                                  VerticalAlignment="Center"
+                                  Content="{DynamicResource Loc.Create.CreateSfx}"
+                                  ToolTip="{DynamicResource Loc.Create.CreateSfxTooltip}"
+                                  Checked="CreateSfxCheck_Changed" Unchecked="CreateSfxCheck_Changed" />
+                        <CheckBox x:Name="EncryptHeadersCheck"
+                                  Grid.Column="7"
+                                  VerticalAlignment="Center"
+                                  Content="{DynamicResource Loc.Create.EncryptHeaders}" />
+                    </Grid>
                 </StackPanel>
             </Grid>
 
-            <!-- Right Pane: Format-Specific Card (flush bottom with left pane) -->
+            <!-- Right Pane: Format-Specific Parameters Card (4 rows — clean & spacious) -->
             <Border Grid.Column="2" Style="{StaticResource CardStyle}" Padding="16,14">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <StackPanel Grid.Row="0">
+                    <StackPanel Grid.Row="0" Grid.IsSharedSizeScope="True">
                         <TextBlock x:Name="FormatSettingsHeader" Text="7Z"
-                                   Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+                                   Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,14" />
 
-                        <TextBlock x:Name="MethodLabel" Text="{DynamicResource Loc.Create.MethodLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5" />
-                        <ComboBox x:Name="MethodCombo" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" Margin="0,0,0,12" />
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="RightLabel" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="MethodLabel" Grid.Column="0" Text="{DynamicResource Loc.Create.MethodLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                            <ComboBox x:Name="MethodCombo" Grid.Column="1" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
+                        </Grid>
 
-                        <TextBlock Text="{DynamicResource Loc.Create.DictSize}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5" />
-                        <ComboBox x:Name="DictCombo" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" Margin="0,0,0,12" />
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="RightLabel" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.DictSize}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                            <ComboBox x:Name="DictCombo" Grid.Column="1" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
+                        </Grid>
 
-                        <TextBlock Text="{DynamicResource Loc.Create.Solid}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5" />
-                        <ComboBox x:Name="SolidCombo" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" Margin="0,0,0,12" />
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="RightLabel" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.Solid}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                            <ComboBox x:Name="SolidCombo" Grid.Column="1" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
+                        </Grid>
 
-                        <TextBlock Text="{DynamicResource Loc.Create.Threads}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5" />
-                        <ComboBox x:Name="ThreadsCombo" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="RightLabel" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.Threads}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                            <ComboBox x:Name="ThreadsCombo" Grid.Column="1" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
+                        </Grid>
 
                         <TextBlock x:Name="StreamHintText"
                                    Visibility="Collapsed"
@@ -342,7 +480,7 @@
                     </StackPanel>
 
                     <!-- Memory & Hardware Threads pinned cleanly at bottom -->
-                    <StackPanel Grid.Row="1" Margin="0,12,0,0">
+                    <StackPanel Grid.Row="1" Margin="0,14,0,0">
                         <Border Height="1" Background="{StaticResource DividerBrush}" Margin="0,0,0,10" />
                         <Grid Margin="0,0,0,5">
                             <TextBlock Text="{DynamicResource Loc.Create.MemCompress}" Foreground="{StaticResource TextSecondaryBrush}" />

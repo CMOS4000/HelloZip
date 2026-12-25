@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using HelloZip.Services;
 using HelloZip.Core.Storage;
+using HelloZip.Core.Utilities;
 using Microsoft.Win32;
 
 namespace HelloZip.Windows;

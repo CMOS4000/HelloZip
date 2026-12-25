@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using HelloZip.Core.Settings;
 using HelloZip.Core.Storage;
 using HelloZip.Core.Utilities;
+using Microsoft.Win32.SafeHandles;
 
 namespace HelloZip.Core.Tests;
 
@@ -21,7 +23,6 @@ internal static class Program
         Run(nameof(FileRegistryBackendPersists), FileRegistryBackendPersists);
         Run(nameof(FileRegistryBackendSurvivesCorruptProfile), FileRegistryBackendSurvivesCorruptProfile);
         Run(nameof(PasswordBookRoundtrip), PasswordBookRoundtrip);
-        Run(nameof(PresetRoundtripAndSummary), PresetRoundtripAndSummary);
         Run(nameof(SmartExtractPolicyMatrix), SmartExtractPolicyMatrix);
         Run(nameof(ArchiveTypesAndSplitter), ArchiveTypesAndSplitter);
         Run(nameof(FileSizeFormatting), FileSizeFormatting);
@@ -41,13 +42,21 @@ internal static class Program
         Run(nameof(ExplorerMenuLegacyMaskMapping), ExplorerMenuLegacyMaskMapping);
         Run(nameof(FileRegistryBackendFailsClosed), FileRegistryBackendFailsClosed);
         Run(nameof(FileRegistryBackendPreservesBadEntries), FileRegistryBackendPreservesBadEntries);
-        Run(nameof(PresetLegacyAndExtendedFormat), PresetLegacyAndExtendedFormat);
         Run(nameof(FileSplitterVolumeValidation), FileSplitterVolumeValidation);
         Run(nameof(SfxBuilderStrictValidation), SfxBuilderStrictValidation);
         Run(nameof(PathSafetyAndTreeCopy), PathSafetyAndTreeCopy);
         Run(nameof(CoreAbiContracts), CoreAbiContracts);
         Run(nameof(ZoneIdHelperLongPath), ZoneIdHelperLongPath);
         Run(nameof(ArchiveOptionBuilderRejectsSeparators), ArchiveOptionBuilderRejectsSeparators);
+        Run(nameof(DeleteSourceToRecycleBinDefaults), DeleteSourceToRecycleBinDefaults);
+        Run(nameof(ZoneIdPropagatorPerFileAndThreaded), ZoneIdPropagatorPerFileAndThreaded);
+        Run(nameof(ArchiveOptionBuilderValidation), ArchiveOptionBuilderValidation);
+        Run(nameof(SmartExtractPolicySafeDestinations), SmartExtractPolicySafeDestinations);
+        Run(nameof(FileTreeCopierDestinationOwnership), FileTreeCopierDestinationOwnership);
+        Run(nameof(FileTreeCopierJunctionAndRollback), FileTreeCopierJunctionAndRollback);
+        Run(nameof(FileTreeCopierSubstAndUncRoots), FileTreeCopierSubstAndUncRoots);
+        Run(nameof(SfxBuilderOverwriteExistingSafety), SfxBuilderOverwriteExistingSafety);
+        Run(nameof(TarWrapSafeTempParent), TarWrapSafeTempParent);
         Console.WriteLine($"Result: {_passed} passed, {Failures.Count} failed");
         if (Failures.Count == 0)
             return 0;
@@ -96,7 +105,7 @@ internal static class Program
         Equal(1u, defaults.SmartExtractMultiMode, "default multi mode");
         Check(!defaults.SmartExtractGroupIntoFolder, "group default off");
         Check(!defaults.CompressSingleArchive, "compress single default off");
-        Check(defaults.RememberLastCompressParams, "remember last default on");
+        Check(defaults.DeleteSourceToRecycleBin, "delete source to recycle bin default on (recoverable historical behavior)");
 
         var custom = new HelloZipSettings
         {
@@ -109,7 +118,7 @@ internal static class Program
             SmartExtractLastFolder = @"C:\提取\目标目录",
             SmartExtractGroupIntoFolder = true,
             CompressSingleArchive = true,
-            RememberLastCompressParams = false,
+            DeleteSourceToRecycleBin = true,
         };
         Check(store.Save(custom), "settings save");
         var loaded = store.Load();
@@ -122,7 +131,7 @@ internal static class Program
         Equal(custom.SmartExtractLastFolder, loaded.SmartExtractLastFolder, "last folder");
         Equal(true, loaded.SmartExtractGroupIntoFolder, "group");
         Equal(true, loaded.CompressSingleArchive, "compress single");
-        Equal(false, loaded.RememberLastCompressParams, "remember");
+        Equal(true, loaded.DeleteSourceToRecycleBin, "delete source to recycle bin");
     }
 
     private static void SettingsPreviousValues()
@@ -143,7 +152,6 @@ internal static class Program
         Equal(247678u, loaded.ContextMenuMask, "previous-format mask");
         Equal(0u, loaded.SmartExtractSingleMode, "previous-format single mode");
         Equal(1u, loaded.SmartExtractMultiMode, "previous-format multi mode");
-        Check(loaded.RememberLastCompressParams, "previous-format remember default");
 
         backend.SetString("Software\\HelloZip\\FontSettings", "Family", "@bad,font");
         backend.SetDWord("Software\\HelloZip\\FontSettings", "SizeTenths", 9999);
@@ -290,51 +298,6 @@ internal static class Program
         Check(autoStore.MigrateLegacyPlaintext(), "second startup migration is a no-op");
     }
 
-    private static void PresetRoundtripAndSummary()
-    {
-        var backend = new InMemoryRegistryBackend();
-        var store = new CompressPresetStore(backend);
-        var preset = new CompressPreset
-        {
-            Name = "视频归档\t2026",
-            FormatName = "7z",
-            Volume = "64m",
-            Parameters = "method=ZSTD;level=5",
-            SfxMode = false,
-            OpenShareForWrite = true,
-            DeleteAfterCompressing = false,
-            EncryptHeaders = true,
-            Combos = ["7z", "add", "5 - 标准", "relative", "ZSTD", "16m", "", "off", "4", "", "AES-256", ""],
-            StoreMTime = true,
-            StoreCTime = false,
-            StoreATime = null,
-            SfxModulePath = @"C:\Tools\7z.sfx",
-        };
-        Check(store.Save([preset]), "preset save");
-        var loaded = store.Load();
-        Equal(1, loaded.Count, "preset count");
-        Equal(preset.Name, loaded[0].Name, "preset escaped name");
-        Equal(preset.Parameters, loaded[0].Parameters, "preset params");
-        Equal(CompressPreset.ComboCount, loaded[0].Combos.Length, "preset combos length");
-        Equal("ZSTD", loaded[0].Combos[4], "preset method");
-        Equal(true, loaded[0].OpenShareForWrite, "preset bool");
-        Equal(true, loaded[0].EncryptHeaders, "preset encrypt headers");
-        Equal(true, loaded[0].StoreMTime, "preset StoreMTime");
-        Equal(false, loaded[0].StoreCTime, "preset StoreCTime");
-        Equal(false, loaded[0].StoreATime.HasValue, "preset StoreATime unspecified");
-        Equal(@"C:\Tools\7z.sfx", loaded[0].SfxModulePath, "preset SfxModulePath");
-        Check(loaded[0].BuildSummary().Contains("ZSTD", StringComparison.Ordinal), "summary method");
-        Check(loaded[0].BuildSummary().Contains("64m", StringComparison.Ordinal), "summary volume");
-        Equal(24, CompressPresetStore.Serialize([preset]).Split('\t').Length, "new preset serializes 24 fields");
-
-        var list = new List<CompressPreset> { preset };
-        var upserted = new CompressPreset { Name = preset.Name.ToUpperInvariant(), FormatName = "zip" };
-        var index = CompressPresetStore.Upsert(list, upserted);
-        Equal(0, index, "case-insensitive upsert index");
-        Equal(1, list.Count, "upsert length");
-        Equal("zip", list[0].FormatName, "upsert replaced");
-    }
-
     private static void SmartExtractPolicyMatrix()
     {
         var settings = new HelloZipSettings();
@@ -459,7 +422,6 @@ internal static class Program
             ColumnNameWidth = 480,
             ColumnSizeWidth = 150,
             ColumnModifiedWidth = 210,
-            LastCompressPreset = "p1",
             ExplorerMenuMask = (uint)(ExplorerMenuCommands.Open | ExplorerMenuCommands.Compress),
             CascadedExplorerMenu = false,
             HideExplorerMenuIcons = true,
@@ -489,7 +451,6 @@ internal static class Program
         Equal(480u, loaded.ColumnNameWidth, "ColumnNameWidth");
         Equal(150u, loaded.ColumnSizeWidth, "ColumnSizeWidth");
         Equal(210u, loaded.ColumnModifiedWidth, "ColumnModifiedWidth");
-        Equal("p1", loaded.LastCompressPreset, "LastCompressPreset");
         Equal((uint)(ExplorerMenuCommands.Open | ExplorerMenuCommands.Compress), loaded.ExplorerMenuMask, "ExplorerMenuMask");
         Equal(true, loaded.ExtractOnOpen, "ExtractOnOpen");
         Equal(2u, loaded.PropagateZoneId, "PropagateZoneId");
@@ -1172,134 +1133,6 @@ internal static class Program
         }
     }
 
-    private static void PresetLegacyAndExtendedFormat()
-    {
-        // Real legacy shape: 8 headers + 11 old combos carrying the old human-readable labels.
-        var legacyFields = new[]
-        {
-            "旧版预设", "7z", "16m", "level=5;method=LZMA2", "0", "1", "1", "0",
-            "7z", "add", "5 - 标准压缩", "relative", "* LZMA2", "16 MB", "0", "on", "4", "", "AES-256",
-        };
-        Equal(19, legacyFields.Length, "legacy fixture has 19 fields");
-        var legacy = CompressPresetStore.Deserialize(string.Join("\t", legacyFields));
-        Equal(1, legacy.Count, "legacy 19-field preset is loaded");
-        Equal("旧版预设", legacy[0].Name, "legacy name");
-        Equal("7z", legacy[0].FormatName, "legacy format");
-        Equal("16m", legacy[0].Volume, "legacy volume");
-        Equal("level=5;method=LZMA2", legacy[0].Parameters, "legacy parameters preserved verbatim");
-        Equal(false, legacy[0].SfxMode, "legacy SfxMode");
-        Equal(true, legacy[0].OpenShareForWrite, "legacy OpenShareForWrite");
-        Equal(true, legacy[0].DeleteAfterCompressing, "legacy DeleteAfterCompressing");
-        Equal(false, legacy[0].EncryptHeaders, "legacy EncryptHeaders");
-        Equal(12, legacy[0].Combos.Length, "legacy combos padded to 12 slots");
-        Equal("7z", legacy[0].Combos[0], "legacy combo format");
-        Equal("5 - 标准压缩", legacy[0].Combos[2], "legacy combo level label preserved");
-        Equal("* LZMA2", legacy[0].Combos[4], "legacy combo method label preserved");
-        Equal("16 MB", legacy[0].Combos[5], "legacy combo dictionary label preserved");
-        Equal("AES-256", legacy[0].Combos[10], "legacy combo encryption label preserved");
-        Equal(string.Empty, legacy[0].Combos[11], "legacy missing 12th combo is empty");
-        Equal(false, legacy[0].StoreMTime.HasValue, "legacy StoreMTime default unspecified");
-        Equal(false, legacy[0].StoreCTime.HasValue, "legacy StoreCTime default unspecified");
-        Equal(false, legacy[0].StoreATime.HasValue, "legacy StoreATime default unspecified");
-        Equal(string.Empty, legacy[0].SfxModulePath, "legacy SfxModulePath default empty");
-
-        // HelloZip 1.2.0 wrote 20 fields (8 headers + 12 combos), with Parameters sometimes a
-        // complete generated options string. Core keeps it verbatim and defaults the extras.
-        var v120Fields = new[]
-        {
-            "1.2.0 预设", "zip", "", "level=5;method=Deflate", "1", "0", "0", "1",
-            "zip", "add", "5 - 标准压缩", "relative", "Deflate", "", "", "on", "", "", "AES-256", "twelfth",
-        };
-        Equal(20, v120Fields.Length, "1.2.0 fixture has 20 fields");
-        var v120 = CompressPresetStore.Deserialize(string.Join("\t", v120Fields));
-        Equal(1, v120.Count, "20-field 1.2.0 preset is loaded");
-        Equal("zip", v120[0].FormatName, "1.2.0 format");
-        Equal("level=5;method=Deflate", v120[0].Parameters, "1.2.0 auto-generated Parameters preserved verbatim");
-        Equal("twelfth", v120[0].Combos[11], "1.2.0 12th combo is read");
-        Equal(true, v120[0].SfxMode, "1.2.0 SfxMode");
-        Equal(true, v120[0].EncryptHeaders, "1.2.0 EncryptHeaders");
-        Equal(false, v120[0].StoreMTime.HasValue, "1.2.0 StoreMTime default unspecified");
-        Equal(string.Empty, v120[0].SfxModulePath, "1.2.0 SfxModulePath default empty");
-
-        var preset = new CompressPreset
-        {
-            Name = "新\t预设\\2026\r\n下一行",
-            FormatName = "7z",
-            Volume = "64m",
-            Parameters = "raw=-mx9;自定义=值\\路径",
-            SfxMode = true,
-            OpenShareForWrite = true,
-            DeleteAfterCompressing = true,
-            EncryptHeaders = true,
-            Combos =
-            [
-                "7z", "add", "5 - 标准压缩", "relative", "ZSTD", "16m", "",
-                "on", "4", "", "AES-256", "slot12-中文",
-            ],
-            StoreMTime = true,
-            StoreCTime = false,
-            StoreATime = null,
-            SfxModulePath = @"C:\工具\7z.sfx",
-        };
-        var serialized = CompressPresetStore.Serialize([preset]);
-        var fields = serialized.Split('\t');
-        Equal(24, fields.Length, "new preset serializes 24 fields");
-        Equal("1", fields[20], "StoreMTime true encodes as 1");
-        Equal("0", fields[21], "StoreCTime false encodes as 0");
-        Equal(string.Empty, fields[22], "StoreATime null encodes as empty");
-        var roundtripped = CompressPresetStore.Deserialize(serialized);
-        Equal(1, roundtripped.Count, "24-field roundtrip count");
-        var rt = roundtripped[0];
-        Equal(preset.Name, rt.Name, "24-field roundtrip escaped name");
-        Equal(preset.FormatName, rt.FormatName, "24-field roundtrip format");
-        Equal(preset.Volume, rt.Volume, "24-field roundtrip volume");
-        Equal(preset.Parameters, rt.Parameters, "24-field roundtrip raw parameters");
-        Equal(true, rt.SfxMode, "24-field roundtrip SfxMode");
-        Equal(true, rt.OpenShareForWrite, "24-field roundtrip OpenShareForWrite");
-        Equal(true, rt.DeleteAfterCompressing, "24-field roundtrip DeleteAfterCompressing");
-        Equal(true, rt.EncryptHeaders, "24-field roundtrip EncryptHeaders");
-        Equal("slot12-中文", rt.Combos[11], "24-field roundtrip 12th combo");
-        Equal(true, rt.StoreMTime, "24-field roundtrip StoreMTime");
-        Equal(false, rt.StoreCTime, "24-field roundtrip StoreCTime");
-        Equal(false, rt.StoreATime.HasValue, "24-field roundtrip StoreATime null");
-        Equal(@"C:\工具\7z.sfx", rt.SfxModulePath, "24-field roundtrip SfxModulePath");
-
-        // Forward compatibility: the first 20 fields form a valid 1.2.0 record; the first 19
-        // fields form a valid legacy record (12th combo empty, extras defaulted).
-        var v120Reader = CompressPresetStore.Deserialize(string.Join("\t", fields[..20]));
-        Equal(1, v120Reader.Count, "first 20 fields parse as 1.2.0");
-        Equal(preset.Name, v120Reader[0].Name, "1.2.0 reader name");
-        Equal(preset.Combos[11], v120Reader[0].Combos[11], "1.2.0 reader 12th combo");
-        Equal(false, v120Reader[0].StoreMTime.HasValue, "1.2.0 reader ignores extension fields");
-        Equal(string.Empty, v120Reader[0].SfxModulePath, "1.2.0 reader SfxModulePath default");
-
-        var legacyReader = CompressPresetStore.Deserialize(string.Join("\t", fields[..19]));
-        Equal(1, legacyReader.Count, "first 19 fields parse as legacy");
-        Equal(preset.Name, legacyReader[0].Name, "legacy reader name");
-        Equal(preset.Combos[10], legacyReader[0].Combos[10], "legacy reader 11th combo");
-        Equal(string.Empty, legacyReader[0].Combos[11], "legacy reader 12th combo empty");
-        Equal(false, legacyReader[0].StoreMTime.HasValue, "legacy reader extras default");
-
-        var twentyThreeReader = CompressPresetStore.Deserialize(string.Join("\t", fields[..23]));
-        Equal(1, twentyThreeReader.Count, "21..23 fields remain readable as 1.2.0-compatible");
-        Equal(preset.Combos[11], twentyThreeReader[0].Combos[11], "21..23 reader 12th combo");
-        Equal(false, twentyThreeReader[0].StoreMTime.HasValue, "21..23 reader does not read partial extensions");
-
-        // All-empty extras still serialize to exactly 24 fields (trailing tabs included).
-        var plainLine = CompressPresetStore.Serialize([new CompressPreset { Name = "plain", Combos = new string[12] }]);
-        Equal(24, plainLine.Split('\t').Length, "plain preset still serializes 24 fields");
-        var plain = CompressPresetStore.Deserialize(plainLine);
-        Equal(1, plain.Count, "plain preset parses");
-        Equal(string.Empty, plain[0].SfxModulePath, "plain SfxModulePath empty");
-        Equal(false, plain[0].StoreMTime.HasValue, "plain StoreMTime null");
-        Equal(string.Empty, plain[0].Combos[11], "plain 12th combo empty");
-
-        Equal(0, CompressPresetStore.Deserialize(string.Join("\t", Enumerable.Range(0, 18).Select(i => $"f{i}"))).Count,
-            "lines shorter than 19 fields are ignored");
-        Equal(0, CompressPresetStore.Deserialize("\t" + string.Join("\t", legacyFields.Skip(1))).Count,
-            "empty legacy name is ignored");
-    }
-
     private static void FileSplitterVolumeValidation()
     {
         var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.SplitVolumes", Guid.NewGuid().ToString("N"));
@@ -1738,6 +1571,1067 @@ internal static class Program
             try { _ = ArchiveOptionBuilder.Build("7z", "5", "LZMA2", null, null, true, null, null, null, bad); }
             catch (ArgumentException) { threw = true; }
             Check(threw, $"customParameters with separator must throw ArgumentException: {bad}");
+        }
+    }
+
+    private static void DeleteSourceToRecycleBinDefaults()
+    {
+        var backend = new InMemoryRegistryBackend();
+        var store = new SettingsStore(backend);
+        const string opt = "Software\\HelloZip\\Options";
+
+        // HZ-03: fresh installs, upgrades with a missing value and the POCO default must all
+        // keep the historical recoverable Recycle Bin behavior.
+        Check(new HelloZipSettings().DeleteSourceToRecycleBin, "HelloZipSettings default recycles source files");
+        Check(store.Load().DeleteSourceToRecycleBin, "missing stored value defaults to recycle bin");
+        backend.SetDWord(opt, "CompressSingleArchive", 1); // unrelated option present, new value still missing
+        Check(store.Load().DeleteSourceToRecycleBin, "existing old profile without the new value defaults to recycle bin");
+
+        // Only an explicit stored 0 opts into permanent deletion, and that opt-out round-trips.
+        backend.SetDWord(opt, "DeleteSourceToRecycleBin", 0);
+        Check(!store.Load().DeleteSourceToRecycleBin, "explicit stored 0 selects permanent deletion");
+        backend.SetDWord(opt, "DeleteSourceToRecycleBin", 1);
+        Check(store.Load().DeleteSourceToRecycleBin, "explicit stored 1 selects recycle bin");
+        var custom = new HelloZipSettings { DeleteSourceToRecycleBin = false };
+        Check(store.Save(custom), "save explicit permanent deletion preference");
+        Check(!store.Load().DeleteSourceToRecycleBin, "explicit opt-out persists");
+        custom.DeleteSourceToRecycleBin = true;
+        Check(store.Save(custom), "save recycle bin preference");
+        Check(store.Load().DeleteSourceToRecycleBin, "explicit recycle bin choice persists");
+    }
+
+    private static void ZoneIdPropagatorPerFileAndThreaded()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.ZonePropagator", Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(temp);
+            var archive = Path.Combine(temp, "download.zip");
+            File.WriteAllBytes(archive, [1, 2, 3]);
+            const string zoneText = "[ZoneTransfer]\r\nZoneId=3\r\nZoneUrl=about:internet\r\n";
+            File.WriteAllText(archive + ":Zone.Identifier", zoneText, Encoding.ASCII);
+            var outDir = Path.Combine(temp, "out");
+            Directory.CreateDirectory(outDir);
+
+            // The zone bytes are cached at construction: the mode 2 propagator is built before
+            // the source stream is changed and must keep writing the original bytes.
+            var propagator = new ZoneIdPropagator(archive, 1);
+            var propagatorMode2 = new ZoneIdPropagator(archive, 2);
+            var noZoneArchive = Path.Combine(temp, "plain.zip");
+            File.WriteAllBytes(noZoneArchive, [9]);
+            var noZone = new ZoneIdPropagator(noZoneArchive, 1);
+            var missing = Path.Combine(outDir, "missing.bin");
+            Equal(0, noZone.Propagate(missing), "archive without a zone stream is a no-op even for a missing target");
+            Equal(0, new ZoneIdPropagator(archive, 0).Propagate(missing), "mode 0 propagator never reports failures");
+
+            var first = Path.Combine(outDir, "first.txt");
+            File.WriteAllText(first, "one");
+            Equal(0, propagator.Propagate(first), "first committed file propagates");
+            Equal(zoneText, File.ReadAllText(first + ":Zone.Identifier"), "zone bytes written to first file");
+
+            File.WriteAllText(archive + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=4\r\n", Encoding.ASCII);
+            var second = Path.Combine(outDir, "second.txt");
+            File.WriteAllText(second, "two");
+            Equal(0, propagator.Propagate(second), "second committed file propagates");
+            Equal(zoneText, File.ReadAllText(second + ":Zone.Identifier"), "zone bytes are read once and reused");
+
+            // Per-file return value contract: 0 on success/skip/duplicate, 1 on failure.
+            Equal(0, propagator.Propagate(first.ToUpperInvariant()), "duplicate normalized path is processed once and skipped");
+            Equal(1, propagator.Propagate("   "), "blank path counts as one failure");
+            Equal(1, propagator.Propagate(Path.Combine(outDir, "missing.bin")), "missing file counts as one failure");
+            Equal(1, propagator.Propagate("bad\0path"), "invalid path counts as one failure");
+            var directoryTarget = Path.Combine(outDir, "folder");
+            Directory.CreateDirectory(directoryTarget);
+            Equal(0, propagator.Propagate(directoryTarget), "directories are skipped, never marked or recursed");
+
+            // Mode 2 filters by extension and uses the bytes cached at construction.
+            var mode2Dir = Path.Combine(temp, "out-mode2");
+            Directory.CreateDirectory(mode2Dir);
+            var txt = Path.Combine(mode2Dir, "note.txt");
+            var lnk = Path.Combine(mode2Dir, "shortcut.lnk");
+            File.WriteAllText(txt, "x");
+            File.WriteAllText(lnk, "x");
+            Equal(0, propagatorMode2.Propagate(txt), "mode 2 skips non-eligible extension");
+            Check(!File.Exists(txt + ":Zone.Identifier"), "mode 2 did not mark .txt");
+            Equal(0, propagatorMode2.Propagate(lnk), "mode 2 marks eligible extension");
+            Equal(zoneText, File.ReadAllText(lnk + ":Zone.Identifier"), "mode 2 uses cached original zone bytes");
+
+            // Thread safety: concurrent Propagate calls for distinct committed files all succeed.
+            var parallelDir = Path.Combine(temp, "out-parallel");
+            Directory.CreateDirectory(parallelDir);
+            var files = Enumerable.Range(0, 24).Select(i => Path.Combine(parallelDir, $"file-{i:D2}.txt")).ToArray();
+            foreach (var file in files)
+                File.WriteAllText(file, "payload");
+            var failures = 0;
+            Parallel.For(0, files.Length, i => Interlocked.Add(ref failures, propagator.Propagate(files[i])));
+            Equal(0, failures, "concurrent per-file propagation reports no failures");
+            foreach (var file in files)
+                Equal(zoneText, File.ReadAllText(file + ":Zone.Identifier"), "concurrent propagation marked " + Path.GetFileName(file));
+
+            // PropagateToFiles is a thin loop over the same propagator and keeps its contract.
+            const string updatedZoneText = "[ZoneTransfer]\r\nZoneId=4\r\n";
+            var third = Path.Combine(outDir, "third.txt");
+            File.WriteAllText(third, "three");
+            Equal(1, ZoneIdHelper.PropagateToFiles(archive, [Path.Combine(outDir, "gone.txt"), third, third], 1),
+                "PropagateToFiles counts one failure for a missing path and dedupes the duplicate");
+            Equal(updatedZoneText, File.ReadAllText(third + ":Zone.Identifier"), "PropagateToFiles reads the archive's current zone bytes");
+            Equal(0, ZoneIdHelper.PropagateToFiles(archive, [Path.Combine(outDir, "gone.txt")], 0),
+                "PropagateToFiles mode 0 returns 0 without reading anything");
+        }
+        finally
+        {
+            try { if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
+    private static void ArchiveOptionBuilderValidation()
+    {
+        // HZ-06: only 7z methods that actually accept the 'd' property advertise a dictionary.
+        foreach (var unsupported in new[] { "PPMd", "Deflate", "Deflate64", "Copy", "ppmd", "deflate64" })
+        {
+            Check(!ArchiveOptionBuilder.SupportsDictionary("7z", unsupported), "7z must not advertise dictionary for " + unsupported);
+            Check(!ArchiveOptionBuilder.SupportsDictionary("zip", unsupported), "zip must not advertise dictionary for " + unsupported);
+        }
+        foreach (var supported in new[] { "LZMA", "LZMA2", "FLZMA2", "ZSTD", "BZip2", "BROTLI", "LZ4", "LZ5", "LIZARD", "lzma2", "zstd", "bzip2" })
+            Check(ArchiveOptionBuilder.SupportsDictionary("7z", supported), "7z supports dictionary for " + supported);
+        foreach (var supported in new[] { "ZSTD", "BZip2", "LZMA", "XZ", "zstd", "xz" })
+            Check(ArchiveOptionBuilder.SupportsDictionary("zip", supported), "zip supports dictionary for " + supported);
+        foreach (var stream in new[] { "bzip2", "xz", "zstd", "brotli", "lz4", "lz5", "lizard" })
+            Check(ArchiveOptionBuilder.SupportsDictionary(stream, "anything"), "stream format accepts dictionary: " + stream);
+        Check(!ArchiveOptionBuilder.SupportsDictionary("tar", "pax"), "tar has no dictionary option");
+        Check(!ArchiveOptionBuilder.SupportsDictionary("7z", null), "null method does not advertise dictionary for 7z");
+
+        // HZ-13 validators: only positive size values in the engine's accepted units.
+        foreach (var ok in new[] { "16m", "1g", "64k", "1t", "128", "16M", " 16m " })
+        {
+            Check(ArchiveOptionBuilder.IsValidDictionaryValue(ok), "valid dictionary value: " + ok);
+            Check(ArchiveOptionBuilder.IsValidVolumeValue(ok), "valid volume value: " + ok);
+        }
+        foreach (var okVolume in new[] { "off", "none", "0", "OFF", "None", "448k" })
+            Check(ArchiveOptionBuilder.IsValidVolumeValue(okVolume), "valid volume sentinel: " + okVolume);
+        foreach (var bad in new[]
+                 {
+                     null, "", " ", "0", "0m", "off", "none", "16m;overwrite=1", "16m;append=1", "16m\r\n",
+                     "16m\noverwrite=1", "16m\r", "-1m", "1.5m", "16mb", "abc", "m", "16m raw=1",
+                     "99999999999999999999t", "16;m",
+                 })
+            Check(!ArchiveOptionBuilder.IsValidDictionaryValue(bad), "invalid dictionary value: " + (bad ?? "<null>"));
+        foreach (var bad in new[]
+                 {
+                     null, "", " ", "10m;raw=1", "10m;overwrite=1", "10m;append=1", "10m\n", "10m\r",
+                     "-1m", "1.5m", "10mb", "abc", "0m", "10m off", "99999999999999999999t",
+                 })
+            Check(!ArchiveOptionBuilder.IsValidVolumeValue(bad), "invalid volume value: " + (bad ?? "<null>"));
+        foreach (var bad in new[] { "a;b", "a\nb", "a\rb", "raw=1;append=1" })
+        {
+            Check(ArchiveOptionBuilder.HasOptionSeparator(bad), "separator detected: " + bad.Replace("\r", "\\r").Replace("\n", "\\n"));
+            Check(!ArchiveOptionBuilder.IsValidCustomParameters(bad), "custom parameters reject separator");
+        }
+        Check(!ArchiveOptionBuilder.HasOptionSeparator("x=1 y=2"), "ordinary value has no separator");
+        Check(!ArchiveOptionBuilder.HasOptionSeparator(null), "null has no separator");
+        Check(ArchiveOptionBuilder.IsValidCustomParameters("x=1 y=2"), "custom parameters without separators allowed");
+
+        // Build: fixed HZ-06 behavior (no unsupported dict= for 7z) and defensive validation.
+        foreach (var method in new[] { "PPMd", "Deflate", "Deflate64", "Copy" })
+        {
+            var built = ArchiveOptionBuilder.Build("7z", "5", method, "16m", null, true, null, null, null, null);
+            Check(!built.Contains("dict=", StringComparison.Ordinal), $"Build must not emit dict= for 7z {method}: {built}");
+            Check(built.Contains("method=" + method, StringComparison.Ordinal), "method is still forwarded: " + built);
+        }
+        foreach (var method in new[] { "LZMA", "LZMA2", "FLZMA2", "ZSTD", "BZip2", "BROTLI", "LZ4", "LZ5", "LIZARD" })
+        {
+            var built = ArchiveOptionBuilder.Build("7z", "5", method, "16m", null, true, null, null, null, null);
+            Check(built.Contains("dict=16m", StringComparison.Ordinal), $"7z {method} keeps dict=16m: {built}");
+        }
+        Check(!ArchiveOptionBuilder.Build("zip", "5", "Deflate", "16m", null, false, null, null, null, null)
+            .Contains("dict=", StringComparison.Ordinal), "zip Deflate does not emit dict=");
+        Check(ArchiveOptionBuilder.Build("zip", "5", "ZSTD", "16m", null, false, null, null, null, null)
+            .Contains("dict=16m", StringComparison.Ordinal), "zip ZSTD emits dict=16m");
+        Check(ArchiveOptionBuilder.Build("7z", "5", "LZMA2", null, null, true, null, null, "off", null)
+            .Contains("volume=off", StringComparison.Ordinal), "volume=off is forwarded");
+        Check(ArchiveOptionBuilder.Build("7z", "5", "LZMA2", null, null, true, null, null, "10m", null)
+            .Contains("volume=10m", StringComparison.Ordinal), "volume=10m is forwarded");
+
+        ExpectArgumentException(
+            () => ArchiveOptionBuilder.Build("7z", "5", "LZMA2", "16m;overwrite=1", null, true, null, null, null, null),
+            "dictionary containing ;overwrite=1 is rejected");
+        ExpectArgumentException(
+            () => ArchiveOptionBuilder.Build("7z", "5", "LZMA2", "off", null, true, null, null, null, null),
+            "dictionary 'off' is rejected");
+        ExpectArgumentException(
+            () => ArchiveOptionBuilder.Build("7z", "5", "LZMA2", null, null, true, null, null, "10m;raw=1", null),
+            "volume containing ;raw=1 is rejected");
+        ExpectArgumentException(
+            () => ArchiveOptionBuilder.Build("7z", "5", "LZMA2", null, null, true, null, null, "10mb", null),
+            "invalid volume format is rejected");
+        ExpectArgumentException(
+            () => ArchiveOptionBuilder.Build("7z", "5", "LZMA2;overwrite=1", null, null, true, null, null, null, null),
+            "method containing separator is rejected");
+        ExpectArgumentException(
+            () => ArchiveOptionBuilder.Build("7z", "5\r", "LZMA2", null, null, true, null, null, null, null),
+            "level containing CR is rejected");
+        ExpectArgumentException(
+            () => ArchiveOptionBuilder.Build("7z", "5", "LZMA2", null, null, true, null, null, null, "raw=1;append=1"),
+            "custom parameters containing separator are rejected");
+    }
+
+    private static void SmartExtractPolicySafeDestinations()
+    {
+        // HZ-01: archive-derived folder names must never be dot segments, reserved names or
+        // trailing dot/space aliases.
+        Equal("normal", SmartExtractPolicy.GetSafeArchiveStem(@"C:\work\normal.zip"), "normal stem");
+        Equal("normal", SmartExtractPolicy.GetSafeArchiveStem("normal.zip"), "bare normal stem");
+        Equal("Extracted", SmartExtractPolicy.GetSafeArchiveStem(@"C:\work\...zip"), "...zip stem '..' falls back");
+        Equal("Extracted", SmartExtractPolicy.GetSafeArchiveStem(@"C:\work\...7z"), "...7z stem '..' falls back");
+        Equal("Extracted", SmartExtractPolicy.GetSafeArchiveStem(@"C:\work\..zip"), "..zip stem '.' falls back");
+        Equal("Extracted", SmartExtractPolicy.GetSafeArchiveStem(@"C:\work\.7z"), ".7z empty stem falls back");
+        Equal("Extracted", SmartExtractPolicy.GetSafeArchiveStem(@"C:\work\....zip"), "trailing-dot stem falls back");
+        Equal("Extracted", SmartExtractPolicy.GetSafeArchiveStem(@"C:\work\CON.zip"), "reserved device stem falls back");
+        Equal("Extracted", SmartExtractPolicy.GetSafeArchiveStem(@"C:\work\archive .zip"), "trailing-space stem falls back");
+        Equal("Extracted", SmartExtractPolicy.GetSafeArchiveStem(null), "null archive path falls back");
+        Equal("Extracted", SmartExtractPolicy.GetSafeArchiveStem(""), "empty archive path falls back");
+        Equal("中文归档", SmartExtractPolicy.GetSafeArchiveStem(@"C:\work\中文归档.7z"), "unicode stem preserved");
+        Equal("folder.name", SmartExtractPolicy.GetSafeArchiveStem(@"C:\work\folder.name.zip"), "inner dot preserved");
+        Equal("Extracted", SmartExtractPolicy.GetGroupSubfolderName(@"C:\out\CON"), "reserved group folder name falls back");
+        Equal("Extracted", SmartExtractPolicy.GetGroupSubfolderName(@"C:\out\bad. "), "trailing dot/space group folder name falls back");
+        Equal("Group", SmartExtractPolicy.GetGroupSubfolderName(@"C:\out\Group"), "normal group folder name preserved");
+
+        var baseOut = @"C:\Extract\Base";
+        var root = Path.GetFullPath(baseOut);
+        static void AssertStrictDescendant(string candidate, string expectedRoot, string label)
+        {
+            Check(PathSafety.IsSameOrDescendant(candidate, expectedRoot) && !PathSafety.IsSamePath(candidate, expectedRoot),
+                $"{label} must be a strict descendant of {expectedRoot}: {candidate}");
+        }
+
+        // Single top-level folder (direct plan) writes into the base output itself.
+        var directPlan = SmartExtractPolicy.Decide(false, false, new HelloZipSettings());
+        Check(!directPlan.CreateSubFolder, "single top-level folder extracts directly");
+        var directDestination = SmartExtractPolicy.ResolveExtractionDestination(
+            baseOut, null, @"C:\work\normal.zip", directPlan.CreateSubFolder);
+        Equal(root, Path.GetFullPath(directDestination), "direct extraction stays at the base output");
+
+        foreach (var (archive, expectedLeaf) in new[]
+                 {
+                     (@"C:\work\normal.zip", "normal"),
+                     (@"C:\work\...zip", "Extracted"),
+                     (@"C:\work\...7z", "Extracted"),
+                     (@"C:\work\..zip", "Extracted"),
+                     (@"C:\work\.7z", "Extracted"),
+                     (@"C:\work\....zip", "Extracted"),
+                     (@"C:\work\中文归档.7z", "中文归档"),
+                 })
+        {
+            var resolved = SmartExtractPolicy.ResolveExtractionDestination(baseOut, null, archive, createSubfolder: true);
+            Equal(Path.GetFullPath(Path.Combine(baseOut, expectedLeaf)), resolved, "resolved destination for " + archive);
+            AssertStrictDescendant(resolved, root, "destination for " + archive);
+        }
+
+        // Single CreateFolder mode and multi "always create folder" use the same safe resolution.
+        var singleFolderPlan = SmartExtractPolicy.Decide(false, false,
+            new HelloZipSettings { SmartExtractSingleMode = SmartExtractPolicy.SingleCreateFolder });
+        Check(singleFolderPlan.CreateSubFolder, "single CreateFolder mode forces a subfolder");
+        var evilResolved = SmartExtractPolicy.ResolveExtractionDestination(baseOut, null, @"C:\work\...zip", singleFolderPlan.CreateSubFolder);
+        Equal(Path.GetFullPath(Path.Combine(baseOut, "Extracted")), evilResolved, "single CreateFolder + ...zip stays inside base");
+        var multiPlan = SmartExtractPolicy.Decide(true, true, new HelloZipSettings { SmartExtractMultiMode = SmartExtractPolicy.MultiAlwaysCreateFolder });
+        Check(multiPlan.CreateSubFolder && !multiPlan.GroupIntoFolder, "multi Always mode creates a subfolder");
+        Equal(Path.GetFullPath(Path.Combine(baseOut, "Extracted")),
+            SmartExtractPolicy.ResolveExtractionDestination(baseOut, null, @"C:\work\...7z", multiPlan.CreateSubFolder),
+            "multi Always + ...7z stays inside base");
+
+        // groupRoot: grouped multi-archive extraction must stay inside the chosen group folder.
+        var groupedPlan = SmartExtractPolicy.Decide(true, true, new HelloZipSettings { SmartExtractGroupIntoFolder = true });
+        Check(groupedPlan.CreateSubFolder && groupedPlan.GroupIntoFolder, "multi archive group plan");
+        var groupRoot = @"C:\Extract\Base\Group";
+        var groupFull = Path.GetFullPath(groupRoot);
+        var groupedEvil = SmartExtractPolicy.ResolveExtractionDestination(baseOut, groupRoot, @"C:\work\...zip", groupedPlan.CreateSubFolder);
+        Equal(Path.GetFullPath(Path.Combine(groupFull, "Extracted")), groupedEvil, "grouped ...zip fallback stays in groupRoot");
+        AssertStrictDescendant(groupedEvil, groupFull, "grouped ...zip destination");
+        var groupedNormal = SmartExtractPolicy.ResolveExtractionDestination(baseOut, groupRoot, @"C:\work\normal.zip", groupedPlan.CreateSubFolder);
+        Equal(Path.GetFullPath(Path.Combine(groupFull, "normal")), groupedNormal, "grouped normal folder stays in groupRoot");
+        AssertStrictDescendant(groupedNormal, groupFull, "grouped normal destination");
+        var groupedDirect = SmartExtractPolicy.ResolveExtractionDestination(baseOut, groupRoot, @"C:\work\...zip", createSubfolder: false);
+        Equal(groupFull, Path.GetFullPath(groupedDirect), "groupRoot honored when not creating a subfolder");
+        Equal(Path.GetFullPath(Path.Combine(baseOut, "Extracted")),
+            SmartExtractPolicy.ResolveExtractionDestination(baseOut + "\\", null, @"C:\work\...zip", createSubfolder: true),
+            "base output with trailing separator still resolves safely");
+    }
+
+    private static void FileTreeCopierDestinationOwnership()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.CopyOwnership", Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(temp);
+            var source = Path.Combine(temp, "source");
+            Directory.CreateDirectory(Path.Combine(source, "docs"));
+            File.WriteAllText(Path.Combine(source, "a.txt"), "alpha");
+            File.WriteAllText(Path.Combine(source, "docs", "b.txt"), "beta");
+
+            // HZ-23: concurrent creation between the existence pre-check and the guarded atomic
+            // create. The destination must not be adopted and foreign data must never be deleted.
+            var raced = Path.Combine(temp, "raced-dest");
+            try
+            {
+                FileTreeCopier.BeforeDestinationCreateForTesting = dest =>
+                {
+                    Check(PathSafety.IsSamePath(dest, raced), "hook runs for the requested destination");
+                    Directory.CreateDirectory(dest);
+                    File.WriteAllText(Path.Combine(dest, "foreign.txt"), "foreign data");
+                };
+                ExpectIOException(() => FileTreeCopier.CopyDirectory(source, raced), "concurrently created destination directory is rejected");
+                Equal("foreign data", File.ReadAllText(Path.Combine(raced, "foreign.txt")), "concurrent creator's file survives failure cleanup");
+                Check(!File.Exists(Path.Combine(raced, "a.txt")), "no source file was copied into the foreign directory");
+                Check(!Directory.Exists(Path.Combine(raced, "docs")), "no source directory was created in the foreign directory");
+            }
+            finally
+            {
+                FileTreeCopier.BeforeDestinationCreateForTesting = null;
+            }
+
+            // Same race where the competing creator puts a file at the destination path.
+            var racedFile = Path.Combine(temp, "raced-file");
+            try
+            {
+                FileTreeCopier.BeforeDestinationCreateForTesting = dest => File.WriteAllText(dest, "foreign file");
+                ExpectIOException(() => FileTreeCopier.CopyDirectory(source, racedFile), "concurrently created destination file is rejected");
+                Equal("foreign file", File.ReadAllText(racedFile), "concurrent creator's destination file is untouched");
+            }
+            finally
+            {
+                FileTreeCopier.BeforeDestinationCreateForTesting = null;
+            }
+
+            // Normal copy into a not-yet-existing nested destination: intermediate parents are
+            // created by this call and attributes/timestamps are preserved on copied files.
+            var deepDest = Path.Combine(temp, "new-parent", "nested", "dest");
+            var srcFile = Path.Combine(source, "a.txt");
+            var stamp = new DateTime(2020, 5, 6, 7, 8, 9, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(srcFile, stamp);
+            File.SetCreationTimeUtc(srcFile, stamp.AddDays(-1));
+            File.SetAttributes(srcFile, FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.Archive);
+            try
+            {
+                FileTreeCopier.CopyDirectory(source, deepDest);
+                Equal("alpha", File.ReadAllText(Path.Combine(deepDest, "a.txt")), "nested parent copy content");
+                Equal("beta", File.ReadAllText(Path.Combine(deepDest, "docs", "b.txt")), "nested subdirectory copy content");
+                var copied = Path.Combine(deepDest, "a.txt");
+                var copiedAttributes = File.GetAttributes(copied);
+                Check((copiedAttributes & FileAttributes.ReadOnly) != 0, "ReadOnly attribute preserved on copied file");
+                Check((copiedAttributes & FileAttributes.Hidden) != 0, "Hidden attribute preserved on copied file");
+                Equal(stamp, File.GetLastWriteTimeUtc(copied), "LastWriteTime preserved on copied file");
+                Equal(stamp.AddDays(-1), File.GetCreationTimeUtc(copied), "CreationTime preserved on copied file");
+            }
+            finally
+            {
+                try { File.SetAttributes(srcFile, FileAttributes.Normal); } catch { }
+                ClearReadOnlyAndDelete(Path.Combine(temp, "new-parent"));
+            }
+        }
+        finally
+        {
+            FileTreeCopier.BeforeDestinationCreateForTesting = null;
+            FileTreeCopier.AfterDestinationCreateForTesting = null;
+            ClearReadOnlyAndDelete(temp);
+        }
+    }
+
+    private static void FileTreeCopierJunctionAndRollback()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.CopyJunction", Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(temp);
+            var source = Path.Combine(temp, "source");
+            Directory.CreateDirectory(Path.Combine(source, "docs"));
+            File.WriteAllText(Path.Combine(source, "a.txt"), "alpha");
+            File.WriteAllText(Path.Combine(source, "docs", "b.txt"), "beta");
+            var external = Path.Combine(temp, "external");
+            Directory.CreateDirectory(external);
+            File.WriteAllText(Path.Combine(external, "keep.txt"), "keep");
+
+            // 1. A junction as a destination ancestor is rejected handle-relatively before any
+            //    write; the junction target receives nothing.
+            var alias = Path.Combine(temp, "alias");
+            if (TryCreateJunction(alias, external))
+            {
+                var destUnderAlias = Path.Combine(alias, "new-dest");
+                ExpectIOException(() => FileTreeCopier.CopyDirectory(source, destUnderAlias), "junction destination ancestor is rejected");
+                Check(!Directory.Exists(Path.Combine(external, "new-dest")), "junction target did not receive the destination");
+                TestContextLikeSequence(external, ["keep.txt"], "junction target directory unchanged");
+            }
+            else
+            {
+                Console.WriteLine("  (junction creation unavailable; destination ancestor junction check skipped)");
+            }
+
+            // 2. In-place junction conversion (FSCTL_SET_REPARSE_POINT) of the destination root
+            //    right after this call created it. The held handle cannot be redirected: the
+            //    relative file create fails, nothing lands in the junction target, and the
+            //    created directory entry is rolled back through its own handle.
+            var converted = Path.Combine(temp, "converted-dest");
+            try
+            {
+                FileTreeCopier.AfterDestinationCreateForTesting = dest =>
+                {
+                    var result = TryConvertDirectoryToJunction(dest, external);
+                    Check(result.Ok, $"test fixture must convert the fresh destination directory in place (error {result.Error})");
+                };
+                ExpectIOException(() => FileTreeCopier.CopyDirectory(source, converted), "copy into a destination converted in place to a junction fails");
+                Check(!File.Exists(Path.Combine(external, "a.txt")), "no file was written through the in-place junction");
+                Check(!Directory.Exists(Path.Combine(external, "docs")), "no directory was created through the in-place junction");
+                Equal("keep", File.ReadAllText(Path.Combine(external, "keep.txt")), "junction target untouched after rollback");
+                Check(!Directory.Exists(converted), "owned converted directory entry was rolled back");
+            }
+            finally
+            {
+                FileTreeCopier.AfterDestinationCreateForTesting = null;
+            }
+
+            // 3. Rollback removes only entries created by this call. A foreign file appears in
+            //    our destination while copying and a reparse point appears in the source tree
+            //    after the pre-check, forcing a failure after some entries were copied.
+            var rollbackSource = Path.Combine(temp, "rollback-source");
+            Directory.CreateDirectory(Path.Combine(rollbackSource, "zz"));
+            var rollbackFile = Path.Combine(rollbackSource, "a.txt");
+            File.WriteAllText(rollbackFile, "alpha");
+            File.SetAttributes(rollbackFile, FileAttributes.ReadOnly | FileAttributes.Hidden);
+            var rollbackDest = Path.Combine(temp, "rollback-dest");
+            try
+            {
+                FileTreeCopier.AfterDestinationCreateForTesting = dest =>
+                {
+                    File.WriteAllText(Path.Combine(dest, "foreign.txt"), "foreign");
+                    var injected = Path.Combine(rollbackSource, "zz", "link");
+                    Check(TryCreateJunction(injected, external), "test fixture must inject a source junction mid-copy");
+                };
+                ExpectIOException(() => FileTreeCopier.CopyDirectory(rollbackSource, rollbackDest),
+                    "source reparse point discovered mid-copy fails the copy");
+                Check(File.Exists(Path.Combine(rollbackDest, "foreign.txt")), "destination containing foreign data is not recursively deleted");
+                Equal("foreign", File.ReadAllText(Path.Combine(rollbackDest, "foreign.txt")), "foreign file content preserved");
+                Check(!File.Exists(Path.Combine(rollbackDest, "a.txt")), "the read-only file created by this call was rolled back");
+                Check(!Directory.Exists(Path.Combine(rollbackDest, "zz")), "the directory created by this call was rolled back");
+                Equal("keep", File.ReadAllText(Path.Combine(external, "keep.txt")), "external junction target intact after rollback");
+                Check(Directory.Exists(Path.Combine(rollbackSource, "zz", "link")), "source junction left untouched by rollback");
+                Check(!File.Exists(Path.Combine(external, "b.txt")), "source junction target content was not copied");
+            }
+            finally
+            {
+                FileTreeCopier.AfterDestinationCreateForTesting = null;
+            }
+        }
+        finally
+        {
+            FileTreeCopier.BeforeDestinationCreateForTesting = null;
+            FileTreeCopier.AfterDestinationCreateForTesting = null;
+            ClearReadOnlyAndDelete(temp);
+        }
+    }
+
+    private static void TestContextLikeSequence(string directory, string[] expectedNames, string message)
+    {
+        var names = Directory.EnumerateFileSystemEntries(directory).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        Check(names.SequenceEqual(expectedNames.OrderBy(n => n, StringComparer.Ordinal)), message + ": " + string.Join(", ", names));
+    }
+
+    private static void ClearReadOnlyAndDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                try { File.SetAttributes(path, FileAttributes.Normal); } catch { }
+                File.Delete(path);
+                return;
+            }
+            if (!Directory.Exists(path))
+                return;
+            foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.TopDirectoryOnly))
+            {
+                try { File.SetAttributes(file, FileAttributes.Normal); } catch { }
+            }
+            foreach (var dir in Directory.EnumerateDirectories(path, "*", SearchOption.TopDirectoryOnly))
+            {
+                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                    continue;
+                ClearReadOnlyAndDelete(dir);
+            }
+            foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.TopDirectoryOnly))
+            {
+                try { File.Delete(file); } catch { }
+            }
+            Directory.Delete(path, recursive: true);
+        }
+        catch
+        {
+            // best effort cleanup
+        }
+    }
+
+    private static void ExpectArgumentException(Action action, string message)
+    {
+        try
+        {
+            action();
+        }
+        catch (ArgumentException)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            throw new Exception($"Assertion failed ({message}): expected ArgumentException, got {ex.GetType().Name}: {ex.Message}");
+        }
+        throw new Exception("Assertion failed: " + message + " (no exception thrown)");
+    }
+
+    private static readonly nint InvalidNativeHandle = new(-1);
+
+    private static (bool Ok, int Error) TryConvertDirectoryToJunction(string victim, string targetDirectory)
+    {
+        const uint GenericWrite = 0x40000000;
+        const uint FileReadAttributes = 0x0080;
+        // Our guarded directory handles are opened with DELETE access, so the fixture writer's
+        // share mode must include FILE_SHARE_DELETE for its GenericWrite open to be compatible.
+        const uint ShareReadWrite = 7;
+        const uint OpenExisting = 3;
+        const uint BackupSemantics = 0x02000000;
+        const uint OpenReparsePoint = 0x00200000;
+        const uint FsctlSetReparsePoint = 0x000900A4;
+        const uint IoReparseTagMountPoint = 0xA0000003;
+        var writer = CreateFileW(@"\\?\" + victim, GenericWrite | FileReadAttributes, ShareReadWrite,
+            IntPtr.Zero, OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero);
+        if (writer == InvalidNativeHandle || writer == 0)
+            return (false, Marshal.GetLastWin32Error());
+        try
+        {
+            var substitute = @"\??\" + targetDirectory;
+            var subBytes = Encoding.Unicode.GetBytes(substitute);
+            var printBytes = Encoding.Unicode.GetBytes(targetDirectory);
+            const int fixedPart = 8;
+            var pathBufferLen = subBytes.Length + 2 + printBytes.Length + 2;
+            var dataLen = fixedPart + pathBufferLen;
+            var buffer = new byte[8 + dataLen];
+            BitConverter.GetBytes(IoReparseTagMountPoint).CopyTo(buffer, 0);
+            BitConverter.GetBytes((ushort)dataLen).CopyTo(buffer, 4);
+            BitConverter.GetBytes((ushort)0).CopyTo(buffer, 6);
+            BitConverter.GetBytes((ushort)0).CopyTo(buffer, 8);
+            BitConverter.GetBytes((ushort)subBytes.Length).CopyTo(buffer, 10);
+            BitConverter.GetBytes((ushort)(subBytes.Length + 2)).CopyTo(buffer, 12);
+            BitConverter.GetBytes((ushort)printBytes.Length).CopyTo(buffer, 14);
+            subBytes.CopyTo(buffer, 16);
+            printBytes.CopyTo(buffer, 16 + subBytes.Length + 2);
+            var ok = DeviceIoControl(writer, FsctlSetReparsePoint, buffer, buffer.Length, IntPtr.Zero, 0, out _, IntPtr.Zero);
+            return (ok, ok ? 0 : Marshal.GetLastWin32Error());
+        }
+        finally
+        {
+            CloseHandle(writer);
+        }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+        nint lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, nint hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeviceIoControl(nint hDevice, uint dwIoControlCode,
+        byte[] lpInBuffer, int nInBufferSize, nint lpOutBuffer, int nOutBufferSize, out int lpBytesReturned, nint lpOverlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(nint hObject);
+
+    private static void SfxBuilderOverwriteExistingSafety()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.SfxOverwrite", Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(temp);
+            var validBytes = File.ReadAllBytes(FindValidPeForTests());
+            var module = Path.Combine(temp, "7z.sfx");
+            File.WriteAllBytes(module, validBytes);
+            var payload = Encoding.UTF8.GetBytes("sfx-race-payload");
+            byte[] ExpectedCombined()
+            {
+                var combined = new byte[validBytes.Length + payload.Length];
+                validBytes.CopyTo(combined, 0);
+                payload.CopyTo(combined, validBytes.Length);
+                return combined;
+            }
+
+            // R2-03: default Build (overwriteExisting false) must never replace an existing
+            // output. The sentinel, source archive and module all stay untouched and no temp
+            // .hz-sfx-* file remains.
+            var archive = Path.Combine(temp, "payload.7z");
+            File.WriteAllBytes(archive, payload);
+            var existingOut = Path.Combine(temp, "existing-sfx.exe");
+            var sentinel = Encoding.UTF8.GetBytes("foreign sentinel that must survive");
+            File.WriteAllBytes(existingOut, sentinel);
+            var filesBefore = Directory.GetFiles(temp).Length;
+            var rejected = false;
+            try { SfxBuilder.Build(archive, existingOut, module, deleteSourceArchive: true); }
+            catch (IOException) { rejected = true; }
+            Check(rejected, "default Build without overwriteExisting rejects an existing output with IOException");
+            Check(File.ReadAllBytes(existingOut).SequenceEqual(sentinel), "existing output sentinel untouched after default Build failure");
+            Check(File.ReadAllBytes(archive).SequenceEqual(payload), "source archive kept when publish is rejected");
+            Check(File.ReadAllBytes(module).SequenceEqual(validBytes), "SFX module untouched after rejected publish");
+            Equal(filesBefore, Directory.GetFiles(temp).Length, "no temp file remains after rejected overwrite");
+            Check(!Directory.EnumerateFiles(temp, "*.hz-sfx-*").Any(), "no .hz-sfx-* temp residue after rejected overwrite");
+
+            // Explicit overwriteExisting: true replaces the sentinel, and only a successful
+            // authorized overwrite deletes the source archive.
+            SfxBuilder.Build(archive, existingOut, module, deleteSourceArchive: true, overwriteExisting: true);
+            Check(File.ReadAllBytes(existingOut).SequenceEqual(ExpectedCombined()), "overwriteExisting: true replaces output with module+payload");
+            Check(!File.Exists(archive), "deleteSourceArchive removes the source only after a successful authorized overwrite");
+            Check(File.ReadAllBytes(module).SequenceEqual(validBytes), "module survives authorized overwrite");
+            Check(!Directory.EnumerateFiles(temp, "*.hz-sfx-*").Any(), "no .hz-sfx-* temp residue after authorized overwrite");
+
+            // Race: output does not exist when Build starts, but another process creates it while
+            // the temp file is being copied. Default Build must fail (no silent overwrite), keep
+            // the concurrently created sentinel and the source archive, and clean its temp file.
+            var raceArchive = Path.Combine(temp, "race-payload.7z");
+            var racePayload = new byte[48 * 1024 * 1024];
+            new Random(20261226).NextBytes(racePayload);
+            File.WriteAllBytes(raceArchive, racePayload);
+            var raceOut = Path.Combine(temp, "race-out.exe");
+            var raceSentinel = Encoding.UTF8.GetBytes("concurrently created output sentinel");
+            var raceTask = Task.Run(() =>
+            {
+                try
+                {
+                    SfxBuilder.Build(raceArchive, raceOut, module, deleteSourceArchive: true);
+                    return (Exception?)null;
+                }
+                catch (Exception exception)
+                {
+                    return exception;
+                }
+            });
+            var createdByRace = false;
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (DateTime.UtcNow < deadline && !raceTask.IsCompleted)
+            {
+                if (Directory.EnumerateFiles(temp, "race-out.exe.hz-sfx-*").Any())
+                {
+                    try
+                    {
+                        using var stream = new FileStream(raceOut, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+                        stream.Write(raceSentinel);
+                        createdByRace = true;
+                    }
+                    catch (IOException)
+                    {
+                        // Output already exists (Build finished first): the fixture did not hit the race window.
+                    }
+                    break;
+                }
+                Thread.Sleep(1);
+            }
+            var raceError = raceTask.GetAwaiter().GetResult();
+            Check(createdByRace, "race fixture must create the output while Build is still copying its temp file");
+            Check(raceError is IOException, "output appearing during build makes default Build fail with IOException, got: " + (raceError?.GetType().Name ?? "success"));
+            Check(File.ReadAllBytes(raceOut).SequenceEqual(raceSentinel), "concurrently created output is preserved, not silently overwritten");
+            Check(File.Exists(raceArchive), "source archive kept when the race publish fails");
+            Check(!Directory.EnumerateFiles(temp, "race-out.exe.hz-sfx-*").Any(), "race: temp file cleaned up after failed publish");
+            Check(File.ReadAllBytes(module).SequenceEqual(validBytes), "race: module untouched");
+        }
+        finally
+        {
+            ClearReadOnlyAndDelete(temp);
+        }
+    }
+
+    private static void TarWrapSafeTempParent()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.TarWrap", Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(temp);
+            var work = Path.Combine(temp, "work");
+            var inputDir = Path.Combine(work, "src");
+            Directory.CreateDirectory(Path.Combine(inputDir, "sub"));
+            File.WriteAllText(Path.Combine(inputDir, "alpha.txt"), "alpha");
+            File.WriteAllText(Path.Combine(inputDir, "sub", "beta.txt"), "beta");
+            var safeTempRoot = Path.Combine(Path.GetTempPath(), "HelloZip", "Tar");
+
+            // R2-09: requested temp parent (output directory) is the input folder itself. The
+            // helper must fall back to the shared safe temp root so the engine's input scan
+            // cannot see the .hz-tar-* directory, while the final writer still receives the tar.
+            var fake = new TarScanFakeEngine();
+            var finalInsideInput = Path.Combine(inputDir, "bundle.tar.zst");
+            var createFinalCalls = 0;
+            var sourceExistedDuringFinal = false;
+            ArchiveWorkflowHelper.RunWithOptionalTarWrap(
+                fake, [inputDir], finalInsideInput, wrapWithTar: true, tempParentDirectory: inputDir,
+                createFinal: actualInputs =>
+                {
+                    createFinalCalls++;
+                    var source = actualInputs.Single();
+                    sourceExistedDuringFinal = File.Exists(source);
+                    File.WriteAllText(finalInsideInput, "final:" + File.ReadAllText(source));
+                });
+            Equal(1, createFinalCalls, "createFinal invoked once for wrapped tar");
+            Check(sourceExistedDuringFinal, "temporary tar exists while createFinal runs");
+            Equal("final:fake tar tar", File.ReadAllText(finalInsideInput), "final writer received the temporary tar content");
+            Check(fake.LastTarPath is not null, "fake engine received a temp tar path");
+            Check(!PathSafety.IsSameOrDescendant(fake.LastTarPath, inputDir), "tar temp path is outside the input tree");
+            Check(PathSafety.IsSameOrDescendant(fake.LastTarPath, safeTempRoot), "unsafe requested temp parent falls back to the shared safe temp root");
+            Check(!fake.ScannedRelativeEntries.Any(e => e.Contains(".hz-tar-", StringComparison.OrdinalIgnoreCase)),
+                "engine input scan sees no .hz-tar-* member: " + string.Join("|", fake.ScannedRelativeEntries));
+            Check(fake.ScannedRelativeEntries.Contains("alpha.txt") && fake.ScannedRelativeEntries.Contains(Path.Combine("sub", "beta.txt")),
+                "input scan still sees the real input files");
+            Check(!Directory.Exists(Path.GetDirectoryName(fake.LastTarPath)), "private temp tar directory cleaned up after success");
+
+            // Requested parent outside the input tree is honored (existing behavior).
+            var fake2 = new TarScanFakeEngine();
+            var outsideParent = Path.Combine(temp, "outside-temp");
+            Directory.CreateDirectory(outsideParent);
+            var finalOutside = Path.Combine(work, "out-from-outside.tar.zst");
+            ArchiveWorkflowHelper.RunWithOptionalTarWrap(
+                fake2, [inputDir], finalOutside, true, outsideParent,
+                actualInputs => File.WriteAllText(finalOutside, File.ReadAllText(actualInputs.Single())));
+            Check(fake2.LastTarPath is not null && PathSafety.IsSameOrDescendant(fake2.LastTarPath, outsideParent),
+                "requested temp parent outside the input tree is honored");
+            Check(fake2.LastTarPath is not null && !PathSafety.IsSameOrDescendant(fake2.LastTarPath, inputDir),
+                "honored temp tar path is outside the input tree");
+            Check(fake2.LastTarPath is not null && !Directory.Exists(Path.GetDirectoryName(fake2.LastTarPath)),
+                "outside temp tar directory cleaned up");
+
+            // Normalized comparison: case/trailing-separator alias of the input folder is still
+            // unsafe and falls back to the safe temp root.
+            var fake3 = new TarScanFakeEngine();
+            var finalAlias = Path.Combine(work, "alias.tar.zst");
+            ArchiveWorkflowHelper.RunWithOptionalTarWrap(
+                fake3, [inputDir], finalAlias, true, inputDir.ToUpperInvariant() + "\\",
+                actualInputs => File.WriteAllText(finalAlias, File.ReadAllText(actualInputs.Single())));
+            Check(fake3.LastTarPath is not null && PathSafety.IsSameOrDescendant(fake3.LastTarPath, safeTempRoot),
+                "case/trailing-separator alias of the input dir is detected as unsafe");
+            Check(!fake3.ScannedRelativeEntries.Any(e => e.Contains(".hz-tar-", StringComparison.OrdinalIgnoreCase)),
+                "alias fallback keeps .hz-tar-* out of the input scan");
+
+            // A regular-file input only archives that file; its parent folder is not part of the
+            // recursive scan, so the requested temp parent beside the file is safe to use.
+            var singleFile = Path.Combine(work, "single.txt");
+            File.WriteAllText(singleFile, "single");
+            var fake4 = new TarScanFakeEngine();
+            var finalSingle = Path.Combine(work, "single.tar.zst");
+            ArchiveWorkflowHelper.RunWithOptionalTarWrap(
+                fake4, [singleFile], finalSingle, true, work,
+                actualInputs => File.WriteAllText(finalSingle, File.ReadAllText(actualInputs.Single())));
+            Check(fake4.LastTarPath is not null && PathSafety.IsSameOrDescendant(fake4.LastTarPath, work),
+                "requested temp parent beside a regular-file input is honored");
+            Check(fake4.ScannedRelativeEntries.Count == 0,
+                "a regular-file input does not make the parent folder part of the scan");
+
+            // If even the system temp root is inside an input tree (for example archiving the
+            // whole temp directory or a drive root), fail clearly before creating anything.
+            var fake5 = new TarScanFakeEngine();
+            var tempRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+            var finalNever = Path.Combine(temp, "never.tar.zst");
+            var finalInvoked = false;
+            var threwInvalidOperation = false;
+            try
+            {
+                ArchiveWorkflowHelper.RunWithOptionalTarWrap(
+                    fake5, [tempRoot], finalNever, true, inputDir,
+                    _ => finalInvoked = true);
+            }
+            catch (InvalidOperationException exception)
+            {
+                threwInvalidOperation = exception.Message.Contains("临时目录", StringComparison.Ordinal) &&
+                                        exception.Message.Contains("输入树", StringComparison.Ordinal);
+            }
+            Check(threwInvalidOperation, "tar wrap throws a clear InvalidOperationException when the system temp root is inside an input tree");
+            Check(!finalInvoked && fake5.CreateCalls == 0, "no engine/final work started when the temp location is unsafe");
+            Check(!File.Exists(finalNever), "no final output produced when the temp location is unsafe");
+
+            // wrapWithTar false never touches temp directories and forwards inputs unchanged.
+            var fake6 = new TarScanFakeEngine();
+            var forwarded = false;
+            ArchiveWorkflowHelper.RunWithOptionalTarWrap(
+                fake6, [inputDir], finalInsideInput, false, inputDir,
+                actualInputs => forwarded = actualInputs.Count == 1 && actualInputs[0] == inputDir);
+            Check(forwarded && fake6.CreateCalls == 0, "wrapWithTar:false forwards inputs without creating temp dirs or calling the engine");
+        }
+        finally
+        {
+            ClearReadOnlyAndDelete(temp);
+        }
+    }
+
+    private sealed class TarScanFakeEngine : IArchiveEngine
+    {
+        public List<string> ScannedRelativeEntries { get; } = [];
+        public List<string> CreatedFormats { get; } = [];
+        public string? LastTarPath { get; private set; }
+        public int CreateCalls { get; private set; }
+        public string BackendPath => "fake-zs";
+        public string OfficialBackendPath => "fake-official";
+        public IReadOnlyList<FormatInfo> GetFormats() => [];
+        public IReadOnlyList<MethodInfo> GetMethods() => [];
+        public IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null) => throw new NotSupportedException();
+        public void DeleteArchiveItems(string archivePath, IReadOnlyList<uint> indices, ArchiveControl? control = null,
+            Action<ArchiveProgress>? progress = null, string? password = null, int encryptHeaders = -1) => throw new NotSupportedException();
+        public void RenameArchiveItem(string archivePath, uint index, string newRelativePath, ArchiveControl? control = null,
+            Action<ArchiveProgress>? progress = null, string? password = null, int encryptHeaders = -1) => throw new NotSupportedException();
+        public string ComputeFileHash(string filePath, HashKind kind) => throw new NotSupportedException();
+        public void Dispose() { }
+
+        public void CreateArchive(IEnumerable<string> inputPaths, string outputArchivePath, string formatName, CreateArchiveOptions? options = null)
+        {
+            CreateCalls++;
+            CreatedFormats.Add(formatName);
+            LastTarPath = outputArchivePath;
+            foreach (var input in inputPaths)
+            {
+                if (!Directory.Exists(input))
+                    continue;
+                foreach (var entry in Directory.EnumerateFileSystemEntries(input, "*", SearchOption.AllDirectories))
+                    ScannedRelativeEntries.Add(Path.GetRelativePath(input, entry));
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(outputArchivePath)!);
+            File.WriteAllText(outputArchivePath, "fake tar " + formatName);
+        }
+    }
+
+    private static void FileTreeCopierSubstAndUncRoots()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.CopyRoots", Guid.NewGuid().ToString("N"));
+        var substDrive = string.Empty;
+        try
+        {
+            Directory.CreateDirectory(temp);
+            var sourceRoot = Path.Combine(temp, "root-src");
+            Directory.CreateDirectory(Path.Combine(sourceRoot, "nested"));
+            File.WriteAllText(Path.Combine(sourceRoot, "alpha.txt"), "alpha");
+            File.WriteAllText(Path.Combine(sourceRoot, "nested", "beta.txt"), "beta");
+
+            // R2-CORE-01: a subst drive root is an object-manager symlink. Opening the absolute
+            // root anchor must work (no OBJ_DONT_REPARSE on the anchor) while descendants stay
+            // guarded, in both copy directions.
+            var letter = FindFreeDriveLetter();
+            var substOut = string.Empty;
+            if (letter is not null && TryRunSubst(letter + ":", temp, out substOut) && Directory.Exists(letter + ":\\"))
+            {
+                substDrive = letter + ":";
+                try
+                {
+                    var localFromSubst = Path.Combine(temp, "local-from-subst");
+                    FileTreeCopier.CopyDirectory(substDrive + "\\root-src", localFromSubst);
+                    Equal("alpha", File.ReadAllText(Path.Combine(localFromSubst, "alpha.txt")), "subst source -> local dest root file");
+                    Equal("beta", File.ReadAllText(Path.Combine(localFromSubst, "nested", "beta.txt")), "subst source -> local dest nested file");
+
+                    var substDest = substDrive + "\\subst-dest";
+                    FileTreeCopier.CopyDirectory(sourceRoot, substDest);
+                    Equal("alpha", File.ReadAllText(Path.Combine(temp, "subst-dest", "alpha.txt")), "local source -> subst dest root file");
+                    Equal("beta", File.ReadAllText(Path.Combine(temp, "subst-dest", "nested", "beta.txt")), "local source -> subst dest nested file");
+
+                    FileTreeCopier.CopyDirectory(substDrive + "\\root-src", substDrive + "\\subst-dest-2");
+                    Equal("beta", File.ReadAllText(Path.Combine(temp, "subst-dest-2", "nested", "beta.txt")), "subst source -> subst dest nested file");
+
+                    var substExisting = Path.Combine(temp, "subst-existing");
+                    Directory.CreateDirectory(substExisting);
+                    File.WriteAllText(Path.Combine(substExisting, "keep.txt"), "keep");
+                    ExpectIOException(() => FileTreeCopier.CopyDirectory(sourceRoot, substDrive + "\\subst-existing"),
+                        "existing destination on subst root is rejected");
+                    Equal("keep", File.ReadAllText(Path.Combine(substExisting, "keep.txt")), "existing subst destination untouched");
+                }
+                finally
+                {
+                    TryRunSubst(substDrive, "/D", out _);
+                    substDrive = string.Empty;
+                }
+            }
+            else
+            {
+                Console.WriteLine("  (subst unavailable in this environment; subst root copy test skipped"
+                                  + (string.IsNullOrEmpty(substOut) ? ")" : ": " + substOut + ")"));
+            }
+
+            // UNC admin share (only when accessible; the non-admin subst test above is primary).
+            var uncBase = TryGetLocalAdminSharePath(temp);
+            if (uncBase is not null && Directory.Exists(uncBase))
+            {
+                var uncSource = uncBase + "\\unc-src";
+                Directory.CreateDirectory(uncSource + "\\nested");
+                File.WriteAllText(uncSource + "\\alpha.txt", "unc-alpha");
+                File.WriteAllText(uncSource + "\\nested\\beta.txt", "unc-beta");
+                var localFromUnc = Path.Combine(temp, "local-from-unc");
+                FileTreeCopier.CopyDirectory(uncSource, localFromUnc);
+                Equal("unc-alpha", File.ReadAllText(Path.Combine(localFromUnc, "alpha.txt")), "UNC source -> local dest root file");
+                Equal("unc-beta", File.ReadAllText(Path.Combine(localFromUnc, "nested", "beta.txt")), "UNC source -> local dest nested file");
+
+                var uncDest = uncBase + "\\unc-dest";
+                FileTreeCopier.CopyDirectory(sourceRoot, uncDest);
+                Equal("alpha", File.ReadAllText(Path.Combine(temp, "unc-dest", "alpha.txt")), "local source -> UNC dest root file");
+                Equal("beta", File.ReadAllText(Path.Combine(temp, "unc-dest", "nested", "beta.txt")), "local source -> UNC dest nested file");
+
+                ExpectIOException(() => FileTreeCopier.CopyDirectory(sourceRoot, uncDest), "existing UNC destination is rejected");
+                Equal("alpha", File.ReadAllText(Path.Combine(temp, "unc-dest", "alpha.txt")), "existing UNC destination untouched");
+
+                // Mapped network drive (net use) has the same redirector root anchor.
+                var mappedLetter = FindFreeDriveLetter();
+                var mappedOut = string.Empty;
+                if (mappedLetter is not null &&
+                    TryRunNetUse(out mappedOut, "use", mappedLetter + ":", @"\\localhost\C$", "/persistent:no") &&
+                    Directory.Exists(mappedLetter + ":\\"))
+                {
+                    var mappedDrive = mappedLetter + ":";
+                    try
+                    {
+                        var sharePrefix = @"\\localhost\C$\";
+                        var uncRelative = uncBase.StartsWith(sharePrefix, StringComparison.OrdinalIgnoreCase)
+                            ? uncBase[sharePrefix.Length..]
+                            : null;
+                        if (uncRelative is not null)
+                        {
+                            var mappedBase = mappedDrive + "\\" + uncRelative;
+                            var mappedSource = mappedBase + "\\unc-src";
+                            var localFromMapped = Path.Combine(temp, "local-from-mapped");
+                            FileTreeCopier.CopyDirectory(mappedSource, localFromMapped);
+                            Equal("unc-alpha", File.ReadAllText(Path.Combine(localFromMapped, "alpha.txt")), "mapped drive source -> local dest root file");
+                            Equal("unc-beta", File.ReadAllText(Path.Combine(localFromMapped, "nested", "beta.txt")), "mapped drive source -> local dest nested file");
+
+                            var mappedDest = mappedBase + "\\mapped-dest";
+                            FileTreeCopier.CopyDirectory(sourceRoot, mappedDest);
+                            Equal("alpha", File.ReadAllText(Path.Combine(temp, "mapped-dest", "alpha.txt")), "local source -> mapped drive dest root file");
+                            Equal("beta", File.ReadAllText(Path.Combine(temp, "mapped-dest", "nested", "beta.txt")), "local source -> mapped drive dest nested file");
+                        }
+                    }
+                    finally
+                    {
+                        TryRunNetUse(out _, "use", mappedDrive, "/delete", "/y");
+                    }
+                }
+                else
+                {
+                    Console.WriteLine("  (net use mapped drive unavailable; mapped-drive root copy test skipped"
+                                      + (string.IsNullOrEmpty(mappedOut) ? ")" : ": " + mappedOut + ")"));
+                }
+            }
+            else
+            {
+                Console.WriteLine("  (\\\\localhost\\C$ admin share unavailable; UNC root copy test skipped; subst covered the redirector-root case)");
+            }
+        }
+        finally
+        {
+            if (substDrive.Length > 0)
+                TryRunSubst(substDrive, "/D", out _);
+            ClearReadOnlyAndDelete(temp);
+        }
+    }
+
+    private static string? FindFreeDriveLetter()
+    {
+        for (var c = 'R'; c <= 'Z'; c++)
+        {
+            var root = c + ":\\";
+            if (!Directory.Exists(root) && !File.Exists(root))
+                return c.ToString();
+        }
+        return null;
+    }
+
+    private static bool TryRunSubst(string drive, string secondArgument, out string output)
+    {
+        output = string.Empty;
+        try
+        {
+            var exe = Path.Combine(Environment.SystemDirectory, "subst.exe");
+            if (!File.Exists(exe))
+            {
+                output = "subst.exe not found";
+                return false;
+            }
+            var startInfo = new ProcessStartInfo(exe)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            startInfo.ArgumentList.Add(drive);
+            startInfo.ArgumentList.Add(secondArgument);
+            using var process = Process.Start(startInfo);
+            if (process is null)
+                return false;
+            var stdout = process.StandardOutput.ReadToEnd();
+            var stderr = process.StandardError.ReadToEnd();
+            if (!process.WaitForExit(15000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+            output = (stdout + " " + stderr).Trim();
+            return process.ExitCode == 0;
+        }
+        catch (Exception exception)
+        {
+            output = exception.Message;
+            return false;
+        }
+    }
+
+    private static bool TryRunNetUse(out string output, params string[] arguments)
+    {
+        output = string.Empty;
+        try
+        {
+            var exe = Path.Combine(Environment.SystemDirectory, "net.exe");
+            if (!File.Exists(exe))
+            {
+                output = "net.exe not found";
+                return false;
+            }
+            var startInfo = new ProcessStartInfo(exe)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (var argument in arguments)
+                startInfo.ArgumentList.Add(argument);
+            using var process = Process.Start(startInfo);
+            if (process is null)
+                return false;
+            var stdout = process.StandardOutput.ReadToEnd();
+            var stderr = process.StandardError.ReadToEnd();
+            if (!process.WaitForExit(20000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+            output = (stdout + " " + stderr).Trim();
+            return process.ExitCode == 0;
+        }
+        catch (Exception exception)
+        {
+            output = exception.Message;
+            return false;
+        }
+    }
+
+    private static string? TryGetLocalAdminSharePath(string localPath)
+    {
+        try
+        {
+            var full = Path.GetFullPath(localPath);
+            var root = Path.GetPathRoot(full);
+            if (string.IsNullOrEmpty(root) || root.Length < 3 || root[1] != ':' || root[2] != '\\')
+                return null;
+            var shareRoot = @"\\localhost\" + char.ToUpperInvariant(root[0]) + "$\\";
+            if (!Directory.Exists(shareRoot))
+                return null;
+            var relative = full[root.Length..].TrimStart('\\');
+            return shareRoot + relative;
+        }
+        catch
+        {
+            return null;
         }
     }
 

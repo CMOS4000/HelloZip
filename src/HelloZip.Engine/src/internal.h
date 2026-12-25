@@ -401,10 +401,48 @@ HRESULT OpenInFileStream(
 HRESULT OpenVolumeSetStream(const std::wstring& baseArchivePath, hz::IInStream** outStream);
 HRESULT CreateOutFileStream(
     const std::wstring& path, bool overwrite, hz::IOutStream** outStream);
-HRESULT CreateTransactionalOutFileStream(
-    const std::wstring& path, hz::IOutStream** outStream, HANDLE* outHandle);
+
+// ---- Handle-relative extraction I/O (engine_streams.cpp) ----
+//
+// Every extraction write is anchored at a directory handle that was opened
+// component by component from the volume/share root. The kernel resolves the
+// leaf name relative to that handle, so a directory that is converted in place
+// to a junction (FSCTL_SET_REPARSE_POINT) after it was guarded cannot redirect
+// the operation: NtCreateFile returns STATUS_REPARSE_POINT_ENCOUNTERED and
+// creates nothing outside the guarded tree.
+HRESULT OpenRootDirectory(const std::wstring& rootPath, HANDLE* outHandle) noexcept;
+HRESULT OpenDirectoryRelative(
+    HANDLE parentDirectory, const std::wstring& leafName, bool createIfMissing,
+    HANDLE* outHandle) noexcept;
+HRESULT CreateTransactionalOutFileStreamRelative(
+    HANDLE parentDirectory, const std::wstring& leafName,
+    hz::IOutStream** outStream, HANDLE* outHandle);
 HRESULT RenameOutFileStreamHandle(
-    HANDLE fileHandle, const std::wstring& targetPath, bool replace) noexcept;
+    HANDLE fileHandle, HANDLE parentDirectory, const std::wstring& leafName,
+    bool replace) noexcept;
+HRESULT DeleteFileByHandle(HANDLE fileHandle) noexcept;
+// Toggles only FILE_ATTRIBUTE_READONLY on a regular-file leaf that is opened
+// relative to the guarded parent directory handle. The leaf is opened with
+// FILE_OPEN_REPARSE_POINT | OBJ_DONT_REPARSE, so a symbolic link/junction is
+// never followed; directories and reparse points are rejected without being
+// modified. *outChanged is true only when the attribute actually changed.
+HRESULT SetReadOnlyAttributeRelative(
+    HANDLE parentDirectory, const std::wstring& leafName, bool readOnly,
+    bool* outChanged) noexcept;
+
+namespace hz {
+// Shared archive-relative path rules used by extraction (SanitizeEntryPath)
+// and by rename (HZ_RenameArchiveItemEx).
+bool IsReservedWindowsDeviceName(const std::wstring& segment) noexcept;
+bool ValidateArchivePathSegment(const std::wstring& segment, const wchar_t** outReason) noexcept;
+bool ValidateStrictArchiveRelativePath(const std::wstring& path, std::wstring* outReason);
+// Unicode-aware simple uppercase folding (LCMapStringEx with
+// LOCALE_NAME_INVARIANT | LCMAP_UPPERCASE) for case-insensitive path keys, so
+// names NTFS considers equal (e.g. "Ä"/"ä", Cyrillic, Greek) collide here too.
+std::wstring FoldUnicodeCase(const std::wstring& value);
+// 128-bit cryptographic random suffix source (BCryptGenRandom).
+bool GenerateRandomHex(std::wstring* out, size_t hexDigits);
+}
 
 // ---- Shared callback helpers (engine_archive.cpp) ----
 HRESULT PollControl(const HZ_Control* control);

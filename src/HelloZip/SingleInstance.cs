@@ -1,9 +1,13 @@
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 namespace HelloZip;
 
@@ -11,6 +15,13 @@ namespace HelloZip;
 public sealed class SingleInstance : IDisposable
 {
     private const int MaxPayloadChars = 65536;
+    private const int MaxArgumentCount = 2048;
+    private const int MaxArgumentChars = 32767;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const uint TokenQuery = 0x0008;
+    private const int TokenUserInformationClass = 1;
+    private static readonly Lazy<string> IdentityTag = new(ComputeIdentityTag, isThreadSafe: true);
+    private static readonly Lazy<string> CurrentSid = new(ComputeCurrentUserSid, isThreadSafe: true);
     private readonly Mutex? _mutex;
     private readonly string _mutexName;
     private readonly string _pipeName;
@@ -74,15 +85,83 @@ public sealed class SingleInstance : IDisposable
 
     internal static (string MutexName, string PipeName) BuildNames(string scopeKey)
     {
-        // The registry-backed installed instance keeps the original names. Explicit
+        // The registry-backed installed instance keeps the original base names. Explicit
         // --data-dir / portable profiles derive an isolated mutex + pipe identity,
         // so a test instance can never be forwarded into a production instance.
+        // Both kinds are additionally scoped to the current user SID and logon session:
+        // "\\.\pipe\" is machine-global, so a bare name could be squatted by another user
+        // or another session (HZ-22). The mutex stays under Local\ (session-local already).
+        var tag = IdentityTag.Value;
         if (string.IsNullOrWhiteSpace(scopeKey) ||
             string.Equals(scopeKey, "registry", StringComparison.OrdinalIgnoreCase))
-            return (@"Local\HelloZip.SingleInstance", "HelloZip.SingleInstance.Pipe");
+            return ($@"Local\HelloZip.SingleInstance.{tag}", $"HelloZip.SingleInstance.{tag}.Pipe");
         var normalized = Path.GetFullPath(scopeKey).TrimEnd('\\', '/').ToUpperInvariant();
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)))[..16];
-        return ($@"Local\HelloZip.SingleInstance.{hash}", $"HelloZip.SingleInstance.Pipe.{hash}");
+        return ($@"Local\HelloZip.SingleInstance.{tag}.{hash}", $"HelloZip.SingleInstance.{tag}.Pipe.{hash}");
+    }
+
+    /// <summary>Current user SID hash + logon session id, used to isolate the IPC names.</summary>
+    internal static string CurrentIdentityTag => IdentityTag.Value;
+
+    /// <summary>String SID of the current Windows user (empty when it cannot be determined).</summary>
+    internal static string CurrentUserSid => CurrentSid.Value;
+
+    private static string ComputeIdentityTag()
+    {
+        var sid = CurrentSid.Value;
+        var sidHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sid)))[..16];
+        int sessionId;
+        try
+        {
+            sessionId = Process.GetCurrentProcess().SessionId;
+        }
+        catch
+        {
+            sessionId = -1;
+        }
+        return $"u{sidHash}.s{sessionId}";
+    }
+
+    private static string ComputeCurrentUserSid()
+    {
+        try
+        {
+            return WindowsIdentity.GetCurrent().User?.Value ?? string.Empty;
+        }
+        catch
+        {
+            // Fall back to an empty SID: identity verification then fails closed.
+            return string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// Parses a forwarded argument payload and rejects anything that is not a bounded, non-null
+    /// string array (for example "[null]"). Returns null for invalid payloads (HZ-22).
+    /// </summary>
+    internal static string[]? TryParseArguments(string? payload)
+    {
+        if (string.IsNullOrWhiteSpace(payload))
+            return null;
+        string[]? args;
+        try
+        {
+            args = JsonSerializer.Deserialize<string[]>(payload);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        // An empty argument list is the normal "activate the running instance" launch
+        // (double-clicking the app shortcut while a primary window already exists).
+        if (args is null || args.Length > MaxArgumentCount)
+            return null;
+        foreach (var arg in args)
+        {
+            if (arg is null || arg.Length > MaxArgumentChars)
+                return null;
+        }
+        return args;
     }
 
     public static bool TrySendToPrimary(string[] args, string scopeKey = "registry")
@@ -92,6 +171,13 @@ public sealed class SingleInstance : IDisposable
             var (_, pipeName) = BuildNames(scopeKey);
             using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out);
             client.Connect(1500);
+            // The pipe name is predictable (SID hash + session id). A local process or another
+            // user/session can bind the name before the real primary instance does; CurrentUserOnly
+            // only protects instances the primary itself created. Never forward arguments to a
+            // server that cannot be proven to run as the current user (HZ-22 / R2-02); any
+            // verification failure aborts the send and returns false (fail closed).
+            if (!IsPipeServerOwnedBySid(client.SafePipeHandle, CurrentUserSid))
+                return false;
             using var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
             writer.WriteLine(JsonSerializer.Serialize(args));
             return true;
@@ -101,6 +187,116 @@ public sealed class SingleInstance : IDisposable
             return false;
         }
     }
+
+    /// <summary>
+    /// Verifies that the server end of a connected named pipe belongs to a process running as
+    /// <paramref name="expectedSid"/>: GetNamedPipeServerProcessId -> OpenProcess ->
+    /// OpenProcessToken -> GetTokenInformation(TokenUser) -> ConvertSidToStringSidW. Any failure
+    /// (not a pipe, unknown/inaccessible server process, malformed SID, interop exception)
+    /// returns false so callers fail closed (R2-02).
+    /// </summary>
+    internal static bool IsPipeServerOwnedBySid(SafePipeHandle? pipeHandle, string? expectedSid)
+    {
+        if (pipeHandle is null || pipeHandle.IsInvalid || pipeHandle.IsClosed || string.IsNullOrWhiteSpace(expectedSid))
+            return false;
+        try
+        {
+            if (!GetNamedPipeServerProcessId(pipeHandle, out var serverProcessId) || serverProcessId == 0)
+                return false;
+            return IsProcessOwnedBySid(serverProcessId, expectedSid);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Compares the user SID of the primary token of <paramref name="processId"/>.</summary>
+    internal static bool IsProcessOwnedBySid(uint processId, string? expectedSid)
+    {
+        if (processId == 0 || string.IsNullOrWhiteSpace(expectedSid))
+            return false;
+        try
+        {
+            var processHandle = OpenProcess(ProcessQueryLimitedInformation, false, processId);
+            if (processHandle == 0)
+                return false;
+            try
+            {
+                if (!OpenProcessToken(processHandle, TokenQuery, out var tokenHandle) || tokenHandle == 0)
+                    return false;
+                try
+                {
+                    // First call only queries the required buffer size for TOKEN_USER: it returns
+                    // false with ERROR_INSUFFICIENT_BUFFER and fills returnLength on success.
+                    _ = GetTokenInformation(tokenHandle, TokenUserInformationClass, 0, 0, out var required);
+                    if (required <= 0)
+                        return false;
+                    var buffer = Marshal.AllocHGlobal(required);
+                    try
+                    {
+                        if (!GetTokenInformation(tokenHandle, TokenUserInformationClass, buffer, required, out _))
+                            return false;
+                        // TOKEN_USER starts with SID_AND_ATTRIBUTES { PSID Sid; DWORD Attributes; }.
+                        var sid = Marshal.ReadIntPtr(buffer);
+                        if (sid == 0 || !ConvertSidToStringSidW(sid, out var stringSid) || stringSid == 0)
+                            return false;
+                        try
+                        {
+                            var actualSid = Marshal.PtrToStringUni(stringSid);
+                            return string.Equals(actualSid, expectedSid, StringComparison.OrdinalIgnoreCase);
+                        }
+                        finally
+                        {
+                            LocalFree(stringSid);
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(buffer);
+                    }
+                }
+                finally
+                {
+                    CloseHandle(tokenHandle);
+                }
+            }
+            finally
+            {
+                CloseHandle(processHandle);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint serverProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    private static extern nint OpenProcess(uint desiredAccess, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, uint processId);
+
+    [DllImport("advapi32.dll", SetLastError = true, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenProcessToken(nint processHandle, uint desiredAccess, out nint tokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetTokenInformation(nint tokenHandle, int tokenInformationClass, nint tokenInformation, int tokenInformationLength, out int returnLength);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ConvertSidToStringSidW(nint sid, out nint stringSid);
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(nint handle);
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    private static extern nint LocalFree(nint memory);
 
     private void StartPipeServer()
     {
@@ -142,9 +338,9 @@ public sealed class SingleInstance : IDisposable
                     if (overflow)
                         continue;
                     var line = sb.ToString().TrimEnd('\r');
-                    if (string.IsNullOrWhiteSpace(line))
+                    var args = TryParseArguments(line);
+                    if (args is null)
                         continue;
-                    var args = JsonSerializer.Deserialize<string[]>(line) ?? [];
                     Action<string[]>? handler;
                     lock (_queueLock)
                     {

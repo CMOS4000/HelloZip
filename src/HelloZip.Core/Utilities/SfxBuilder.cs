@@ -277,7 +277,8 @@ public static class SfxBuilder
         string archivePath,
         string outputExePath,
         string? sfxModulePath,
-        bool deleteSourceArchive = false)
+        bool deleteSourceArchive = false,
+        bool overwriteExisting = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputExePath);
@@ -300,6 +301,12 @@ public static class SfxBuilder
         if (!string.IsNullOrEmpty(outDir))
             Directory.CreateDirectory(outDir);
 
+        // Without explicit authorization an existing output is never replaced. The early check
+        // gives a clear error before copying anything; the non-replacing File.Move below is the
+        // authoritative atomic check if the output appears while the temp file is being built.
+        if (!overwriteExisting && (File.Exists(fullOut) || Directory.Exists(fullOut)))
+            throw new IOException("输出 SFX 文件已存在，拒绝覆盖：" + fullOut);
+
         var tempPath = fullOut + $".hz-sfx-{Environment.ProcessId}-{Environment.TickCount64}-{Guid.NewGuid():N}";
         try
         {
@@ -310,7 +317,11 @@ public static class SfxBuilder
                 CopyFile(fullArchive, output, buffer);
                 output.Flush(flushToDisk: true);
             }
-            File.Move(tempPath, fullOut, overwrite: true);
+            // R2-03: only an explicit overwriteExisting request may replace a file that appeared
+            // at the output path after the caller's existence check. The default publish is
+            // non-replacing, so a concurrently created file is preserved and this build fails
+            // (cleaning the temp file) instead of silently overwriting it.
+            File.Move(tempPath, fullOut, overwrite: overwriteExisting);
         }
         catch
         {

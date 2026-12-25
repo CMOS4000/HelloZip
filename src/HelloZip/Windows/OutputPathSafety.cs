@@ -10,18 +10,92 @@ namespace HelloZip.Windows;
 /// </summary>
 public static class OutputPathSafety
 {
-    /// <summary>Same target naming rule as the individual-compression loop in MainWindow.</summary>
-    public static string GetIndividualOutputPath(string inputPath, string outputDirectory, string extension, bool keepFileExtension = false)
+    /// <summary>
+    /// Computes the output file name for a single-stream format. A regular file normally stays a
+    /// bare stream (so "report.txt" becomes "report.txt.zst" with the original extension kept),
+    /// but an explicit TAR name - either a trailing ".tar" or the full compound ".tar.&lt;ext&gt;" -
+    /// always produces a real TAR layer (HZ-15) without ever doubling the ".tar" suffix.
+    /// <paramref name="tarRequired"/> forces the layer for inputs that need an archive container
+    /// (directories or multiple items).
+    /// </summary>
+    public static (string FileName, bool WrapWithTar) ResolveStreamOutputName(
+        string? name, string format, bool tarRequired = false)
+    {
+        var stem = (name ?? string.Empty).Trim();
+        if (stem.Length == 0)
+            return (string.Empty, false);
+        if (!ArchiveOptionBuilder.IsStreamFormat(format))
+            return (stem, false);
+        var streamExtension = ArchiveOptionBuilder.GetExtension(format, wrapWithTar: false);
+        var tarExtension = ArchiveOptionBuilder.GetExtension(format, wrapWithTar: true);
+        var wrap = tarRequired ||
+                   stem.EndsWith(".tar", StringComparison.OrdinalIgnoreCase) ||
+                   stem.EndsWith(tarExtension, StringComparison.OrdinalIgnoreCase);
+        if (!wrap)
+        {
+            return stem.EndsWith(streamExtension, StringComparison.OrdinalIgnoreCase)
+                ? (stem, false)
+                : (stem + streamExtension, false);
+        }
+        if (stem.EndsWith(tarExtension, StringComparison.OrdinalIgnoreCase))
+            return (stem, true);
+        if (stem.EndsWith(".tar", StringComparison.OrdinalIgnoreCase))
+            return (stem + streamExtension, true);
+        return (stem + tarExtension, true);
+    }
+
+    /// <summary>
+    /// Computes the target path and TAR-wrap decision for one item in "compress each item
+    /// separately". Mirrors the actual creation loop in <see cref="MainWindow"/> so the dialog
+    /// validation and the created files always agree.
+    /// </summary>
+    public static (string OutputPath, bool WrapWithTar) GetIndividualOutputTarget(
+        string inputPath, string outputDirectory, string format, bool createSfx = false)
     {
         var trimmed = inputPath.TrimEnd('\\', '/');
-        var stem = Directory.Exists(trimmed)
-            ? Path.GetFileName(trimmed)
-            : keepFileExtension
-                ? Path.GetFileName(trimmed)
-                : Path.GetFileNameWithoutExtension(trimmed);
+        var isDirectory = Directory.Exists(trimmed);
+        var leaf = Path.GetFileName(trimmed);
+        if (string.IsNullOrWhiteSpace(leaf))
+            leaf = "Archive";
+        if (ArchiveOptionBuilder.IsStreamFormat(format))
+        {
+            var (fileName, wrap) = ResolveStreamOutputName(leaf, format, tarRequired: isDirectory);
+            if (string.Equals(fileName, leaf, StringComparison.OrdinalIgnoreCase))
+            {
+                // Per-item outputs are generated without asking for a name. If the input already
+                // ends in the stream or compound-tar suffix, keeping it verbatim would target the
+                // input file itself when output and source are in the same folder. Compress the
+                // raw file into a new ".zst.zst"/".tar.zst.zst" stream like the previous behavior.
+                fileName += ArchiveOptionBuilder.GetExtension(format, wrapWithTar: false);
+                wrap = false;
+            }
+            return (Path.Combine(outputDirectory, fileName), wrap);
+        }
+        var stem = isDirectory ? leaf : Path.GetFileNameWithoutExtension(leaf);
         if (string.IsNullOrWhiteSpace(stem))
             stem = "Archive";
-        return Path.Combine(outputDirectory, stem + extension);
+        var extension = createSfx && string.Equals(ArchiveOptionBuilder.NormalizeFormatKey(format), "7z", StringComparison.Ordinal)
+            ? ".exe"
+            : ArchiveOptionBuilder.GetExtension(format, wrapWithTar: false);
+        return (Path.Combine(outputDirectory, stem + extension), false);
+    }
+
+    /// <summary>
+    /// Default destination pre-filled by the combine-volumes dialog: the first volume's name
+    /// without ".001", made unique inside the volume's own directory. Names such as "...001"
+    /// (".." once ".001" is removed) fall back to a safe stem instead of resolving to a parent
+    /// directory (HZ-29).
+    /// </summary>
+    public static string GetCombineDefaultOutput(string sourcePath)
+    {
+        var directory = Path.GetDirectoryName(sourcePath) ?? Environment.CurrentDirectory;
+        var name = Path.GetFileName(sourcePath);
+        var stem = name.EndsWith(".001", StringComparison.OrdinalIgnoreCase)
+            ? name[..^4]
+            : Path.GetFileNameWithoutExtension(name) + ".combined";
+        if (!PathNameRules.IsValidSubfolderName(stem))
+            stem = "Archive";
+        return MakeUniqueFilePath(Path.Combine(directory, stem));
     }
 
     /// <summary>
@@ -87,35 +161,4 @@ public static class OutputPathSafety
     }
 
     private static bool IsAvailable(string path) => !File.Exists(path) && !Directory.Exists(path);
-}
-
-/// <summary>Name checks that Path.GetInvalidFileNameChars() does not cover (dot segments, trailing dots/spaces, device names).</summary>
-public static class PathNameRules
-{
-    private static readonly string[] ReservedDeviceNames =
-    [
-        "CON", "PRN", "AUX", "NUL",
-        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-        "CONIN$", "CONOUT$", "CLOCK$",
-        "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³",
-    ];
-
-    public static bool IsValidSubfolderName(string? name)
-    {
-        if (string.IsNullOrWhiteSpace(name))
-            return false;
-        if (name is "." or "..")
-            return false;
-        // Windows strips trailing spaces and dots from a path segment, so "folder " / "folder." alias
-        // another name. Leading spaces, however, are legal in a Windows directory name.
-        if (name.EndsWith('.') || name.EndsWith(' '))
-            return false;
-        if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-            return false;
-        if (name.Contains('\\') || name.Contains('/') || name.Contains(':'))
-            return false;
-        var stem = name.Split('.')[0].TrimEnd(' ');
-        return !ReservedDeviceNames.Contains(stem, StringComparer.OrdinalIgnoreCase);
-    }
 }

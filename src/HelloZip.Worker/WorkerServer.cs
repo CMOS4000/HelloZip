@@ -17,7 +17,7 @@ internal sealed class WorkerServer
     private readonly string _token;
     private readonly Channel<HostRequest> _requests = Channel.CreateUnbounded<HostRequest>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
-    private readonly Channel<object> _outbound = Channel.CreateUnbounded<object>(
+    private readonly Channel<OutboundItem> _outbound = Channel.CreateUnbounded<OutboundItem>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _callbackWaiters = new();
     private readonly Dictionary<int, Archive> _archives = new();
@@ -34,6 +34,14 @@ internal sealed class WorkerServer
     private volatile bool _shutdownRequested;
 
     private readonly record struct HostRequest(long Id, string Method, JsonElement Params);
+
+    // Strongly typed outbound frames so the write loop knows which request a too-large response
+    // belongs to and can fail just that request without tearing down the transport (R2-CORE-02).
+    private abstract record OutboundItem;
+    private sealed record OutboundResponse(long RequestId, object? Result) : OutboundItem;
+    private sealed record OutboundError(long RequestId, int Hresult, string Message, string? NativeDetail) : OutboundItem;
+    private sealed record OutboundCallbackRequest(long CallbackId, string Method, long ContextId, object Parameters) : OutboundItem;
+    private sealed record OutboundProgress(long ContextId, WorkerProgressParams Progress) : OutboundItem;
 
     public WorkerServer(string pipeName, string token)
     {
@@ -273,8 +281,19 @@ internal sealed class WorkerServer
                     var total = archive.Count;
                     var end = (int)Math.Min((long)total, (long)parameters.Start + count);
                     var entries = new List<EntryInfo>(Math.Max(0, end - parameters.Start));
+                    long estimatedBytes = 0;
                     for (var i = parameters.Start; i < end; i++)
-                        entries.Add(archive.GetEntry((uint)i));
+                    {
+                        var entry = archive.GetEntry((uint)i);
+                        var entryBytes = WorkerProtocol.EstimateEntryJsonBytes(entry);
+                        // Bound the serialized response by a conservative byte budget, not only by
+                        // entry count. Always include at least one entry so the host's
+                        // start += result.Count loop always makes progress.
+                        if (entries.Count > 0 && estimatedBytes + entryBytes > WorkerProtocol.EntryBatchByteBudget)
+                            break;
+                        entries.Add(entry);
+                        estimatedBytes += entryBytes;
+                    }
                     return new WorkerEntryBatch { Entries = entries, Total = total };
                 }
             case "hasSingleTopLevelItem":
@@ -469,14 +488,7 @@ internal sealed class WorkerServer
         var id = Interlocked.Increment(ref _nextCallbackId);
         var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         _callbackWaiters[id] = tcs;
-        if (!_outbound.Writer.TryWrite(new
-            {
-                type = "request",
-                id,
-                method,
-                contextId,
-                @params = parameters,
-            }))
+        if (!_outbound.Writer.TryWrite(new OutboundCallbackRequest(id, method, contextId, parameters)))
         {
             _callbackWaiters.TryRemove(id, out _);
             throw new HelloZipException("Engine worker is shutting down.", unchecked((int)0x80004004));
@@ -502,49 +514,149 @@ internal sealed class WorkerServer
                 return;
             _lastProgressTicks[contextId] = now;
         }
-        _outbound.Writer.TryWrite(new
+        _outbound.Writer.TryWrite(new OutboundProgress(contextId, new WorkerProgressParams
         {
-            type = "notification",
-            method = "progress",
-            contextId,
-            @params = new WorkerProgressParams
-            {
-                Completed = progress.Completed,
-                Total = progress.Total,
-                CurrentPath = progress.CurrentPath,
-                PackedBytes = progress.PackedBytes,
-            },
-        });
+            Completed = progress.Completed,
+            Total = progress.Total,
+            CurrentPath = progress.CurrentPath,
+            PackedBytes = progress.PackedBytes,
+        }));
     }
 
     private async Task WriteLoopAsync()
     {
         try
         {
-            await foreach (var frame in _outbound.Reader.ReadAllAsync().ConfigureAwait(false))
-                await _frames!.WriteAsync(frame).ConfigureAwait(false);
+            await foreach (var item in _outbound.Reader.ReadAllAsync().ConfigureAwait(false))
+            {
+                object frame;
+                switch (item)
+                {
+                    case OutboundResponse response:
+                        frame = new { type = "response", id = response.RequestId, ok = true, result = response.Result };
+                        break;
+                    case OutboundError error:
+                        frame = new
+                        {
+                            type = "response",
+                            id = error.RequestId,
+                            ok = false,
+                            error = new WorkerError { Hresult = error.Hresult, Message = error.Message, NativeDetail = error.NativeDetail },
+                        };
+                        break;
+                    case OutboundCallbackRequest callback:
+                        frame = new
+                        {
+                            type = "request",
+                            id = callback.CallbackId,
+                            method = callback.Method,
+                            contextId = callback.ContextId,
+                            @params = callback.Parameters,
+                        };
+                        break;
+                    case OutboundProgress progress:
+                        frame = new
+                        {
+                            type = "notification",
+                            method = "progress",
+                            contextId = progress.ContextId,
+                            @params = progress.Progress,
+                        };
+                        break;
+                    default:
+                        continue;
+                }
+
+                byte[] bytes;
+                try
+                {
+                    bytes = WorkerProtocol.Serialize(frame);
+                }
+                catch (Exception exception)
+                {
+                    await FailOversizedItemAsync(item, "响应序列化失败：" + exception.Message).ConfigureAwait(false);
+                    continue;
+                }
+                if (bytes.Length <= 0 || bytes.Length > WorkerProtocol.MaxFrameBytes)
+                {
+                    // The local frame-size check rejects this frame before a single byte is written.
+                    // Only this response fails (with a small error frame); the worker and transport
+                    // stay alive for later requests. Notifications/callback requests are dropped.
+                    await FailOversizedItemAsync(
+                        item,
+                        $"序列化后的帧为 {bytes.Length} 字节，超过单帧 {WorkerProtocol.MaxFrameBytes} 字节的协议上限。").ConfigureAwait(false);
+                    continue;
+                }
+                await _frames!.WriteSerializedAsync(bytes).ConfigureAwait(false);
+            }
         }
         catch (Exception exception)
         {
+            // Only real transport I/O failures (pipe closed/broken, write errors) reach here.
             if (!_shutdownRequested) Console.Error.WriteLine("HelloZip.Worker protocol write failed: " + exception.Message);
             HandleTransportClosed();
         }
     }
 
+    /// <summary>
+    /// Handles one outbound item that cannot be sent because its serialized frame is too large
+    /// (or failed to serialize). A response/error is replaced by a small error response for the
+    /// same request id; a callback request is abandoned (its waiter completes with no value);
+    /// progress notifications are dropped. Exceptions from writing the small replacement frame
+    /// intentionally propagate to the write loop so real transport failures still close it.
+    /// </summary>
+    private async Task FailOversizedItemAsync(OutboundItem item, string detail)
+    {
+        if (!_shutdownRequested)
+            Console.Error.WriteLine("HelloZip.Worker dropped oversized outbound frame: " + detail);
+        switch (item)
+        {
+            case OutboundResponse response:
+                await WriteFallbackFrameAsync(BuildOversizedResponseFallback(response.RequestId, detail)).ConfigureAwait(false);
+                break;
+            case OutboundError error:
+                await WriteFallbackFrameAsync(BuildOversizedResponseFallback(
+                    error.RequestId, $"原始错误 HRESULT=0x{unchecked((uint)error.Hresult):X8}；{detail}")).ConfigureAwait(false);
+                break;
+            case OutboundCallbackRequest callback:
+                if (_callbackWaiters.TryRemove(callback.CallbackId, out var waiter))
+                    waiter.TrySetResult(default);
+                break;
+            case OutboundProgress:
+                // Progress is best-effort; drop the oversized notification.
+                break;
+        }
+    }
+
+    private static object BuildOversizedResponseFallback(long requestId, string detail) => new
+    {
+        type = "response",
+        id = requestId,
+        ok = false,
+        error = new WorkerError
+        {
+            Hresult = unchecked((int)0x80070057), // E_INVALIDARG
+            Message = "引擎工作进程生成的响应超过协议单帧 16 MiB 的上限，该请求已失败；工作进程仍可继续处理后续请求。",
+            NativeDetail = detail,
+        },
+    };
+
+    private async Task WriteFallbackFrameAsync(object payload)
+    {
+        var bytes = WorkerProtocol.Serialize(payload);
+        if (bytes.Length <= 0 || bytes.Length > WorkerProtocol.MaxFrameBytes)
+            throw new InvalidDataException("Oversized-response fallback frame unexpectedly exceeds the protocol limit.");
+        await _frames!.WriteSerializedAsync(bytes).ConfigureAwait(false);
+    }
+
     private void EnqueueResponse(long id, object? result)
     {
-        _outbound.Writer.TryWrite(new { type = "response", id, ok = true, result });
+        _outbound.Writer.TryWrite(new OutboundResponse(id, result));
     }
 
     private void EnqueueError(long id, int hresult, string message, string? nativeDetail)
     {
-        _outbound.Writer.TryWrite(new
-        {
-            type = "response",
-            id,
-            ok = false,
-            error = new WorkerError { Hresult = hresult, Message = message, NativeDetail = nativeDetail },
-        });
+        _outbound.Writer.TryWrite(new OutboundError(id, hresult, message, nativeDetail));
     }
 
     private void HandleTransportClosed()

@@ -1,10 +1,16 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
+using System.IO.Pipes;
+using System.Reflection;
 using System.Text;
 using System.Windows;
 using System.Windows.Media;
+using Microsoft.Win32.SafeHandles;
 using HelloZip;
 using HelloZip.Services;
 using HelloZip.Windows;
+using HelloZip.Core.Storage;
 using HelloZip.Core.Utilities;
 
 namespace HelloZip.Tests;
@@ -33,15 +39,6 @@ internal static class Program
         Run("ArchiveOptionBuilder emits 7z options", ArchiveOptionBuilder7z);
         Run("ArchiveOptionBuilder emits zip and minimal options", ArchiveOptionBuilderZip);
         Run("ArchiveOptionBuilder covers all 12 writable formats and codecs", ArchiveOptionBuilderAllWritableFormats);
-        Run("PresetMapping maps legacy combo labels", PresetMappingLegacyLabels);
-        Run("PresetMapping normalizes level, word size and volume labels", PresetMappingSizeLabels);
-        Run("PresetMapping preserves extended ZSTD/Brotli/LZ4/LZ5 levels", PresetMappingExtendedLevels);
-        Run("PresetMapping separates generated options from raw parameters", PresetMappingParameters);
-        Run("PresetMapping maps real legacy Chinese and English levels", PresetMappingLegacyZhEnLevels);
-        Run("PresetMapping maps legacy level labels for all old locales", PresetMappingLegacyLocaleLevels);
-        Run("PresetMapping maps out-of-range numeric levels to the nearest choice", PresetMappingNumericLevels);
-        Run("PresetMapping parses structured legacy tm/tc/ta and raw", PresetMappingStructuredOptions);
-        Run("PresetMapping validates preset volume support", PresetMappingVolumeSupport);
         Run("OutputPathSafety validates delete-after output relationships", OutputPathSafetyValidation);
         Run("OutputPathSafety returns non-existing unique paths", OutputPathSafetyUniqueNames);
         Run("DeleteSourcePolicy detects outputs inside inputs", DeleteSourcePolicyInsideInput);
@@ -50,6 +47,17 @@ internal static class Program
         Run("DeleteSourcePolicy recognizes volume and SFX archive outputs", DeleteSourcePolicyArchiveOutput);
         Run("PathNameRules rejects unsafe subfolder names", PathNameRulesRejectsUnsafe);
         Run("PathNameRules accepts ordinary Chinese folder names", PathNameRulesAcceptsNormal);
+        Run("Single-instance payloads reject null and oversized arguments", SingleInstancePayloadValidation);
+        Run("Smart Extract destinations never escape the output root", SmartExtractDestinationsStayInsideRoot);
+        Run("SourceDeletionService reports per-item failures and missing paths", SourceDeletionServiceReportsFailures);
+        Run("Stream output names wrap *.tar with a single suffix", StreamOutputNamesWrapTarWithoutDuplication);
+        Run("Combine default output uses a safe stem inside the volume folder", CombineDefaultOutputUsesSafeStem);
+        Run("Single-instance pipe server identity is verified (same user only)", SingleInstancePipeServerIdentity);
+        Run("Single-instance loopback forwards validated args to the same-user primary", SingleInstancePipeLoopback);
+        Run("Completion delete state keeps the remaining count and the refresh flag", CompletionDeleteStateTransitions);
+        Run("Completion dialog exposes partial-delete state with a dynamic confirm count", CompletionDialogPartialDeletionState);
+        Run("CreateArchiveWindow stream outputs include .tar for folders and multiple inputs", CreateDialogStreamOutputNamesMatchTarWrap);
+        Run("CreateArchiveWindow stream outputs stay consistent for single files and *.tar names", CreateDialogSingleFileStreamNames);
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed");
         return _failed == 0 ? 0 : 1;
     }
@@ -258,13 +266,25 @@ internal static class Program
         var scopeANormNames = SingleInstance.BuildNames(scopeA.ToUpperInvariant() + "\\");
         var scopeBNames = SingleInstance.BuildNames(scopeB);
         Equal(registryNames, emptyNames, "empty scope maps to registry scope");
-        Equal(@"Local\HelloZip.SingleInstance", registryNames.MutexName, "registry mutex name");
-        Equal("HelloZip.SingleInstance.Pipe", registryNames.PipeName, "registry pipe name");
+        var tag = SingleInstance.CurrentIdentityTag;
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        var sid = identity.User?.Value ?? string.Empty;
+        var sidHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(sid)))[..16];
+        var sessionId = Process.GetCurrentProcess().SessionId.ToString(CultureInfo.InvariantCulture);
+        Equal($"u{sidHash}.s{sessionId}", tag, "identity tag derives from the current user SID and logon session id");
+        Equal($@"Local\HelloZip.SingleInstance.{tag}", registryNames.MutexName, "registry mutex name is scoped to user + session");
+        Equal($"HelloZip.SingleInstance.{tag}.Pipe", registryNames.PipeName, "registry pipe name is scoped to user + session");
+        Check(registryNames.MutexName != @"Local\HelloZip.SingleInstance", "legacy machine-global mutex name is no longer used");
+        Check(registryNames.PipeName != "HelloZip.SingleInstance.Pipe", "legacy machine-global pipe name is no longer used");
         Equal(scopeANames, scopeANormNames, "path normalization keeps the same scope");
         Check(scopeANames.MutexName != registryNames.MutexName && scopeANames.PipeName != registryNames.PipeName,
             "isolated scope never collides with registry scope");
         Check(scopeANames.MutexName != scopeBNames.MutexName && scopeANames.PipeName != scopeBNames.PipeName,
             "distinct data-dir scopes derive distinct names");
+        Check(scopeANames.MutexName.StartsWith($@"Local\HelloZip.SingleInstance.{tag}.", StringComparison.Ordinal),
+            "isolated mutex name keeps the user/session scope and adds the data-dir hash");
+        Check(scopeANames.PipeName.StartsWith($"HelloZip.SingleInstance.{tag}.Pipe.", StringComparison.Ordinal),
+            "isolated pipe name keeps the user/session scope and adds the data-dir hash");
     }
 
     private static void SelectionSizeSummaryPolicy()
@@ -478,6 +498,18 @@ internal static class Program
         Check(ArchiveOptionBuilder.GetSupportedLevels("brotli", "BROTLI").Contains(11), "brotli exposes level 11");
         Check(ArchiveOptionBuilder.GetSupportedLevels("lz4", "LZ4").Contains(12), "lz4 exposes level 12");
         Check(ArchiveOptionBuilder.GetSupportedLevels("lz5", "LZ5").Contains(15), "lz5 exposes level 15");
+        Equal(19, ArchiveOptionBuilder.GetLevelTiers("zstd", "ZSTD").Max(t => t.Level), "zstd UI max tier is 19");
+        Equal(19, ArchiveOptionBuilder.GetLevelTiers("7z", "ZSTD").Max(t => t.Level), "7z+ZSTD UI max tier is 19");
+        Equal(ArchiveOptionBuilder.LevelTierKind.UltraFast, ArchiveOptionBuilder.GetLevelTiers("brotli", "BROTLI")[0].Kind, "brotli level 0 maps to UltraFast");
+        foreach (var fmt in ArchiveOptionBuilder.WritableFormats)
+        {
+            foreach (var method in ArchiveOptionBuilder.GetSupportedMethods(fmt.Name))
+            {
+                var def = int.Parse(ArchiveOptionBuilder.GetDefaultLevel(fmt.Name, method));
+                Check(ArchiveOptionBuilder.GetLevelTiers(fmt.Name, method).Any(t => t.Level == def),
+                    $"{fmt.Name}/{method} default level {def} must exist in UI tiers");
+            }
+        }
         Equal("level=9;tm=1;fb=64;threads=2",
             ArchiveOptionBuilder.Build("gzip", "9", "Deflate", "1m", "2", true, "64", "AES256", "", "", true, true, true),
             "gzip emits level/tm/fb/threads only");
@@ -489,230 +521,6 @@ internal static class Program
             "wim emits verified tm/tc/ta/threads only");
         Equal(".tar.zst", ArchiveOptionBuilder.GetExtension("zstd", wrapWithTar: true), "zstd tar wrap extension");
         Equal(".liz", ArchiveOptionBuilder.GetExtension("lizard", wrapWithTar: false), "lizard extension");
-    }
-
-    private static void PresetMappingLegacyLabels()
-    {
-        Equal("LZMA2", PresetMapping.NormalizeLabel("* LZMA2"), "leading star label");
-        Equal("LZMA2", PresetMapping.NormalizeLabel("  *   LZMA2  "), "padded star label");
-        var methods = new[] { new Choice("LZMA2", "LZMA2"), new Choice("ZSTD", "ZSTD"), new Choice("Copy", "Copy") };
-        Equal("LZMA2", PresetMapping.MatchMethod("* LZMA2", methods), "legacy method label");
-        Equal("ZSTD", PresetMapping.MatchMethod("ZSTD（推荐）", methods), "decorated method label");
-        Equal("16m", PresetMapping.NormalizeDictionary("16 MB"), "dictionary '16 MB' -> 16m");
-        Equal("16m", PresetMapping.NormalizeDictionary("16MB"), "dictionary '16MB' -> 16m");
-        Equal("", PresetMapping.NormalizeDictionary("* 自动"), "dictionary auto -> empty");
-        Equal("32", PresetMapping.NormalizeThreads("* 32"), "threads '* 32' -> 32");
-        Equal("", PresetMapping.NormalizeThreads("自动"), "threads auto -> empty");
-        Equal("AES256", PresetMapping.NormalizeEncryption("AES-256", "zip"), "encryption 'AES-256' -> AES256");
-        Equal("ZipCrypto", PresetMapping.NormalizeEncryption("ZipCrypto", "zip"), "ZipCrypto kept");
-        Equal("", PresetMapping.NormalizeEncryption("AES-256", "7z"), "7z ignores encryption combo");
-        // The solid combo's off choice is "0"; CapturePreset persists it as "off".
-        Equal("0", PresetMapping.NormalizeSolid("Non-solid"), "solid 'Non-solid' -> off choice");
-        Equal("1", PresetMapping.NormalizeSolid("Solid"), "solid 'Solid' -> on choice");
-        Equal("0", PresetMapping.NormalizeSolid("off"), "stored 'off' value");
-        Equal("1", PresetMapping.NormalizeSolid("on"), "stored 'on' value");
-        Equal("0", PresetMapping.NormalizeSolid("非固实（关闭）"), "localized non-solid label");
-        Equal("1", PresetMapping.NormalizeSolid("固实（开启）"), "localized solid label");
-    }
-
-    private static void PresetMappingSizeLabels()
-    {
-        var levels = new[]
-        {
-            new Choice("0 - 仅存储", "0"), new Choice("5 - 标准压缩", "5"), new Choice("9 - 极限压缩", "9"),
-        };
-        Equal("5", PresetMapping.MatchLevel("5 - Normal", levels), "old English level label");
-        Equal("9", PresetMapping.MatchLevel("* 9 - Ultra", levels), "starred level label");
-        Equal("5", PresetMapping.MatchLevel("5", levels), "plain level value");
-        Equal("128", PresetMapping.NormalizeWordSize("* 128"), "starred word size");
-        Equal("", PresetMapping.NormalizeWordSize("* 自动"), "automatic word size");
-        Equal("", PresetMapping.NormalizeWordSize("1024"), "unknown word size falls back to automatic");
-        Equal("100m", PresetMapping.NormalizeVolume("100 MB"), "volume '100 MB' -> 100m");
-        Equal("1g", PresetMapping.NormalizeVolume("1 GB"), "volume '1 GB' -> 1g");
-        Equal("", PresetMapping.NormalizeVolume("不分卷"), "no-volume label -> empty");
-        Equal("", PresetMapping.NormalizeVolume(""), "empty volume stays empty");
-        Equal("AES192", PresetMapping.NormalizeEncryption("AES-192", "zip"), "encryption 'AES-192' -> AES192");
-        Equal("AES128", PresetMapping.NormalizeEncryption("AES-128", "zip"), "encryption 'AES-128' -> AES128");
-        Equal("zip", PresetMapping.NormalizeFormat(" ZIP "), "format normalization");
-        Equal("zstd", PresetMapping.NormalizeFormat("zst"), "zst alias normalizes to zstd");
-        Equal("gzip", PresetMapping.NormalizeFormat("gz"), "gz alias normalizes to gzip");
-        Equal("bzip2", PresetMapping.NormalizeFormat("bz2"), "bz2 alias normalizes to bzip2");
-        Equal("brotli", PresetMapping.NormalizeFormat("br"), "br alias normalizes to brotli");
-        Equal("lizard", PresetMapping.NormalizeFormat("liz"), "liz alias normalizes to lizard");
-        Equal("wim", PresetMapping.NormalizeFormat("wim"), "wim format supported");
-        Equal((string?)null, PresetMapping.NormalizeFormat("rar"), "unknown format is not mapped");
-    }
-
-    private static void PresetMappingExtendedLevels()
-    {
-        var zstdChoices = new[]
-        {
-            new Choice("1", "1"), new Choice("3", "3"), new Choice("5", "5"),
-            new Choice("9", "9"), new Choice("12", "12"), new Choice("19", "19"), new Choice("22", "22"),
-        };
-        Equal("22", PresetMapping.MatchLevel("22", zstdChoices), "ZSTD level 22 preserved");
-        Equal("19", PresetMapping.MatchLevel("19 - Ultra", zstdChoices), "ZSTD level 19 preserved");
-        Equal("12", PresetMapping.MatchLevel("12", zstdChoices), "ZSTD level 12 preserved");
-        Equal("19", PresetMapping.MatchLevel("20", zstdChoices), "ZSTD level 20 snaps to nearest 19");
-        var brotliChoices = ArchiveOptionBuilder.GetSupportedLevels("brotli", "BROTLI").Select(v => new Choice(v.ToString(), v.ToString())).ToArray();
-        Equal("11", PresetMapping.MatchLevel("11", brotliChoices), "Brotli level 11 preserved");
-        var lz4Choices = ArchiveOptionBuilder.GetSupportedLevels("lz4", "LZ4").Select(v => new Choice(v.ToString(), v.ToString())).ToArray();
-        Equal("12", PresetMapping.MatchLevel("12", lz4Choices), "LZ4 level 12 preserved");
-        var lz5Choices = ArchiveOptionBuilder.GetSupportedLevels("lz5", "LZ5").Select(v => new Choice(v.ToString(), v.ToString())).ToArray();
-        Equal("15", PresetMapping.MatchLevel("15", lz5Choices), "LZ5 level 15 preserved");
-    }
-
-    private static void PresetMappingParameters()
-    {
-        Check(PresetMapping.LooksLikeGeneratedOptions("level=5;method=LZMA2;solid=1;dict=16m;raw=s=off"),
-            "full generated BuildOptions string is detected");
-        Check(PresetMapping.LooksLikeGeneratedOptions("method=Copy;volume=100m"),
-            "generated options are detected without level first");
-        Check(!PresetMapping.LooksLikeGeneratedOptions("s=off mt=on"),
-            "raw 7-Zip parameters are not generated options");
-        Equal("s=off", PresetMapping.ResolveCustomParameters("level=5;method=LZMA2;solid=1;volume=100m;raw=s=off"),
-            "1.2.0 automatic string recovers its raw value");
-        Equal("s=off mt=on", PresetMapping.ResolveCustomParameters("level=5;method=LZMA2;solid=1;raw=s=off mt=on"),
-            "1.2.0 automatic string with spaces in raw recovers the full value");
-        Equal("", PresetMapping.ResolveCustomParameters("level=5;method=LZMA2;solid=1"),
-            "1.2.0 automatic string without raw yields empty");
-        Equal("", PresetMapping.ResolveCustomParameters("level=5;method=LZMA2;solid=1;raw="),
-            "1.2.0 automatic string with an empty raw token yields empty");
-        Equal("s=off mt=on", PresetMapping.ResolveCustomParameters("s=off mt=on"), "raw parameters are kept");
-        Equal("s=off mt=on", PresetMapping.ResolveCustomParameters("  s=off mt=on  "), "raw parameters are trimmed");
-        Equal("", PresetMapping.ResolveCustomParameters(""), "empty parameters stay empty");
-        Equal("", PresetMapping.ResolveCustomParameters(null), "null parameters stay empty");
-    }
-
-    private static void PresetMappingLegacyZhEnLevels()
-    {
-        var levels = new[]
-        {
-            new Choice("0 - 仅存储", "0"), new Choice("1 - 最快压缩", "1"), new Choice("3 - 较快压缩", "3"),
-            new Choice("5 - 标准压缩", "5"), new Choice("7 - 较高压缩", "7"), new Choice("9 - 极限压缩", "9"),
-        };
-        var chinese = new (string Label, string Value)[]
-        {
-            ("仅存储", "0"), ("极速压缩", "1"), ("快速压缩", "3"),
-            ("标准压缩", "5"), ("最大压缩", "7"), ("极限压缩", "9"),
-        };
-        foreach (var (label, expected) in chinese)
-            Equal(expected, PresetMapping.MatchLevel(label, levels), $"zh-Hans legacy level '{label}'");
-
-        var english = new (string Label, string Value)[]
-        {
-            ("Store", "0"), ("Fastest", "1"), ("Fast", "3"),
-            ("Normal", "5"), ("Maximum", "7"), ("Ultra", "9"),
-        };
-        foreach (var (label, expected) in english)
-            Equal(expected, PresetMapping.MatchLevel(label, levels), $"en legacy level '{label}'");
-
-        // Starred/whitespace-padded legacy labels must not fall back to the default 5 either.
-        Equal("0", PresetMapping.MatchLevel(" * Store ", levels), "padded English Store");
-        Equal("3", PresetMapping.MatchLevel("* 快速压缩", levels), "starred Chinese Fast");
-        Equal("7", PresetMapping.MatchLevel("Maximum", levels), "English Maximum must not fall back to 5");
-    }
-
-    private static void PresetMappingLegacyLocaleLevels()
-    {
-        var levels = new[]
-        {
-            new Choice("0 - 仅存储", "0"), new Choice("1 - 最快压缩", "1"), new Choice("3 - 较快压缩", "3"),
-            new Choice("5 - 标准压缩", "5"), new Choice("7 - 较高压缩", "7"), new Choice("9 - 极限压缩", "9"),
-        };
-        var expected = new[] { "0", "1", "3", "5", "7", "9" };
-        // Actual Legacy.resw Resource4050..Resource4055 labels of the ten HelloZip locales.
-        var locales = new (string Locale, string[] Labels)[]
-        {
-            ("zh-Hans", new[] { "仅存储", "极速压缩", "快速压缩", "标准压缩", "最大压缩", "极限压缩" }),
-            ("en", new[] { "Store", "Fastest", "Fast", "Normal", "Maximum", "Ultra" }),
-            ("de", new[] { "Speichern", "Schnellste", "Schnell", "Normal", "Maximum", "Ultra" }),
-            ("el", new[] { "Αποθήκευση", "Πολύ γρήγορη", "Γρήγορη", "Κανονική", "Μέγιστη", "Απόλυτη" }),
-            ("hu", new[] { "Raktár", "Leggyorsabb", "Gyors", "Normál", "Legnagyobb", "Ultra" }),
-            ("it", new[] { "Nessuna", "Velocissima", "Veloce", "Normale", "Massima", "Ultra" }),
-            ("nl", new[] { "Opslaan", "Snelst", "Snel", "Normaal", "Maximaal", "Ultra" }),
-            ("pl", new[] { "Bez kompresji", "Najszybsza", "Szybka", "Normalna", "Maksymalna", "Ultra" }),
-            ("pt-BR", new[] { "Armazenar", "Mais rápida", "Rápida", "Normal", "Máximo", "Ultra" }),
-            ("sq", new[] { "Ruaj", "Më i shpejti", "I shpejtë", "Normal", "Maksimal", "Ultra" }),
-        };
-        foreach (var (locale, labels) in locales)
-        {
-            Equal(6, labels.Length, $"{locale} has six legacy level labels");
-            for (var i = 0; i < labels.Length; i++)
-                Equal(expected[i], PresetMapping.MatchLevel(labels[i], levels), $"{locale} legacy level '{labels[i]}'");
-        }
-    }
-
-    private static void PresetMappingNumericLevels()
-    {
-        var levels = new[]
-        {
-            new Choice("0 - 仅存储", "0"), new Choice("1 - 最快压缩", "1"), new Choice("3 - 较快压缩", "3"),
-            new Choice("5 - 标准压缩", "5"), new Choice("7 - 较高压缩", "7"), new Choice("9 - 极限压缩", "9"),
-        };
-        var cases = new (int Input, string Value)[]
-        {
-            (0, "0"), (1, "1"), (2, "3"), (3, "3"), (4, "5"), (5, "5"),
-            (6, "7"), (7, "7"), (8, "9"), (9, "9"), (12, "9"), (22, "9"),
-        };
-        foreach (var (input, expected) in cases)
-        {
-            Equal(expected, PresetMapping.MapNumericLevel(input), $"MapNumericLevel({input})");
-            Equal(expected, PresetMapping.MatchLevel(input.ToString(), levels), $"MatchLevel numeric {input}");
-        }
-        Equal("3", PresetMapping.MatchLevel("2 - 高速", levels), "unsupported numbered level buckets to 3");
-        Equal("9", PresetMapping.MatchLevel("ZSTD 12", levels), "decorated Zstd level 12 buckets to 9");
-        Equal((string?)null, PresetMapping.MatchLevel("", levels), "empty level text stays unmapped");
-    }
-
-    private static void PresetMappingStructuredOptions()
-    {
-        var parsed = PresetMapping.ParseLegacyStructuredOptions("level=5;method=LZMA2;solid=1;tm=1;tc=0;ta=1;fb=64;raw=s=off mt=on");
-        Check(parsed.IsStructured, "1.2.0 generated options are structured");
-        Equal("s=off mt=on", parsed.RawParameters, "structured raw value is extracted");
-        Equal<bool?>(true, parsed.StoreMTime, "tm=1 parsed as true");
-        Equal<bool?>(false, parsed.StoreCTime, "tc=0 parsed as false");
-        Equal<bool?>(true, parsed.StoreATime, "ta=1 parsed as true");
-
-        var withoutTimes = PresetMapping.ParseLegacyStructuredOptions("level=5;method=LZMA2;solid=1;raw=s=off mt=on");
-        Check(withoutTimes.IsStructured, "generated without time tokens is still structured");
-        Equal("s=off mt=on", withoutTimes.RawParameters, "raw extracted without time tokens");
-        Check(withoutTimes.StoreMTime is null && withoutTimes.StoreCTime is null && withoutTimes.StoreATime is null,
-            "missing tm/tc/ta stay null/default");
-
-        var noRaw = PresetMapping.ParseLegacyStructuredOptions("level=5;method=LZMA2;solid=1");
-        Check(noRaw.IsStructured, "generated without raw is structured");
-        Equal("", noRaw.RawParameters, "structured options without raw yield empty raw");
-        Check(noRaw.StoreMTime is null && noRaw.StoreCTime is null && noRaw.StoreATime is null,
-            "structured options without time tokens leave times null");
-
-        var rawOnly = PresetMapping.ParseLegacyStructuredOptions("s=off mt=on");
-        Check(!rawOnly.IsStructured, "real legacy raw is not structured");
-        Equal("s=off mt=on", rawOnly.RawParameters, "real legacy raw is preserved");
-        Check(rawOnly.StoreMTime is null && rawOnly.StoreCTime is null && rawOnly.StoreATime is null,
-            "real legacy raw carries no time values");
-
-        // New 24-field presets carry explicit tri-states; explicit values win over generated Parameters.
-        Equal<bool?>(false, PresetMapping.PreferExplicitTriState(false, true), "explicit false beats legacy true");
-        Equal<bool?>(true, PresetMapping.PreferExplicitTriState(true, false), "explicit true beats legacy false");
-        Equal<bool?>(true, PresetMapping.PreferExplicitTriState(null, true), "null falls back to legacy true");
-        Equal<bool?>(false, PresetMapping.PreferExplicitTriState(null, false), "null falls back to legacy false");
-        Check(PresetMapping.PreferExplicitTriState(null, null) is null, "null + null stays null/default");
-    }
-
-    private static void PresetMappingVolumeSupport()
-    {
-        var volumes = new[]
-        {
-            new Choice("不分卷", ""), new Choice("10 MB", "10m"), new Choice("16 MB", "16m"),
-            new Choice("32 MB", "32m"), new Choice("64 MB", "64m"), new Choice("100 MB", "100m"),
-            new Choice("256 MB", "256m"), new Choice("512 MB", "512m"), new Choice("1 GB", "1g"),
-            new Choice("4 GB", "4g"),
-        };
-        foreach (var supported in new[] { "16m", "16 MB", "32m", "256m", "256 MB", "100 MB", "1 GB", "不分卷", "" })
-            Check(PresetMapping.IsVolumeSupported(supported, volumes), $"volume should be supported: [{supported}]");
-        foreach (var unsupported in new[] { "3m", "200 MB", "bogus" })
-            Check(!PresetMapping.IsVolumeSupported(unsupported, volumes), $"volume should be unsupported: [{unsupported}]");
     }
 
     private static void OutputPathSafetyValidation()
@@ -981,5 +789,613 @@ internal static class Program
         // Leading spaces are legal in a Windows directory name; only trailing spaces/dots alias another name.
         foreach (var name in new[] { "压缩文件", "报告 2026", "我的资料.v2", "folder", "CONSOLE", "COM10", " folder", "  leading space" })
             Check(PathNameRules.IsValidSubfolderName(name), $"valid subfolder name accepted: [{name}]");
+    }
+
+    private static void SingleInstancePayloadValidation()
+    {
+        var valid = SingleInstance.TryParseArguments("[\"--open\",\"C:\\\\a b\\\\x.zip\"]");
+        Check(valid is not null && valid.Length == 2 && valid[0] == "--open" && valid[1] == @"C:\a b\x.zip",
+            "a valid forwarded payload still parses");
+        var max = SingleInstance.TryParseArguments("[\"" + new string('x', 32767) + "\"]");
+        Check(max is not null && max.Length == 1 && max[0].Length == 32767, "an argument at the length limit is accepted");
+        var noArgs = SingleInstance.TryParseArguments("[]");
+        Check(noArgs is not null && noArgs.Length == 0, "an empty forwarded list means activate the primary window");
+
+        string[] invalid =
+        [
+            "[null]",
+            "null",
+            "[null,\"a\"]",
+            "[\"a\",null]",
+            "{\"a\":1}",
+            "not json",
+            "\"str\"",
+            "[1,2]",
+            "[[]]",
+            "[\"" + new string('x', 32768) + "\"]",
+            "[" + string.Join(",", Enumerable.Repeat("\"a\"", 2049)) + "]",
+        ];
+        foreach (var payload in invalid)
+        {
+            Check(SingleInstance.TryParseArguments(payload) is null,
+                $"invalid forwarded payload must be rejected: {payload[..Math.Min(payload.Length, 48)]}");
+        }
+        Check(SingleInstance.TryParseArguments(null) is null, "null payload rejected");
+        Check(SingleInstance.TryParseArguments("   ") is null, "blank payload rejected");
+        var empty = SingleInstance.TryParseArguments("[\"\"]");
+        Check(empty is not null && empty.Length == 1 && empty[0] == "", "bounded empty string element is rejected by AppOptions, not by the parser");
+    }
+
+    private static void SmartExtractDestinationsStayInsideRoot()
+    {
+        var root = CreateTestRoot("smart-extract");
+        var baseOut = Path.Combine(root, "downloads");
+        var dottedBase = Path.Combine(root, "my.downloads.v1");
+        Directory.CreateDirectory(baseOut);
+        Directory.CreateDirectory(dottedBase);
+        try
+        {
+            foreach (var name in new[] { "...zip", "...7z", "..zip", "....zip", ".. .zip", "foo...zip", "foo .zip" })
+            {
+                var archive = Path.Combine(baseOut, name);
+                var destination = SmartExtractPlanner.ResolveDestination(baseOut, null, archive, createSubfolder: true);
+                Check(PathSafety.IsSameOrDescendant(destination, baseOut), $"{name} destination must stay inside baseOut: {destination}");
+                Check(!PathSafety.IsSamePath(destination, baseOut), $"{name} must create a subfolder");
+                Check(!Path.GetRelativePath(baseOut, destination).StartsWith("..", StringComparison.Ordinal),
+                    $"{name} relative destination must not climb out of the root");
+                Equal(Path.Combine(baseOut, "Extracted"), destination, $"{name} falls back to the safe folder name");
+            }
+            Equal(Path.Combine(baseOut, "report"),
+                SmartExtractPlanner.ResolveDestination(baseOut, null, Path.Combine(baseOut, "report.zip"), createSubfolder: true),
+                "normal archive keeps its stem");
+            Equal(Path.GetFullPath(baseOut),
+                SmartExtractPlanner.ResolveDestination(baseOut, null, Path.Combine(baseOut, "...zip"), createSubfolder: false),
+                "no-subfolder mode stays at baseOut");
+
+            var groupRoot = SmartExtractPlanner.ResolveGroupRoot(baseOut);
+            Equal(Path.Combine(baseOut, "downloads"), groupRoot, "group root is the safe leaf under baseOut");
+            Equal(groupRoot,
+                SmartExtractPlanner.ResolveDestination(baseOut, groupRoot, Path.Combine(baseOut, "normal.7z"), createSubfolder: false),
+                "group root is used when no subfolder is created");
+            var inGroup = SmartExtractPlanner.ResolveDestination(baseOut, groupRoot, Path.Combine(baseOut, "...7z"), createSubfolder: true);
+            Equal(Path.Combine(groupRoot, "Extracted"), inGroup, "hostile archive inside the group root uses the safe folder name");
+            Check(PathSafety.IsSameOrDescendant(inGroup, groupRoot), "group destination stays inside the group root");
+
+            var dottedGroup = SmartExtractPlanner.ResolveGroupRoot(dottedBase);
+            Equal(Path.Combine(dottedBase, "my.downloads.v1"), dottedGroup, "a dotted leaf keeps its full name for the group folder");
+            var dottedChild = SmartExtractPlanner.ResolveDestination(dottedBase, dottedGroup, Path.Combine(dottedBase, "normal.zip"), createSubfolder: true);
+            Equal(Path.Combine(dottedGroup, "normal"), dottedChild, "group destination stays inside the dotted group folder");
+
+            // A base directory whose leaf is an alias of "." / ".." must not climb out either.
+            var aliasBase = Path.Combine(root, "alias", "leaf");
+            var aliased = SmartExtractPlanner.ResolveDestination(aliasBase, null, Path.Combine(aliasBase, "...zip"), createSubfolder: true);
+            Check(PathSafety.IsSameOrDescendant(aliased, aliasBase), "alias base still contains the resolved destination");
+            Check(PathSafety.IsSameOrDescendant(SmartExtractPlanner.ResolveGroupRoot(aliasBase), aliasBase),
+                "group root stays under an aliased base directory");
+        }
+        finally
+        {
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void SourceDeletionServiceReportsFailures()
+    {
+        var root = CreateTestRoot("source-deletion");
+        try
+        {
+            var file = Path.Combine(root, "a.txt");
+            var dir = Path.Combine(root, "folder");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "inside.txt"), "x");
+            File.WriteAllText(file, "source");
+            var missing = Path.Combine(root, "missing.txt");
+
+            var permanent = SourceDeletionService.Delete([file, dir, missing], toRecycleBin: false);
+            Check(permanent.Succeeded, "permanent deletion succeeds for files and folders");
+            Equal(2, permanent.DeletedCount, "deleted count");
+            Equal(1, permanent.MissingCount, "already-missing item is counted separately");
+            Equal(0, permanent.FailedCount, "no failures");
+            Check(!File.Exists(file) && !Directory.Exists(dir), "items are really deleted");
+
+            var retry = SourceDeletionService.Delete([file, dir, missing], toRecycleBin: false);
+            Check(retry.Succeeded && retry.DeletedCount == 0 && retry.MissingCount == 3,
+                "retry after success treats already-deleted items as missing, not as failures");
+
+            // Failure seam: one item throws, the other is still processed, details are returned.
+            var keep = Path.Combine(root, "keep.txt");
+            var alsoKeep = Path.Combine(root, "also-keep.txt");
+            File.WriteAllText(keep, "a");
+            File.WriteAllText(alsoKeep, "b");
+            var attempts = new List<string>();
+            var partial = SourceDeletionService.DeleteCore([keep, alsoKeep], toRecycleBin: true, deleteOne: path =>
+            {
+                attempts.Add(path);
+                if (string.Equals(path, Path.GetFullPath(keep), StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("file is in use");
+                File.Delete(path);
+            });
+            Check(!partial.Succeeded, "partial failure is not reported as success");
+            Equal(1, partial.DeletedCount, "the other item is still deleted");
+            Equal(1, partial.FailedCount, "one failure is reported");
+            Equal(Path.GetFullPath(keep), partial.Failures[0].Path, "the failed path is reported");
+            Check(partial.Failures[0].Message.Contains("file is in use", StringComparison.Ordinal), "the failure message is preserved");
+            Equal(2, attempts.Count, "every existing item is attempted");
+            Check(File.Exists(keep) && !File.Exists(alsoKeep), "the failed item stays on disk, the successful one is gone");
+
+            // A delete that silently leaves the item behind must not be reported as success.
+            var stubborn = Path.Combine(root, "stubborn.txt");
+            File.WriteAllText(stubborn, "still here");
+            var silent = SourceDeletionService.DeleteCore([stubborn], toRecycleBin: true, deleteOne: _ => { });
+            Check(!silent.Succeeded && silent.FailedCount == 1, "a no-op delete is verified and reported as failure");
+            Check(File.Exists(stubborn), "the stubborn item is still there");
+
+            // Recycle-mode missing path never touches the shell: already gone is not a failure.
+            var recycleMissing = SourceDeletionService.Delete([Path.Combine(root, "nope.txt")], toRecycleBin: true);
+            Check(recycleMissing.Succeeded && recycleMissing.MissingCount == 1, "missing path in recycle mode is already gone");
+
+            // Duplicate inputs (case-insensitive) are attempted once.
+            File.WriteAllText(keep, "c");
+            var seen = 0;
+            var duplicates = SourceDeletionService.DeleteCore([keep, keep.ToUpperInvariant()], toRecycleBin: false, deleteOne: path =>
+            {
+                seen++;
+                File.Delete(path);
+            });
+            Equal(1, seen, "duplicate paths are attempted once");
+            Check(duplicates.Succeeded && duplicates.DeletedCount == 1, "duplicate success is counted once");
+
+            // An empty entry is a reported failure, not a silent skip.
+            var blank = SourceDeletionService.Delete(["  "], toRecycleBin: false);
+            Check(!blank.Succeeded && blank.FailedCount == 1, "blank path is reported as a failure");
+        }
+        finally
+        {
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void StreamOutputNamesWrapTarWithoutDuplication()
+    {
+        var plain = OutputPathSafety.ResolveStreamOutputName("report", "zstd");
+        Equal("report.zst", plain.FileName, "ordinary stream name");
+        Check(!plain.WrapWithTar, "ordinary stream name is a bare stream");
+        var keepExtension = OutputPathSafety.ResolveStreamOutputName("report.txt", "zstd");
+        Equal("report.txt.zst", keepExtension.FileName, "typed extension is kept for a bare stream");
+        Check(!keepExtension.WrapWithTar, "report.txt.zst is a bare stream");
+        var alreadySuffixed = OutputPathSafety.ResolveStreamOutputName("report.zst", "zstd");
+        Equal("report.zst", alreadySuffixed.FileName, "existing stream suffix is not doubled");
+        Check(!alreadySuffixed.WrapWithTar, "already-suffixed stream name does not wrap");
+
+        var tar = OutputPathSafety.ResolveStreamOutputName("report.tar", "zstd");
+        Equal("report.tar.zst", tar.FileName, "*.tar name gets only the stream extension appended");
+        Check(tar.WrapWithTar, "*.tar name requests a TAR layer");
+        var compound = OutputPathSafety.ResolveStreamOutputName("report.tar.zst", "zstd");
+        Equal("report.tar.zst", compound.FileName, "compound name is kept as-is");
+        Check(compound.WrapWithTar, "compound *.tar.zst name requests a TAR layer");
+        var upper = OutputPathSafety.ResolveStreamOutputName("REPORT.TAR", "gzip");
+        Equal("REPORT.TAR.gz", upper.FileName, "uppercase .TAR is recognized");
+        Check(upper.WrapWithTar, "uppercase .TAR requests a TAR layer");
+        var forced = OutputPathSafety.ResolveStreamOutputName("bundle", "zstd", tarRequired: true);
+        Equal("bundle.tar.zst", forced.FileName, "directories/multiple inputs get .tar.<ext>");
+        Check(forced.WrapWithTar, "forced wrap flag");
+        var forcedTar = OutputPathSafety.ResolveStreamOutputName("bundle.tar", "gzip", tarRequired: true);
+        Equal("bundle.tar.gz", forcedTar.FileName, "forced wrap never duplicates a .tar already present");
+        var sevenZip = OutputPathSafety.ResolveStreamOutputName("report.tar", "7z");
+        Equal("report.tar", sevenZip.FileName, "non-stream format keeps the name");
+        Check(!sevenZip.WrapWithTar, "non-stream format never wraps");
+
+        var root = CreateTestRoot("stream-targets");
+        try
+        {
+            var dir = Path.Combine(root, "folder.tar");
+            Directory.CreateDirectory(dir);
+            var file = Path.Combine(root, "single.tar");
+            File.WriteAllText(file, "payload");
+            var plainFile = Path.Combine(root, "plain.txt");
+            File.WriteAllText(plainFile, "payload");
+            var alreadyStream = Path.Combine(root, "already.zst");
+            File.WriteAllText(alreadyStream, "payload");
+            var alreadyCompound = Path.Combine(root, "already.tar.zst");
+            File.WriteAllText(alreadyCompound, "payload");
+
+            var dirTarget = OutputPathSafety.GetIndividualOutputTarget(dir, root, "zstd");
+            Equal(Path.Combine(root, "folder.tar.zst"), dirTarget.OutputPath,
+                "directory already ending in .tar gets a single .tar.zst suffix");
+            Check(dirTarget.WrapWithTar, "directories always wrap in CompressEach");
+            var fileTarget = OutputPathSafety.GetIndividualOutputTarget(file, root, "zstd");
+            Equal(Path.Combine(root, "single.tar.zst"), fileTarget.OutputPath, "file named *.tar keeps a single .tar.zst name");
+            Check(fileTarget.WrapWithTar, "file named *.tar is wrapped like the CLI");
+            var plainTarget = OutputPathSafety.GetIndividualOutputTarget(plainFile, root, "zstd");
+            Equal(Path.Combine(root, "plain.txt.zst"), plainTarget.OutputPath, "ordinary file keeps its extension");
+            Check(!plainTarget.WrapWithTar, "ordinary file stays a bare stream");
+            var streamTarget = OutputPathSafety.GetIndividualOutputTarget(alreadyStream, root, "zstd");
+            Equal(Path.Combine(root, "already.zst.zst"), streamTarget.OutputPath,
+                "per-item compression never chooses the input stream file as its own output");
+            Check(!streamTarget.WrapWithTar, "recompressed .zst input stays a bare stream");
+            var compoundTarget = OutputPathSafety.GetIndividualOutputTarget(alreadyCompound, root, "zstd");
+            Equal(Path.Combine(root, "already.tar.zst.zst"), compoundTarget.OutputPath,
+                "per-item compression never reuses a compound .tar.zst input path");
+            Check(!compoundTarget.WrapWithTar, "recompressed .tar.zst input stays a bare stream");
+            var sevenTarget = OutputPathSafety.GetIndividualOutputTarget(plainFile, root, "7z");
+            Equal(Path.Combine(root, "plain.7z"), sevenTarget.OutputPath, "non-stream individual output strips the extension");
+            var sfxTarget = OutputPathSafety.GetIndividualOutputTarget(plainFile, root, "7z", createSfx: true);
+            Equal(Path.Combine(root, "plain.exe"), sfxTarget.OutputPath, "SFX individual output uses .exe");
+        }
+        finally
+        {
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void CombineDefaultOutputUsesSafeStem()
+    {
+        var root = CreateTestRoot("combine-default");
+        var work = Path.Combine(root, "work");
+        Directory.CreateDirectory(work);
+        try
+        {
+            var hostile = Path.Combine(work, "...001");
+            var output = OutputPathSafety.GetCombineDefaultOutput(hostile);
+            Equal(Path.Combine(work, "Archive"), output, "hostile ...001 falls back to a safe name in the same folder");
+            Equal(work, Path.GetDirectoryName(output), "output stays in the volume directory");
+            Check(!Path.GetRelativePath(work, output).StartsWith("..", StringComparison.Ordinal),
+                "output does not climb out of the volume directory");
+
+            var named = Path.Combine(work, "data.zip.001");
+            Equal(Path.Combine(work, "data.zip"), OutputPathSafety.GetCombineDefaultOutput(named),
+                "ordinary volume merges to its unsuffixed name");
+            File.WriteAllText(Path.Combine(work, "data.zip"), "existing");
+            Equal(Path.Combine(work, "data.merged.zip"), OutputPathSafety.GetCombineDefaultOutput(named),
+                "an existing target is never overwritten");
+
+            var dotted = Path.Combine(work, "archive.7z.001");
+            Equal(Path.Combine(work, "archive.7z"), OutputPathSafety.GetCombineDefaultOutput(dotted), "dotted stem is preserved");
+        }
+        finally
+        {
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void SingleInstancePipeServerIdentity()
+    {
+        var sid = SingleInstance.CurrentUserSid;
+        Check(!string.IsNullOrWhiteSpace(sid), "the current user SID is available");
+        var wrongSid = string.Equals(sid, "S-1-5-18", StringComparison.OrdinalIgnoreCase) ? "S-1-5-19" : "S-1-5-18";
+
+        var pipeName = "HelloZip.Tests.PipeIdentity." + Guid.NewGuid().ToString("N");
+        using var server = new NamedPipeServerStream(
+            pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        var waitForClient = server.WaitForConnectionAsync();
+        using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out);
+        client.Connect(3000);
+        Check(waitForClient.Wait(5000), "the test pipe server accepted the client");
+
+        Check(SingleInstance.IsPipeServerOwnedBySid(client.SafePipeHandle, sid),
+            "a same-user local named pipe server is recognized as the legitimate primary");
+        Check(!SingleInstance.IsPipeServerOwnedBySid(client.SafePipeHandle, wrongSid),
+            "a server running as another SID is rejected");
+        Check(!SingleInstance.IsPipeServerOwnedBySid(null, sid), "a null pipe handle is rejected");
+        using var invalid = new SafePipeHandle(new IntPtr(-1), ownsHandle: false);
+        Check(!SingleInstance.IsPipeServerOwnedBySid(invalid, sid), "an invalid pipe handle is rejected");
+        Check(!SingleInstance.IsPipeServerOwnedBySid(client.SafePipeHandle, null), "a null expected SID is rejected");
+        Check(!SingleInstance.IsPipeServerOwnedBySid(client.SafePipeHandle, ""), "an empty expected SID is rejected");
+
+        // A valid handle that is not a named pipe must be rejected (fail closed).
+        var tempFile = Path.Combine(Path.GetTempPath(), "HelloZip.Tests", "not-a-pipe-" + Guid.NewGuid().ToString("N") + ".txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(tempFile)!);
+        File.WriteAllText(tempFile, "x");
+        try
+        {
+            using var file = new FileStream(tempFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var fakePipe = new SafePipeHandle(file.SafeFileHandle.DangerousGetHandle(), ownsHandle: false);
+            Check(!SingleInstance.IsPipeServerOwnedBySid(fakePipe, sid), "a non-pipe handle is rejected");
+        }
+        finally
+        {
+            try { File.Delete(tempFile); } catch { }
+        }
+
+        // Process-level checks: current process matches, missing process and wrong SID are rejected.
+        var currentPid = (uint)Environment.ProcessId;
+        Check(SingleInstance.IsProcessOwnedBySid(currentPid, sid), "the current process token belongs to the current user");
+        Check(!SingleInstance.IsProcessOwnedBySid(currentPid, wrongSid), "the current process does not match another SID");
+        Check(!SingleInstance.IsProcessOwnedBySid(0, sid), "process id 0 is rejected");
+        Check(!SingleInstance.IsProcessOwnedBySid(0xFFFFFFF0u, sid), "a missing process is rejected");
+        Check(!SingleInstance.IsProcessOwnedBySid(currentPid, null), "a null expected SID is rejected");
+        Check(!SingleInstance.IsProcessOwnedBySid(currentPid, ""), "an empty expected SID is rejected");
+    }
+
+    private static void SingleInstancePipeLoopback()
+    {
+        var scope = Path.Combine(Path.GetTempPath(), "HelloZip.Tests", "pipe-loopback-" + Guid.NewGuid().ToString("N"));
+        using var primary = new SingleInstance(enabled: true, scope);
+        Check(primary.IsPrimary, "the test primary owns its isolated scope");
+        using var received = new ManualResetEventSlim(false);
+        string[]? got = null;
+        Exception? handlerError = null;
+        primary.ArgumentsReceived += args =>
+        {
+            try
+            {
+                got = args;
+                received.Set();
+            }
+            catch (Exception exception)
+            {
+                handlerError = exception;
+            }
+        };
+
+        var sent = false;
+        for (var attempt = 0; attempt < 60 && !sent; attempt++)
+        {
+            sent = SingleInstance.TrySendToPrimary(["--open", "C:\\测试 路径\\a.zip"], scope);
+            if (!sent) Thread.Sleep(50);
+        }
+        Check(sent, "TrySendToPrimary forwards to the same-user primary once its verified pipe server is listening");
+        Check(received.Wait(5000), "the primary received the forwarded arguments");
+        if (handlerError is not null) throw handlerError;
+        Equal(2, got!.Length, "forwarded argument count");
+        Equal("--open", got[0], "forwarded first argument");
+        Equal("C:\\测试 路径\\a.zip", got[1], "forwarded second argument");
+
+        // An empty argument list (the "activate the running instance" launch) is still accepted.
+        received.Reset();
+        got = null;
+        var sentEmpty = false;
+        for (var attempt = 0; attempt < 60 && !sentEmpty; attempt++)
+        {
+            sentEmpty = SingleInstance.TrySendToPrimary([], scope);
+            if (!sentEmpty) Thread.Sleep(50);
+        }
+        Check(sentEmpty, "an empty activation payload is forwarded to the verified primary");
+        Check(received.Wait(5000), "the primary received the empty activation");
+        Equal(0, got!.Length, "the empty activation keeps an empty argument array");
+    }
+
+    private static void CompletionDeleteStateTransitions()
+    {
+        var partialResult = new SourceDeletionResult(
+            DeletedCount: 2, MissingCount: 1, Failures: [new SourceDeletionFailure("C:\\x\\b.txt", "file is in use")]);
+        var outcome = OperationDeleteResult.FromDeletion(partialResult);
+        Check(!outcome.Succeeded, "a partial failure outcome is not success");
+        Equal(2, outcome.DeletedCount, "deleted count is carried for the list refresh");
+        Equal(1, outcome.RemainingCount, "only failed items remain to be retried");
+
+        var successResult = new SourceDeletionResult(DeletedCount: 1, MissingCount: 2, Failures: []);
+        var success = OperationDeleteResult.FromDeletion(successResult);
+        Check(success.Succeeded, "full success is reported as success");
+        Equal(1, success.DeletedCount, "success keeps the deleted count");
+        Equal(0, success.RemainingCount, "success clears the remaining count");
+
+        var state = new OperationDeleteState(5);
+        Equal(5, state.RemainingCount, "initial remaining count");
+        Check(!state.DeletedAny && !state.Completed, "a fresh state has done nothing");
+        state.Record(outcome);
+        Check(state.DeletedAny && !state.Completed, "partial failure: refresh flag on, not completed");
+        Equal(1, state.RemainingCount, "remaining count follows the failed items");
+        state.Record(new OperationDeleteResult(false, 0, 1));
+        Check(state.DeletedAny && !state.Completed, "a retry that fails again stays retryable and keeps DeletedAny");
+        Equal(1, state.RemainingCount, "still one item remaining");
+        state.Record(new OperationDeleteResult(true, 1, 0));
+        Check(state.Completed && state.DeletedAny, "the final success completes the action");
+        Equal(0, state.RemainingCount, "no items remain after success");
+
+        // Nothing deleted because everything was already missing: complete, but no refresh is needed.
+        var missingOnly = new OperationDeleteState(3);
+        missingOnly.Record(new OperationDeleteResult(true, 0, 0));
+        Check(missingOnly.Completed && !missingOnly.DeletedAny, "all-missing success is complete without a deletion refresh");
+
+        // Nothing deleted and everything failed: not complete, count unchanged.
+        var nothingDone = new OperationDeleteState(2);
+        nothingDone.Record(new OperationDeleteResult(false, 0, 2));
+        Check(!nothingDone.Completed && !nothingDone.DeletedAny && nothingDone.RemainingCount == 2,
+            "total failure keeps the state retryable with the same count");
+    }
+
+    private static void CompletionDialogPartialDeletionState()
+    {
+        EnsureWpfApplication();
+        var sequence = new Queue<OperationDeleteResult>();
+        sequence.Enqueue(new OperationDeleteResult(Succeeded: false, DeletedCount: 2, RemainingCount: 3));
+        sequence.Enqueue(new OperationDeleteResult(Succeeded: true, DeletedCount: 3, RemainingCount: 0));
+        var options = new OperationCompleteOptions(
+            "Done", "C:\\out", "summary",
+            DeleteButtonText: "Delete sources",
+            DeleteConfirmTitle: "Delete sources",
+            DeleteConfirmButtonText: "Delete",
+            OnDelete: () => sequence.Dequeue(),
+            DeleteDoneText: "Sources deleted.",
+            DeleteConfirmMessageFactory: count => $"Confirm deleting {count} remaining item(s)?",
+            DeleteItemCount: 5);
+        var dialog = new OperationCompleteDialog(null, options);
+        try
+        {
+            Equal(5, dialog.RemainingCount, "the dialog starts with the number of source items");
+            Equal("Confirm deleting 5 remaining item(s)?", dialog.BuildDeleteConfirmMessage(),
+                "the first confirmation uses the initial count");
+            // Apply what DeleteButton_Click records after OnDelete (the click itself would show a
+            // modal confirmation dialog, which a headless test cannot click).
+            dialog.ApplyDeleteOutcome(sequence.Dequeue());
+            Check(dialog.DeletedAny, "a partial failure still marks DeletedAny so the caller refreshes its list");
+            Check(!dialog.DeletedItems, "a partial failure is not the completed success state");
+            Equal(3, dialog.RemainingCount, "remaining count after the partial failure");
+            Equal("Confirm deleting 3 remaining item(s)?", dialog.BuildDeleteConfirmMessage(),
+                "the retry confirmation shows the remaining count, not the original total");
+            Check(dialog.DeleteButton.IsEnabled, "the delete button stays enabled for a retry after a partial failure");
+            dialog.ApplyDeleteOutcome(sequence.Dequeue());
+            Check(dialog.DeletedAny && dialog.DeletedItems, "the retry completes the delete action");
+            Equal(0, dialog.RemainingCount, "no items remain after the retry succeeds");
+            Check(!dialog.DeleteButton.IsEnabled, "the delete button is disabled after completion");
+            Equal("Sources deleted.", dialog.ActionStatusText.Text, "the done text is shown only when the action completes");
+            Check(dialog.ActionStatusText.Visibility == Visibility.Visible, "the done text becomes visible when the action completes");
+        }
+        finally
+        {
+            dialog.Close();
+        }
+    }
+
+    private static void EnsureWpfApplication()
+    {
+        if (Application.Current is not null)
+            return;
+        // The real dialogs resolve StaticResources from App.xaml, so the WPF tests load the app's
+        // resource dictionary once. OnStartup/OnExit do not run because no dispatcher loop is started.
+        var app = new HelloZip.Program();
+        app.InitializeComponent();
+    }
+
+    private static CreateArchiveWindow SelectStreamFormat(CreateArchiveWindow window, string format)
+    {
+        var choice = window.FormatCombo.ItemsSource.Cast<Choice>()
+            .First(c => string.Equals(c.Value, format, StringComparison.Ordinal));
+        window.FormatCombo.SelectedItem = choice;
+        return window;
+    }
+
+    private static string BuildOutputPath(CreateArchiveWindow window)
+        => (string)typeof(CreateArchiveWindow)
+            .GetMethod("BuildOutputPath", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(window, null)!;
+
+    private static bool RequiresTarWrap(CreateArchiveWindow window)
+        => (bool)typeof(CreateArchiveWindow)
+            .GetProperty("RequiresTarWrap", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(window)!;
+
+    private static void CreateDialogStreamOutputNamesMatchTarWrap()
+    {
+        EnsureWpfApplication();
+        var root = CreateTestRoot("create-dialog-stream");
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        try
+        {
+            var dir = Path.Combine(root, "mydir");
+            Directory.CreateDirectory(dir);
+            var a = Path.Combine(root, "a.txt");
+            var b = Path.Combine(root, "b.txt");
+            File.WriteAllText(a, "a");
+            File.WriteAllText(b, "b");
+
+            foreach (var (format, extension) in new[] { ("zstd", "zst"), ("gzip", "gz") })
+            {
+                var dirWindow = SelectStreamFormat(new CreateArchiveWindow(null, session, [dir]), format);
+                try
+                {
+                    var suffix = dirWindow.SuffixText.Text;
+                    var preview = dirWindow.OutputPreviewText.Text;
+                    var build = BuildOutputPath(dirWindow);
+                    Check(RequiresTarWrap(dirWindow), $"{format}: a directory input requires TAR wrapping");
+                    Equal($".tar.{extension}", suffix, $"{format}: directory suffix badge");
+                    Equal(Path.Combine(root, $"mydir.tar.{extension}"), build,
+                        $"{format}: the directory output name carries the .tar suffix");
+                    Check(preview.EndsWith(build, StringComparison.Ordinal),
+                        $"{format}: the preview resolves to the same output path ({preview})");
+                }
+                finally
+                {
+                    dirWindow.Close();
+                }
+
+                var multiWindow = SelectStreamFormat(new CreateArchiveWindow(null, session, [a, b]), format);
+                try
+                {
+                    var suffix = multiWindow.SuffixText.Text;
+                    var preview = multiWindow.OutputPreviewText.Text;
+                    var build = BuildOutputPath(multiWindow);
+                    Check(RequiresTarWrap(multiWindow), $"{format}: multiple inputs require TAR wrapping");
+                    Equal($".tar.{extension}", suffix, $"{format}: multi-input suffix badge");
+                    var expected = Path.Combine(root, Path.GetFileName(root) + $".tar.{extension}");
+                    Equal(expected, build, $"{format}: the multi-input output name carries the .tar suffix");
+                    Check(preview.EndsWith(build, StringComparison.Ordinal),
+                        $"{format}: the multi-input preview resolves to the same output path");
+                }
+                finally
+                {
+                    multiWindow.Close();
+                }
+            }
+        }
+        finally
+        {
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void CreateDialogSingleFileStreamNames()
+    {
+        EnsureWpfApplication();
+        var root = CreateTestRoot("create-dialog-single");
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        try
+        {
+            var report = Path.Combine(root, "report.txt");
+            File.WriteAllText(report, "report");
+            var window = SelectStreamFormat(new CreateArchiveWindow(null, session, [report]), "zstd");
+            try
+            {
+                Equal("report.txt", window.NameBox.Text, "switching to a stream format keeps the source file extension in the name");
+                Equal(".zst", window.SuffixText.Text, "a plain single file shows the bare stream suffix");
+                Check(!RequiresTarWrap(window), "a plain single file stays a bare stream");
+                var plainBuild = BuildOutputPath(window);
+                Equal(Path.Combine(root, "report.txt.zst"), plainBuild, "plain single file output is report.txt.zst");
+                Check(window.OutputPreviewText.Text.EndsWith(plainBuild, StringComparison.Ordinal),
+                    "the single-file preview matches the bare stream output");
+
+                window.NameBox.Text = "bundle.tar";
+                Equal(".zst", window.SuffixText.Text, "an explicit .tar name only needs the stream extension appended");
+                Check(RequiresTarWrap(window), "an explicit .tar name requires TAR wrapping");
+                var tarBuild = BuildOutputPath(window);
+                Equal(Path.Combine(root, "bundle.tar.zst"), tarBuild, "bundle.tar becomes bundle.tar.zst without doubling .tar");
+                Check(window.OutputPreviewText.Text.EndsWith(tarBuild, StringComparison.Ordinal),
+                    "the preview matches the .tar-wrapped output");
+
+                window.NameBox.Text = "bundle.tar.zst";
+                Equal(".tar.zst", window.SuffixText.Text, "a full compound name shows the compound suffix");
+                Check(RequiresTarWrap(window), "a full compound name requires TAR wrapping");
+                Equal(Path.Combine(root, "bundle.tar.zst"), BuildOutputPath(window), "an existing .tar.zst name is not duplicated");
+                Check(window.OutputPreviewText.Text.EndsWith(Path.Combine(root, "bundle.tar.zst"), StringComparison.Ordinal),
+                    "the preview keeps the compound name");
+
+                window.NameBox.Text = "bundle";
+                Equal(".zst", window.SuffixText.Text, "a plain name returns to the bare stream suffix");
+                Check(!RequiresTarWrap(window), "a plain name with a single file does not wrap");
+                Equal(Path.Combine(root, "bundle.zst"), BuildOutputPath(window), "a plain name becomes bundle.zst");
+            }
+            finally
+            {
+                window.Close();
+            }
+
+            // A directory whose name already ends in .tar still gets exactly one .tar in the output name.
+            var tarDir = Path.Combine(root, "folder.tar");
+            Directory.CreateDirectory(tarDir);
+            var dirWindow = SelectStreamFormat(new CreateArchiveWindow(null, session, [tarDir]), "zstd");
+            try
+            {
+                Check(RequiresTarWrap(dirWindow), "a directory input always wraps");
+                // Switching format strips the recognized archive suffix from the name ("folder"),
+                // so the default output is the usual "<name>.tar.zst" with a single .tar layer.
+                Equal(Path.Combine(root, "folder.tar.zst"), BuildOutputPath(dirWindow),
+                    "a directory named *.tar gets a single .tar.zst output name");
+                // If the user types the ".tar" back in, only the stream extension is appended.
+                dirWindow.NameBox.Text = "folder.tar";
+                Equal(".zst", dirWindow.SuffixText.Text, "an explicit *.tar directory name only shows the appended stream extension");
+                Equal(Path.Combine(root, "folder.tar.zst"), BuildOutputPath(dirWindow),
+                    "an explicit *.tar directory name still yields a single .tar.zst suffix");
+            }
+            finally
+            {
+                dirWindow.Close();
+            }
+        }
+        finally
+        {
+            DeleteTestRoot(root);
+        }
     }
 }

@@ -300,33 +300,18 @@
                             </Border>
                         </StackPanel>
 
-                        <!-- ==================== 2: 压缩与预设 ==================== -->
+                        <!-- ==================== 2: 压缩与密码本 ==================== -->
                         <StackPanel x:Name="CompressPanel" Visibility="Collapsed">
                             <Border Style="{StaticResource SettingsCardStyle}">
                                 <StackPanel>
                                     <TextBlock Text="{DynamicResource Loc.Settings.DefaultBehaviorTitle}" Style="{StaticResource SettingsCardTitleStyle}" />
-                                    <CheckBox x:Name="RememberLastCheck" Content="{DynamicResource Loc.Settings.RememberLast}" Style="{StaticResource SettingsCheckBoxStyle}"
-                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
                                     <CheckBox x:Name="SuppressCompressPromptCheck" Content="{DynamicResource Loc.Settings.SuppressCompressPrompt}" Style="{StaticResource SettingsCheckBoxStyle}"
                                               Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
                                     <CheckBox x:Name="SuppressExtractPromptCheck" Content="{DynamicResource Loc.Settings.SuppressExtractPrompt}" Style="{StaticResource SettingsCheckBoxStyle}"
                                               Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <CheckBox x:Name="DeleteSourceToRecycleBinCheck" Content="{DynamicResource Loc.Settings.DeleteSourceToRecycleBin}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
                                 </StackPanel>
-                            </Border>
-
-                            <Border Style="{StaticResource SettingsCardStyle}">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
-                                        <TextBlock Text="{DynamicResource Loc.Settings.PresetsTitle}" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
-                                        <TextBlock x:Name="PresetSummaryText" Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
-                                    </StackPanel>
-                                    <Button Grid.Column="1" Content="{DynamicResource Loc.Settings.ManagePresets}" Style="{StaticResource SettingsActionButtonStyle}"
-                                            Click="OpenPresetManager_Click" />
-                                </Grid>
                             </Border>
 
                             <Border Style="{StaticResource SettingsCardStyle}">

@@ -93,7 +93,9 @@ typedef int32_t (__stdcall *HZ_OverwriteCallback)(
 /*
  * File-committed callback, used by HZ_ExtractArchiveEx. It is invoked once
  * for every regular file only after the temporary output has been
- * successfully promoted to its final name with MoveFileEx. Directories,
+ * successfully promoted to its final name by a handle-relative rename
+ * (FILE_RENAME_INFO::RootDirectory = guarded parent directory handle).
+ * Directories,
  * skipped items, failed items and cancelled items are never reported, and
  * temporary paths are never reported. finalPath is the committed destination
  * (including an overwrite-callback RENAME destination) and is valid only for
@@ -242,15 +244,40 @@ HZ_API void HZ_CloseArchive(HZ_Archive* archive);
  *   stripSingleTopFolder: when non-zero and the archive is a single-folder
  *                         tree, removes that leading folder from outputs.
  *   overwriteCb        : NULL means overwrite existing files silently.
- * Default extraction never writes outside destDir; unsafe paths (absolute,
- * drive/ADS, or containing '..') are rejected. Existing junctions/symlinks
- * below destDir are also rejected. Each file is written to a sibling temp
- * file and promoted to its final name only after 7-Zip reports a verified
- * item; the path is re-checked for reparse points after the temp file is
- * created and again immediately before the move. A decode error or
- * cancellation leaves a pre-existing target intact and removes the temp file.
- * An explicit overwrite-callback RENAME path is caller-selected and may point
- * outside destDir.
+ * Default extraction never writes outside destDir. Unsafe entry paths
+ * (absolute, drive, ADS, wildcard, Windows reserved device name, trailing
+ * dot/space, or containing '..') are rejected in extract AND test/validation
+ * mode. The destination is opened component by component from the volume or
+ * UNC share root as directory handles; every component is checked to be a
+ * plain directory, so existing junctions/symlinks below destDir are rejected.
+ * All extraction I/O is handle-relative and never re-parses a path: each file
+ * is created as a unique sibling temporary file (exclusive create, 128-bit
+ * random name component) relative to its guarded parent directory handle and
+ * promoted to its final leaf name relative to that same handle only after
+ * 7-Zip reports a verified item. Because the kernel resolves relative to the
+ * opened directory object, a guarded directory that is converted in place to
+ * a junction (FSCTL_SET_REPARSE_POINT) after it was opened cannot redirect
+ * the create or the rename; the operation fails and nothing is written
+ * outside. Failed/cancelled items are cleaned up through their file handle,
+ * and directory metadata is written through the held directory handle. A
+ * decode error or cancellation leaves a pre-existing target intact and
+ * removes the temp file. An explicit overwrite-callback RENAME path is
+ * caller-selected and may point outside destDir; its parent chain is guarded
+ * with the same rules before use.
+ *
+ * Overwrite authorization: an existing destination is replaced only when it
+ * existed at the existence check AND an overwrite was actually chosen for it
+ * (overwriteCb returned OVERWRITE/OVERWRITE_ALL, or overwriteCb is NULL and the
+ * documented default "overwrite existing files" applies). A target that did
+ * not exist at the check, a RENAME destination, SKIP/SKIP_ALL and CANCEL never
+ * authorize a replace: if a file appears at that name before commit, the
+ * non-replacing promote fails, the file is preserved and extraction reports an
+ * error (ERROR_FILE_EXISTS when the new destination is a complete file). An
+ * authorized overwrite of a read-only target clears only the READONLY bit on
+ * that target through a handle-relative, no-follow open and then replaces it
+ * (the new item's metadata is applied afterwards). The RENAME destination leaf
+ * must be a valid Windows file name (no reserved device name, trailing dot or
+ * space, ADS colon, wildcard or control character).
  *
  * Metadata: for regular files the archived Attrib (ReadOnly/Hidden/System/
  * Archive/NotContentIndexed), CreationTime, LastAccessTime and LastWriteTime
@@ -301,6 +328,27 @@ HZ_API int32_t HZ_ExtractArchiveEx(
  * inputPaths are files/directories; each is stored under its own base name,
  * directories recursively with '/' separators.
  *
+ * Every creation path (plain new, overwrite=1, append=1 and volume= staging)
+ * first writes a unique sibling temporary file and closes it; the final name
+ * is published only after the handler completed successfully. A plain new
+ * archive is published without replacing an existing file, so a target that
+ * appears concurrently is never overwritten; overwrite=1/append=1 keep their
+ * atomic-replace semantics and volume= keeps its split-into-volumes semantics.
+ * Failed or cancelled creates remove their temporary file.
+ *
+ * Cross-process serialization: append=1 and overwrite=1 of an EXISTING archive
+ * take an exclusive sidecar lock "<archive>.hz-update.lock" in the archive's
+ * directory before the old archive is read/replaced and hold it until the
+ * replacement is published (or the call fails). Another updater of the same
+ * archive fails immediately with ERROR_SHARING_VIOLATION (0x80070020) and a
+ * message naming the lock; it must be retried. The lock is a
+ * DELETE_ON_CLOSE handle, so it is released and removed by the OS when the
+ * process exits for any reason. A target that does not exist is not locked:
+ * plain creation (also overwrite=1 on a missing target) publishes without
+ * replacing and never leaves a lock file behind. HZ_DeleteArchiveItems(Ex) and
+ * HZ_RenameArchiveItem(Ex) take the same lock for their whole
+ * read-modify-write-publish cycle.
+ *
  * formatName: archive handler name, e.g. "7z", "zip", "tar" (case-insensitive).
  * optionsKv : optional ';' or newline separated key=value list:
  *               level=0..22 | method=ZSTD|LZMA2|Deflate|... | threads=1..256
@@ -336,6 +384,13 @@ HZ_API int32_t HZ_ExtractArchiveEx(
  *                            output.001, output.002, ...; cannot be combined
  *                            with append/overwrite. Opening the ".001" path
  *                            transparently reads all consecutive volumes.
+ *                            Volumes are first written to random temporary
+ *                            names and only then published without replacing
+ *                            an existing file: output.002..N first, output.001
+ *                            last. A failure (or a killed process) therefore
+ *                            never leaves a partial final-named volume; any
+ *                            publish conflict removes the volumes published by
+ *                            this call and all temporary volumes.
  *                            Existing multi-volume sets cannot be modified by
  *                            this ABI; extract or recreate them instead.
  *             Unknown keys are rejected to avoid silent misconfiguration.
@@ -370,7 +425,9 @@ HZ_API int32_t HZ_CreateOrUpdateArchive(
  * Removes selected entry indices from an existing 7z/zip archive using a
  * temporary rewrite and atomic replace. Original archive is preserved on any
  * failure. Compatibility entry point: encrypted archives need the Ex variant below.
- * Multi-volume ".001" sets and out-of-range indices are rejected.
+ * Multi-volume ".001" sets and out-of-range indices are rejected. The update
+ * holds "<archive>.hz-update.lock" (see HZ_CreateOrUpdateArchive); a concurrent
+ * updater fails with ERROR_SHARING_VIOLATION.
  */
 HZ_API int32_t HZ_DeleteArchiveItems(
     HZ_Engine* engine,
@@ -384,7 +441,12 @@ HZ_API int32_t HZ_DeleteArchiveItems(
 /*
  * Renames one entry (or directory prefix) inside an existing 7z/zip archive
  * using a temporary rewrite and atomic replace. Rejects empty names, '..',
- * absolute paths, ADS colons, duplicates, and multi-volume ".001" sets.
+ * absolute paths, ADS colons, wildcards, trailing dots/spaces, Windows
+ * reserved device names, duplicates, file/directory tree conflicts in the
+ * resulting path set, and multi-volume ".001" sets. Path rules are shared with
+ * extraction, so a rename cannot produce an entry that extraction would reject.
+ * Holds "<archive>.hz-update.lock" for the whole update; a concurrent updater
+ * fails with ERROR_SHARING_VIOLATION.
  * Compatibility entry point: encrypted archives need the Ex variant below.
  */
 HZ_API int32_t HZ_RenameArchiveItem(
@@ -399,7 +461,9 @@ HZ_API int32_t HZ_RenameArchiveItem(
 /*
  * Removes selected entry indices from an existing 7z/zip archive using a
  * temporary rewrite and atomic replace. Original archive is preserved on any
- * failure. Multi-volume ".001" sets are rejected.
+ * failure. Multi-volume ".001" sets are rejected. Holds
+ * "<archive>.hz-update.lock" for the whole read-modify-write-publish cycle; a
+ * concurrent updater of the same archive fails with ERROR_SHARING_VIOLATION.
  * PE/SFX containers opened through the SFX fallback are rejected with
  * E_NOTIMPL (a rewrite would drop the PE stub); the file is left unchanged.
  * encryptHeaders: -1 preserves existing header encryption, 0 off, 1 on.
@@ -423,8 +487,13 @@ HZ_API int32_t HZ_DeleteArchiveItemsEx(
 /*
  * Renames one entry (or directory prefix) inside an existing 7z/zip archive
  * using a temporary rewrite and atomic replace. Rejects empty names, '..',
- * absolute paths, ADS colons, self-descendant directory moves, and duplicates.
- * Multi-volume ".001" sets are rejected. encryptHeaders has the same tri-state
+ * absolute paths, ADS colons, wildcards, trailing dots/spaces, Windows
+ * reserved device names, self-descendant directory moves, duplicates, and
+ * file/directory tree conflicts in the resulting path set (path rules are
+ * shared with extraction). Multi-volume ".001" sets are rejected.
+ * Holds "<archive>.hz-update.lock" for the whole update; a concurrent updater
+ * fails with ERROR_SHARING_VIOLATION.
+ * encryptHeaders has the same tri-state
  * behavior and plain-to-encrypted restriction as HZ_DeleteArchiveItemsEx.
  * PE/SFX containers opened through the SFX fallback are rejected with
  * E_NOTIMPL (a rewrite would drop the PE stub); the file is left unchanged.

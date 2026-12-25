@@ -27,8 +27,8 @@
   <data name="Common.Replace" xml:space="preserve"><value>Replace</value></data>
   <data name="Common.Yes" xml:space="preserve"><value>Yes</value></data>
   <data name="Common.No" xml:space="preserve"><value>No</value></data>
-  <data name="Common.Auto" xml:space="preserve"><value>* Auto</value></data>
-  <data name="Common.AutoThreads" xml:space="preserve"><value>* {0} (Auto)</value></data>
+  <data name="Common.Auto" xml:space="preserve"><value>Auto</value></data>
+  <data name="Common.AutoThreads" xml:space="preserve"><value>{0} (Auto)</value></data>
   <data name="Common.MoveUp" xml:space="preserve"><value>Move up</value></data>
   <data name="Common.MoveDown" xml:space="preserve"><value>Move down</value></data>
   <data name="Common.ResetDefault" xml:space="preserve"><value>Reset</value></data>
@@ -43,7 +43,7 @@
   <data name="Common.WrongPasswordTitle" xml:space="preserve"><value>Incorrect password</value></data>
   <data name="Common.PasswordBookEmpty" xml:space="preserve"><value>Password book is empty</value></data>
   <data name="Common.PasswordBookPickTooltip" xml:space="preserve"><value>Choose a saved password</value></data>
-  <data name="Common.PasswordBookButton" xml:space="preserve"><value>Passwords...</value></data>
+  <data name="Common.PasswordBookButton" xml:space="preserve"><value>Passwords</value></data>
   <data name="Common.ShowPassword" xml:space="preserve"><value>Show password</value></data>
   <data name="Common.BusyMessage" xml:space="preserve"><value>Another task is currently running. Please wait for it to finish.</value></data>
   <data name="Common.EmptyNotAllowed" xml:space="preserve"><value>This field cannot be empty.</value></data>
@@ -107,11 +107,14 @@
 {0}</value></data>
   <data name="Msg.DragExtractFailed" xml:space="preserve"><value>Drag-out failed: {0}</value></data>
   <data name="Msg.DragEntryMissing" xml:space="preserve"><value>Could not extract the dragged file from the archive.</value></data>
+<data name="Msg.ExternalArgsFailed" xml:space="preserve"><value>Could not process the forwarded launch arguments: {0}</value></data>
 
   <data name="Cmd.AddSelectFirst" xml:space="preserve"><value>Select files or folders to compress first.</value></data>
   <data name="Cmd.InputMissing" xml:space="preserve"><value>One or more input paths do not exist.</value></data>
-  <data name="Cmd.DeleteSourceSkippedInside" xml:space="preserve"><value>Skipped "Delete source after compressing": the output archive is inside (or identical to) a selected source path. Recycling the source would delete the new archive, so all source files were kept.</value></data>
+  <data name="Cmd.DeleteSourceSkippedInside" xml:space="preserve"><value>Skipped "Delete source after compressing": the output archive is inside (or identical to) a selected source path. Deleting the source would remove the new archive, so all source files were kept.</value></data>
   <data name="Cmd.DeleteSourceSkippedMissing" xml:space="preserve"><value>The newly created output archive could not be found. Skipped deleting sources and kept all source files.</value></data>
+<data name="Cmd.DeleteSourceEmptyPath" xml:space="preserve"><value>The path is empty.</value></data>
+<data name="Cmd.DeleteSourceStillExists" xml:space="preserve"><value>The item still exists (it may be in use or access was denied).</value></data>
   <data name="Cmd.VolumeTargetExists" xml:space="preserve"><value>Creating split volumes requires that the target archive does not already exist (a matching volume such as .001 was found). Move or rename the existing volumes, or choose a different output name or folder.</value></data>
   <data name="Cmd.ConfirmReplaceArchive" xml:space="preserve"><value>Target file "{0}" already exists.
 The original archive will be kept until the new one finishes writing successfully.</value></data>
@@ -122,20 +125,33 @@ The original archive will be kept until the new one finishes writing successfull
   <data name="Cmd.PackingTar" xml:space="preserve"><value>Packing into TAR...</value></data>
   <data name="Cmd.BuildingSfx" xml:space="preserve"><value>Building self-extracting executable...</value></data>
   <data name="Cmd.CompressDoneTitle" xml:space="preserve"><value>Compression complete</value></data>
-  <data name="Cmd.CompressDoneMsg" xml:space="preserve"><value>Archive created:
-{0}</value></data>
   <data name="Cmd.CompressSummaryCounts" xml:space="preserve"><value>{0} folders, {1} files compressed</value></data>
   <data name="Cmd.CompressSizeFmt" xml:space="preserve"><value>Archive size: {0}</value></data>
   <data name="Cmd.CompressEachSummaryCounts" xml:space="preserve"><value>{0} archives created · {1} folders, {2} files compressed</value></data>
   <data name="Cmd.CompressHashBtn" xml:space="preserve"><value>Archive hashes</value></data>
   <data name="Cmd.DeleteSourcesBtn" xml:space="preserve"><value>Delete sources</value></data>
   <data name="Cmd.DeleteSourcesConfirm" xml:space="preserve"><value>Move the {0} source items to the Recycle Bin?</value></data>
+  <data name="Cmd.DeleteSourcesPermanentConfirm" xml:space="preserve"><value>Permanently delete the {0} compressed source items?
+
+Permanent deletion does not use the Recycle Bin and cannot be undone.</value></data>
+<data name="Cmd.DeletePermanentButton" xml:space="preserve"><value>Delete permanently</value></data>
+<data name="Cmd.DeleteSourcesRecycleFailed" xml:space="preserve"><value>{0} source items could not be moved to the Recycle Bin:
+{1}</value></data>
+<data name="Cmd.DeleteSourcesDeleteFailed" xml:space="preserve"><value>{0} source items could not be permanently deleted (they remain on disk):
+{1}</value></data>
+<data name="Cmd.AutoRecycleSourcesFailed" xml:space="preserve"><value>Compression completed, but {0} source items could not be moved to the Recycle Bin:
+{1}</value></data>
+<data name="Cmd.AutoDeleteSourcesFailed" xml:space="preserve"><value>Compression completed, but {0} source items could not be permanently deleted (they remain on disk):
+{1}</value></data>
   <data name="Cmd.SourcesRecycled" xml:space="preserve"><value>Source items moved to the Recycle Bin.</value></data>
+  <data name="Cmd.SourcesDeleted" xml:space="preserve"><value>Source items permanently deleted.</value></data>
   <data name="Cmd.ExtractSummaryCounts" xml:space="preserve"><value>{0} folders, {1} files extracted</value></data>
   <data name="Cmd.SmartExtractSummaryCounts" xml:space="preserve"><value>{0} / {1} archives · {2} folders, {3} files extracted</value></data>
   <data name="Cmd.DeleteArchiveBtn" xml:space="preserve"><value>Delete archive</value></data>
   <data name="Cmd.DeleteArchiveConfirm" xml:space="preserve"><value>Move the original archive ({0} files) to the Recycle Bin?</value></data>
   <data name="Cmd.ArchiveRecycled" xml:space="preserve"><value>Original archive moved to the Recycle Bin.</value></data>
+<data name="Cmd.DeleteArchiveFailed" xml:space="preserve"><value>{0} archive file(s) could not be moved to the Recycle Bin:
+{1}</value></data>
   <data name="Cmd.CompressFailedTitle" xml:space="preserve"><value>Compression failed</value></data>
 
   <data name="Cmd.EachTitle" xml:space="preserve"><value>Compress separately</value></data>
@@ -159,8 +175,13 @@ Failed:
 {1}</value></data>
   <data name="Cmd.EachRecycleHeader" xml:space="preserve"><value>
 
-The following sources were not recycled (recycling would delete the new archive or no output was found):
+The following sources were not deleted (deleting would remove the new archive or no output was found):
 {0}</value></data>
+<data name="Cmd.EachDeleteFailedHeader" xml:space="preserve"><value>
+
+The following source items could not be deleted (they remain on disk):
+{0}</value></data>
+<data name="Cmd.EachDeleteFailedItem" xml:space="preserve"><value>{0} ({1})</value></data>
 
   <data name="Cmd.ExtractSelectFirst" xml:space="preserve"><value>Open an archive or select an archive file to extract.</value></data>
   <data name="Cmd.NoExtractableItems" xml:space="preserve"><value>The selected items contain no extractable files.</value></data>
@@ -169,8 +190,6 @@ The following sources were not recycled (recycling would delete the new archive 
   <data name="Cmd.ExtractingTitle" xml:space="preserve"><value>Extracting</value></data>
   <data name="Cmd.WritingExtracted" xml:space="preserve"><value>Writing extracted files...</value></data>
   <data name="Cmd.ExtractDoneTitle" xml:space="preserve"><value>Extraction complete</value></data>
-  <data name="Cmd.ExtractDoneMsg" xml:space="preserve"><value>Extracted to:
-{0}</value></data>
   <data name="Cmd.ExtractZoneWarning" xml:space="preserve"><value>
 
 Could not apply the Zone.Identifier mark to {0} extracted files.</value></data>
@@ -179,9 +198,8 @@ Could not apply the Zone.Identifier mark to {0} extracted files.</value></data>
 
   <data name="Cmd.SmartExtractTitle" xml:space="preserve"><value>Smart extract</value></data>
   <data name="Cmd.SmartExtractNone" xml:space="preserve"><value>No supported archive files were found to extract.</value></data>
+<data name="Cmd.SmartExtractUnsafeDestination" xml:space="preserve"><value>Could not determine a safe extraction folder for "{0}": {1}</value></data>
   <data name="Cmd.SmartExtractPickFolder" xml:space="preserve"><value>Choose destination folder for smart extract</value></data>
-  <data name="Cmd.SmartExtractDone" xml:space="preserve"><value>Smart extract finished: {0} / {1} archives.
-Destination: {2}</value></data>
 
   <data name="Cmd.TestSelectFirst" xml:space="preserve"><value>Open an archive or select an archive file to test.</value></data>
   <data name="Cmd.TestingTitle" xml:space="preserve"><value>Testing</value></data>
@@ -208,16 +226,11 @@ Please re-enter the password:</value></data>
   <data name="Cmd.RenamingTitle" xml:space="preserve"><value>Renaming entry</value></data>
   <data name="Cmd.RenameFailedTitle" xml:space="preserve"><value>Rename failed</value></data>
   <data name="Cmd.ItemExists" xml:space="preserve"><value>An item with the same name already exists.</value></data>
-  <data name="Cmd.ItemExistsNamed" xml:space="preserve"><value>An item with the same name already exists: {0}</value></data>
   <data name="Cmd.RenameFailedMsg" xml:space="preserve"><value>Rename failed: {0}</value></data>
   <data name="Cmd.NewFolderTitle" xml:space="preserve"><value>New folder</value></data>
   <data name="Cmd.NewFolderLabel" xml:space="preserve"><value>Folder name:</value></data>
   <data name="Cmd.NewFolderDefault" xml:space="preserve"><value>New Folder</value></data>
   <data name="Cmd.NewFolderFailed" xml:space="preserve"><value>Unable to create folder: {0}</value></data>
-  <data name="Cmd.NewFileTitle" xml:space="preserve"><value>New file</value></data>
-  <data name="Cmd.NewFileLabel" xml:space="preserve"><value>File name:</value></data>
-  <data name="Cmd.NewFileDefault" xml:space="preserve"><value>New File.txt</value></data>
-  <data name="Cmd.NewFileFailed" xml:space="preserve"><value>Unable to create file: {0}</value></data>
 
   <data name="Cmd.ClipboardTitle" xml:space="preserve"><value>Clipboard</value></data>
   <data name="Cmd.ClipboardWriteFailed" xml:space="preserve"><value>Unable to write to clipboard: {0}</value></data>
@@ -232,12 +245,6 @@ Please re-enter the password:</value></data>
 {0}
 
 Overwrite this file?</value></data>
-  <data name="Cmd.MoveToFolder" xml:space="preserve"><value>Move to folder</value></data>
-  <data name="Cmd.CopyToFolder" xml:space="preserve"><value>Copy to folder</value></data>
-  <data name="Cmd.MoveTitle" xml:space="preserve"><value>Move</value></data>
-  <data name="Cmd.CopyTitle" xml:space="preserve"><value>Copy</value></data>
-  <data name="Cmd.CopyMovePartialFailed" xml:space="preserve"><value>Some items could not be processed:
-{0}</value></data>
 
   <data name="Cmd.OpeningEntryTitle" xml:space="preserve"><value>Opening entry</value></data>
   <data name="Cmd.OpenEntryFailedTitle" xml:space="preserve"><value>Failed to open entry</value></data>
@@ -287,7 +294,7 @@ Please re-enter the password:</value></data>
   <data name="Settings.Title" xml:space="preserve"><value>Options</value></data>
   <data name="Settings.NavGeneral" xml:space="preserve"><value>General</value></data>
   <data name="Settings.NavAppearance" xml:space="preserve"><value>Appearance</value></data>
-  <data name="Settings.NavCompress" xml:space="preserve"><value>Compression &amp; Presets</value></data>
+  <data name="Settings.NavCompress" xml:space="preserve"><value>Compression &amp; Passwords</value></data>
   <data name="Settings.NavFilesTools" xml:space="preserve"><value>Files &amp; Tools</value></data>
   <data name="Settings.NavAbout" xml:space="preserve"><value>About</value></data>
   <data name="Settings.PortableTitle" xml:space="preserve"><value>Installed Edition Integration</value></data>
@@ -333,13 +340,9 @@ Please re-enter the password:</value></data>
   <data name="Settings.PreviewLabel" xml:space="preserve"><value>Preview</value></data>
   <data name="Settings.PreviewSample" xml:space="preserve"><value>HelloZip Font Preview 0123456789 · Compress &amp; Extract</value></data>
   <data name="Settings.DefaultBehaviorTitle" xml:space="preserve"><value>Default behavior</value></data>
-  <data name="Settings.RememberLast" xml:space="preserve"><value>Remember last compression settings</value></data>
   <data name="Settings.SuppressCompressPrompt" xml:space="preserve"><value>Disable completion prompt after compressing</value></data>
   <data name="Settings.SuppressExtractPrompt" xml:space="preserve"><value>Disable completion prompt after extracting</value></data>
-  <data name="Settings.PresetsTitle" xml:space="preserve"><value>Compression presets</value></data>
-  <data name="Settings.ManagePresets" xml:space="preserve"><value>Manage presets</value></data>
-  <data name="Settings.PresetCountFmt" xml:space="preserve"><value>{0} presets saved</value></data>
-  <data name="Settings.PresetEmpty" xml:space="preserve"><value>No presets yet. Click "Save preset" in Create Archive to add one.</value></data>
+  <data name="Settings.DeleteSourceToRecycleBin" xml:space="preserve"><value>Move deleted sources to the Recycle Bin (off: permanently delete, no Recycle Bin)</value></data>
   <data name="Settings.PasswordBookTitle" xml:space="preserve"><value>Password book</value></data>
   <data name="Settings.ManagePasswordBook" xml:space="preserve"><value>Manage passwords</value></data>
   <data name="Settings.PasswordCountFmt" xml:space="preserve"><value>{0} passwords saved</value></data>
@@ -364,10 +367,10 @@ Please re-enter the password:</value></data>
   <data name="Settings.PickExternalTool" xml:space="preserve"><value>Select external program</value></data>
   <data name="Settings.ExeFilter" xml:space="preserve"><value>Executables (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|All files (*.*)|*.*</value></data>
   <data name="Settings.ResetAllTitle" xml:space="preserve"><value>Reset to defaults</value></data>
-  <data name="Settings.ResetAllDesc" xml:space="preserve"><value>Restore appearance, font, menus, extraction strategy, work folder, and external tools to factory defaults. Saved presets and passwords are kept.</value></data>
+  <data name="Settings.ResetAllDesc" xml:space="preserve"><value>Restore appearance, font, menus, extraction strategy, work folder, and external tools to factory defaults. Saved passwords are kept.</value></data>
   <data name="Settings.ResetAllConfirm" xml:space="preserve"><value>Reset all settings to factory defaults?
 
-This resets font, appearance, menus, extraction strategy, work folder, and external tools. Saved compression presets and password book entries will be kept.</value></data>
+This resets font, appearance, menus, extraction strategy, work folder, and external tools. Saved password book entries will be kept.</value></data>
   <data name="Settings.ResetAllFailed" xml:space="preserve"><value>Failed to reset settings: configuration storage is read-only.</value></data>
   <data name="Settings.SaveFailed" xml:space="preserve"><value>Failed to save settings: configuration storage is read-only.</value></data>
   <data name="Settings.AboutVersionFmt" xml:space="preserve"><value>HelloZip {0}.{1}.{2} (x64)</value></data>
@@ -403,41 +406,31 @@ This resets font, appearance, menus, extraction strategy, work folder, and exter
 
   <!-- Create Archive window -->
   <data name="Create.Title" xml:space="preserve"><value>Create archive</value></data>
-  <data name="Create.ItemsHeader" xml:space="preserve"><value>Items to archive</value></data>
   <data name="Create.ColPath" xml:space="preserve"><value>File path</value></data>
   <data name="Create.SummaryWithSize" xml:space="preserve"><value>{0} items, total size: {1}</value></data>
   <data name="Create.SummaryNoSize" xml:space="preserve"><value>{0} items</value></data>
-  <data name="Create.SettingsHeader" xml:space="preserve"><value>Archive settings</value></data>
-  <data name="Create.PresetLabel" xml:space="preserve"><value>Preset:</value></data>
-  <data name="Create.LastUsed" xml:space="preserve"><value>Last used settings</value></data>
-  <data name="Create.SavePreset" xml:space="preserve"><value>Save preset</value></data>
   <data name="Create.SaveTo" xml:space="preserve"><value>Save to:</value></data>
   <data name="Create.PickFolderTooltip" xml:space="preserve"><value>Choose destination folder</value></data>
   <data name="Create.FileName" xml:space="preserve"><value>File name:</value></data>
   <data name="Create.Format" xml:space="preserve"><value>Format:</value></data>
   <data name="Create.Level" xml:space="preserve"><value>Level:</value></data>
-  <data name="Create.Level0" xml:space="preserve"><value>0 - Store</value></data>
-  <data name="Create.Level1" xml:space="preserve"><value>1 - Fastest</value></data>
-  <data name="Create.Level3" xml:space="preserve"><value>3 - Fast</value></data>
-  <data name="Create.Level5" xml:space="preserve"><value>5 - Normal</value></data>
-  <data name="Create.Level6" xml:space="preserve"><value>6 - High</value></data>
-  <data name="Create.Level7" xml:space="preserve"><value>7 - Maximum</value></data>
-  <data name="Create.Level9" xml:space="preserve"><value>9 - Ultra</value></data>
-  <data name="Create.Level10" xml:space="preserve"><value>10 - Very high (fast)</value></data>
-  <data name="Create.Level11" xml:space="preserve"><value>11 - Max (Brotli)</value></data>
-  <data name="Create.Level12" xml:space="preserve"><value>12 - Extra high</value></data>
-  <data name="Create.Level15" xml:space="preserve"><value>15 - Deep</value></data>
-  <data name="Create.Level19" xml:space="preserve"><value>19 - Ultra (ZSTD)</value></data>
-  <data name="Create.Level22" xml:space="preserve"><value>22 - Maximum (slow)</value></data>
+  <data name="Create.LevelStore" xml:space="preserve"><value>Store</value></data>
+  <data name="Create.LevelUltraFast" xml:space="preserve"><value>Ultra fast</value></data>
+  <data name="Create.LevelFast" xml:space="preserve"><value>Fast</value></data>
+  <data name="Create.LevelStandard" xml:space="preserve"><value>Standard</value></data>
+  <data name="Create.LevelHigh" xml:space="preserve"><value>High</value></data>
+  <data name="Create.LevelMax" xml:space="preserve"><value>Maximum</value></data>
   <data name="Create.VolumeSize" xml:space="preserve"><value>Split size:</value></data>
   <data name="Create.NoSplit" xml:space="preserve"><value>No split</value></data>
-  <data name="Create.AppendCheck" xml:space="preserve"><value>Append to existing archive</value></data>
-  <data name="Create.AppendTooltip" xml:space="preserve"><value>Supported for existing 7z / zip / tar / wim archives (password required if encrypted). Sources are not deleted when appending.</value></data>
   <data name="Create.Password" xml:space="preserve"><value>Password:</value></data>
   <data name="Create.EncryptHeaders" xml:space="preserve"><value>Encrypt file names</value></data>
-  <data name="Create.DeleteAfter" xml:space="preserve"><value>Delete sources after compressing</value></data>
-  <data name="Create.DeleteAfterTooltip" xml:space="preserve"><value>Moves source files to the Recycle Bin after compression succeeds</value></data>
-  <data name="Create.CompressEach" xml:space="preserve"><value>Compress each item separately</value></data>
+  <data name="Create.CreateSfx" xml:space="preserve"><value>Create SFX archive</value></data>
+  <data name="Create.CreateSfxTooltip" xml:space="preserve"><value>Creates a self-extracting .exe archive (requires external 7z.sfx / 7zCon.sfx; configurable in Advanced options)</value></data>
+  <data name="Create.DeleteAfter" xml:space="preserve"><value>Delete sources after</value></data>
+<data name="Create.DeleteAfterPermanent" xml:space="preserve"><value>Permanently delete sources after (no Recycle Bin)</value></data>
+<data name="Create.DeleteAfterTooltipRecycle" xml:space="preserve"><value>After compressing, source files are moved to the Recycle Bin and can be restored from there.</value></data>
+<data name="Create.DeleteAfterTooltipPermanent" xml:space="preserve"><value>After compressing, source files are permanently deleted: they do not go to the Recycle Bin and cannot be restored.</value></data>
+  <data name="Create.CompressEach" xml:space="preserve"><value>Compress each separately</value></data>
   <data name="Create.CompressEachTooltip" xml:space="preserve"><value>Creates a separate archive for each file or folder in the list</value></data>
   <data name="Create.FormatSettingsFmt" xml:space="preserve"><value>{0} settings</value></data>
   <data name="Create.TarSettings" xml:space="preserve"><value>TAR settings</value></data>
@@ -446,9 +439,8 @@ This resets font, appearance, menus, extraction strategy, work folder, and exter
   <data name="Create.TarPaxDefault" xml:space="preserve"><value>PAX (Recommended, Unicode)</value></data>
   <data name="Create.StreamTarHint" xml:space="preserve"><value>Single-file stream format. Folders or multiple items are packed as TAR first (.tar.{0}).</value></data>
   <data name="Create.StreamFileHint" xml:space="preserve"><value>Single-file stream format (no encryption). Original extension is kept so extracting restores it.</value></data>
-  <data name="Create.MethodLabel" xml:space="preserve"><value>Method:</value></data>
+  <data name="Create.MethodLabel" xml:space="preserve"><value>Algorithm:</value></data>
   <data name="Create.TarMethodLabel" xml:space="preserve"><value>Mode:</value></data>
-  <data name="Create.TarStoreOnly" xml:space="preserve"><value>Archive only (no compression)</value></data>
   <data name="Create.DictSize" xml:space="preserve"><value>Dictionary:</value></data>
   <data name="Create.Solid" xml:space="preserve"><value>Solid mode:</value></data>
   <data name="Create.SolidOn" xml:space="preserve"><value>Solid (On)</value></data>
@@ -462,9 +454,7 @@ This resets font, appearance, menus, extraction strategy, work folder, and exter
   <data name="Create.PreviewSfxFmt" xml:space="preserve"><value>SFX output: {0}</value></data>
   <data name="Create.PreviewOutputFmt" xml:space="preserve"><value>Output: {0}</value></data>
   <data name="Create.PreviewVolumeFmt" xml:space="preserve"><value>Split output: {0}.001 ...</value></data>
-  <data name="Create.PresetTitle" xml:space="preserve"><value>Compression presets</value></data>
-  <data name="Create.PresetUnsupportedFormat" xml:space="preserve"><value>Preset "{0}" uses format "{1}", which is not supported in this version. Preset was not applied.</value></data>
-  <data name="Create.PresetUnsupportedVolume" xml:space="preserve"><value>Preset "{0}" uses split size "{1}", which cannot be represented in this version. Preset was not applied. Choose or recreate the preset.</value></data>
+  <data name="Create.PreviewTagAppend" xml:space="preserve"><value>append</value></data>
   <data name="Create.ErrFolderMissing" xml:space="preserve"><value>Choose an existing destination folder.</value></data>
   <data name="Create.ErrInvalidName" xml:space="preserve"><value>Enter a valid archive file name.</value></data>
   <data name="Create.ErrHeaderPassword" xml:space="preserve"><value>A password is required when "Encrypt file names" is checked.</value></data>
@@ -472,6 +462,10 @@ This resets font, appearance, menus, extraction strategy, work folder, and exter
   <data name="Create.ErrSfxModule" xml:space="preserve"><value>Choose a valid SFX module.</value></data>
   <data name="Create.ErrVolumeExists" xml:space="preserve"><value>Split archive creation requires that the target path does not already exist.</value></data>
   <data name="Create.ErrInvalidOutput" xml:space="preserve"><value>Invalid output path: {0}</value></data>
+<data name="Create.ErrInvalidOptions" xml:space="preserve"><value>Invalid compression options. Check the custom parameters in Advanced options (separate parameters with spaces; semicolons and line breaks are not allowed).</value></data>
+<data name="Create.ConfirmPermanentDelete" xml:space="preserve"><value>Permanently delete these {0} source items after compression?
+
+Permanent deletion does not use the Recycle Bin and cannot be undone.</value></data>
   <data name="Create.ErrOutputSameAsInput" xml:space="preserve"><value>Output path cannot be the same as a source file:
 {0}
 Choose a different file name or folder.</value></data>
@@ -491,8 +485,6 @@ Choose another location or uncheck "Delete sources after compressing".</value></
   <data name="Adv.ZipCryptoLegacy" xml:space="preserve"><value>ZipCrypto (Legacy compatibility)</value></data>
   <data name="Adv.AesDefault" xml:space="preserve"><value>AES-256 (Default)</value></data>
   <data name="Adv.NoEncryption" xml:space="preserve"><value>Encryption not supported</value></data>
-  <data name="Adv.DeleteAfter" xml:space="preserve"><value>Move source files to Recycle Bin after compressing</value></data>
-  <data name="Adv.CreateSfx" xml:space="preserve"><value>Create self-extracting archive (SFX .exe, requires external 7z.sfx / 7zCon.sfx)</value></data>
   <data name="Adv.SfxModule" xml:space="preserve"><value>SFX module:</value></data>
   <data name="Adv.SfxPlaceholder" xml:space="preserve"><value>Use official 7z.sfx / 7zCon.sfx (7zSD.sfx requires installer config and is unsupported)</value></data>
   <data name="Adv.PickSfxTitle" xml:space="preserve"><value>Choose SFX module (7z.sfx / 7zCon.sfx recommended; 7zSD.sfx is unsupported)</value></data>
@@ -501,6 +493,7 @@ Choose another location or uncheck "Delete sources after compressing".</value></
   <data name="Adv.WordSize" xml:space="preserve"><value>Word size:</value></data>
   <data name="Adv.CustomParams" xml:space="preserve"><value>Parameters:</value></data>
   <data name="Adv.CustomParamsPlaceholder" xml:space="preserve"><value>e.g. s=off mt=on</value></data>
+<data name="Adv.ErrCustomParams" xml:space="preserve"><value>Invalid custom parameters: semicolons (;), carriage returns, and line breaks are not allowed. Separate multiple parameters with spaces, e.g. s=off mt=on.</value></data>
   <data name="Adv.TimeCard" xml:space="preserve"><value>Time &amp; metadata</value></data>
   <data name="Adv.StoreMTime" xml:space="preserve"><value>Store modified time (tm)</value></data>
   <data name="Adv.StoreCTime" xml:space="preserve"><value>Store created time (tc)</value></data>
@@ -578,25 +571,6 @@ Choose another location or uncheck "Delete sources after compressing".</value></
   <data name="PwdEntry.NameLabel" xml:space="preserve"><value>Name:</value></data>
   <data name="PwdEntry.PasswordLabel" xml:space="preserve"><value>Password:</value></data>
   <data name="PwdEntry.ErrRequired" xml:space="preserve"><value>Both name and password are required.</value></data>
-
-  <!-- Preset Manager & Save Preset -->
-  <data name="Preset.Title" xml:space="preserve"><value>Compression presets</value></data>
-  <data name="Preset.ColName" xml:space="preserve"><value>Preset name</value></data>
-  <data name="Preset.ColSummary" xml:space="preserve"><value>Summary</value></data>
-  <data name="Preset.Empty" xml:space="preserve"><value>No presets saved yet. Click "Save preset" in Create Archive to add one.</value></data>
-  <data name="Preset.RenameTitle" xml:space="preserve"><value>Rename preset</value></data>
-  <data name="Preset.RenameLabel" xml:space="preserve"><value>Preset name:</value></data>
-  <data name="Preset.DuplicateName" xml:space="preserve"><value>A preset named "{0}" already exists.</value></data>
-  <data name="Preset.ClearConfirm" xml:space="preserve"><value>Clear all {0} compression presets?</value></data>
-  <data name="Preset.WriteFailed" xml:space="preserve"><value>Unable to save compression presets.</value></data>
-  <data name="SavePreset.Title" xml:space="preserve"><value>Save preset</value></data>
-  <data name="SavePreset.NameLabel" xml:space="preserve"><value>Preset name:</value></data>
-  <data name="SavePreset.Placeholder" xml:space="preserve"><value>e.g. Video archive</value></data>
-  <data name="SavePreset.SavedHeader" xml:space="preserve"><value>Saved presets</value></data>
-  <data name="SavePreset.ErrNameRequired" xml:space="preserve"><value>Enter a preset name.</value></data>
-  <data name="SavePreset.ErrSaveFailed" xml:space="preserve"><value>Unable to save the preset.</value></data>
-  <data name="SavePreset.DeleteTitle" xml:space="preserve"><value>Delete preset</value></data>
-  <data name="SavePreset.DeleteConfirm" xml:space="preserve"><value>Delete preset "{0}"?</value></data>
 
   <!-- Split / Combine window -->
   <data name="Split.TitleSplit" xml:space="preserve"><value>Split file</value></data>

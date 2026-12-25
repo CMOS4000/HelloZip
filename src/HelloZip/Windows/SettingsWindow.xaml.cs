@@ -264,10 +264,10 @@ public partial class SettingsWindow : Window
             PopulateFontWeights(resolvedCurrent.FamilyName, resolvedCurrent.Weight);
             FontSizeSlider.Value = Math.Clamp(_working.FontSizeTenths / 10.0, 6.0, 32.0);
 
-            // 2: 压缩与预设
-            RememberLastCheck.IsChecked = _working.RememberLastCompressParams;
+            // 2: 压缩与密码本
             SuppressCompressPromptCheck.IsChecked = _working.SuppressCompressCompletePrompt;
             SuppressExtractPromptCheck.IsChecked = _working.SuppressExtractCompletePrompt;
+            DeleteSourceToRecycleBinCheck.IsChecked = _working.DeleteSourceToRecycleBin;
 
             // 3: 文件与工具
             WorkTempRadio.IsChecked = _working.WorkFolderMode == 0;
@@ -301,11 +301,6 @@ public partial class SettingsWindow : Window
 
     private void UpdateAssetSummaries()
     {
-        var presetCount = _session.PresetStore.Load().Count;
-        PresetSummaryText.Text = presetCount > 0
-            ? LocalizationService.F("Settings.PresetCountFmt", "已保存 {0} 个预设", presetCount)
-            : LocalizationService.T("Settings.PresetEmpty", "暂无预设，可在新建压缩时点击“保存参数”添加");
-
         var pwdCount = _session.PasswordBook.Load().Count;
         PasswordBookSummaryText.Text = LocalizationService.F("Settings.PasswordCountFmt", "已保存 {0} 条密码", pwdCount);
     }
@@ -389,12 +384,6 @@ public partial class SettingsWindow : Window
             CommitSettings();
         });
         dialog.ShowDialog();
-    }
-
-    private void OpenPresetManager_Click(object sender, RoutedEventArgs e)
-    {
-        new PresetManagerWindow(this, _session).ShowDialog();
-        UpdateAssetSummaries();
     }
 
     private void OpenPasswordBook_Click(object sender, RoutedEventArgs e)
@@ -622,7 +611,7 @@ public partial class SettingsWindow : Window
                 this,
                 LocalizationService.T(
                     "Settings.ResetAllConfirm",
-                    "确定要将所有设置恢复为出厂默认值吗？\n\n此操作会重置字体、外观、右键菜单、解压策略、工作文件夹与外部工具等选项；已保存的压缩预设和密码本会保留。"),
+                    "确定要将所有设置恢复为出厂默认值吗？\n\n此操作会重置字体、外观、右键菜单、解压策略、工作文件夹与外部工具等选项；已保存的密码本会保留。"),
                 LocalizationService.T("Settings.ResetAllTitle", "恢复默认设置"),
                 LocalizationService.T("Common.ResetDefault", "恢复默认")))
         {
@@ -669,9 +658,9 @@ public partial class SettingsWindow : Window
         updated.FontFamily = GetSelectedFontFamilySpec();
         updated.FontSizeTenths = GetSelectedFontSizeTenths();
 
-        updated.RememberLastCompressParams = RememberLastCheck.IsChecked == true;
         updated.SuppressCompressCompletePrompt = SuppressCompressPromptCheck.IsChecked == true;
         updated.SuppressExtractCompletePrompt = SuppressExtractPromptCheck.IsChecked == true;
+        updated.DeleteSourceToRecycleBin = DeleteSourceToRecycleBinCheck.IsChecked == true;
 
         updated.WorkFolderMode = WorkCustomRadio.IsChecked == true ? 2u : WorkCurrentRadio.IsChecked == true ? 1u : 0u;
         updated.WorkFolderPath = WorkPathBox.Text.Trim();

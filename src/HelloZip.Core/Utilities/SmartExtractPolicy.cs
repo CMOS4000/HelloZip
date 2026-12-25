@@ -18,9 +18,40 @@ public static class SmartExtractPolicy
         var baseDir = (outputDirectory ?? string.Empty).TrimEnd('\\', '/');
         var separator = baseDir.LastIndexOfAny(['\\', '/']);
         var leaf = separator >= 0 && separator + 1 < baseDir.Length ? baseDir[(separator + 1)..] : string.Empty;
-        if (leaf.Length == 0 || leaf.Contains(':'))
+        if (!PathNameRules.IsValidSubfolderName(leaf))
             leaf = "Extracted";
         return leaf;
+    }
+
+    /// <summary>
+    /// Returns the archive file name stem as a safe child-folder name. Names such as
+    /// "...zip" (stem "..") or "..zip" (stem ".") must never become path segments.
+    /// </summary>
+    public static string GetSafeArchiveStem(string? archivePath)
+    {
+        var name = Path.GetFileName(archivePath ?? string.Empty);
+        var stem = Path.GetFileNameWithoutExtension(name);
+        return PathNameRules.IsValidSubfolderName(stem) ? stem : "Extracted";
+    }
+
+    /// <summary>
+    /// Resolves the Smart Extract destination and guarantees that a created subfolder is a
+    /// strict descendant of the chosen output root. File-name-derived values are validated
+    /// through <see cref="PathNameRules.IsValidSubfolderName"/> before any filesystem use.
+    /// </summary>
+    public static string ResolveExtractionDestination(
+        string baseOutputDirectory, string? groupRoot, string archivePath, bool createSubfolder)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(baseOutputDirectory);
+        var root = string.IsNullOrWhiteSpace(groupRoot) ? baseOutputDirectory : groupRoot;
+        var fullRoot = Path.GetFullPath(root);
+        if (!createSubfolder)
+            return fullRoot;
+
+        var candidate = Path.GetFullPath(Path.Combine(fullRoot, GetSafeArchiveStem(archivePath)));
+        if (PathSafety.IsSamePath(candidate, fullRoot) || !PathSafety.IsSameOrDescendant(candidate, fullRoot))
+            throw new InvalidOperationException("The resolved extraction folder is not contained by the extraction root.");
+        return candidate;
     }
 
     public static SmartExtractPlan Decide(

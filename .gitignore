@@ -7,3 +7,9 @@ artifacts/
 *.suo
 tools/cache/
 tools/.tools/
+
+# Local audit evidence and reports (large working data / local paths; not part of product source)
+/audit/
+/AUDIT_REPORT.md
+/FIX_REPORT.md
+/ROUND2_REPORT.md

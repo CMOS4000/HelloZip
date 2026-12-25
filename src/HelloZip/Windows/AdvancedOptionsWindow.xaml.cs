@@ -48,7 +48,6 @@ public partial class AdvancedOptionsWindow : Window
         };
         UpdateModeCombo.SelectedIndex = (_result.AppendExisting && canAppend) ? 1 : 0;
         UpdateModeCombo.IsEnabled = canAppend;
-        DeleteAfterCheck.IsChecked = _result.DeleteAfterToRecycleBin;
         UpdateDeleteAfterAvailability();
 
         var is7z = _format == "7z";
@@ -69,7 +68,7 @@ public partial class AdvancedOptionsWindow : Window
 
         WordSizeCombo.ItemsSource = new[]
         {
-            new Choice(LocalizationService.T("Common.Auto", "* 自动"), ""),
+            new Choice(LocalizationService.T("Common.Auto", "自动"), ""),
             new Choice("16", "16"),
             new Choice("32", "32"),
             new Choice("64", "64"),
@@ -80,12 +79,10 @@ public partial class AdvancedOptionsWindow : Window
         SelectChoice(WordSizeCombo, _result.WordSize);
 
         ParametersBox.Text = _result.CustomParameters;
-        CreateSfxCheck.IsEnabled = is7z;
-        CreateSfxCheck.IsChecked = is7z && _result.CreateSfx;
         SfxModuleBox.Text = !string.IsNullOrWhiteSpace(_result.SfxModulePath)
             ? _result.SfxModulePath
             : (SfxBuilder.FindDefaultModule(AppContext.BaseDirectory) ?? string.Empty);
-        SfxModuleRow.IsEnabled = CreateSfxCheck.IsChecked == true;
+        SfxModuleRow.IsEnabled = is7z && _result.CreateSfx;
 
         StoreMTimeCheck.IsEnabled = ArchiveOptionBuilder.SupportsMTime(_format);
         StoreCTimeCheck.IsEnabled = ArchiveOptionBuilder.SupportsCTime(_format);
@@ -104,28 +101,14 @@ public partial class AdvancedOptionsWindow : Window
         combo.SelectedItem = match ?? items?.FirstOrDefault();
     }
 
-    private void CreateSfxCheck_Changed(object sender, RoutedEventArgs e)
-    {
-        if (SfxModuleRow is not null)
-            SfxModuleRow.IsEnabled = CreateSfxCheck.IsChecked == true;
-    }
-
     private void UpdateModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (DeleteAfterCheck is not null)
-            UpdateDeleteAfterAvailability();
-    }
+        => UpdateDeleteAfterAvailability();
 
     private void UpdateDeleteAfterAvailability()
     {
         var append = UpdateModeCombo.IsEnabled && (UpdateModeCombo.SelectedItem as Choice)?.Value == "append";
         if (append)
-        {
-            DeleteAfterCheck.IsChecked = false;
             _result.DeleteAfterToRecycleBin = false;
-        }
-        // Appending changes an existing archive; deleting the sources is only offered for a new archive.
-        DeleteAfterCheck.IsEnabled = !append;
     }
 
     private void BrowseSfxModule_Click(object sender, RoutedEventArgs e)
@@ -143,14 +126,26 @@ public partial class AdvancedOptionsWindow : Window
     private void Ok_Click(object sender, RoutedEventArgs e)
     {
         var append = UpdateModeCombo.IsEnabled && (UpdateModeCombo.SelectedItem as Choice)?.Value == "append";
+        var customParameters = ParametersBox.Text.Trim();
+        if (!ArchiveOptionBuilder.IsValidCustomParameters(customParameters))
+        {
+            // Validate before accepting the dialog so the user sees a localized, actionable
+            // message and keeps editing instead of hitting an ArgumentException later (HZ-35).
+            MessageDialog.Error(
+                this,
+                LocalizationService.T("Adv.ErrCustomParams", "自定义参数格式无效：不能包含分号（;）、回车或换行。多个参数请用空格分隔，例如 s=off mt=on。"),
+                LocalizationService.T("Adv.Title", "高级选项"));
+            return;
+        }
         _result.AppendExisting = append;
         _result.EncryptionMethod = _format == "zip"
             ? ((EncryptionMethodCombo.SelectedItem as Choice)?.Value ?? "AES256")
             : string.Empty;
         _result.WordSize = (WordSizeCombo.SelectedItem as Choice)?.Value ?? string.Empty;
-        _result.CustomParameters = ParametersBox.Text.Trim();
-        _result.DeleteAfterToRecycleBin = !append && DeleteAfterCheck.IsChecked == true;
-        _result.CreateSfx = _format == "7z" && CreateSfxCheck.IsChecked == true;
+        _result.CustomParameters = customParameters;
+        if (append)
+            _result.DeleteAfterToRecycleBin = false;
+        _result.CreateSfx = _format == "7z" && _result.CreateSfx;
         _result.SfxModulePath = SfxModuleBox.Text.Trim();
         if (_result.CreateSfx && !SfxBuilder.IsValidSfxStub(_result.SfxModulePath, out var reason))
         {

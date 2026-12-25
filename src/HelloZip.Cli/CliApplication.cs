@@ -55,6 +55,23 @@ internal static class CliApplication
     private static readonly Dictionary<string, (string Canonical, bool TakesValue)> FormatsSpecs = Specs(
         ("--json", "json", false), ("-h", "help", false), ("--help", "help", false));
 
+    /// <summary>Compound output suffixes that promise a TAR layer inside a single-stream codec.</summary>
+    private static readonly string[] TarWrappedOutputSuffixes =
+    [
+        ".tar.zst", ".tar.zstd", ".tar.gz", ".tar.gzip", ".tar.bz2", ".tar.bzip2",
+        ".tar.xz", ".tar.br", ".tar.brotli", ".tar.lz4", ".tar.lz5", ".tar.liz",
+    ];
+
+    /// <summary>
+    /// True when the output name explicitly asks for TAR wrapping (for example "bundle.tar.zst").
+    /// Such a name must contain a real TAR layer even for a single regular input file (HZ-15).
+    /// </summary>
+    internal static bool OutputNameRequestsTar(string? outputPath)
+    {
+        var name = Path.GetFileName(outputPath ?? string.Empty);
+        return TarWrappedOutputSuffixes.Any(suffix => name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+    }
+
     public static int Run(string[] args)
     {
         try
@@ -306,8 +323,14 @@ internal static class CliApplication
 
         var dictionary = args.Value("dict");
         if (dictionary is not null && string.IsNullOrWhiteSpace(dictionary)) throw new UsageException("选项 '-d' 的值不能为空。");
+        // The value is embedded into the ';'-delimited engine option string: reject separator /
+        // newline injection (for example "16m;append=1") before any file is opened (HZ-13).
+        if (dictionary is not null && !ArchiveOptionBuilder.IsValidDictionaryValue(dictionary))
+            throw new UsageException($"无效的字典大小 '{dictionary}'：应为正整数，可带 k/m/g/t 后缀（如 16m），且不能包含分号或换行。");
         var volume = args.Value("volume");
         if (volume is not null && string.IsNullOrWhiteSpace(volume)) throw new UsageException("选项 '-v' 的值不能为空。");
+        if (volume is not null && !ArchiveOptionBuilder.IsValidVolumeValue(volume))
+            throw new UsageException($"无效的分卷大小 '{volume}'：应为正整数，可带 k/m/g/t 后缀（如 16m）或 off/none/0，且不能包含分号或换行。");
 
         string? threads = null;
         var rawThreads = args.Value("threads");
@@ -347,7 +370,7 @@ internal static class CliApplication
 
         using var engine = OpenEngine();
         var needsTar = formatInfo.IsStream &&
-            (inputs.Length > 1 || inputs.Any(path => Directory.Exists(path)));
+            (inputs.Length > 1 || inputs.Any(path => Directory.Exists(path)) || OutputNameRequestsTar(output));
         if (needsTar && !overwrite && !append && (File.Exists(output) || Directory.Exists(output)))
             throw new CliFailureException($"输出文件 '{output}' 已存在；如需替换请指定 --overwrite。");
         var tempTarParent = Path.Combine(Path.GetTempPath(), "HelloZip", "Cli");

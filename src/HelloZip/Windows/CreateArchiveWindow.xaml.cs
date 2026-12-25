@@ -38,11 +38,9 @@ public partial class CreateArchiveWindow : Window
     private readonly AppSession _session;
     private readonly IReadOnlyList<string> _inputPaths;
     private bool _initializing = true;
-    private bool _updatingPassword;
     private string _format = "7z";
     private List<PasswordEntry> _passwordEntries = [];
     private AdvancedCompressOptions _advanced = new();
-    private CompressPreset? _lastUsedSnapshot;
 
     public CreateArchiveWindow(Window? owner, AppSession session, IReadOnlyList<string> inputPaths)
     {
@@ -59,7 +57,7 @@ public partial class CreateArchiveWindow : Window
         LevelCombo.ItemsSource = BuildLevelChoices("7z", "LZMA2");
         DictCombo.ItemsSource = new[]
         {
-            new Choice(LocalizationService.T("Common.Auto", "* 自动"), ""), new Choice("1 MB", "1m"), new Choice("4 MB", "4m"),
+            new Choice(LocalizationService.T("Common.Auto", "自动"), ""), new Choice("1 MB", "1m"), new Choice("4 MB", "4m"),
             new Choice("16 MB", "16m"), new Choice("32 MB", "32m"), new Choice("64 MB", "64m"),
             new Choice("128 MB", "128m"),
         };
@@ -68,13 +66,16 @@ public partial class CreateArchiveWindow : Window
             new Choice(LocalizationService.T("Create.SolidOn", "固实（开启）"), "1"),
             new Choice(LocalizationService.T("Create.SolidOff", "非固实（关闭）"), "0"),
         };
-        var logicalThreads = Environment.ProcessorCount;
-        var threadChoices = new List<Choice> { new(LocalizationService.F("Common.AutoThreads", "* {0}（自动）", logicalThreads), "") };
-        foreach (var count in new[] { 1, 2, 4, 8, 16 })
+        var logicalThreads = Math.Max(1, Environment.ProcessorCount);
+        var threadChoices = new List<Choice> { new(LocalizationService.F("Common.AutoThreads", "{0}（自动）", logicalThreads), "") };
+        var addedThreads = new HashSet<int>();
+        foreach (var count in new[] { 1, 2, 4, 8, 16, 32, 64, 128 })
         {
-            if (count <= Math.Max(8, logicalThreads * 2))
+            if (count <= logicalThreads && addedThreads.Add(count))
                 threadChoices.Add(new Choice(count.ToString(), count.ToString()));
         }
+        if (addedThreads.Add(logicalThreads))
+            threadChoices.Add(new Choice(logicalThreads.ToString(), logicalThreads.ToString()));
         ThreadsCombo.ItemsSource = threadChoices;
         VolumeCombo.ItemsSource = new[]
         {
@@ -88,16 +89,8 @@ public partial class CreateArchiveWindow : Window
         TargetFolderBox.Text = Path.GetDirectoryName(inputPaths[0].TrimEnd('\\', '/')) ?? Environment.CurrentDirectory;
         NameBox.Text = DefaultStem(inputPaths);
         LoadPasswordBook();
+        ApplyDeleteAfterModeText();
         ResetOptions();
-        if (_session.Settings.RememberLastCompressParams &&
-            !string.IsNullOrWhiteSpace(_session.Settings.LastCompressPreset))
-        {
-            var last = CompressPresetStore.Deserialize(_session.Settings.LastCompressPreset).FirstOrDefault();
-            if (last is not null)
-                ApplyPreset(last);
-        }
-        _lastUsedSnapshot = CapturePreset(LocalizationService.T("Create.LastUsed", "上次使用的参数"));
-        LoadPresets();
         _initializing = false;
         UpdateOutputPreview();
         Loaded += (_, _) =>
@@ -165,20 +158,17 @@ public partial class CreateArchiveWindow : Window
         PasswordDropdownButton.IsEnabled = _passwordEntries.Count > 0;
     }
 
-    private void LoadPresets(string? selectName = null)
+    /// <summary>
+    /// Reflects the configured deletion mode in the checkbox label and tooltip: when the
+    /// Recycle Bin setting is off, "delete sources" means permanent, irreversible deletion (HZ-03).
+    /// </summary>
+    private void ApplyDeleteAfterModeText()
     {
-        var items = new List<CompressPreset> { new() { Name = LocalizationService.T("Create.LastUsed", "上次使用的参数") } };
-        items.AddRange(_session.PresetStore.Load());
-        PresetCombo.ItemsSource = items;
-        if (!string.IsNullOrWhiteSpace(selectName))
-        {
-            var idx = items.FindIndex(p => string.Equals(p.Name, selectName, StringComparison.OrdinalIgnoreCase));
-            PresetCombo.SelectedIndex = idx >= 0 ? idx : 0;
-        }
-        else
-        {
-            PresetCombo.SelectedIndex = 0;
-        }
+        var toRecycleBin = _session.Settings.DeleteSourceToRecycleBin;
+        DeleteAfterCheck.SetResourceReference(ContentProperty, toRecycleBin ? "Loc.Create.DeleteAfter" : "Loc.Create.DeleteAfterPermanent");
+        DeleteAfterCheck.SetResourceReference(
+            FrameworkElement.ToolTipProperty,
+            toRecycleBin ? "Loc.Create.DeleteAfterTooltipRecycle" : "Loc.Create.DeleteAfterTooltipPermanent");
     }
 
     private void ResetOptions()
@@ -187,6 +177,9 @@ public partial class CreateArchiveWindow : Window
         SelectChoice(SolidCombo, _format == "7z" ? "1" : "0");
         SelectChoice(VolumeCombo, "");
         SelectChoice(ThreadsCombo, "");
+        if (CreateSfxCheck is not null)
+            CreateSfxCheck.IsChecked = false;
+        _advanced.CreateSfx = false;
         EncryptHeadersCheck.IsChecked = false;
         UpdateMethodChoices();
         UpdateLevelChoices(ArchiveOptionBuilder.GetDefaultLevel(_format, CurrentMethod));
@@ -195,35 +188,41 @@ public partial class CreateArchiveWindow : Window
 
     private string CurrentMethod => (MethodCombo?.SelectedItem as Choice)?.Value ?? ArchiveOptionBuilder.GetDefaultMethod(_format);
 
-    private bool RequiresTarWrap =>
-        ArchiveOptionBuilder.IsStreamFormat(_format) &&
-        CompressEachCheck?.IsChecked != true &&
-        (_inputPaths.Count > 1 || (_inputPaths.Count == 1 && Directory.Exists(_inputPaths[0].TrimEnd('\\', '/'))));
+    /// <summary>
+    /// True when the result of this dialog must be a TAR layer inside the stream format: folders
+    /// or multiple inputs always need one, and a single regular file needs one when the user
+    /// explicitly named the output "*.tar" or "*.tar.&lt;ext&gt;" (HZ-15). "Compress each item"
+    /// decides per item (see <see cref="OutputPathSafety.GetIndividualOutputTarget"/>).
+    /// </summary>
+    private bool RequiresTarWrap
+    {
+        get
+        {
+            if (!ArchiveOptionBuilder.IsStreamFormat(_format) || CompressEachCheck?.IsChecked == true)
+                return false;
+            if (_inputPaths.Count > 1 || (_inputPaths.Count == 1 && Directory.Exists(_inputPaths[0].TrimEnd('\\', '/'))))
+                return true;
+            return OutputPathSafety.ResolveStreamOutputName(NameBox?.Text, _format, tarRequired: false).WrapWithTar;
+        }
+    }
 
     private bool IsSingleRegularFile =>
         _inputPaths.Count == 1 && !Directory.Exists(_inputPaths[0].TrimEnd('\\', '/'));
 
-    private static string LevelLabel(int level) => level switch
+    private static string LevelTierLabel(ArchiveOptionBuilder.LevelTierKind kind) => kind switch
     {
-        0 => LocalizationService.T("Create.Level0", "0 - 仅存储"),
-        1 => LocalizationService.T("Create.Level1", "1 - 最快压缩"),
-        3 => LocalizationService.T("Create.Level3", "3 - 较快压缩"),
-        5 => LocalizationService.T("Create.Level5", "5 - 标准压缩"),
-        6 => LocalizationService.T("Create.Level6", "6 - 较高压缩"),
-        7 => LocalizationService.T("Create.Level7", "7 - 较高压缩"),
-        9 => LocalizationService.T("Create.Level9", "9 - 极限压缩"),
-        10 => LocalizationService.T("Create.Level10", "10 - 极高压缩（快速）"),
-        11 => LocalizationService.T("Create.Level11", "11 - 最高压缩（Brotli）"),
-        12 => LocalizationService.T("Create.Level12", "12 - 超高压缩"),
-        15 => LocalizationService.T("Create.Level15", "15 - 深度压缩"),
-        19 => LocalizationService.T("Create.Level19", "19 - 极限压缩（ZSTD）"),
-        22 => LocalizationService.T("Create.Level22", "22 - 最大压缩（极慢）"),
-        _ => level.ToString(),
+        ArchiveOptionBuilder.LevelTierKind.Store => LocalizationService.T("Create.LevelStore", "打包文件"),
+        ArchiveOptionBuilder.LevelTierKind.UltraFast => LocalizationService.T("Create.LevelUltraFast", "极速压缩"),
+        ArchiveOptionBuilder.LevelTierKind.Fast => LocalizationService.T("Create.LevelFast", "快速压缩"),
+        ArchiveOptionBuilder.LevelTierKind.Standard => LocalizationService.T("Create.LevelStandard", "标准压缩"),
+        ArchiveOptionBuilder.LevelTierKind.High => LocalizationService.T("Create.LevelHigh", "较高压缩"),
+        ArchiveOptionBuilder.LevelTierKind.Maximum => LocalizationService.T("Create.LevelMax", "极限压缩"),
+        _ => LocalizationService.T("Create.LevelStandard", "标准压缩"),
     };
 
     private static Choice[] BuildLevelChoices(string format, string method) =>
-        ArchiveOptionBuilder.GetSupportedLevels(format, method)
-            .Select(lv => new Choice(LevelLabel(lv), lv.ToString()))
+        ArchiveOptionBuilder.GetLevelTiers(format, method)
+            .Select(tier => new Choice(LevelTierLabel(tier.Kind), tier.Level.ToString()))
             .ToArray();
 
     private void UpdateLevelChoices(string? preferredLevel = null)
@@ -238,8 +237,10 @@ public partial class CreateArchiveWindow : Window
         try
         {
             LevelCombo.ItemsSource = choices;
-            var matched = PresetMapping.MatchLevel(previous, choices)
-                ?? ArchiveOptionBuilder.GetDefaultLevel(_format, method);
+            var matched = !string.IsNullOrWhiteSpace(previous) &&
+                          choices.Any(c => string.Equals(c.Value, previous, StringComparison.OrdinalIgnoreCase))
+                ? previous
+                : ArchiveOptionBuilder.GetDefaultLevel(_format, method);
             SelectChoice(LevelCombo, matched);
         }
         finally
@@ -248,10 +249,11 @@ public partial class CreateArchiveWindow : Window
         }
     }
 
-    private void UpdateMethodChoices()
+    private void UpdateMethodChoices(string? preferredMethod = null)
     {
-        var previous = (MethodCombo.SelectedItem as Choice)?.Value;
         var supported = ArchiveOptionBuilder.GetSupportedMethods(_format);
+        var defaultMethod = ArchiveOptionBuilder.GetDefaultMethod(_format);
+        var target = string.IsNullOrWhiteSpace(preferredMethod) ? defaultMethod : preferredMethod;
         var choices = supported.Select(m => _format switch
         {
             "tar" when m == "pax" => new Choice(LocalizationService.T("Create.TarPaxDefault", "PAX（推荐，兼容 Unicode）"), "pax"),
@@ -267,7 +269,9 @@ public partial class CreateArchiveWindow : Window
         try
         {
             MethodCombo.ItemsSource = choices;
-            var selected = choices.FirstOrDefault(item => string.Equals(item.Value, previous, StringComparison.OrdinalIgnoreCase)) ?? choices[0];
+            var selected = choices.FirstOrDefault(item => string.Equals(item.Value, target, StringComparison.OrdinalIgnoreCase))
+                           ?? choices.FirstOrDefault(item => string.Equals(item.Value, defaultMethod, StringComparison.OrdinalIgnoreCase))
+                           ?? choices[0];
             MethodCombo.SelectedItem = selected;
         }
         finally
@@ -295,7 +299,11 @@ public partial class CreateArchiveWindow : Window
         var previousFormat = _format;
         _format = choice.Value;
         if (_format != "7z" && _advanced.CreateSfx)
+        {
             _advanced.CreateSfx = false;
+            if (CreateSfxCheck is not null)
+                CreateSfxCheck.IsChecked = false;
+        }
         if (!_initializing)
         {
             var stripped = ArchivePathSplitter.StripKnownArchiveSuffix(NameBox.Text);
@@ -339,9 +347,28 @@ public partial class CreateArchiveWindow : Window
         UpdateOutputPreview();
     }
 
-    private string EffectiveSuffix => _format == "7z" && _advanced.CreateSfx
-        ? ".exe"
-        : ArchiveOptionBuilder.GetExtension(_format, RequiresTarWrap);
+    /// <summary>
+    /// Suffix shown next to the name box and appended to the typed name. A name that already
+    /// ends in ".tar" only gets the stream extension so it never becomes "name.tar.tar.zst".
+    /// </summary>
+    private string EffectiveSuffix
+    {
+        get
+        {
+            if (_format == "7z" && _advanced.CreateSfx)
+                return ".exe";
+            if (!ArchiveOptionBuilder.IsStreamFormat(_format))
+                return ArchiveOptionBuilder.GetExtension(_format, wrapWithTar: false);
+            if (RequiresTarWrap)
+            {
+                var name = (NameBox?.Text ?? string.Empty).Trim();
+                return name.EndsWith(".tar", StringComparison.OrdinalIgnoreCase)
+                    ? ArchiveOptionBuilder.GetExtension(_format, wrapWithTar: false)
+                    : ArchiveOptionBuilder.GetExtension(_format, wrapWithTar: true);
+            }
+            return ArchiveOptionBuilder.GetExtension(_format, wrapWithTar: false);
+        }
+    }
 
     private void UpdateSfxSuffix()
     {
@@ -351,8 +378,13 @@ public partial class CreateArchiveWindow : Window
 
     private void NameBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (!_initializing)
-            UpdateOutputPreview();
+        if (_initializing)
+            return;
+        // Typing ".tar" (or removing it) changes whether a single file gets a TAR layer and
+        // which suffix is appended, so refresh the suffix badge and preview together (HZ-15).
+        UpdateSfxSuffix();
+        UpdateOptionsUi();
+        UpdateOutputPreview();
     }
 
     private void TargetFolderBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -388,24 +420,28 @@ public partial class CreateArchiveWindow : Window
         {
             MethodLabel.Text = isTarOrWim
                 ? LocalizationService.T("Create.TarMethodLabel", "打包方式：")
-                : LocalizationService.T("Create.MethodLabel", "压缩方法：");
+                : LocalizationService.T("Create.MethodLabel", "压缩算法：");
         }
         var supportsPwd = ArchiveOptionBuilder.SupportsPassword(_format);
+        var hasPassword = supportsPwd && !string.IsNullOrEmpty(CurrentPassword);
+        if (PasswordComboBorder is not null) PasswordComboBorder.IsEnabled = supportsPwd;
         if (PasswordInput is not null) PasswordInput.IsEnabled = supportsPwd;
-        if (PasswordPlain is not null) PasswordPlain.IsEnabled = supportsPwd;
         if (PasswordDropdownButton is not null) PasswordDropdownButton.IsEnabled = supportsPwd && _passwordEntries.Count > 0;
-        if (ShowPasswordCheck is not null) ShowPasswordCheck.IsEnabled = supportsPwd;
-        // Only 7z encrypts headers. Keep the checkbox operable whenever 7z is selected:
-        // disabling it while checked (for example after the password is cleared) would trap the user.
-        if (!is7z)
+        if (CreateSfxCheck is not null)
         {
+            CreateSfxCheck.IsEnabled = is7z;
+            if (!is7z)
+            {
+                CreateSfxCheck.IsChecked = false;
+                _advanced.CreateSfx = false;
+            }
+        }
+        // Only 7z supports header encryption, and it requires a non-empty password.
+        // Uncheck automatically when disabling so clearing the password never leaves a checked disabled box.
+        var canEncryptHeaders = is7z && hasPassword;
+        EncryptHeadersCheck.IsEnabled = canEncryptHeaders;
+        if (!canEncryptHeaders)
             EncryptHeadersCheck.IsChecked = false;
-            EncryptHeadersCheck.IsEnabled = false;
-        }
-        else
-        {
-            EncryptHeadersCheck.IsEnabled = true;
-        }
         if (StreamHintText is not null)
         {
             if (isStream)
@@ -469,6 +505,19 @@ public partial class CreateArchiveWindow : Window
             _advanced.DeleteAfterToRecycleBin = DeleteAfterCheck.IsChecked == true;
     }
 
+    private void CreateSfxCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing || CreateSfxCheck is null)
+            return;
+        var sfx = _format == "7z" && CreateSfxCheck.IsChecked == true;
+        _advanced.CreateSfx = sfx;
+        if (sfx && string.IsNullOrWhiteSpace(_advanced.SfxModulePath))
+            _advanced.SfxModulePath = SfxBuilder.FindDefaultModule(AppContext.BaseDirectory) ?? string.Empty;
+        UpdateSfxSuffix();
+        UpdateOptionsUi();
+        UpdateOutputPreview();
+    }
+
     private void CompressEachCheck_Changed(object sender, RoutedEventArgs e)
     {
         if (_initializing || NameBox is null)
@@ -517,217 +566,29 @@ public partial class CreateArchiveWindow : Window
                 menu.Items.Add(item);
             }
         }
-        menu.PlacementTarget = PasswordDropdownButton;
+        menu.PlacementTarget = PasswordComboBorder;
         menu.Placement = PlacementMode.Bottom;
+        menu.HorizontalOffset = -8;
+        if (PasswordComboBorder.ActualWidth > 0)
+        {
+            menu.MinWidth = PasswordComboBorder.ActualWidth + 16;
+            menu.MaxWidth = PasswordComboBorder.ActualWidth + 16;
+        }
         menu.IsOpen = true;
     }
 
-    private string CurrentPassword => ShowPasswordCheck.IsChecked == true ? PasswordPlain.Text : PasswordInput.Password;
+    private string CurrentPassword => PasswordInput.Password;
 
     private void SetPassword(string value)
     {
-        _updatingPassword = true;
         PasswordInput.Password = value;
-        PasswordPlain.Text = value;
-        _updatingPassword = false;
         UpdateOptionsUi();
     }
 
     private void PasswordInput_PasswordChanged(object sender, RoutedEventArgs e)
     {
-        if (_updatingPassword)
-            return;
-        _updatingPassword = true;
-        PasswordPlain.Text = PasswordInput.Password;
-        _updatingPassword = false;
-        UpdateOptionsUi();
-    }
-
-    private void PasswordPlain_TextChanged(object sender, TextChangedEventArgs e)
-    {
-        if (_updatingPassword)
-            return;
-        _updatingPassword = true;
-        PasswordInput.Password = PasswordPlain.Text;
-        _updatingPassword = false;
-        UpdateOptionsUi();
-    }
-
-    private void ShowPassword_Changed(object sender, RoutedEventArgs e)
-    {
-        if (PasswordPlain is null || PasswordInput is null)
-            return;
-        if (ShowPasswordCheck.IsChecked == true)
-        {
-            PasswordPlain.Text = PasswordInput.Password;
-            PasswordPlain.Visibility = Visibility.Visible;
-            PasswordInput.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            PasswordInput.Password = PasswordPlain.Text;
-            PasswordInput.Visibility = Visibility.Visible;
-            PasswordPlain.Visibility = Visibility.Collapsed;
-        }
-        UpdateOptionsUi();
-    }
-
-    private void PresetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_initializing || PresetCombo.SelectedItem is not CompressPreset preset)
-            return;
-        if (PresetCombo.SelectedIndex == 0)
-        {
-            if (_lastUsedSnapshot is not null)
-                ApplyPreset(_lastUsedSnapshot);
-            return;
-        }
-        var unsupported = GetUnsupportedPresetReason(preset);
-        if (unsupported is not null)
-        {
-            MessageDialog.Error(this, unsupported, LocalizationService.T("Create.PresetTitle", "压缩参数预设"));
-            // Revert to the last-used snapshot; selecting index 0 re-enters this handler on the supported path.
-            PresetCombo.SelectedIndex = 0;
-            return;
-        }
-        ApplyPreset(preset);
-    }
-
-    private string? GetUnsupportedPresetReason(CompressPreset preset)
-    {
-        if (PresetMapping.NormalizeFormat(preset.FormatName) is null)
-            return LocalizationService.F("Create.PresetUnsupportedFormat", "预设“{0}”的压缩格式“{1}”在当前版本不受支持，未套用该预设。", preset.Name, preset.FormatName);
-        if (VolumeCombo?.ItemsSource is IEnumerable<Choice> volumes &&
-            !PresetMapping.IsVolumeSupported(preset.Volume, volumes))
-            return LocalizationService.F("Create.PresetUnsupportedVolume", "预设“{0}”的分卷大小“{1}”在当前版本无法表示，未套用该预设。请选择其他预设或新建该预设。", preset.Name, preset.Volume);
-        return null;
-    }
-
-    private void ApplyPreset(CompressPreset preset)
-    {
-        var normalizedFormat = PresetMapping.NormalizeFormat(preset.FormatName);
-        if (normalizedFormat is null)
-            return; // unsupported formats are refused with an explicit message by PresetCombo_SelectionChanged
-        _initializing = true;
-        var format = FormatCombo.ItemsSource is IEnumerable<Choice> formats
-            ? formats.FirstOrDefault(item => item.Value.Equals(normalizedFormat, StringComparison.OrdinalIgnoreCase))
-            : null;
-        if (format is not null)
-        {
-            FormatCombo.SelectedItem = format;
-            _format = format.Value;
-            UpdateFormatSettingsHeader();
-            UpdateMethodChoices();
-        }
-        var combos = preset.Combos;
-        if (combos is not null && combos.Length > 4 && MethodCombo.ItemsSource is IEnumerable<Choice> methods)
-        {
-            var method = PresetMapping.MatchMethod(combos[4], methods);
-            if (method is not null)
-                SelectChoice(MethodCombo, method);
-        }
-        UpdateLevelChoices();
-        if (combos is not null && combos.Length > 2 && LevelCombo.ItemsSource is IEnumerable<Choice> levels)
-        {
-            var level = PresetMapping.MatchLevel(combos[2], levels);
-            if (level is not null)
-                SelectChoice(LevelCombo, level);
-        }
-        if (combos is not null && combos.Length > 5 && DictCombo.ItemsSource is IEnumerable<Choice> dicts)
-        {
-            var dict = PresetMapping.NormalizeDictionary(combos[5]);
-            if (dicts.Any(item => string.Equals(item.Value, dict, StringComparison.OrdinalIgnoreCase)))
-                SelectChoice(DictCombo, dict);
-        }
-        if (VolumeCombo.ItemsSource is IEnumerable<Choice> volumes)
-        {
-            var volume = PresetMapping.NormalizeVolume(preset.Volume);
-            if (volume is not null && volumes.Any(item => string.Equals(item.Value, volume, StringComparison.OrdinalIgnoreCase)))
-                SelectChoice(VolumeCombo, volume);
-            else
-                SelectChoice(VolumeCombo, string.Empty); // never keep a stale, unrelated volume silently
-        }
-        if (combos is not null && combos.Length > 7)
-        {
-            var solid = PresetMapping.NormalizeSolid(combos[7]);
-            if (solid is not null)
-                SelectChoice(SolidCombo, solid);
-        }
-        if (combos is not null && combos.Length > 8 && ThreadsCombo.ItemsSource is IEnumerable<Choice> threads)
-        {
-            var threadValue = PresetMapping.NormalizeThreads(combos[8]);
-            if (threads.Any(item => string.Equals(item.Value, threadValue, StringComparison.OrdinalIgnoreCase)))
-                SelectChoice(ThreadsCombo, threadValue);
-            else
-                SelectChoice(ThreadsCombo, string.Empty);
-        }
-
-        _advanced.WordSize = combos is not null && combos.Length > 6
-            ? PresetMapping.NormalizeWordSize(combos[6])
-            : string.Empty;
-        _advanced.EncryptionMethod = _format == "zip"
-            ? PresetMapping.NormalizeEncryption(combos is not null && combos.Length > 10 ? combos[10] : string.Empty, "zip")
-            : string.Empty;
-        // 1.2.0 generated Parameters carried raw= and tm/tc/ta tokens. New 24-field presets have
-        // explicit tri-states, which always take precedence; null falls back to the parsed value.
-        var legacyParameters = PresetMapping.ParseLegacyStructuredOptions(preset.Parameters);
-        _advanced.CustomParameters = legacyParameters.RawParameters;
-        _advanced.StoreMTime = PresetMapping.PreferExplicitTriState(preset.StoreMTime, legacyParameters.StoreMTime);
-        _advanced.StoreCTime = PresetMapping.PreferExplicitTriState(preset.StoreCTime, legacyParameters.StoreCTime);
-        _advanced.StoreATime = PresetMapping.PreferExplicitTriState(preset.StoreATime, legacyParameters.StoreATime);
-
-        // Restore SFX exactly as the preset recorded it (SfxMode=false turns it off).
-        _advanced.CreateSfx = _format == "7z" && preset.SfxMode;
-        _advanced.SfxModulePath = preset.SfxModulePath ?? string.Empty;
-        if (_advanced.CreateSfx && string.IsNullOrWhiteSpace(_advanced.SfxModulePath))
-            _advanced.SfxModulePath = SfxBuilder.FindDefaultModule(AppContext.BaseDirectory) ?? string.Empty;
-
-        _advanced.DeleteAfterToRecycleBin = preset.DeleteAfterCompressing;
-        if (DeleteAfterCheck is not null)
-            DeleteAfterCheck.IsChecked = preset.DeleteAfterCompressing;
-        EncryptHeadersCheck.IsChecked = preset.EncryptHeaders;
-        _initializing = false;
-        UpdateSfxSuffix();
-        UpdateOptionsUi();
-        UpdateOutputPreview();
-    }
-
-    private CompressPreset CapturePreset(string name)
-    {
-        var level = (LevelCombo.SelectedItem as Choice) ?? new Choice("5 - 标准压缩", "5");
-        var method = (MethodCombo.SelectedItem as Choice) ?? new Choice("LZMA2", "LZMA2");
-        var dict = (DictCombo.SelectedItem as Choice) ?? new Choice("* 自动", "");
-        var threads = (ThreadsCombo.SelectedItem as Choice) ?? new Choice("自动", "");
-        var solidOn = (SolidCombo.SelectedItem as Choice)?.Value != "0";
-        var combos = new string[CompressPreset.ComboCount];
-        combos[0] = _format;
-        combos[1] = "add";
-        combos[2] = level.Label;
-        combos[3] = "relative";
-        combos[4] = method.Value;
-        combos[5] = dict.Value;
-        combos[6] = _advanced.WordSize;
-        combos[7] = solidOn ? "on" : "off";
-        combos[8] = threads.Value;
-        combos[10] = _format == "zip" ? _advanced.EncryptionMethod : (EncryptHeadersCheck.IsChecked == true ? "AES-256" : "");
-        return new CompressPreset
-        {
-            Name = name,
-            FormatName = _format,
-            Volume = (VolumeCombo.SelectedItem as Choice)?.Value ?? string.Empty,
-            // Only the user's raw custom parameters belong here. 1.2.0 stored the whole
-            // generated options string in this field; ApplyPreset filters those legacy values.
-            Parameters = _advanced.CustomParameters,
-            SfxMode = _advanced.CreateSfx,
-            SfxModulePath = _advanced.SfxModulePath ?? string.Empty,
-            StoreMTime = _advanced.StoreMTime,
-            StoreCTime = _advanced.StoreCTime,
-            StoreATime = _advanced.StoreATime,
-            EncryptHeaders = EncryptHeadersCheck.IsChecked == true,
-            DeleteAfterCompressing = _advanced.DeleteAfterToRecycleBin,
-            OpenShareForWrite = false,
-            Combos = combos,
-        };
+        if (!_initializing)
+            UpdateOptionsUi();
     }
 
     private string BuildOptions()
@@ -744,44 +605,36 @@ public partial class CreateArchiveWindow : Window
             _advanced.StoreMTime, _advanced.StoreCTime, _advanced.StoreATime);
     }
 
+    private bool CanAppendNow()
+    {
+        var each = CompressEachCheck?.IsChecked == true;
+        return !each &&
+               ArchiveOptionBuilder.SupportsAppend(_format) &&
+               !(_format == "7z" && _advanced.CreateSfx) &&
+               string.IsNullOrEmpty((VolumeCombo?.SelectedItem as Choice)?.Value) &&
+               File.Exists(BuildOutputPath());
+    }
+
     private void AdvancedOptions_Click(object sender, RoutedEventArgs e)
     {
-        var each = CompressEachCheck.IsChecked == true;
-        var canAppend = !each &&
-                        ArchiveOptionBuilder.SupportsAppend(_format) &&
-                        !_advanced.CreateSfx &&
-                        string.IsNullOrEmpty((VolumeCombo?.SelectedItem as Choice)?.Value) &&
-                        File.Exists(BuildOutputPath());
-        _advanced.AppendExisting = AppendCheck.IsChecked == true;
-        _advanced.DeleteAfterToRecycleBin = DeleteAfterCheck.IsChecked == true;
+        var canAppend = CanAppendNow();
+        _advanced.AppendExisting = _advanced.AppendExisting && canAppend;
         var dialog = new AdvancedOptionsWindow(this, _format, canAppend, _advanced, CurrentMethod);
         if (dialog.ShowDialog() == true)
         {
             _advanced = dialog.Result;
-            var append = _advanced.AppendExisting && canAppend && !_advanced.CreateSfx;
+            var append = _advanced.AppendExisting && CanAppendNow();
+            _advanced.AppendExisting = append;
             if (append)
             {
                 _advanced.DeleteAfterToRecycleBin = false;
-                DeleteAfterCheck.IsChecked = false;
-            }
-            else
-            {
-                DeleteAfterCheck.IsChecked = _advanced.DeleteAfterToRecycleBin;
+                if (DeleteAfterCheck is not null)
+                    DeleteAfterCheck.IsChecked = false;
             }
             UpdateSfxSuffix();
-            AppendCheck.IsChecked = append;
             UpdateOptionsUi();
             UpdateOutputPreview();
         }
-    }
-
-    private void SavePreset_Click(object sender, RoutedEventArgs e)
-    {
-        var initialName = PresetCombo.SelectedIndex > 0 && PresetCombo.SelectedItem is CompressPreset cur ? cur.Name : string.Empty;
-        var candidate = CapturePreset(initialName);
-        var dialog = new SavePresetWindow(this, _session, candidate);
-        if (dialog.ShowDialog() == true)
-            LoadPresets(dialog.SavedPreset?.Name);
     }
 
     private string BuildOutputPath()
@@ -790,6 +643,18 @@ public partial class CreateArchiveWindow : Window
         var name = NameBox.Text.Trim();
         if (string.IsNullOrEmpty(folder) || string.IsNullOrEmpty(name))
             return string.Empty;
+        if (ArchiveOptionBuilder.IsStreamFormat(_format))
+        {
+            // Stream naming (including an explicit ".tar" name that must become a real TAR layer)
+            // lives in OutputPathSafety so the preview, the per-item loop and the actual creation
+            // agree and never append a duplicate suffix (HZ-15).
+            // RequiresTarWrap is also true for a single archive of a directory / multiple inputs:
+            // pass it as tarRequired so the output name gets the ".tar.<ext>" suffix the suffix
+            // badge and preview promise (R2-01). For a single regular file its third branch does
+            // the name-based check with tarRequired:false, so there is no recursion.
+            var (fileName, _) = OutputPathSafety.ResolveStreamOutputName(name, _format, tarRequired: RequiresTarWrap);
+            return Path.Combine(folder, fileName);
+        }
         var suffix = EffectiveSuffix;
         if (!name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
             name += suffix;
@@ -800,67 +665,65 @@ public partial class CreateArchiveWindow : Window
     {
         if (OutputPreviewText is null)
             return;
+        UpdateAppendAvailability();
         var folder = TargetFolderBox.Text.Trim();
         var each = CompressEachCheck?.IsChecked == true;
+        var flags = new List<string>();
+        if (_advanced.AppendExisting)
+            flags.Add(LocalizationService.T("Create.PreviewTagAppend", "追加"));
+        var flagSuffix = flags.Count > 0 ? $" · {string.Join(" · ", flags)}" : string.Empty;
         if (each)
         {
             var ext = EffectiveSuffix;
+            if (ArchiveOptionBuilder.IsStreamFormat(_format))
+            {
+                // Per-item stream outputs mix ".tar.<ext>" (folders and "*.tar" file names with a
+                // bare stream for ordinary files: show what the items will actually produce.
+                var tarExt = ArchiveOptionBuilder.GetExtension(_format, wrapWithTar: true);
+                var streamExt = ArchiveOptionBuilder.GetExtension(_format, wrapWithTar: false);
+                var anyTar = false;
+                var anyPlain = false;
+                foreach (var input in _inputPaths)
+                {
+                    if (OutputPathSafety.GetIndividualOutputTarget(input, folder, _format).WrapWithTar)
+                        anyTar = true;
+                    else
+                        anyPlain = true;
+                }
+                ext = anyTar && anyPlain ? tarExt + " / " + streamExt : anyTar ? tarExt : streamExt;
+            }
             OutputPreviewText.Text = string.IsNullOrEmpty(folder)
                 ? string.Empty
-                : LocalizationService.F("Create.PreviewEachFmt", "将分别为 {0} 个项目生成独立 {1} 归档 → {2}", _inputPaths.Count, ext, folder);
+                : LocalizationService.F("Create.PreviewEachFmt", "将分别为 {0} 个项目生成独立 {1} 归档 → {2}", _inputPaths.Count, ext, folder) + flagSuffix;
             OutputPreviewText.ToolTip = folder;
-            UpdateAppendAvailability();
             return;
         }
         var path = BuildOutputPath();
         var volume = (VolumeCombo?.SelectedItem as Choice)?.Value ?? string.Empty;
         OutputPreviewText.Text = string.IsNullOrEmpty(path)
             ? string.Empty
-            : _format == "7z" && _advanced.CreateSfx
+            : (_format == "7z" && _advanced.CreateSfx
                 ? LocalizationService.F("Create.PreviewSfxFmt", "SFX 自解压输出：{0}", path)
                 : string.IsNullOrEmpty(volume)
                     ? LocalizationService.F("Create.PreviewOutputFmt", "输出：{0}", path)
-                    : LocalizationService.F("Create.PreviewVolumeFmt", "分卷输出：{0}.001 …", path);
+                    : LocalizationService.F("Create.PreviewVolumeFmt", "分卷输出：{0}.001 …", path)) + flagSuffix;
         OutputPreviewText.ToolTip = path;
-        UpdateAppendAvailability();
     }
 
     private void UpdateAppendAvailability()
     {
-        if (AppendCheck is null)
-            return;
-        var each = CompressEachCheck?.IsChecked == true;
-        // Individual compression never appends; hide the option instead of just disabling it.
-        AppendCheck.Visibility = each ? Visibility.Collapsed : Visibility.Visible;
-        var canAppend = !each &&
-                        ArchiveOptionBuilder.SupportsAppend(_format) &&
-                        !(_format == "7z" && _advanced.CreateSfx) &&
-                        string.IsNullOrEmpty((VolumeCombo?.SelectedItem as Choice)?.Value) &&
-                        File.Exists(BuildOutputPath());
-        AppendCheck.IsEnabled = canAppend;
-        if (!canAppend)
-            AppendCheck.IsChecked = false;
-        UpdateDeleteAfterAvailability();
-    }
-
-    private void AppendCheck_Changed(object sender, RoutedEventArgs e)
-    {
-        if (!_initializing && AppendCheck is not null)
-            UpdateDeleteAfterAvailability();
-    }
-
-    private void UpdateDeleteAfterAvailability()
-    {
-        if (DeleteAfterCheck is null)
-            return;
-        var append = AppendCheck?.IsChecked == true;
-        if (append)
+        if (!CanAppendNow())
+            _advanced.AppendExisting = false;
+        if (DeleteAfterCheck is not null)
         {
-            DeleteAfterCheck.IsChecked = false;
-            _advanced.DeleteAfterToRecycleBin = false;
+            var append = _advanced.AppendExisting;
+            if (append)
+            {
+                DeleteAfterCheck.IsChecked = false;
+                _advanced.DeleteAfterToRecycleBin = false;
+            }
+            DeleteAfterCheck.IsEnabled = !append;
         }
-        // Appending keeps existing archive content; deleting the sources would be an unfulfillable promise.
-        DeleteAfterCheck.IsEnabled = !append;
     }
 
     private void Create_Click(object sender, RoutedEventArgs e)
@@ -912,18 +775,14 @@ public partial class CreateArchiveWindow : Window
             MessageDialog.Error(this, LocalizationService.T("Create.ErrVolumeExists", "分卷创建要求目标归档路径尚不存在。"), title);
             return;
         }
-        var append = !each && !createSfx && AppendCheck.IsChecked == true;
+        var append = _advanced.AppendExisting && CanAppendNow();
         var deleteAfter = DeleteAfterCheck.IsChecked == true && !append;
         try
         {
             IReadOnlyList<string> outputs = each
-                ? _inputPaths.Select(path =>
-                {
-                    var isStream = ArchiveOptionBuilder.IsStreamFormat(_format);
-                    var wrap = isStream && Directory.Exists(path.TrimEnd('\\', '/'));
-                    var itemExt = createSfx ? ".exe" : ArchiveOptionBuilder.GetExtension(_format, wrap);
-                    return OutputPathSafety.GetIndividualOutputPath(path, folder, itemExt, keepFileExtension: isStream);
-                }).ToList()
+                ? _inputPaths
+                    .Select(path => OutputPathSafety.GetIndividualOutputTarget(path, folder, _format, createSfx).OutputPath)
+                    .ToList()
                 : new[] { output };
             var pathError = OutputPathSafety.Validate(_inputPaths, outputs, deleteAfter);
             if (pathError is not null)
@@ -937,16 +796,41 @@ public partial class CreateArchiveWindow : Window
             MessageDialog.Error(this, LocalizationService.F("Create.ErrInvalidOutput", "输出路径无效：{0}", exception.Message), title);
             return;
         }
-        _advanced.DeleteAfterToRecycleBin = deleteAfter;
-        if (_session.Settings.RememberLastCompressParams)
+        if (deleteAfter && !_session.Settings.DeleteSourceToRecycleBin)
         {
-            var last = CapturePreset("LastUsed");
-            _session.Settings.LastCompressPreset = CompressPresetStore.Serialize([last]);
-            HelloZip.Core.Settings.SettingsStore.SaveLastCompressPreset(_session.Backend, _session.Settings.LastCompressPreset);
+            // Permanent deletion is irreversible and does not go through the Recycle Bin: require
+            // an explicit confirmation with a matching button label (HZ-03).
+            if (!MessageDialog.Confirm(
+                    this,
+                    LocalizationService.F(
+                        "Create.ConfirmPermanentDelete",
+                        "确定在压缩完成后永久删除这 {0} 个源项目吗？\n\n永久删除不会将文件放入回收站，删除后无法恢复。",
+                        _inputPaths.Count),
+                    title,
+                    LocalizationService.T("Cmd.DeletePermanentButton", "永久删除")))
+            {
+                return;
+            }
+        }
+        _advanced.DeleteAfterToRecycleBin = deleteAfter;
+        string builtOptions;
+        try
+        {
+            builtOptions = BuildOptions();
+        }
+        catch (ArgumentException)
+        {
+            // Advanced values are validated when accepted, but Build() stays the authoritative
+            // guard: never leak its raw English ArgumentException text to the user (HZ-35).
+            MessageDialog.Error(
+                this,
+                LocalizationService.T("Create.ErrInvalidOptions", "压缩参数无效，请检查高级选项中的自定义参数（多个参数请用空格分隔，不能包含分号或换行）。"),
+                title);
+            return;
         }
         Request = new CreateArchiveRequest(
-            _inputPaths, output, _format, BuildOptions(),
-            string.IsNullOrEmpty(password) ? null : password, encryptHeaders,
+            _inputPaths, output, _format, builtOptions,
+             string.IsNullOrEmpty(password) ? null : password, encryptHeaders,
             append,
             deleteAfter,
             createSfx, createSfx ? sfxModule : null,

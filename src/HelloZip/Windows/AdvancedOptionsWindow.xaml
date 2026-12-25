@@ -63,9 +63,6 @@
                             <ComboBox x:Name="EncryptionMethodCombo" Grid.Column="1" DisplayMemberPath="Label" />
                         </Grid>
                     </Grid>
-                    <CheckBox x:Name="DeleteAfterCheck" Content="{DynamicResource Loc.Adv.DeleteAfter}" Margin="0,0,0,8" />
-                    <CheckBox x:Name="CreateSfxCheck" Content="{DynamicResource Loc.Adv.CreateSfx}"
-                              Checked="CreateSfxCheck_Changed" Unchecked="CreateSfxCheck_Changed" Margin="0,0,0,6" />
                     <Grid x:Name="SfxModuleRow" IsEnabled="False">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" SharedSizeGroup="AdvLabel" />

@@ -50,7 +50,7 @@
 
             <WrapPanel Grid.Row="2" Margin="0,0,0,10">
                 <CheckBox x:Name="Crc32Check" Content="CRC32" IsChecked="True" Margin="0,0,18,6" />
-                <CheckBox x:Name="Crc64Check" Content="CRC64" Margin="0,0,18,6" />
+                <CheckBox x:Name="Crc64Check" Content="CRC64" IsChecked="True" Margin="0,0,18,6" />
                 <CheckBox x:Name="Sha1Check" Content="SHA-1" IsChecked="True" Margin="0,0,18,6" />
                 <CheckBox x:Name="Sha256Check" Content="SHA-256" IsChecked="True" Margin="0,0,18,6" />
                 <CheckBox x:Name="XxHash64Check" Content="xxHash64" IsChecked="True" Margin="0,0,18,6" />

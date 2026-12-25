@@ -316,10 +316,15 @@ Write-Pass "WPF app staged with engine/ and licenses/"
 if ((Get-PeMachine $appExe) -ne 0x8664) {
     throw "HelloZip.exe apphost is not an x64 PE image."
 }
-$coreAssembly = [System.Reflection.AssemblyName]::GetAssemblyName((Join-Path $appDir 'HelloZip.Core.dll'))
-$appAssembly = [System.Reflection.AssemblyName]::GetAssemblyName((Join-Path $appDir 'HelloZip.dll'))
-if ($coreAssembly.ProcessorArchitecture.ToString() -ne 'Amd64' -or $appAssembly.ProcessorArchitecture.ToString() -ne 'Amd64') {
-    throw "Managed HelloZip assemblies must be compiled for x64 (Core=$($coreAssembly.ProcessorArchitecture), App=$($appAssembly.ProcessorArchitecture))."
+# Check the PE Machine field directly. AssemblyName.ProcessorArchitecture reports
+# None for x64 assemblies on pwsh 7 / .NET 11, while the PE header is the same on
+# Windows PowerShell 5.1 and PowerShell 7. Managed .NET DLLs are PE images too.
+$coreMachine = Get-PeMachine (Join-Path $appDir 'HelloZip.Core.dll')
+$appMachine = Get-PeMachine (Join-Path $appDir 'HelloZip.dll')
+if ($coreMachine -ne 0x8664 -or $appMachine -ne 0x8664) {
+    $coreMachineHex = '0x{0:X4}' -f $coreMachine
+    $appMachineHex = '0x{0:X4}' -f $appMachine
+    throw "Managed HelloZip assemblies must be compiled for x64 (Core PE machine=$coreMachineHex, App PE machine=$appMachineHex; expected 0x8664)."
 }
 if ((Get-PeMachine (Join-Path $root 'native\x64\7z.dll')) -ne 0x8664 -or
     (Get-PeMachine (Join-Path $root 'native\x64\7z-official.dll')) -ne 0x8664) {
@@ -361,10 +366,12 @@ if ($cliDepsText -match '(?i)PresentationFramework|PresentationCore|WindowsBase|
 if ((Get-PeMachine $cliExe) -ne 0x8664) {
     throw "hz.exe apphost is not an x64 PE image."
 }
-$cliCoreAssembly = [System.Reflection.AssemblyName]::GetAssemblyName((Join-Path $cliDir 'HelloZip.Core.dll'))
-$cliAssembly = [System.Reflection.AssemblyName]::GetAssemblyName((Join-Path $cliDir 'hz.dll'))
-if ($cliCoreAssembly.ProcessorArchitecture.ToString() -ne 'Amd64' -or $cliAssembly.ProcessorArchitecture.ToString() -ne 'Amd64') {
-    throw "Managed CLI assemblies must be compiled for x64 (Core=$($cliCoreAssembly.ProcessorArchitecture), CLI=$($cliAssembly.ProcessorArchitecture))."
+$cliCoreMachine = Get-PeMachine (Join-Path $cliDir 'HelloZip.Core.dll')
+$cliHzMachine = Get-PeMachine (Join-Path $cliDir 'hz.dll')
+if ($cliCoreMachine -ne 0x8664 -or $cliHzMachine -ne 0x8664) {
+    $cliCoreMachineHex = '0x{0:X4}' -f $cliCoreMachine
+    $cliHzMachineHex = '0x{0:X4}' -f $cliHzMachine
+    throw "Managed CLI assemblies must be compiled for x64 (Core PE machine=$cliCoreMachineHex, CLI PE machine=$cliHzMachineHex; expected 0x8664)."
 }
 [xml]$buildProps = Get-Content -LiteralPath (Join-Path $root 'Directory.Build.props') -Raw -Encoding UTF8
 $expectedVersion = [string]$buildProps.Project.PropertyGroup.Version
@@ -403,9 +410,12 @@ $workerDepsText = Get-Content -LiteralPath (Join-Path $workerDir 'HelloZip.Worke
 if ($workerDepsText -match '(?i)PresentationFramework|PresentationCore|WindowsBase|HelloZip\.dll') {
     throw 'HelloZip.Worker.deps.json references WPF or the GUI assembly; the worker must depend only on HelloZip.Core.'
 }
-$workerAssembly = [System.Reflection.AssemblyName]::GetAssemblyName((Join-Path $workerDir 'HelloZip.Worker.dll'))
-if ((Get-PeMachine $workerExe) -ne 0x8664 -or $workerAssembly.ProcessorArchitecture.ToString() -ne 'Amd64') {
-    throw 'HelloZip.Worker.exe and its assembly must be x64.'
+$workerExeMachine = Get-PeMachine $workerExe
+$workerAssemblyMachine = Get-PeMachine (Join-Path $workerDir 'HelloZip.Worker.dll')
+if ($workerExeMachine -ne 0x8664 -or $workerAssemblyMachine -ne 0x8664) {
+    $workerExeMachineHex = '0x{0:X4}' -f $workerExeMachine
+    $workerAssemblyMachineHex = '0x{0:X4}' -f $workerAssemblyMachine
+    throw "HelloZip.Worker.exe and HelloZip.Worker.dll must be x64 PE images (exe PE machine=$workerExeMachineHex, assembly PE machine=$workerAssemblyMachineHex; expected 0x8664)."
 }
 if ($workerDepsText -notmatch 'HelloZip\.Core') {
     throw 'HelloZip.Worker.deps.json does not reference HelloZip.Core as expected.'
@@ -443,28 +453,28 @@ Invoke-LoggedBuild -FilePath 'dotnet' -Arguments $engineTestsBuildArgs -LogName 
 
 Write-Step 'Running HelloZip.Engine.Tests (end-to-end native engine tests)'
 $testsExe = Join-Path $root "tests\HelloZip.Engine.Tests\bin\$Configuration\net10.0-windows\HelloZip.Engine.Tests.exe"
-Invoke-TestSuite -ExePath $testsExe -LogName 'run-engine-tests.log' -Label 'HelloZip.Engine.Tests' -MinimumPassed 87
+    Invoke-TestSuite -ExePath $testsExe -LogName 'run-engine-tests.log' -Label 'HelloZip.Engine.Tests' -MinimumPassed 114
 
 Write-Step "Building and running HelloZip.Core.Tests ($Configuration, $script:BuildModeShort)"
 $coreTestsBuildArgs = @('build', $coreTestsProj, '-c', $Configuration, '-p:PlatformTarget=x64', '--nologo', '-v:minimal')
 if ($script:FullRebuild) { $coreTestsBuildArgs += '--no-incremental' }
 Invoke-LoggedBuild -FilePath 'dotnet' -Arguments $coreTestsBuildArgs -LogName 'build-core-tests.log' -Label "HelloZip.Core.Tests build ($Configuration)" -BuildMode $script:BuildModeText
 $coreTestsExe = Join-Path $root "tests\HelloZip.Core.Tests\bin\$Configuration\net10.0-windows\HelloZip.Core.Tests.exe"
-Invoke-TestSuite -ExePath $coreTestsExe -LogName 'run-core-tests.log' -Label 'HelloZip.Core.Tests' -MinimumPassed 32
+    Invoke-TestSuite -ExePath $coreTestsExe -LogName 'run-core-tests.log' -Label 'HelloZip.Core.Tests' -MinimumPassed 39
 
 Write-Step "Building and running HelloZip.Tests (options, fonts, cursor, instance isolation; $Configuration, $script:BuildModeShort)"
 $appTestsBuildArgs = @('build', $appTestsProj, '-c', $Configuration, '-p:PlatformTarget=x64', '--nologo', '-v:minimal')
 if ($script:FullRebuild) { $appTestsBuildArgs += '--no-incremental' }
 Invoke-LoggedBuild -FilePath 'dotnet' -Arguments $appTestsBuildArgs -LogName 'build-app-tests.log' -Label "HelloZip.Tests build ($Configuration)" -BuildMode $script:BuildModeText
 $appTestsExe = Join-Path $root "tests\HelloZip.Tests\bin\$Configuration\net10.0-windows\HelloZip.Tests.exe"
-Invoke-TestSuite -ExePath $appTestsExe -LogName 'run-app-tests.log' -Label 'HelloZip.Tests' -MinimumPassed 29
+    Invoke-TestSuite -ExePath $appTestsExe -LogName 'run-app-tests.log' -Label 'HelloZip.Tests' -MinimumPassed 34
 
 Write-Step "Building and running HelloZip.Cli.Tests (hz.exe black-box integration; $Configuration, $script:BuildModeShort)"
 $cliTestsBuildArgs = @('build', $cliTestsProj, '-c', $Configuration, '-p:PlatformTarget=x64', '--nologo', '-v:minimal')
 if ($script:FullRebuild) { $cliTestsBuildArgs += '--no-incremental' }
 Invoke-LoggedBuild -FilePath 'dotnet' -Arguments $cliTestsBuildArgs -LogName 'build-cli-tests.log' -Label "HelloZip.Cli.Tests build ($Configuration)" -BuildMode $script:BuildModeText
 $cliTestsExe = Join-Path $root "tests\HelloZip.Cli.Tests\bin\$Configuration\net10.0-windows\HelloZip.Cli.Tests.exe"
-Invoke-TestSuite -ExePath $cliTestsExe -LogName 'run-cli-tests.log' -Label 'HelloZip.Cli.Tests' -MinimumPassed 14
+Invoke-TestSuite -ExePath $cliTestsExe -LogName 'run-cli-tests.log' -Label 'HelloZip.Cli.Tests' -MinimumPassed 16
 
 Write-Step "Running in-process COM smoke test for the built shell extension (not registered; $Configuration, $script:BuildModeShort)"
 $shellExtTestsBuildArgs = @('build', $shellExtTestsProj, '-c', $Configuration, '-p:PlatformTarget=x64', '--nologo', '-v:minimal')

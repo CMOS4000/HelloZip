@@ -1,6 +1,7 @@
 #include "internal.h"
 
 #include <algorithm>
+#include <bcrypt.h>
 #include <new>
 
 namespace {
@@ -9,6 +10,162 @@ std::wstring ToBackslashes(std::wstring value)
 {
     std::replace(value.begin(), value.end(), L'/', L'\\');
     return value;
+}
+
+// ---------------------------------------------------------------------------
+// Handle-relative NT primitives.
+//
+// The Win32 API only offers path-based creation. To anchor a create/rename at
+// an already-validated directory object we call NtCreateFile directly with
+// OBJECT_ATTRIBUTES.RootDirectory set to the held directory handle. ntdll.dll
+// is a KnownDLL and always present, so the entry points are resolved lazily.
+// ---------------------------------------------------------------------------
+
+struct NtUnicodeString
+{
+    USHORT Length = 0;
+    USHORT MaximumLength = 0;
+    PWSTR Buffer = nullptr;
+};
+
+struct NtObjectAttributes
+{
+    ULONG Length = 0;
+    HANDLE RootDirectory = nullptr;
+    NtUnicodeString* ObjectName = nullptr;
+    ULONG Attributes = 0;
+    PVOID SecurityDescriptor = nullptr;
+    PVOID SecurityQualityOfService = nullptr;
+};
+
+struct NtIoStatusBlock
+{
+    union {
+        NTSTATUS Status;
+        PVOID Pointer;
+    };
+    ULONG_PTR Information;
+};
+
+static_assert(sizeof(void*) == 8, "HelloZip.Engine is x64-only; NT structure layouts below assume 64-bit");
+static_assert(sizeof(NtObjectAttributes) == 48, "OBJECT_ATTRIBUTES layout mismatch");
+static_assert(offsetof(NtObjectAttributes, RootDirectory) == 8, "OBJECT_ATTRIBUTES::RootDirectory offset mismatch");
+static_assert(offsetof(NtObjectAttributes, ObjectName) == 16, "OBJECT_ATTRIBUTES::ObjectName offset mismatch");
+static_assert(sizeof(NtUnicodeString) == 16, "UNICODE_STRING layout mismatch");
+static_assert(sizeof(NtIoStatusBlock) == 16, "IO_STATUS_BLOCK layout mismatch");
+
+using NtCreateFileFn = NTSTATUS (NTAPI*)(
+    PHANDLE, ACCESS_MASK, NtObjectAttributes*, NtIoStatusBlock*, PLARGE_INTEGER,
+    ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
+using NtSetInformationFileFn = NTSTATUS (NTAPI*)(
+    HANDLE, NtIoStatusBlock*, PVOID, ULONG, ULONG);
+using RtlNtStatusToDosErrorFn = ULONG (NTAPI*)(NTSTATUS);
+
+template <typename T>
+T NtdllProcedure(const char* name) noexcept
+{
+    return reinterpret_cast<T>(reinterpret_cast<void*>(
+        ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), name)));
+}
+
+constexpr NTSTATUS kStatusObjectNameCollision = static_cast<NTSTATUS>(0xC0000035);
+constexpr NTSTATUS kStatusObjectNameNotFound = static_cast<NTSTATUS>(0xC0000034);
+constexpr NTSTATUS kStatusObjectPathNotFound = static_cast<NTSTATUS>(0xC000003A);
+constexpr NTSTATUS kStatusAccessDenied = static_cast<NTSTATUS>(0xC0000022);
+
+constexpr ULONG kNtObjCaseInsensitive = 0x00000040;
+constexpr ULONG kNtObjDontReparse = 0x00001000;
+
+constexpr ULONG kNtFileOpen = 1;
+constexpr ULONG kNtFileCreate = 2;
+
+constexpr ULONG kNtFileDirectoryFile = 0x00000001;
+constexpr ULONG kNtFileNonDirectoryFile = 0x00000040;
+constexpr ULONG kNtFileSynchronousIoNonAlert = 0x00000020;
+constexpr ULONG kNtFileOpenReparsePoint = 0x00200000;
+
+constexpr ACCESS_MASK kGuardDirectoryAccess =
+    FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES |
+    FILE_WRITE_ATTRIBUTES | SYNCHRONIZE;
+constexpr ACCESS_MASK kGuardDirectoryReadOnlyAccess =
+    FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+constexpr ACCESS_MASK kTransactionalFileAccess =
+    0x0012019F /* explicit FILE_GENERIC_READ | FILE_GENERIC_WRITE rights (GENERIC_* bits are rejected with RootDirectory) */ |
+    DELETE | SYNCHRONIZE;
+
+HRESULT HResultFromNtStatus(NTSTATUS status) noexcept
+{
+    if (status >= 0)
+        return S_OK;
+    switch (static_cast<ULONG>(status)) {
+    case 0xC0000035u: // STATUS_OBJECT_NAME_COLLISION
+        return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
+    case 0xC0000034u: // STATUS_OBJECT_NAME_NOT_FOUND
+    case 0xC000003Au: // STATUS_OBJECT_PATH_NOT_FOUND
+        return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    case 0xC0000022u: // STATUS_ACCESS_DENIED
+        return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+    case 0xC0000280u: // STATUS_REPARSE_POINT_ENCOUNTERED
+        return HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE);
+    default:
+        break;
+    }
+    static const RtlNtStatusToDosErrorFn toDos =
+        NtdllProcedure<RtlNtStatusToDosErrorFn>("RtlNtStatusToDosError");
+    const ULONG error = toDos ? toDos(status) : ERROR_GEN_FAILURE;
+    return HRESULT_FROM_WIN32(error ? error : ERROR_GEN_FAILURE);
+}
+
+NTSTATUS CreateRelative(
+    HANDLE rootDirectory, const std::wstring& leafName,
+    ACCESS_MASK access, ULONG share, ULONG disposition, ULONG options,
+    ULONG attributes, HANDLE* outHandle) noexcept
+{
+    if (outHandle)
+        *outHandle = INVALID_HANDLE_VALUE;
+    // UNICODE_STRING::Length/MaximumLength are USHORT byte counts: the leaf plus
+    // its terminating NUL must fit in 0xFFFE bytes.
+    if (!outHandle || rootDirectory == nullptr || rootDirectory == INVALID_HANDLE_VALUE ||
+        leafName.empty() || leafName.size() > 0x7FFE ||
+        leafName.find_first_of(L"\\/") != std::wstring::npos)
+        return static_cast<NTSTATUS>(0xC000000D); // STATUS_INVALID_PARAMETER
+    static const NtCreateFileFn createFile = NtdllProcedure<NtCreateFileFn>("NtCreateFile");
+    if (!createFile)
+        return static_cast<NTSTATUS>(0xC0000002); // STATUS_NOT_IMPLEMENTED
+
+    NtUnicodeString name;
+    name.Buffer = const_cast<PWSTR>(leafName.c_str());
+    name.Length = static_cast<USHORT>(leafName.size() * sizeof(wchar_t));
+    name.MaximumLength = static_cast<USHORT>((leafName.size() + 1) * sizeof(wchar_t));
+    NtObjectAttributes objectAttributes;
+    objectAttributes.Length = sizeof(objectAttributes);
+    objectAttributes.RootDirectory = rootDirectory;
+    objectAttributes.ObjectName = &name;
+    objectAttributes.Attributes = kNtObjCaseInsensitive | kNtObjDontReparse;
+    NtIoStatusBlock ioStatus{};
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    const NTSTATUS status = createFile(
+        &handle, access, &objectAttributes, &ioStatus, nullptr, attributes,
+        share, disposition, options, nullptr, 0);
+    if (status < 0) {
+        if (handle != INVALID_HANDLE_VALUE && handle != nullptr)
+            ::CloseHandle(handle);
+        return status;
+    }
+    *outHandle = handle;
+    return status;
+}
+
+HRESULT ValidateGuardedDirectoryHandle(HANDLE handle) noexcept
+{
+    FILE_ATTRIBUTE_TAG_INFO tag{};
+    if (!::GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof(tag)))
+        return HRESULT_FROM_WIN32(::GetLastError());
+    if ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+        return HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE);
+    if ((tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+        return HRESULT_FROM_WIN32(ERROR_DIRECTORY);
+    return S_OK;
 }
 
 class InFileStream final : public hz::IInStream
@@ -117,27 +274,41 @@ public:
             ::CloseHandle(handle_);
     }
 
-    bool Open(const std::wstring& path, bool overwrite, bool transactional = false)
+    // Archive creation output: the path was chosen by the caller and is not
+    // derived from archive content. overwrite=false uses CREATE_NEW.
+    bool Open(const std::wstring& path, bool overwrite)
     {
         const std::wstring extended = ToExtendedPath(path);
-        DWORD access = GENERIC_WRITE | GENERIC_READ;
-        DWORD share = FILE_SHARE_READ;
-        if (transactional) {
-            // Extraction keeps this handle open until the verified temp file has
-            // been renamed through the handle itself. DELETE access is required
-            // for SetFileInformationByHandle(FileRenameInfo); excluding
-            // FILE_SHARE_DELETE keeps other processes from replacing the temp file.
-            access |= DELETE;
-            share |= FILE_SHARE_WRITE;
-        }
         handle_ = ::CreateFileW(
-            extended.c_str(), access,
-            share, nullptr, overwrite ? CREATE_ALWAYS : CREATE_NEW,
+            extended.c_str(), GENERIC_WRITE | GENERIC_READ,
+            FILE_SHARE_READ, nullptr, overwrite ? CREATE_ALWAYS : CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL, nullptr);
         return handle_ != INVALID_HANDLE_VALUE;
     }
 
+    // Extraction temporary output: created exclusively (FILE_CREATE, never
+    // overwrites) relative to a verified parent directory handle. The handle
+    // keeps DELETE access for handle-based promotion/cleanup, while the share
+    // mode excludes FILE_SHARE_DELETE so nobody else can rename or replace the
+    // temporary file while it is being written.
+    bool OpenRelative(HANDLE parentDirectory, const std::wstring& leafName)
+    {
+        const NTSTATUS status = CreateRelative(
+            parentDirectory, leafName, kTransactionalFileAccess,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, kNtFileCreate,
+            kNtFileNonDirectoryFile | kNtFileOpenReparsePoint |
+                kNtFileSynchronousIoNonAlert,
+            FILE_ATTRIBUTE_NORMAL, &handle_);
+        lastStatus_ = status;
+        if (status < 0) {
+            handle_ = INVALID_HANDLE_VALUE;
+            return false;
+        }
+        return true;
+    }
+
     HANDLE NativeHandle() const noexcept { return handle_; }
+    NTSTATUS LastStatus() const noexcept { return lastStatus_; }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override
     {
@@ -233,6 +404,7 @@ public:
 private:
     std::atomic<ULONG> refs_{1};
     HANDLE handle_ = INVALID_HANDLE_VALUE;
+    NTSTATUS lastStatus_ = 0;
 };
 
 } // namespace
@@ -342,23 +514,114 @@ HRESULT CreateOutFileStream(
     return S_OK;
 }
 
-HRESULT CreateTransactionalOutFileStream(
-    const std::wstring& path, hz::IOutStream** outStream, HANDLE* outHandle)
+HRESULT OpenRootDirectory(const std::wstring& rootPath, HANDLE* outHandle) noexcept
+{
+    if (!outHandle)
+        return E_POINTER;
+    *outHandle = INVALID_HANDLE_VALUE;
+    if (rootPath.empty())
+        return E_INVALIDARG;
+    // A volume root ("C:\\") or a UNC share root ("\\\\server\\share\\") cannot
+    // be swapped by a local actor, so it is the one component opened by path.
+    // It is still checked for reparse points before anything is resolved
+    // relative to it.
+    const std::wstring extended = ToExtendedPath(rootPath);
+    HANDLE handle = ::CreateFileW(
+        extended.c_str(), kGuardDirectoryAccess,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE && ::GetLastError() == ERROR_ACCESS_DENIED) {
+        // Directories without write-attribute permission can still be used for
+        // traversal; metadata restoration will report the missing right later.
+        handle = ::CreateFileW(
+            extended.c_str(), kGuardDirectoryReadOnlyAccess,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    }
+    if (handle == INVALID_HANDLE_VALUE)
+        return HRESULT_FROM_WIN32(::GetLastError());
+    const HRESULT validated = ValidateGuardedDirectoryHandle(handle);
+    if (FAILED(validated)) {
+        ::CloseHandle(handle);
+        return validated;
+    }
+    *outHandle = handle;
+    return S_OK;
+}
+
+HRESULT OpenDirectoryRelative(
+    HANDLE parentDirectory, const std::wstring& leafName, bool createIfMissing,
+    HANDLE* outHandle) noexcept
+{
+    if (!outHandle)
+        return E_POINTER;
+    *outHandle = INVALID_HANDLE_VALUE;
+    if (parentDirectory == nullptr || parentDirectory == INVALID_HANDLE_VALUE ||
+        leafName.empty())
+        return E_INVALIDARG;
+    const ULONG share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    const ULONG options = kNtFileDirectoryFile | kNtFileOpenReparsePoint |
+                          kNtFileSynchronousIoNonAlert;
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    NTSTATUS status = CreateRelative(
+        parentDirectory, leafName, kGuardDirectoryAccess, share,
+        kNtFileOpen, options, 0, &handle);
+    if (status == kStatusAccessDenied) {
+        status = CreateRelative(
+            parentDirectory, leafName, kGuardDirectoryReadOnlyAccess, share,
+            kNtFileOpen, options, 0, &handle);
+    }
+    if (status == kStatusObjectNameNotFound || status == kStatusObjectPathNotFound) {
+        if (!createIfMissing)
+            return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+        // FILE_CREATE (never FILE_OPEN_IF): creation is exclusive, so a
+        // directory that appears concurrently is re-opened and validated
+        // instead of being adopted. If the name exists (FILE_CREATE fails
+        // with STATUS_OBJECT_NAME_COLLISION) the follow-up open decides
+        // whether it is an acceptable plain directory.
+        status = CreateRelative(
+            parentDirectory, leafName, kGuardDirectoryAccess, share,
+            kNtFileCreate, options, FILE_ATTRIBUTE_NORMAL, &handle);
+        if (status == kStatusObjectNameCollision) {
+            status = CreateRelative(
+                parentDirectory, leafName, kGuardDirectoryAccess, share,
+                kNtFileOpen, options, 0, &handle);
+            if (status == kStatusAccessDenied) {
+                status = CreateRelative(
+                    parentDirectory, leafName, kGuardDirectoryReadOnlyAccess, share,
+                    kNtFileOpen, options, 0, &handle);
+            }
+        }
+    }
+    if (status < 0)
+        return HResultFromNtStatus(status);
+    const HRESULT validated = ValidateGuardedDirectoryHandle(handle);
+    if (FAILED(validated)) {
+        ::CloseHandle(handle);
+        return validated;
+    }
+    *outHandle = handle;
+    return S_OK;
+}
+
+HRESULT CreateTransactionalOutFileStreamRelative(
+    HANDLE parentDirectory, const std::wstring& leafName,
+    hz::IOutStream** outStream, HANDLE* outHandle)
 {
     if (!outStream || !outHandle)
         return E_POINTER;
     *outStream = nullptr;
     *outHandle = INVALID_HANDLE_VALUE;
-    const std::wstring absolute = GetFullPathString(path);
-    if (absolute.empty())
-        return HRESULT_FROM_WIN32(::GetLastError());
+    if (parentDirectory == nullptr || parentDirectory == INVALID_HANDLE_VALUE ||
+        leafName.empty())
+        return E_INVALIDARG;
     auto* stream = new (std::nothrow) OutFileStream();
     if (!stream)
         return E_OUTOFMEMORY;
-    if (!stream->Open(absolute, false, true)) {
-        const DWORD error = ::GetLastError();
+    if (!stream->OpenRelative(parentDirectory, leafName)) {
+        const NTSTATUS status = stream->LastStatus();
         stream->Release();
-        return HRESULT_FROM_WIN32(error);
+        return HResultFromNtStatus(status);
     }
     *outHandle = stream->NativeHandle();
     *outStream = stream;
@@ -366,26 +629,286 @@ HRESULT CreateTransactionalOutFileStream(
 }
 
 HRESULT RenameOutFileStreamHandle(
-    HANDLE fileHandle, const std::wstring& targetPath, bool replace) noexcept
+    HANDLE fileHandle, HANDLE parentDirectory, const std::wstring& leafName,
+    bool replace) noexcept
 {
-    if (fileHandle == INVALID_HANDLE_VALUE || targetPath.empty())
+    if (fileHandle == INVALID_HANDLE_VALUE || fileHandle == nullptr ||
+        parentDirectory == INVALID_HANDLE_VALUE || parentDirectory == nullptr ||
+        leafName.empty() || leafName.find_first_of(L"\\/") != std::wstring::npos)
         return E_INVALIDARG;
     if (!::FlushFileBuffers(fileHandle))
         return HRESULT_FROM_WIN32(::GetLastError());
-    const std::wstring extendedTarget = ToExtendedPath(targetPath);
-    const size_t nameChars = extendedTarget.size();
+    // The destination is expressed as a leaf name relative to the guarded
+    // parent directory handle (FILE_RENAME_INFO::RootDirectory). The kernel
+    // never re-parses the destination path, so a parent converted in place to
+    // a junction cannot redirect the promotion: the rename fails instead.
+    const size_t nameChars = leafName.size();
     const size_t infoSize =
         offsetof(FILE_RENAME_INFO, FileName) + (nameChars + 1) * sizeof(wchar_t);
     std::vector<unsigned char> buffer(infoSize, 0);
     auto* info = reinterpret_cast<FILE_RENAME_INFO*>(buffer.data());
     info->Flags = replace ? FILE_RENAME_FLAG_REPLACE_IF_EXISTS : 0;
-    info->RootDirectory = nullptr;
+    info->RootDirectory = parentDirectory;
     info->FileNameLength = static_cast<DWORD>(nameChars * sizeof(wchar_t));
-    std::memcpy(info->FileName, extendedTarget.c_str(), (nameChars + 1) * sizeof(wchar_t));
+    std::memcpy(info->FileName, leafName.c_str(), (nameChars + 1) * sizeof(wchar_t));
+    // SetFileInformationByHandle(FileRenameInfoEx) rejects a non-NULL
+    // RootDirectory with ERROR_INVALID_PARAMETER, so issue the rename through
+    // NtSetInformationFile directly (the same call the .NET runtime uses for
+    // handle-relative moves). FileRenameInformation (10, ReplaceIfExists) is
+    // used instead of the Ex variant (65): the SMB redirector rejects a
+    // RootDirectory handle with FileRenameInformationEx and
+    // STATUS_INVALID_PARAMETER, while the classic form works on local volumes
+    // and UNC shares alike.
+    static const NtSetInformationFileFn setInformation =
+        NtdllProcedure<NtSetInformationFileFn>("NtSetInformationFile");
+    if (!setInformation)
+        return HRESULT_FROM_WIN32(ERROR_CALL_NOT_IMPLEMENTED);
+    NtIoStatusBlock ioStatus{};
+    constexpr ULONG kFileRenameInformation = 10;
+    const NTSTATUS status = setInformation(
+        fileHandle, &ioStatus, buffer.data(), static_cast<ULONG>(buffer.size()),
+        kFileRenameInformation);
+    if (status < 0)
+        return HResultFromNtStatus(status);
+    return S_OK;
+}
+
+HRESULT DeleteFileByHandle(HANDLE fileHandle) noexcept
+{
+    if (fileHandle == INVALID_HANDLE_VALUE || fileHandle == nullptr)
+        return E_INVALIDARG;
+    // Mark the temporary file for deletion on its last handle close. Cleanup
+    // never re-resolves a path, so it cannot be redirected by a junction.
+    FILE_DISPOSITION_INFO disposition{};
+    disposition.DeleteFile = TRUE;
     if (!::SetFileInformationByHandle(
-            fileHandle, FileRenameInfoEx, info, static_cast<DWORD>(buffer.size())))
+            fileHandle, FileDispositionInfo, &disposition, sizeof(disposition)))
         return HRESULT_FROM_WIN32(::GetLastError());
     return S_OK;
+}
+
+HRESULT SetReadOnlyAttributeRelative(
+    HANDLE parentDirectory, const std::wstring& leafName, bool readOnly,
+    bool* outChanged) noexcept
+{
+    if (!outChanged)
+        return E_POINTER;
+    *outChanged = false;
+    if (parentDirectory == nullptr || parentDirectory == INVALID_HANDLE_VALUE ||
+        leafName.empty())
+        return E_INVALIDARG;
+    // Attribute-only rights. FILE_SHARE_DELETE lets the caller replace the file
+    // right after this handle is closed. CreateRelative always sets
+    // OBJ_DONT_REPARSE and this open adds FILE_OPEN_REPARSE_POINT, so a symbolic
+    // link or junction leaf is never followed: reparse points are rejected
+    // below without their attributes being touched.
+    constexpr ACCESS_MASK kAccess =
+        FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE;
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    const NTSTATUS status = CreateRelative(
+        parentDirectory, leafName, kAccess,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        kNtFileOpen, kNtFileOpenReparsePoint | kNtFileSynchronousIoNonAlert,
+        0, &handle);
+    if (status < 0)
+        return HResultFromNtStatus(status);
+    HRESULT result = S_OK;
+    FILE_ATTRIBUTE_TAG_INFO tag{};
+    if (!::GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof(tag))) {
+        result = HRESULT_FROM_WIN32(::GetLastError());
+    } else if ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        result = HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE);
+    } else if ((tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        result = HRESULT_FROM_WIN32(ERROR_DIRECTORY);
+    } else if (((tag.FileAttributes & FILE_ATTRIBUTE_READONLY) != 0) != readOnly) {
+        FILE_BASIC_INFO basic{};
+        if (!::GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof(basic))) {
+            result = HRESULT_FROM_WIN32(::GetLastError());
+        } else {
+            DWORD attributes = tag.FileAttributes & ~static_cast<DWORD>(FILE_ATTRIBUTE_READONLY);
+            if (readOnly)
+                attributes |= FILE_ATTRIBUTE_READONLY;
+            if (attributes == 0)
+                attributes = FILE_ATTRIBUTE_NORMAL;
+            basic.FileAttributes = attributes;
+            if (!::SetFileInformationByHandle(handle, FileBasicInfo, &basic, sizeof(basic)))
+                result = HRESULT_FROM_WIN32(::GetLastError());
+            else
+                *outChanged = true;
+        }
+    }
+    ::CloseHandle(handle);
+    return result;
+}
+
+std::wstring hz::FoldUnicodeCase(const std::wstring& value)
+{
+    if (value.empty())
+        return {};
+    // NTFS compares names with its 16-bit $UpCase table: only BMP code units are
+    // folded; surrogate code units (astral characters) are compared verbatim.
+    // LCMapStringEx's invariant uppercase mapping also knows astral case pairs
+    // (e.g. Deseret U+10428 -> U+10400), which would merge names NTFS keeps
+    // distinct. Fold runs of BMP code units and copy surrogate code units
+    // (0xD800..0xDFFF) unchanged.
+    auto isSurrogate = [](wchar_t c) noexcept {
+        return c >= 0xD800 && c <= 0xDFFF;
+    };
+    auto foldRun = [](const wchar_t* text, size_t length, std::wstring* out) {
+        if (length == 0)
+            return;
+        if (length <= static_cast<size_t>(INT_MAX)) {
+            const int count = static_cast<int>(length);
+            // LOCALE_NAME_INVARIANT uses the locale-independent simple uppercase
+            // table (e.g. 'ä' -> 'Ä', Cyrillic/Greek letters fold as well).
+            const int required = ::LCMapStringEx(
+                LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, text, count,
+                nullptr, 0, nullptr, nullptr, 0);
+            if (required == count) {
+                std::wstring folded(static_cast<size_t>(required), L'\0');
+                const int written = ::LCMapStringEx(
+                    LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, text, count,
+                    folded.data(), required, nullptr, nullptr, 0);
+                if (written == count) {
+                    out->append(folded);
+                    return;
+                }
+            }
+        }
+        // Length-changing (or failed) mapping: NTFS's table is strictly 1:1 per
+        // UTF-16 code unit, so fold each BMP code unit individually and keep the
+        // original code unit whenever the mapping would change its length.
+        for (size_t i = 0; i < length; ++i) {
+            wchar_t mapped = text[i];
+            wchar_t buffer[8]{};
+            const int one = ::LCMapStringEx(
+                LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, text + i, 1,
+                buffer, static_cast<int>(_countof(buffer)), nullptr, nullptr, 0);
+            if (one == 1)
+                mapped = buffer[0];
+            out->push_back(mapped);
+        }
+    };
+
+    std::wstring folded;
+    folded.reserve(value.size());
+    size_t i = 0;
+    while (i < value.size()) {
+        if (isSurrogate(value[i])) {
+            folded.push_back(value[i]);
+            ++i;
+            continue;
+        }
+        size_t end = i + 1;
+        while (end < value.size() && !isSurrogate(value[end]))
+            ++end;
+        foldRun(value.c_str() + i, end - i, &folded);
+        i = end;
+    }
+    return folded;
+}
+
+bool hz::GenerateRandomHex(std::wstring* out, size_t hexDigits)
+{
+    if (!out || hexDigits == 0 || (hexDigits % 2) != 0)
+        return false;
+    out->clear();
+    std::vector<unsigned char> bytes(hexDigits / 2);
+    const NTSTATUS status = ::BCryptGenRandom(
+        nullptr, bytes.data(), static_cast<ULONG>(bytes.size()),
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    if (status != 0)
+        return false;
+    static constexpr wchar_t kHex[] = L"0123456789abcdef";
+    out->reserve(hexDigits);
+    for (unsigned char value : bytes) {
+        out->push_back(kHex[value >> 4]);
+        out->push_back(kHex[value & 0x0F]);
+    }
+    return true;
+}
+
+bool hz::IsReservedWindowsDeviceName(const std::wstring& segment) noexcept
+{
+    const size_t dot = segment.find(L'.');
+    const std::wstring stem = (dot == std::wstring::npos) ? segment : segment.substr(0, dot);
+    std::wstring base = stem;
+    while (!base.empty() && base.back() == L' ')
+        base.pop_back();
+    if (base.size() == 3) {
+        if (_wcsicmp(base.c_str(), L"CON") == 0 ||
+            _wcsicmp(base.c_str(), L"PRN") == 0 ||
+            _wcsicmp(base.c_str(), L"AUX") == 0 ||
+            _wcsicmp(base.c_str(), L"NUL") == 0)
+            return true;
+    } else if (base.size() == 4) {
+        const wchar_t last = base[3];
+        if ((last >= L'1' && last <= L'9') || last == 0x00B9 || last == 0x00B2 || last == 0x00B3) {
+            if (_wcsnicmp(base.c_str(), L"COM", 3) == 0 ||
+                _wcsnicmp(base.c_str(), L"LPT", 3) == 0)
+                return true;
+        }
+    }
+    return false;
+}
+
+bool hz::ValidateArchivePathSegment(const std::wstring& segment, const wchar_t** outReason) noexcept
+{
+    auto fail = [&](const wchar_t* reason) {
+        if (outReason)
+            *outReason = reason;
+        return false;
+    };
+    if (segment.empty())
+        return fail(L"empty path segment");
+    if (segment == L"." || segment == L"..")
+        return fail(L"relative path segment");
+    if (segment.back() == L'.' || segment.back() == L' ')
+        return fail(L"segment ends with a dot or a space");
+    for (wchar_t c : segment) {
+        if (c < 0x20)
+            return fail(L"control character in segment");
+        if (c == L':')
+            return fail(L"alternate data stream separator");
+        if (c == L'<' || c == L'>' || c == L'"' || c == L'|')
+            return fail(L"invalid Windows filename character");
+        if (c == L'?' || c == L'*')
+            return fail(L"wildcard in segment");
+    }
+    if (IsReservedWindowsDeviceName(segment))
+        return fail(L"reserved Windows device name");
+    if (outReason)
+        *outReason = nullptr;
+    return true;
+}
+
+bool hz::ValidateStrictArchiveRelativePath(const std::wstring& path, std::wstring* outReason)
+{
+    auto fail = [&](const wchar_t* reason) {
+        if (outReason)
+            *outReason = reason;
+        return false;
+    };
+    if (path.empty())
+        return fail(L"path is empty");
+    if (path.front() == L'/' || path.front() == L'\\')
+        return fail(L"path is absolute");
+    size_t start = 0;
+    while (start <= path.size()) {
+        size_t end = path.find_first_of(L"/\\", start);
+        if (end == std::wstring::npos)
+            end = path.size();
+        const std::wstring part = path.substr(start, end - start);
+        const wchar_t* reason = nullptr;
+        if (!ValidateArchivePathSegment(part, &reason))
+            return fail(reason);
+        if (end == path.size())
+            break;
+        start = end + 1;
+    }
+    if (outReason)
+        outReason->clear();
+    return true;
 }
 
 namespace {
