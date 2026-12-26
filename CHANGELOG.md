@@ -17,6 +17,7 @@
 - **管道身份校验（M3-3）**：宿主在连接后校验命名管道服务端 PID 等于刚启动的 Worker 子进程；Worker 管道增加 `FirstPipeInstance`。
 - **代码收敛（M2-4）**：评估后明确放弃 `CommandDispatcher` 抽象（现有 `ExecuteSafeAsync`/`ExecuteExclusive`/`ExecuteWhenIdleAsync` 已统一入口，再抽象收益低、回归面大），相关文件与测试已移除并记录理由；密码重试循环合并延后。
 - **文档与口径（M0-2 部分）**：README/README.en 测试口径更新为“280 次执行 / 216 个用例”，同步 Verify/Test-InstallerScripts 阈值与 RELEASE_CHECKLIST；PROVENANCE 扩展名数量更正为 71。
+- **CI/夜间测试稳定性**：修复 `extraction commit authorization` 测试观察线程的共享读句柄（避免在慢速 runner 上阻塞引擎替换导致 0x80070005），以及 2 项环境相关测试断言（无 CJK 字体环境、英文系统下 `AppOptions` 错误文案）。
 - **验证**：`tools\Verify-HelloZip.ps1 -Clean`（含 WPF 自检）ALL PASS（原生与托管 0 警告 0 错误；Engine 143 / Core 47 / App 60 / CLI 21 / ShellExtension 9 = **280 passed / 0 failed**）；WPF 自检 `status=OK`；`Test-InstallerScripts.ps1` PASS；`Package-HelloZip.ps1 -Clean` 生成新 Portable ZIP / MSI / Burn 并复核 `SHA256SUMS.txt`；`Test-InstallFlow.ps1 -OldMsiPath <0.0.1 MSI>` **138 checks PASS**（0.0.1→0.1.0 跨版本升级、同版本重装、卸载、Burn 安装/卸载闭环）；修复 2 项 CI 环境差异（无 CJK 字体环境、英文系统下 AppOptions 错误文案）；GitHub Actions `verify` 在 `d57d1a8` 上通过（run 51942460649）。
 
 **English**
@@ -32,6 +33,7 @@
 - **Pipe identity (M3-3)**: the host verifies that the named-pipe server PID equals the worker child process it started; the worker pipe adds `FirstPipeInstance`.
 - **Code convergence (M2-4)**: after evaluation the `CommandDispatcher` abstraction is explicitly dropped (the existing `ExecuteSafeAsync`/`ExecuteExclusive`/`ExecuteWhenIdleAsync` already share one entry point; another abstraction adds little and widens the regression surface) and its file/test were removed with the rationale recorded; merging the password-retry loops is deferred.
 - **Docs (M0-2 partial)**: README/README.en test wording is now "280 executions / 216 cases"; Verify/Test-InstallerScripts thresholds and RELEASE_CHECKLIST synced; PROVENANCE extension count corrected to 71.
+- **CI/nightly test stability**: fixed the observer thread's shared-read handle in the `extraction commit authorization` test (it could block the engine's replace on slower runners and yield 0x80070005), plus the two environment-dependent assertions (no CJK fonts; English `AppOptions` error text).
 - **Verification**: `tools\Verify-HelloZip.ps1 -Clean` (including WPF self-test) ALL PASS (native and managed 0 warnings / 0 errors; Engine 143 / Core 47 / App 60 / CLI 21 / ShellExtension 9 = **280 passed / 0 failed**); WPF self-test `status=OK`; `Test-InstallerScripts.ps1` PASS; `Package-HelloZip.ps1 -Clean` rebuilt the Portable ZIP / MSI / Burn and re-verified `SHA256SUMS.txt`; `Test-InstallFlow.ps1 -OldMsiPath <0.0.1 MSI>` passed **138 checks** (0.0.1 → 0.1.0 cross-version upgrade, same-version reinstall, uninstall, Burn install/uninstall); fixed 2 CI environment differences (no CJK fonts on the runner, English AppOptions error text on an en-US system); GitHub Actions `verify` passed on `d57d1a8` (run 51942460649).
 
 ## 0.1.0 (2026-12-26)

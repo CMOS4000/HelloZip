@@ -3136,6 +3136,17 @@ internal static class EngineTests
         var raceCreated = 0;
         var overwriteAllInvoked = 0;
         var stateStop = 0;
+        // Read a.txt with DELETE sharing so the observer never blocks the engine's own
+        // replace of a.txt (ReplaceFile/MoveFileEx fails with ACCESS_DENIED if another
+        // handle on the target lacks FILE_SHARE_DELETE); without this the observer can
+        // make the test fail with 0x80070005 on slower/loaded CI machines.
+        static string ReadSharedText(string path)
+        {
+            using var stream = new FileStream(
+                path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            return reader.ReadToEnd();
+        }
         var stateHelper = Task.Run(() =>
         {
             var spinner = new SpinWait();
@@ -3145,7 +3156,7 @@ internal static class EngineTests
                 {
                     // a.txt is overwritten first (OVERWRITE_ALL); while new.bin is
                     // being written its temp file exists in the same directory.
-                    if (File.Exists(stateAPath) && File.ReadAllText(stateAPath) == "ARCHIVE-A" &&
+                    if (File.Exists(stateAPath) && ReadSharedText(stateAPath) == "ARCHIVE-A" &&
                         Directory.EnumerateFiles(stateInner, "hz-ext-*.tmp").Any())
                     {
                         PublishSentinel(stateNewPath, raceSentinel);
@@ -3154,6 +3165,9 @@ internal static class EngineTests
                     }
                 }
                 catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
                 {
                 }
                 spinner.SpinOnce();
