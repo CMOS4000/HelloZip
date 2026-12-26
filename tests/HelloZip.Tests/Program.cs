@@ -203,27 +203,41 @@ internal static class Program
         Equal("Segoe UI", resolved.FamilyName, "family name stays the selected primary");
         Check(resolved.DisplayName.StartsWith("Segoe UI", StringComparison.Ordinal), "display name stays concise");
         Check(resolved.Family.Source.StartsWith("Segoe UI,", StringComparison.Ordinal), "composite family starts with selected primary");
-        Check(resolved.FallbackFamilies.Count > 0, "explicit fallback chain is not empty");
         var expectedInstalled = FontHelper.UiFallbackCandidates
             .Where(name => installed.Contains(name))
             .Where(name => !string.Equals(name, "Segoe UI", StringComparison.OrdinalIgnoreCase))
             .ToList();
+        var expectedInstalledCount = expectedInstalled.Count;
+        Check(resolved.FallbackFamilies.Count > 0 || expectedInstalledCount == 0, "explicit fallback chain is not empty");
         Check(resolved.FallbackFamilies.SequenceEqual(expectedInstalled, StringComparer.OrdinalIgnoreCase), "all installed fallback candidates are appended in documented order");
         Check(!resolved.FallbackFamilies.Contains("Segoe UI", StringComparer.OrdinalIgnoreCase), "primary is not duplicated in fallback list");
-        if (installed.Contains("Microsoft YaHei UI"))
-            Equal("Microsoft YaHei UI", resolved.FallbackFamilies[0], "Microsoft YaHei UI is the first CJK fallback");
-        Check(installed.Contains("Microsoft YaHei UI") && installed.Contains("Microsoft YaHei") && installed.Contains("Noto Sans SC"),
-            "this Windows test environment exposes the common YaHei/Noto fallback fonts");
+        // CI runners (Windows Server) may not ship any CJK font. Only assert CJK fallback
+        // behavior when a CJK family is actually installed; the ordering/no-dup checks above
+        // still run everywhere.
+        var cjkCandidates = new[]
+        {
+            "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "DengXian",
+            "SimSun", "NSimSun", "Microsoft JhengHei UI", "Yu Gothic UI",
+        };
+        var firstInstalledCjk = cjkCandidates.FirstOrDefault(name => installed.Contains(name));
+        if (firstInstalledCjk is not null)
+        {
+            Equal(firstInstalledCjk, resolved.FallbackFamilies[0], "first installed CJK fallback is used in documented order");
 
-        // Inspect WPF's actual drawing output: Latin should use Segoe UI while Chinese
-        // text with the same primary must be drawn from the first available CJK fallback.
-        var latinFonts = DrawnFontFamilies("HelloZip 0123456789", resolved.Family);
-        var cjkFonts = DrawnFontFamilies("显示类型文件大小压缩与解压", resolved.Family);
-        Console.WriteLine("      drawn latin fonts: " + string.Join("; ", latinFonts.Distinct()));
-        Console.WriteLine("      drawn CJK fonts  : " + string.Join("; ", cjkFonts.Distinct()));
-        Check(latinFonts.Any(f => f.Contains("Segoe UI", StringComparison.OrdinalIgnoreCase)), "Latin glyphs use primary Segoe UI");
-        Check(cjkFonts.Any(f => f.Contains("Microsoft YaHei UI", StringComparison.OrdinalIgnoreCase)), "Chinese glyphs explicitly use Microsoft YaHei UI fallback");
-        Check(!cjkFonts.Any(f => f.Contains("Segoe UI", StringComparison.OrdinalIgnoreCase)), "Chinese glyphs do not fall through to global Segoe UI fallback");
+            // Inspect WPF's actual drawing output: Latin should use Segoe UI while Chinese
+            // text with the same primary must be drawn from the first available CJK fallback.
+            var latinFonts = DrawnFontFamilies("HelloZip 0123456789", resolved.Family);
+            var cjkFonts = DrawnFontFamilies("显示类型文件大小压缩与解压", resolved.Family);
+            Console.WriteLine("      drawn latin fonts: " + string.Join("; ", latinFonts.Distinct()));
+            Console.WriteLine("      drawn CJK fonts  : " + string.Join("; ", cjkFonts.Distinct()));
+            Check(latinFonts.Any(f => f.Contains("Segoe UI", StringComparison.OrdinalIgnoreCase)), "Latin glyphs use primary Segoe UI");
+            Check(cjkFonts.Any(f => f.Contains(firstInstalledCjk, StringComparison.OrdinalIgnoreCase)), $"Chinese glyphs explicitly use {firstInstalledCjk} fallback");
+            Check(!cjkFonts.Any(f => f.Contains("Segoe UI", StringComparison.OrdinalIgnoreCase)), "Chinese glyphs do not fall through to global Segoe UI fallback");
+        }
+        else
+        {
+            Console.WriteLine("      (no CJK fallback font installed in this environment; CJK drawing assertions skipped)");
+        }
 
         var cjkPrimary = FontHelper.Resolve("Microsoft YaHei UI", 13.333);
         Equal("Microsoft YaHei UI", cjkPrimary.FamilyName, "CJK primary remains selectable");
@@ -460,7 +474,10 @@ internal static class Program
         var unknown = AppOptions.Parse(["--unknown-option"]);
         Check(unknown.Error is not null, "--unknown-option is an error");
         Equal(CliCommand.None, unknown.Command, "--unknown-option leaves no command");
-        Check(unknown.Error!.Contains("未知选项", StringComparison.Ordinal), "unknown option is reported");
+        Check(unknown.Error!.Contains("--unknown-option", StringComparison.Ordinal) &&
+              (unknown.Error.Contains("未知选项", StringComparison.Ordinal) ||
+               unknown.Error.Contains("Unknown option", StringComparison.OrdinalIgnoreCase)),
+            "unknown option is reported");
 
         var missingDataDir = AppOptions.Parse(["--data-dir", "--open"]);
         Check(missingDataDir.Error is not null, "--data-dir followed by another option is missing a value");

@@ -57,6 +57,7 @@ $registryWxi = Get-Content -LiteralPath (Join-Path $installerDir 'Registry.wxi')
 Assert-True ($helloZipWxs -match 'DotNetCompatibilityCheck') 'MSI must verify the .NET 10 Desktop Runtime before installing.'
 Assert-True ($bundleWxs -match 'DotNetCoreSearch') 'Burn bundle must search for the .NET 10 Desktop Runtime.'
 Assert-True ($buildInstallers -match 'WixToolset\.Netfx\.wixext') 'Build-HelloZipInstallers.ps1 must use the WiX Netfx extension.'
+Assert-True ($installFlow -match 'OldMsiPath') 'Test-InstallFlow.ps1 must support cross-version upgrade testing via -OldMsiPath.'
 Assert-True ($helloZipWxs -match 'Scope="perUser"') 'MSI must use perUser scope.'
 Assert-True ($helloZipWxs -match 'MajorUpgrade') 'MSI must declare MajorUpgrade.'
 Assert-True ($helloZipWxs -match 'AllowSameVersionUpgrades="yes"') 'MSI MajorUpgrade should allow same-version upgrades.'

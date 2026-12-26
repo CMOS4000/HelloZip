@@ -8,8 +8,10 @@ Runs against artifacts\package by default. It silently installs the per-user MSI
 verifies files, CLI version, Start Menu shortcut and HKCU registration (Shell extension CLSIDs,
 classic context-menu verbs, file-association capabilities), reinstalls the same version
 (AllowSameVersionUpgrades), then uninstalls and checks cleanup. Unless -SkipBurn is passed it also
-installs and uninstalls the Burn Setup EXE. The script always tries to leave the machine uninstalled
-(unless -KeepInstalled is passed).
+installs and uninstalls the Burn Setup EXE. When -OldMsiPath points at an older
+HelloZip-<oldVersion>-x64.msi, the script first installs that version and then upgrades to the
+current package, checking that the old versioned shell directory is removed and InstallDir is
+preserved. The script always tries to leave the machine uninstalled (unless -KeepInstalled is passed).
 
 Explorer context-menu visibility and visual checks remain manual steps documented in
 docs\RELEASE_CHECKLIST.md. This script is intentionally NOT part of the default Verify gate because
@@ -20,6 +22,7 @@ param(
     [string]$PackageDir = '',
     [string]$Version = '',
     [string]$InstallDir = '',
+    [string]$OldMsiPath = '',
     [switch]$SkipBurn,
     [switch]$KeepInstalled
 )
@@ -253,10 +256,49 @@ try {
     }
     Assert-ChecksumSummary -Label 'preflight'
 
-    Write-Step "MSI silent install (per-user, no elevation): $msiPath"
-    Invoke-MsiInstall -MsiPath $msiPath
-    $script:Installed = $true
-    Assert-InstalledState -Label 'MSI install'
+    if (-not [string]::IsNullOrWhiteSpace($OldMsiPath)) {
+        if (-not (Test-Path -LiteralPath $OldMsiPath -PathType Leaf)) {
+            throw "Old MSI for upgrade testing was not found: $OldMsiPath"
+        }
+        $OldMsiPath = (Resolve-Path -LiteralPath $OldMsiPath).Path
+        $oldLeaf = [System.IO.Path]::GetFileNameWithoutExtension($OldMsiPath)
+        if ($oldLeaf -notmatch '^HelloZip-(\d+\.\d+\.\d+)-x64$') {
+            throw "Old MSI name must look like HelloZip-<version>-x64.msi: $oldLeaf"
+        }
+        $oldVersion = $Matches[1]
+        if ($oldVersion -eq $Version) {
+            throw "Old MSI version ($oldVersion) must differ from the package version ($Version)."
+        }
+        $oldShellDll = Join-Path $InstallDir ("shell\$oldVersion\HelloZip.ShellExtension.dll")
+
+        Write-Step "Cross-version upgrade: install old MSI $oldVersion first ($OldMsiPath)"
+        Invoke-MsiInstall -MsiPath $OldMsiPath
+        $script:Installed = $true
+        Assert-True (Test-Path -LiteralPath (Join-Path $InstallDir 'hz.exe') -PathType Leaf) "old $oldVersion`: hz.exe installed"
+        $oldVersionOutput = (& (Join-Path $InstallDir 'hz.exe') --version 2>&1 | Out-String).Trim()
+        Assert-True ($LASTEXITCODE -eq 0 -and $oldVersionOutput -match ('hz ' + [regex]::Escape($oldVersion))) "old $oldVersion`: hz.exe --version reports $oldVersion (got '$oldVersionOutput')"
+        Assert-True (Test-Path -LiteralPath $oldShellDll -PathType Leaf) "old $oldVersion`: versioned Shell extension DLL installed"
+        $oldInproc = [string](Get-RegistryValue 'HKCU:\Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551001}\InprocServer32' '(default)')
+        Assert-True (-not [string]::IsNullOrWhiteSpace($oldInproc) -and
+            ([System.IO.Path]::GetFullPath($oldInproc).TrimEnd('\') -ieq $oldShellDll)) "old $oldVersion`: CLSID points to old versioned Shell extension DLL (got '$oldInproc')"
+        $oldSavedDir = [string](Get-RegistryValue 'HKCU:\Software\HelloZip\InstallerState' 'InstallDir')
+        Assert-True (-not [string]::IsNullOrWhiteSpace($oldSavedDir) -and
+            ([System.IO.Path]::GetFullPath($oldSavedDir).TrimEnd('\') -ieq $InstallDir)) "old $oldVersion`: InstallerState\InstallDir = $InstallDir (got '$oldSavedDir')"
+
+        Write-Step "Cross-version upgrade: install new MSI $Version over $oldVersion (MajorUpgrade)"
+        Invoke-MsiInstall -MsiPath $msiPath
+        Assert-InstalledState -Label "upgrade $oldVersion -> $Version"
+        $oldShellDir = Join-Path $InstallDir ("shell\$oldVersion")
+        Assert-True (-not (Test-Path -LiteralPath $oldShellDir)) "upgrade $oldVersion -> $Version`: old shell\$oldVersion directory removed"
+        $upgradedSavedDir = [string](Get-RegistryValue 'HKCU:\Software\HelloZip\InstallerState' 'InstallDir')
+        Assert-True (-not [string]::IsNullOrWhiteSpace($upgradedSavedDir) -and
+            ([System.IO.Path]::GetFullPath($upgradedSavedDir).TrimEnd('\') -ieq $InstallDir)) "upgrade $oldVersion -> $Version`: InstallDir preserved ($InstallDir)"
+    } else {
+        Write-Step "MSI silent install (per-user, no elevation): $msiPath"
+        Invoke-MsiInstall -MsiPath $msiPath
+        $script:Installed = $true
+        Assert-InstalledState -Label 'MSI install'
+    }
 
     Write-Step 'Same-version reinstall (MajorUpgrade AllowSameVersionUpgrades)'
     Invoke-MsiInstall -MsiPath $msiPath
