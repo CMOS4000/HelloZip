@@ -11,7 +11,7 @@
 
 | 编号 | 检查项 | 操作步骤 | 预期结果 | 实际结果 | 结果 |
 |---|---|---|---|---|---|
-| 1.1 | Clean 全量验证 | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\Verify-HelloZip.ps1 -Clean` | 退出码 0；原生与托管 0 警告 0 错误；5 个测试套件全部通过（Engine 143 / Core 47 / App 61 / CLI 21 / ShellExtension 9）；WPF 自检 `status=OK`、`window_visible=True`、`dialogs_ok=True`、`workflow_ok=True`、`abi=3`、`screenshot_ok=True` | | ☐ PASS ☐ FAIL |
+| 1.1 | Clean 全量验证 | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\Verify-HelloZip.ps1 -Clean` | 退出码 0；原生与托管 0 警告 0 错误；5 个测试套件全部通过（Engine 143 / Core 47 / App 60 / CLI 21 / ShellExtension 9）；WPF 自检 `status=OK`、`window_visible=True`、`dialogs_ok=True`、`workflow_ok=True`、`abi=3`、`screenshot_ok=True` | | ☐ PASS ☐ FAIL |
 | 1.2 | 安装脚本静态检查 | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\Test-InstallerScripts.ps1` | 退出码 0，输出 `PASS  Build/packaging/WiX checks...` | | ☐ PASS ☐ FAIL |
 | 1.3 | 模糊测试（默认，三种模式） | 先完成 1.1 构建 `hz.exe`，依次运行 `python tools\fuzz_archives.py --mode t`、`--mode l`、`--mode x` | 每种模式均 `seeds=14 expected=14`、`mutants=504`、`anomalies=0`、退出码 0 | | ☐ PASS ☐ FAIL |
 | 1.4 | 模糊测试（加量，可选） | `$env:HZ_FUZZ_PER_SEED=144; python tools\fuzz_archives.py --mode t` 与 `--mode l`（夜间任务或按需） | `anomalies=0`；记录样本数、耗时与环境 | | ☐ PASS ☐ FAIL |

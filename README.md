@@ -28,7 +28,7 @@ HelloZip 是一款面向 Windows 10/11（x64）的桌面压缩与解压工具。
 - **完整的日常工具**：智能解压策略、DPAPI 加密密码本、SFX 自解压包生成、分卷创建与合并、文件哈希校验（CRC32 / CRC64 / SHA-1 / SHA-256 / BLAKE3 / xxHash64）、Zone.Identifier 标记传播、虚拟拖出解压。
 - **便携与安装两种形态**：安装版（MSI / Setup EXE）为每用户安装，默认 `%LOCALAPPDATA%\Programs\HelloZip`，无需管理员权限；便携版（ZIP）内含 `portable.mode`，设置与密码本保存在程序旁的 `data\profile.json`，不读写系统注册表。
 - **命令行 `hz.exe`**：零 WPF 依赖，适合脚本、批处理与自动化流水线；支持列出、测试、解压、创建/追加、哈希与格式查询，统一退出码。
-- **可验证的构建与测试**：`tools\Verify-HelloZip.ps1` 一条命令完成全量构建、脚本检查、自动化测试、WPF 自检；当前包含 **281 次自动化测试执行（217 个用例）**（Engine 143 / Core 47 / App 61 / CLI 21 / ShellExtension 9）与三种模式（`t`/`l`/`x`）各 504 个变异归档模糊测试（默认种子；历史累计 1,960 仅指 `hz t`）。
+- **可验证的构建与测试**：`tools\Verify-HelloZip.ps1` 一条命令完成全量构建、脚本检查、自动化测试、WPF 自检；当前包含 **280 次自动化测试执行（216 个用例）**（Engine 143 / Core 47 / App 60 / CLI 21 / ShellExtension 9）与三种模式（`t`/`l`/`x`）各 504 个变异归档模糊测试（默认种子；历史累计 1,960 仅指 `hz t`）。
 
 ---
 
@@ -181,7 +181,7 @@ hz formats --json
 | 检查 | 结果 |
 |---|---|
 | Clean 全量构建（Release） | 0 warnings / 0 errors |
-| 自动化测试 | **281 passed / 0 failed**：Engine 143（64 in-process + 79 worker）/ Core 47 / App 61 / CLI 21 / ShellExtension 9（217 个用例，按执行计数） |
+| 自动化测试 | **280 passed / 0 failed**：Engine 143（64 in-process + 79 worker）/ Core 47 / App 60 / CLI 21 / ShellExtension 9（216 个用例，按执行计数） |
 | Windows PowerShell 5.1 Verify | ALL PASS（含 WPF `--self-test` `status=OK`） |
 | PowerShell 7 Verify | ALL PASS |
 | 并发更新回归 | 32/32 并发 append 恰一方成功、一方明确 `0x80070020`，归档完整无残留（第二轮验证） |
@@ -204,7 +204,7 @@ hz formats --json
 
 `.github/workflows/verify.yml` 在 GitHub Actions（`windows-latest`）上运行：
 
-- **push / pull_request**：`tools\Verify-HelloZip.ps1 -Clean -SkipWpfSmoke`（构建、静态检查与全部 281 项测试；WPF 自检在夜间任务执行），并上传 `artifacts/verify` 日志。
+- **push / pull_request**：`tools\Verify-HelloZip.ps1 -Clean -SkipWpfSmoke`（构建、静态检查与全部 280 项测试；WPF 自检在夜间任务执行），并上传 `artifacts/verify` 日志。
 - **schedule（每日 03:17 UTC）/ 手动触发**：完整 `tools\Verify-HelloZip.ps1 -Clean`（含 WPF `--self-test` 与截图）以及 `python tools\fuzz_archives.py --mode t` 与 `--mode l`（`HZ_FUZZ_PER_SEED=72`）。
 - **工具链**：`global.json` 固定 .NET SDK；工作流按 runner 上是否存在 VS 18 自动设置 `HZ_PLATFORM_TOOLSET=v145` 或回退 `v143`。
 - **前提**：工作树中的全部源码与脚本（含此前未跟踪文件）需先提交到仓库，否则 CI 在 HEAD 上无法编译。

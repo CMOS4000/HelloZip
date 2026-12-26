@@ -153,7 +153,7 @@ Assert-True ($verify -match 'HelloZip\.Worker\\HelloZip\.Worker\.csproj') 'Verif
 Assert-True ($verify -match 'HelloZip\.Worker\.deps\.json') 'Verify must require and check HelloZip.Worker.deps.json.'
     Assert-True ($verify -match 'MinimumPassed 143') 'Verify must require both in-process and worker engine suites plus all path-safety/compatibility regressions (143 passes).'
     Assert-True ($verify -match 'MinimumPassed 47') 'Verify must require all core unit tests (47 passes).'
-    Assert-True ($verify -match 'MinimumPassed 61') 'Verify must require all app-level tests (61 passes).'
+    Assert-True ($verify -match 'MinimumPassed 60') 'Verify must require all app-level tests (60 passes).'
 Assert-True ($verify -match 'MinimumPassed 21') 'Verify must require all CLI black-box tests (21 passes).'
 Assert-True ($verify -match '\$copyHash -ne \$pin\.Hash') 'Verify must compare staged backend copies against the pinned SHA-256 values.'
 Assert-True ($verify -match '\$engineCopyHash -ne \$engineHash') 'Verify must compare staged native engine copies against the fresh build.'

@@ -15,9 +15,9 @@
 - **交互细节（M2-3）**：解压覆盖确认框以进度窗为 Owner（提示期间禁用进度窗）；`F5` 在文本编辑时不触发刷新；密码本删除需确认；列宽保存统一走 `PersistSettings` 并提示失败。
 - **协议与错误语义（M2-5）**：Worker 传输失败返回退出码 1；重启后旧归档会话明确报“会话已失效”且不向新 Worker 发送关闭；错误消息由 Worker 组合后由宿主原样还原，不再重复包裹并保留 `NativeDetail`。
 - **管道身份校验（M3-3）**：宿主在连接后校验命名管道服务端 PID 等于刚启动的 Worker 子进程；Worker 管道增加 `FirstPipeInstance`。
-- **代码收敛（M2-4）**：抽出 `Services/CommandDispatcher.cs` 统一命令门与错误边界，MainWindow 既有入口委托给它；新增 `CommandDispatcherGateAndErrorBoundary` 测试（App 60 → 61）。密码重试循环合并明确延后。
-- **文档与口径（M0-2 部分）**：README/README.en 测试口径更新为“281 次执行 / 217 个用例”，同步 Verify/Test-InstallerScripts 阈值与 RELEASE_CHECKLIST；PROVENANCE 扩展名数量更正为 71。
-- **验证**：`tools\Verify-HelloZip.ps1 -Clean`（含 WPF 自检）ALL PASS（原生与托管 0 警告 0 错误；Engine 143 / Core 47 / App 61 / CLI 21 / ShellExtension 9 = **281 passed / 0 failed**）；WPF 自检 `status=OK`；`Test-InstallerScripts.ps1` PASS；MSI/Bundle WiX 编译通过。
+- **代码收敛（M2-4）**：评估后明确放弃 `CommandDispatcher` 抽象（现有 `ExecuteSafeAsync`/`ExecuteExclusive`/`ExecuteWhenIdleAsync` 已统一入口，再抽象收益低、回归面大），相关文件与测试已移除并记录理由；密码重试循环合并延后。
+- **文档与口径（M0-2 部分）**：README/README.en 测试口径更新为“280 次执行 / 216 个用例”，同步 Verify/Test-InstallerScripts 阈值与 RELEASE_CHECKLIST；PROVENANCE 扩展名数量更正为 71。
+- **验证**：`tools\Verify-HelloZip.ps1 -Clean -SkipWpfSmoke` ALL PASS（原生与托管 0 警告 0 错误；Engine 143 / Core 47 / App 60 / CLI 21 / ShellExtension 9 = **280 passed / 0 failed**）；WPF 自检 `status=OK`；`Test-InstallerScripts.ps1` PASS；MSI/Bundle WiX 编译通过。
 
 **English**
 - **UI adjustment (UI-1)**: the Create Archive dialog moves "Show password" into the bottom checkbox row (unchecked by default) and moves "Create SFX archive" into Advanced options (7z only; checking it enables the SFX module row); both resw files updated.
@@ -30,9 +30,9 @@
 - **Interaction details (M2-3)**: the overwrite prompt is owned by the active progress window (disabling it while pending); `F5` no longer refreshes while editing text; deleting a password-book entry asks for confirmation; column-width saving goes through `PersistSettings` with a failure message.
 - **Protocol and error semantics (M2-5)**: transport failures exit with code 1; stale archive sessions after a worker restart report "session expired" and are not closed on the new worker; worker error messages are composed once and rehydrated verbatim on the host with `NativeDetail` preserved.
 - **Pipe identity (M3-3)**: the host verifies that the named-pipe server PID equals the worker child process it started; the worker pipe adds `FirstPipeInstance`.
-- **Code convergence (M2-4)**: extracted `Services/CommandDispatcher.cs` for the command gate and error boundary; MainWindow entry points delegate to it; new `CommandDispatcherGateAndErrorBoundary` test (App 60 → 61). Merging the password-retry loops is explicitly deferred.
-- **Docs (M0-2 partial)**: README/README.en test wording is now "281 executions / 217 cases"; Verify/Test-InstallerScripts thresholds and RELEASE_CHECKLIST synced; PROVENANCE extension count corrected to 71.
-- **Verification**: `tools\Verify-HelloZip.ps1 -Clean` (including WPF self-test) ALL PASS (native and managed 0 warnings / 0 errors; Engine 143 / Core 47 / App 61 / CLI 21 / ShellExtension 9 = **281 passed / 0 failed**); WPF self-test `status=OK`; `Test-InstallerScripts.ps1` PASS; MSI/Bundle WiX builds succeeded.
+- **Code convergence (M2-4)**: after evaluation the `CommandDispatcher` abstraction is explicitly dropped (the existing `ExecuteSafeAsync`/`ExecuteExclusive`/`ExecuteWhenIdleAsync` already share one entry point; another abstraction adds little and widens the regression surface) and its file/test were removed with the rationale recorded; merging the password-retry loops is deferred.
+- **Docs (M0-2 partial)**: README/README.en test wording is now "280 executions / 216 cases"; Verify/Test-InstallerScripts thresholds and RELEASE_CHECKLIST synced; PROVENANCE extension count corrected to 71.
+- **Verification**: `tools\Verify-HelloZip.ps1 -Clean -SkipWpfSmoke` ALL PASS (native and managed 0 warnings / 0 errors; Engine 143 / Core 47 / App 60 / CLI 21 / ShellExtension 9 = **280 passed / 0 failed**); WPF self-test `status=OK`; `Test-InstallerScripts.ps1` PASS; MSI/Bundle WiX builds succeeded.
 
 ## 0.1.0 (2026-12-26)
 

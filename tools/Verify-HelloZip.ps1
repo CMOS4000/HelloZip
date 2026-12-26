@@ -510,7 +510,7 @@ $appTestsBuildArgs = @('build', $appTestsProj, '-c', $Configuration, '-p:Platfor
 if ($script:FullRebuild) { $appTestsBuildArgs += '--no-incremental' }
 Invoke-LoggedBuild -FilePath 'dotnet' -Arguments $appTestsBuildArgs -LogName 'build-app-tests.log' -Label "HelloZip.Tests build ($Configuration)" -BuildMode $script:BuildModeText
 $appTestsExe = Join-Path $root "tests\HelloZip.Tests\bin\$Configuration\net10.0-windows\HelloZip.Tests.exe"
-    Invoke-TestSuite -ExePath $appTestsExe -LogName 'run-app-tests.log' -Label 'HelloZip.Tests' -MinimumPassed 61
+    Invoke-TestSuite -ExePath $appTestsExe -LogName 'run-app-tests.log' -Label 'HelloZip.Tests' -MinimumPassed 60
 
 Write-Step "Building and running HelloZip.Cli.Tests (hz.exe black-box integration; $Configuration, $script:BuildModeShort)"
 $cliTestsBuildArgs = @('build', $cliTestsProj, '-c', $Configuration, '-p:PlatformTarget=x64', '--nologo', '-v:minimal')

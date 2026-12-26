@@ -348,16 +348,6 @@ public partial class MainWindow : Window, IDisposable
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
-        _commands = new CommandDispatcher(
-            _operationGate,
-            CancelPendingViewRequests,
-            SetOperationBusy,
-            (exception, errorTitle) =>
-            {
-                DiagnosticsService.RecordError(exception);
-                MessageDialog.Error(DialogOwner, exception.Message, errorTitle);
-            },
-            ShowBusy);
         _session = session;
         _options = options;
         _engine = engineOverride ?? session.GetEngine();

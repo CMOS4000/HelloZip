@@ -20,7 +20,6 @@ public partial class MainWindow
     private Point _dragStartPoint;
     private bool _dragArmed;
     private readonly OperationGate _operationGate = new();
-    private readonly CommandDispatcher _commands;
     private bool _applyingColumnOrder;
     private MenuItem? _splitMenuItem;
     private MenuItem? _combineMenuItem;
@@ -232,22 +231,66 @@ public partial class MainWindow
     /// Runs one interactive operation exclusively. Every operation entry point goes through
     /// either this method or <see cref="ExecuteExclusive"/>; the inner helpers must stay raw so
     /// a command that legitimately calls another helper never sees its own lease as "busy".
-    /// The gate and error boundary live in <see cref="CommandDispatcher"/>.
+    /// While the lease is held the main-window content is disabled as well, so clicks and keys
+    /// arriving through a modal dialog's nested message loop cannot reach another entry point.
     /// </summary>
-    internal Task ExecuteSafeAsync(Func<Task> action, string errorTitle = "HelloZip")
-        => _commands.ExecuteSafeAsync(action, errorTitle);
+    internal async Task ExecuteSafeAsync(Func<Task> action, string errorTitle = "HelloZip")
+    {
+#pragma warning disable CA2000 // Ownership of the lease is transferred to RunWithLeaseAsync, which disposes it.
+        if (_operationGate.TryEnter() is not { } lease)
+#pragma warning restore CA2000
+        {
+            ShowBusy();
+            return;
+        }
+        await RunWithLeaseAsync(lease, action, errorTitle);
+    }
 
     /// <summary>
     /// Runs after the current operation releases the gate instead of being rejected. Only for
     /// forwarded requests the user cannot re-issue by hand (a secondary launch running a
     /// one-shot CLI command): those must never be dropped just because the window is busy.
     /// </summary>
-    internal Task ExecuteWhenIdleAsync(Func<Task> action, string errorTitle = "HelloZip")
-        => _commands.ExecuteWhenIdleAsync(action, errorTitle);
+    internal async Task ExecuteWhenIdleAsync(Func<Task> action, string errorTitle = "HelloZip")
+    {
+        IDisposable lease;
+        try
+        {
+            lease = await _operationGate.EnterAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            // The window closed while this forwarded command was queued.
+            return;
+        }
+        await RunWithLeaseAsync(lease, action, errorTitle);
+    }
+
+    private async Task RunWithLeaseAsync(IDisposable lease, Func<Task> action, string errorTitle)
+    {
+        using (lease)
+        {
+            // A command must not race a background directory/archive load that would change the
+            // view underneath it; the pending load is discarded and the current view is kept.
+            CancelPendingViewRequests();
+            await RunGuardedAsync(action, errorTitle);
+        }
+    }
 
     /// <summary>Synchronous twin of <see cref="ExecuteSafeAsync"/> for handlers that block in ShowDialog.</summary>
     internal void ExecuteExclusive(Action action, string errorTitle = "HelloZip")
-        => _commands.ExecuteExclusive(action, errorTitle);
+    {
+#pragma warning disable CA2000 // The lease is consumed by the using block below.
+        using var lease = _operationGate.TryEnter();
+#pragma warning restore CA2000
+        if (lease is null)
+        {
+            ShowBusy();
+            return;
+        }
+        CancelPendingViewRequests();
+        RunGuarded(action, errorTitle);
+    }
 
     /// <summary>
     /// View/navigation entry guard. Unlike commands, navigation is simply ignored while an
@@ -255,7 +298,50 @@ public partial class MainWindow
     /// visually disabled.
     /// </summary>
     private void ExecuteNavigation(Action action)
-        => _commands.ExecuteNavigation(action);
+    {
+#pragma warning disable CA2000 // The lease is consumed by the using block below.
+        using var lease = _operationGate.TryEnter();
+#pragma warning restore CA2000
+        if (lease is null)
+            return;
+        RunGuarded(action, "HelloZip");
+    }
+
+    private async Task RunGuardedAsync(Func<Task> action, string errorTitle)
+    {
+        SetOperationBusy(true);
+        try
+        {
+            await action();
+        }
+        catch (Exception exception)
+        {
+            DiagnosticsService.RecordError(exception);
+            MessageDialog.Error(DialogOwner, exception.Message, errorTitle);
+        }
+        finally
+        {
+            SetOperationBusy(false);
+        }
+    }
+
+    private void RunGuarded(Action action, string errorTitle)
+    {
+        SetOperationBusy(true);
+        try
+        {
+            action();
+        }
+        catch (Exception exception)
+        {
+            DiagnosticsService.RecordError(exception);
+            MessageDialog.Error(DialogOwner, exception.Message, errorTitle);
+        }
+        finally
+        {
+            SetOperationBusy(false);
+        }
+    }
 
     /// <summary>Test seam: lets the app-level tests observe the busy notice without a modal dialog.</summary>
     internal Action? BusyNoticeSink { get; set; }

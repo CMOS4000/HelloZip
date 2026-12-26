@@ -62,7 +62,6 @@ internal static class Program
         Run("CreateArchiveWindow stream outputs include .tar for folders and multiple inputs", CreateDialogStreamOutputNamesMatchTarWrap);
         Run("CreateArchiveWindow stream outputs stay consistent for single files and *.tar names", CreateDialogSingleFileStreamNames);
         Run("Operation gate admits one lease at a time and queues the next waiter in order", OperationGateExclusivity);
-        Run("Command dispatcher enforces the busy gate and error boundary", CommandDispatcherGateAndErrorBoundary);
         Run("MainWindow busy gate rejects reentry, unlocks the root layout and queues forwarded work", MainWindowOperationGate);
         Run("Navigation service tracks back/forward stacks, limits and recent history", NavigationServiceBackForwardAndHistory);
         Run("Navigation service parses archive addresses and paths", NavigationServiceParsesAddresses);
@@ -1324,48 +1323,6 @@ internal static class Program
             "after close no new waiter can acquire or queue");
         active.Dispose();
         Check(!closing.IsBusy, "a lease active at close still releases the gate");
-    }
-
-    private static void CommandDispatcherGateAndErrorBoundary()
-    {
-        var gate = new OperationGate();
-        var busyStates = new List<bool>();
-        var errors = new List<string>();
-        var busyNotices = 0;
-        var cancelledViews = 0;
-        var commands = new CommandDispatcher(
-            gate,
-            () => cancelledViews++,
-            busy => busyStates.Add(busy),
-            (exception, title) => errors.Add(title + ":" + exception.Message),
-            () => busyNotices++);
-
-        commands.ExecuteSafeAsync(() => Task.CompletedTask).GetAwaiter().GetResult();
-        Check(busyStates.SequenceEqual(new[] { true, false }), "async command brackets work with busy on/off");
-        Check(cancelledViews == 1, "async command cancels pending view requests");
-
-        var lease = gate.TryEnter()!;
-        var ran = false;
-        commands.ExecuteSafeAsync(() => { ran = true; return Task.CompletedTask; }).GetAwaiter().GetResult();
-        Check(!ran && busyNotices == 1, "busy gate rejects a second command with the busy notice");
-        commands.ExecuteExclusive(() => ran = true);
-        Check(!ran && busyNotices == 2, "exclusive command also rejects while busy");
-        commands.ExecuteNavigation(() => ran = true);
-        Check(!ran && busyNotices == 2, "navigation is silently ignored while busy");
-        lease.Dispose();
-
-        commands.ExecuteSafeAsync(() => Task.FromException(new InvalidOperationException("boom")), "Title")
-            .GetAwaiter().GetResult();
-        Check(errors.Count == 1 && errors[0] == "Title:boom", "errors are reported through the boundary");
-        Check(busyStates[^1] == false, "busy is cleared after a failed command");
-
-        var held = gate.TryEnter()!;
-        var queuedRan = false;
-        var queued = commands.ExecuteWhenIdleAsync(() => { queuedRan = true; return Task.CompletedTask; });
-        Check(!queuedRan && !queued.IsCompleted, "queued command waits for the active lease");
-        held.Dispose();
-        Check(queued.Wait(5000), "queued command completes after the lease is released");
-        Check(queuedRan, "queued command executed");
     }
 
     private static void MainWindowOperationGate()

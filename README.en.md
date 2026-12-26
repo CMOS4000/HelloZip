@@ -28,7 +28,7 @@ HelloZip is a desktop archive manager for Windows 10/11 (x64). It combines **7-Z
 - **Everyday tools**: Smart Extract policies, DPAPI-protected password book, SFX self-extracting archive creation, split volumes and merging, file hashing (CRC32 / CRC64 / SHA-1 / SHA-256 / BLAKE3 / xxHash64), Zone.Identifier propagation, and virtual drag-out extraction.
 - **Installed and portable**: the MSI / Setup EXE installs per-user to `%LOCALAPPDATA%\Programs\HelloZip` without administrator rights; the portable ZIP contains `portable.mode` and stores settings and the password book in `data\profile.json` beside the executable without touching the registry.
 - **`hz.exe` command line**: zero WPF dependencies, ideal for scripts, batch files, and automation. List, test, extract, create/append, hash, and query formats with consistent exit codes.
-- **Verifiable builds**: one command (`tools\Verify-HelloZip.ps1`) performs the full build, script checks, automated tests, and an isolated WPF self-test. The current tree has **281 automated test executions (217 test cases)** (Engine 143 / Core 47 / App 61 / CLI 21 / ShellExtension 9) and passed 504 mutated-archive fuzz cases in each of three modes (`t`/`l`/`x`; default seeds; the 1,960 historical cumulative figure refers to `hz t` only).
+- **Verifiable builds**: one command (`tools\Verify-HelloZip.ps1`) performs the full build, script checks, automated tests, and an isolated WPF self-test. The current tree has **280 automated test executions (216 test cases)** (Engine 143 / Core 47 / App 60 / CLI 21 / ShellExtension 9) and passed 504 mutated-archive fuzz cases in each of three modes (`t`/`l`/`x`; default seeds; the 1,960 historical cumulative figure refers to `hz t` only).
 
 ---
 
@@ -181,7 +181,7 @@ The current tree after multiple audit and review rounds has passed (test counts 
 | Check | Result |
 |---|---|
 | Clean Release build | 0 warnings / 0 errors |
-| Automated tests | **281 passed / 0 failed**: Engine 143 (64 in-process + 79 worker) / Core 47 / App 61 / CLI 21 / ShellExtension 9 (217 test cases, counted per execution) |
+| Automated tests | **280 passed / 0 failed**: Engine 143 (64 in-process + 79 worker) / Core 47 / App 60 / CLI 21 / ShellExtension 9 (216 test cases, counted per execution) |
 | Windows PowerShell 5.1 Verify | ALL PASS (including WPF `--self-test` `status=OK`) |
 | PowerShell 7 Verify | ALL PASS |
 | Concurrent-update regression | 32/32 concurrent append trials: exactly one success, one explicit `0x80070020`, complete archive, no leftovers (round 2) |
@@ -204,7 +204,7 @@ Optional fuzz reproduction: after Verify has built `hz.exe`, run `python tools\f
 
 `.github/workflows/verify.yml` runs on GitHub Actions (`windows-latest`):
 
-- **push / pull_request**: `tools\Verify-HelloZip.ps1 -Clean -SkipWpfSmoke` (build, static checks, and all 281 tests; the WPF self-test runs in the nightly job) and uploads `artifacts/verify` logs.
+- **push / pull_request**: `tools\Verify-HelloZip.ps1 -Clean -SkipWpfSmoke` (build, static checks, and all 280 tests; the WPF self-test runs in the nightly job) and uploads `artifacts/verify` logs.
 - **schedule (daily 03:17 UTC) / manual**: full `tools\Verify-HelloZip.ps1 -Clean` (including the WPF `--self-test` and screenshot) plus `python tools\fuzz_archives.py --mode t` and `--mode l` (`HZ_FUZZ_PER_SEED=72`).
 - **Toolchain**: `global.json` pins the .NET SDK; the workflow selects `HZ_PLATFORM_TOOLSET=v145` when VS 18 is present on the runner, otherwise falls back to `v143`.
 - **Prerequisite**: all source and scripts in the working tree (including previously untracked files) must be committed first; otherwise CI cannot build HEAD.
