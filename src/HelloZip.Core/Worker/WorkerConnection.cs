@@ -296,7 +296,9 @@ internal sealed class WorkerConnection : IDisposable
         if (callbacks is not null) _owner.RegisterCallbackContext(id, callbacks);
         try
         {
-            if (Volatile.Read(ref _closed) != 0)
+            // If Dispose already failed this waiter with the explicit "closed" error, surface
+            // that error instead of the generic unavailable message.
+            if (Volatile.Read(ref _closed) != 0 && !tcs.Task.IsCompleted)
                 throw CreateUnavailableException();
             await _frames.WriteSerializedAsync(frame, cancellationToken).ConfigureAwait(false);
             if (Volatile.Read(ref _closed) != 0 && !tcs.Task.IsCompleted)
@@ -662,14 +664,15 @@ internal sealed class WorkerConnection : IDisposable
             }
         }
         // Explicit disposal is a deliberate shutdown: wake every still-pending request with a
-        // clear error before cancelling the reader. Otherwise a paused/blocked operation would
-        // wait forever after engine.Dispose() returns.
-        Interlocked.Exchange(ref _closed, 1);
+        // clear error before marking the connection closed, so a request that registered just
+        // before Dispose observes "closed" rather than the generic unavailable error. Otherwise
+        // a paused/blocked operation would wait forever after engine.Dispose() returns.
         var disposedFailure = new HelloZipException("引擎工作进程已关闭。", unchecked((int)0x80004005));
         foreach (var pair in _pending)
         {
             if (_pending.TryRemove(pair.Key, out var waiter)) waiter.TrySetException(disposedFailure);
         }
+        Interlocked.Exchange(ref _closed, 1);
         lock (_progressSync) _progressChains.Clear();
         try { _lifetimeCts.Cancel(); } catch { }
         try { _pipe.Dispose(); } catch { }

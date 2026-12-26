@@ -6,7 +6,7 @@
 
 **中文**
 - **界面调整（UI-1）**：新建压缩文件对话框把“显示密码”移到底部复选行（默认不勾选），把“创建自解压文件”移入高级选项（仅 7z 显示，勾选后启用 SFX 模块行）；同步两份 resw 的提示文案。
-- **Worker 活性与有界关闭（M1-1）**：所有无进度请求（打开/列举/哈希/格式/关闭）纳入独立存活期限（默认 10 分钟，可测试调整），Worker 侧宿主回调等待增加超时（默认 10 分钟，`HELLOZIP_WORKER_CALLBACK_TIMEOUT_MS` 可覆盖），`Dispose` 与关闭归档句柄改为有界等待；进度通知按请求串行执行并在对应响应完成前送达，消除创建进度回调竞态；新增卡死 Worker 超时恢复与回调超时回归测试（Engine 141 → 143）。
+- **Worker 活性与有界关闭（M1-1）**：所有无进度请求（打开/列举/哈希/格式/关闭）纳入独立存活期限（默认 10 分钟，可测试调整），Worker 侧宿主回调等待增加超时（默认 10 分钟，`HELLOZIP_WORKER_CALLBACK_TIMEOUT_MS` 可覆盖），`Dispose` 与关闭归档句柄改为有界等待（并先唤醒挂起请求再标记关闭，避免并发 `Dispose` 返回泛化的“不可用”错误）；进度通知按请求串行执行并在对应响应完成前送达，消除创建进度回调竞态；新增卡死 Worker 超时恢复与回调超时回归测试（Engine 141 → 143）。
 - **文件夹虚拟拖出（M1-2）**：拖出目录时生成目录描述符与嵌套目录条目（`FILE_ATTRIBUTE_DIRECTORY`、无 `FD_FILESIZE`），文件使用相对路径叶名；自检断言同步。
 - **进度显示（M1-3）**：粘贴/拖入使用“条目计数”模式（总项目/已处理/项每秒），压缩/解压/测试按 `Settings.FileSizeUnit` 显示字节。
 - **首装运行时前置（M1-4）**：MSI 使用 WiX Netfx `DotNetCompatibilityCheck` 校验 .NET 10 Desktop Runtime（x64）并给出下载指引；Burn 引导器用 `DotNetCoreSearch` 做前置检查；打包脚本自动添加 Netfx 扩展。
@@ -21,7 +21,7 @@
 
 **English**
 - **UI adjustment (UI-1)**: the Create Archive dialog moves "Show password" into the bottom checkbox row (unchecked by default) and moves "Create SFX archive" into Advanced options (7z only; checking it enables the SFX module row); both resw files updated.
-- **Worker liveness and bounded shutdown (M1-1)**: every silent request (open/list/hash/formats/close) now has its own liveness deadline (10 min default, test-tunable), worker-side host-callback waits are bounded (10 min default, overridable via `HELLOZIP_WORKER_CALLBACK_TIMEOUT_MS`), and `Dispose`/archive-handle close wait boundedly; progress notifications are chained per request and delivered before the matching response completes (removes a creation-progress race); new regression tests for a wedged worker and a timed-out callback (Engine 141 → 143).
+- **Worker liveness and bounded shutdown (M1-1)**: every silent request (open/list/hash/formats/close) now has its own liveness deadline (10 min default, test-tunable), worker-side host-callback waits are bounded (10 min default, overridable via `HELLOZIP_WORKER_CALLBACK_TIMEOUT_MS`), and `Dispose`/archive-handle close wait boundedly (pending requests are failed with the explicit closed error before the connection is marked closed, removing a concurrent-Dispose race); progress notifications are chained per request and delivered before the matching response completes (removes a creation-progress race); new regression tests for a wedged worker and a timed-out callback (Engine 141 → 143).
 - **Folder virtual drag-out (M1-2)**: dragging a folder emits directory descriptors and nested directory entries (`FILE_ATTRIBUTE_DIRECTORY`, no `FD_FILESIZE`) with leaf-relative file names; self-test updated.
 - **Progress display (M1-3)**: paste/drop use item-count mode (total/processed/items per second); compress/extract/test honor `Settings.FileSizeUnit`.
 - **Runtime prerequisite (M1-4)**: MSI uses WiX Netfx `DotNetCompatibilityCheck` to require the .NET 10 Desktop Runtime (x64) with a download hint; the Burn bundle uses `DotNetCoreSearch`; the packaging script adds the Netfx extension automatically.
