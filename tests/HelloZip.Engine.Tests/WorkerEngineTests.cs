@@ -180,15 +180,32 @@ internal static class WorkerEngineTests
         TestContext.WriteFile(input, bytes);
         var archive = ctx.PathOf("worker-dispose.zip");
         engine.CreateArchive([input], archive, "zip", new Hz.CreateArchiveOptions { Options = "level=0;threads=1" });
-        using var control = new Hz.ArchiveControl();
-        control.Pause();
+        var destination = ctx.PathOf("worker-dispose-out");
+        TestContext.EnsureDirectory(destination);
+        // Pre-create the target so extraction deterministically reaches a host overwrite
+        // callback, which proves the request is in flight before Dispose (a fixed sleep is
+        // racy on loaded CI runners).
+        TestContext.WriteText(Path.Combine(destination, "worker-dispose-input.bin"), "existing");
+        using var entered = new ManualResetEventSlim(false);
+        using var gate = new ManualResetEventSlim(false);
         var opened = engine.OpenArchive(archive);
-        var task = Task.Run(() => opened.Extract(
-            ctx.PathOf("worker-dispose-out"), new Hz.ExtractOptions { Control = control }));
+        var task = Task.Run(() => opened.Extract(destination, new Hz.ExtractOptions
+        {
+            Callbacks = new Hz.ArchiveCallbacks
+            {
+                Overwrite = _ =>
+                {
+                    entered.Set();
+                    gate.Wait(5000);
+                    return new Hz.OverwriteDecision(Hz.OverwriteAction.Skip);
+                },
+            },
+        }));
         try
         {
-            Thread.Sleep(200);
-            Assert.True(!task.IsCompleted, "paused extraction should still be waiting before Dispose");
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)),
+                "extraction should reach the host overwrite callback before Dispose");
+            Assert.True(!task.IsCompleted, "in-flight extraction should still be waiting before Dispose");
             var disposeElapsed = Stopwatch.StartNew();
             engine.Dispose();
             disposeElapsed.Stop();
@@ -203,7 +220,7 @@ internal static class WorkerEngineTests
         }
         finally
         {
-            control.Resume();
+            gate.Set();
             opened.Dispose();
             engine.Dispose();
         }
