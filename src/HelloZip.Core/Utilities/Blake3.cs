@@ -45,8 +45,7 @@ public sealed class Blake3Hasher
 
     public byte[] Finalize(int outputLength = 32)
     {
-        if (outputLength < 0)
-            throw new ArgumentOutOfRangeException(nameof(outputLength));
+        ArgumentOutOfRangeException.ThrowIfNegative(outputLength);
         var output = _chunk.Output();
         var remaining = _cvStack.ToArray(); // top first
         foreach (var left in remaining)

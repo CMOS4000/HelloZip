@@ -94,9 +94,18 @@ std::wstring GetSiblingAppExe()
             if (slash != std::wstring::npos)
                 dir.resize(slash + 1);
 
+            // Prefer the executable next to the DLL. Flat/legacy deployments use this
+            // layout; probing the versioned parent layout first could launch an unrelated
+            // HelloZip.exe two directories above a flat installation.
+            const std::wstring siblingCandidate = dir + L"HelloZip.exe";
+            const DWORD siblingAttrs = ::GetFileAttributesW(siblingCandidate.c_str());
+            if (siblingAttrs != INVALID_FILE_ATTRIBUTES &&
+                (siblingAttrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                return siblingCandidate;
+            }
+
             // Versioned MSI layout: <install>\shell\<version>\HelloZip.ShellExtension.dll.
-            // Resolve <install>\HelloZip.exe first when present, and fall back to a
-            // sibling exe for flat/legacy layouts and in-process tests.
+            // Resolve <install>\HelloZip.exe when the flat sibling is absent.
             const std::wstring parentCandidate = dir + L"..\\..\\HelloZip.exe";
             DWORD fullLen = ::GetFullPathNameW(parentCandidate.c_str(), 0, nullptr, nullptr);
             if (fullLen > 0) {
@@ -108,7 +117,7 @@ std::wstring GetSiblingAppExe()
                         return std::wstring(fullBuf.data(), fullLen);
                 }
             }
-            return dir + L"HelloZip.exe";
+            return siblingCandidate;
         }
         if (buffer.size() >= 32768)
             return L"";
@@ -276,6 +285,26 @@ GUID ClsidFor(VerbKind verb)
 
 class HelloZipCommand;
 
+bool VerbAppliesToSelection(
+    VerbKind verb, bool allArc, bool singleFile, bool singleArc, bool showCompressOnSingleArc)
+{
+    switch (verb) {
+    case VerbKind::Open:
+    case VerbKind::Test:
+    case VerbKind::SmartExtract:
+    case VerbKind::SmartExtractToFolder:
+        // All four archive verbs share the same strict rule: visible only when every
+        // selected item is an archive file.
+        return allArc;
+    case VerbKind::Compress:
+        return !(singleArc && !showCompressOnSingleArc);
+    case VerbKind::Hash:
+        return singleFile;
+    default:
+        return false;
+    }
+}
+
 class CommandEnumerator final : public IEnumExplorerCommand
 {
 public:
@@ -347,19 +376,30 @@ public:
     {
         if (!ppenum)
             return E_POINTER;
+        *ppenum = nullptr;
         std::vector<IExplorerCommand*> copy;
-        copy.reserve(commands_.size());
-        for (auto* cmd : commands_) {
-            cmd->AddRef();
-            copy.push_back(cmd);
+        try {
+            copy.reserve(commands_.size());
+            for (auto* cmd : commands_) {
+                copy.push_back(cmd);
+                cmd->AddRef();
+            }
+            auto* cloned = new (std::nothrow) CommandEnumerator(copy);
+            if (!cloned) {
+                for (auto* cmd : copy)
+                    cmd->Release();
+                return E_OUTOFMEMORY;
+            }
+            cloned->index_ = index_;
+            *ppenum = cloned;
+            return S_OK;
+        } catch (...) {
+            // Never let a C++ exception cross the COM boundary into Explorer; release the
+            // references added for the failed clone.
+            for (auto* cmd : copy)
+                cmd->Release();
+            return E_FAIL;
         }
-        auto* cloned = new (std::nothrow) CommandEnumerator(std::move(copy));
-        if (!cloned) {
-            *ppenum = nullptr;
-            return E_OUTOFMEMORY;
-        }
-        *ppenum = cloned;
-        return S_OK;
     }
 
 private:
@@ -404,7 +444,14 @@ public:
 
     HRESULT STDMETHODCALLTYPE GetTitle(IShellItemArray*, LPWSTR* ppszName) override
     {
-        return ::SHStrDupW(TitleFor(verb_), ppszName);
+        if (!ppszName)
+            return E_POINTER;
+        *ppszName = nullptr;
+        try {
+            return ::SHStrDupW(TitleFor(verb_), ppszName);
+        } catch (...) {
+            return E_FAIL;
+        }
     }
     HRESULT STDMETHODCALLTYPE GetIcon(IShellItemArray*, LPWSTR* ppszIcon) override
     {
@@ -425,7 +472,14 @@ public:
     }
     HRESULT STDMETHODCALLTYPE GetToolTip(IShellItemArray*, LPWSTR* ppszInfotip) override
     {
-        return ::SHStrDupW(TitleFor(verb_), ppszInfotip);
+        if (!ppszInfotip)
+            return E_POINTER;
+        *ppszInfotip = nullptr;
+        try {
+            return ::SHStrDupW(TitleFor(verb_), ppszInfotip);
+        } catch (...) {
+            return E_FAIL;
+        }
     }
     HRESULT STDMETHODCALLTYPE GetCanonicalName(GUID* pguidCommandName) override
     {
@@ -440,18 +494,18 @@ public:
             return E_POINTER;
         const bool cascaded = ReadOptionDword(L"CascadedExplorerMenu", 1) != 0;
         const uint32_t mask = ReadOptionDword(L"ExplorerContextMenuMask", kFlagAll) & kFlagAll;
-        if (verb_ == VerbKind::RootMenu) {
-            *pCmdState = (!cascaded || mask == 0) ? ECS_HIDDEN : ECS_ENABLED;
+        if (verb_ == VerbKind::RootMenu && (!cascaded || mask == 0)) {
+            *pCmdState = ECS_HIDDEN;
             return S_OK;
         }
         // Always enforce the configured per-verb visibility bit (both flat and cascaded modes).
-        if ((mask & FlagFor(verb_)) == 0) {
+        if (verb_ != VerbKind::RootMenu && (mask & FlagFor(verb_)) == 0) {
             *pCmdState = ECS_HIDDEN;
             return S_OK;
         }
         // Top-level flat verbs (created via DllGetClassObject, not EnumSubCommands)
         // are shown only when cascaded mode is disabled.
-        if (!isSubCommand_ && cascaded) {
+        if (verb_ != VerbKind::RootMenu && !isSubCommand_ && cascaded) {
             *pCmdState = ECS_HIDDEN;
             return S_OK;
         }
@@ -474,25 +528,24 @@ public:
             const bool singleFile = singleItem && !::PathIsDirectoryW(paths[0].c_str());
             const bool singleArc = singleFile && allArc;
             const bool showCompressOnSingleArc = ReadOptionDword(L"CompressSingleArchive", 0) != 0;
-            switch (verb_) {
-            case VerbKind::Open:
-            case VerbKind::Test:
-            case VerbKind::SmartExtract:
-            case VerbKind::SmartExtractToFolder:
-                // All four archive verbs share the same strict rule: visible only when every
-                // selected item is an archive file (and the verb is enabled in settings above).
-                *pCmdState = allArc ? ECS_ENABLED : ECS_HIDDEN;
-                break;
-            case VerbKind::Compress:
-                *pCmdState = (singleArc && !showCompressOnSingleArc) ? ECS_HIDDEN : ECS_ENABLED;
-                break;
-            case VerbKind::Hash:
-                *pCmdState = singleFile ? ECS_ENABLED : ECS_HIDDEN;
-                break;
-            default:
-                *pCmdState = ECS_HIDDEN;
-                break;
+            if (verb_ == VerbKind::RootMenu) {
+                // The cascaded root is only shown when at least one enabled subcommand applies
+                // to the current selection; otherwise it would open an empty submenu.
+                bool any = false;
+                for (VerbKind kind : { VerbKind::Open, VerbKind::Test, VerbKind::SmartExtract,
+                                       VerbKind::SmartExtractToFolder, VerbKind::Compress, VerbKind::Hash }) {
+                    if ((mask & FlagFor(kind)) == 0)
+                        continue;
+                    if (VerbAppliesToSelection(kind, allArc, singleFile, singleArc, showCompressOnSingleArc)) {
+                        any = true;
+                        break;
+                    }
+                }
+                *pCmdState = any ? ECS_ENABLED : ECS_HIDDEN;
+                return S_OK;
             }
+            *pCmdState = VerbAppliesToSelection(verb_, allArc, singleFile, singleArc, showCompressOnSingleArc)
+                ? ECS_ENABLED : ECS_HIDDEN;
             return S_OK;
         } catch (...) {
             *pCmdState = ECS_HIDDEN;
@@ -623,6 +676,18 @@ private:
     VerbKind verb_;
 };
 
+// Keeps the module non-unloadable for the whole DllGetClassObject call (including the
+// window before ClassFactory is constructed and after it is released here). Without this
+// a concurrent DllCanUnloadNow could return S_OK mid-call and unload the DLL.
+class ObjectCountGuard
+{
+public:
+    ObjectCountGuard() noexcept { g_ObjectCount.fetch_add(1, std::memory_order_relaxed); }
+    ~ObjectCountGuard() noexcept { g_ObjectCount.fetch_sub(1, std::memory_order_relaxed); }
+    ObjectCountGuard(const ObjectCountGuard&) = delete;
+    ObjectCountGuard& operator=(const ObjectCountGuard&) = delete;
+};
+
 } // namespace
 
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID)
@@ -634,16 +699,19 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID)
     return TRUE;
 }
 
-STDAPI DllCanUnloadNow()
+__control_entrypoint(DllExport)
+STDAPI DllCanUnloadNow(void)
 {
     return g_ObjectCount.load(std::memory_order_relaxed) == 0 ? S_OK : S_FALSE;
 }
 
-STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID* ppv)
+_Check_return_
+STDAPI DllGetClassObject(_In_ REFCLSID rclsid, _In_ REFIID riid, _Outptr_ LPVOID* ppv)
 {
     if (!ppv)
         return E_POINTER;
     *ppv = nullptr;
+    ObjectCountGuard objectCountGuard;
     VerbKind verb;
     if (rclsid == CLSID_HelloZipRootMenu) verb = VerbKind::RootMenu;
     else if (rclsid == CLSID_HelloZipOpen) verb = VerbKind::Open;

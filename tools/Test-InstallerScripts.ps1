@@ -21,7 +21,8 @@ function Assert-Throws {
 $scriptFiles = @(Get-ChildItem -LiteralPath $here -Filter '*.ps1' -File | Sort-Object Name)
 foreach ($requiredName in @(
     'Verify-HelloZip.ps1', 'Package-HelloZip.ps1', 'Build-HelloZipInstallers.ps1',
-    'HelloZip.Installer.Common.ps1', 'Test-InstallerScripts.ps1'
+    'HelloZip.Installer.Common.ps1', 'Test-InstallerScripts.ps1', 'Test-InstallFlow.ps1',
+    'Measure-Baseline.ps1', 'Test-ReproducibleBuild.ps1'
 )) {
     Assert-True ($scriptFiles.Name -contains $requiredName) "Missing script: $(Join-Path $here $requiredName)"
 }
@@ -41,6 +42,7 @@ $commonPath = Join-Path $here 'HelloZip.Installer.Common.ps1'
 $package = Get-Content -LiteralPath (Join-Path $here 'Package-HelloZip.ps1') -Raw -Encoding UTF8
 $buildInstallers = Get-Content -LiteralPath (Join-Path $here 'Build-HelloZipInstallers.ps1') -Raw -Encoding UTF8
 $verify = Get-Content -LiteralPath (Join-Path $here 'Verify-HelloZip.ps1') -Raw -Encoding UTF8
+$installFlow = Get-Content -LiteralPath (Join-Path $here 'Test-InstallFlow.ps1') -Raw -Encoding UTF8
 
 # ---- 2. Validate WiX source XML files ----
 $installerDir = Join-Path $root 'installer'
@@ -50,7 +52,11 @@ foreach ($wxsName in @('HelloZip.wxs', 'Bundle.wxs', 'Registry.wxi')) {
     [void][xml](Get-Content -LiteralPath $wxsPath -Raw -Encoding UTF8)
 }
 $helloZipWxs = Get-Content -LiteralPath (Join-Path $installerDir 'HelloZip.wxs') -Raw -Encoding UTF8
+$bundleWxs = Get-Content -LiteralPath (Join-Path $installerDir 'Bundle.wxs') -Raw -Encoding UTF8
 $registryWxi = Get-Content -LiteralPath (Join-Path $installerDir 'Registry.wxi') -Raw -Encoding UTF8
+Assert-True ($helloZipWxs -match 'DotNetCompatibilityCheck') 'MSI must verify the .NET 10 Desktop Runtime before installing.'
+Assert-True ($bundleWxs -match 'DotNetCoreSearch') 'Burn bundle must search for the .NET 10 Desktop Runtime.'
+Assert-True ($buildInstallers -match 'WixToolset\.Netfx\.wixext') 'Build-HelloZipInstallers.ps1 must use the WiX Netfx extension.'
 Assert-True ($helloZipWxs -match 'Scope="perUser"') 'MSI must use perUser scope.'
 Assert-True ($helloZipWxs -match 'MajorUpgrade') 'MSI must declare MajorUpgrade.'
 Assert-True ($helloZipWxs -match 'AllowSameVersionUpgrades="yes"') 'MSI MajorUpgrade should allow same-version upgrades.'
@@ -85,6 +91,14 @@ Assert-True ($package -match 'Add-Type -AssemblyName System\.IO\.Compression\.Fi
 Assert-True ($package -match 'Move-Item') 'Package script must atomically move the temporary ZIP into place.'
 Assert-True ($package -match '\.sha256') 'Package script must write SHA-256 files.'
 Assert-True ($package -match 'portable\.mode') 'Portable package must create portable.mode.'
+Assert-True ($package -match 'SHA256SUMS\.txt') 'Package script must write the SHA256SUMS.txt summary.'
+Assert-True ($package -match 'SIGNING\.txt') 'Package script must write the SIGNING.txt signing disclosure.'
+Assert-True ($package -match 'CertificateThumbprint') 'Package script must support optional Authenticode signing via -CertificateThumbprint.'
+Assert-True ($package -match 'SignTool') 'Package script must support -SignTool.'
+Assert-True ($package -match 'TimestampServer') 'Package script must support -TimestampServer.'
+Assert-True ($package -match 'manifest\.txt') 'Package script must generate the installer payload manifest.'
+Assert-True ($package -match 'burn detach') 'Package script must detach the Burn engine before signing.'
+Assert-True ($package -match 'burn reattach') 'Package script must reattach the signed Burn engine before signing the bundle.'
 $packageCode = [regex]::Replace($package, '(?s)<#.*?#>', '')
 $packageCode = (($packageCode -split "`r?`n") | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
 Assert-True ($packageCode -notmatch 'HelloZip-.*setup\.zip') 'Package script must not build retired setup.zip.'
@@ -93,10 +107,27 @@ foreach ($doc in @('PROVENANCE.md', 'NanaZip', 'BLAKE3', 'xxHash')) {
 }
 
 Assert-True ($buildInstallers -match 'wix') 'Build-HelloZipInstallers.ps1 must invoke WiX.'
+Assert-True ($buildInstallers -match "expectedWixVersion\s*=\s*'5\.0\.2'") 'Build-HelloZipInstallers.ps1 must pin WiX 5.0.2.'
+Assert-True ($buildInstallers -match 'nupkg\.sha512') 'Build-HelloZipInstallers.ps1 must verify the WiX package hash.'
+Assert-True ($buildInstallers -match '--version') 'Build-HelloZipInstallers.ps1 must verify the WiX version.'
+$globalJsonPath = Join-Path $root 'global.json'
+Assert-True (Test-Path -LiteralPath $globalJsonPath -PathType Leaf) 'global.json must pin the .NET SDK.'
+$globalJson = Get-Content -LiteralPath $globalJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+Assert-True ($globalJson.sdk.version -match '^\d+\.\d+\.\d+$') 'global.json sdk.version must be a full SDK version.'
+Assert-True (-not [string]::IsNullOrWhiteSpace($globalJson.sdk.rollForward)) 'global.json must declare an SDK rollForward policy.'
+Assert-True ($verify -match 'HZ_PLATFORM_TOOLSET') 'Verify must allow overriding the MSVC PlatformToolset via HZ_PLATFORM_TOOLSET.'
 Assert-True ($buildInstallers -match 'msi.*validate') 'Build-HelloZipInstallers.ps1 must run ICE validation.'
 Assert-True ($buildInstallers -match 'burn.*extract') 'Build-HelloZipInstallers.ps1 must verify embedded MSI payload in Burn EXE.'
 Assert-True ($buildInstallers -match 'HZPayloadCleanup') 'Build-HelloZipInstallers.ps1 must place cleanup elements in a dedicated component.'
 Assert-True ($buildInstallers -match 'Install-HelloZip\\\.ps1') 'Build-HelloZipInstallers.ps1 must reject retired script installers in payload.'
+Assert-True ($installFlow -match 'msiexec\.exe') 'Test-InstallFlow.ps1 must exercise msiexec install/uninstall.'
+Assert-True ($installFlow -match '/qn') 'Test-InstallFlow.ps1 must run MSI silently.'
+Assert-True ($installFlow -match 'ExplorerCommandHandler') 'Test-InstallFlow.ps1 must verify Shell extension registration.'
+Assert-True ($installFlow -match 'InprocServer32') 'Test-InstallFlow.ps1 must verify CLSID InprocServer32 registration.'
+Assert-True ($installFlow -match 'SHA256SUMS\.txt') 'Test-InstallFlow.ps1 must verify SHA256SUMS.txt.'
+Assert-True ($installFlow -match 'SkipBurn') 'Test-InstallFlow.ps1 must allow skipping the Burn install/uninstall portion.'
+Assert-True ($installFlow -match 'InstallDir') 'Test-InstallFlow.ps1 must verify InstallerState\InstallDir.'
+Assert-True ($verify -notmatch 'Test-InstallFlow\.ps1') 'Verify must not run Test-InstallFlow.ps1 in the default gate.'
 
 Assert-True ($verify -match '--data-dir') 'Verify must pass an explicit isolated --data-dir to the WPF self-test.'
 Assert-True ($verify -match 'Invoke-LoggedBuild') 'Verify must inspect build logs for warnings.'
@@ -120,15 +151,62 @@ Assert-True ($package -match 'hz\.exe') 'Package script must require and stage h
 Assert-True ($buildInstallers -match 'hz\.exe') 'Installer builder must require hz.exe.'
 Assert-True ($verify -match 'HelloZip\.Worker\\HelloZip\.Worker\.csproj') 'Verify must build HelloZip.Worker.'
 Assert-True ($verify -match 'HelloZip\.Worker\.deps\.json') 'Verify must require and check HelloZip.Worker.deps.json.'
-    Assert-True ($verify -match 'MinimumPassed 114') 'Verify must require both in-process and worker engine suites plus all path-safety/compatibility regressions (114 passes).'
-    Assert-True ($verify -match 'MinimumPassed 39') 'Verify must require all core unit tests (39 passes).'
-    Assert-True ($verify -match 'MinimumPassed 34') 'Verify must require all app-level tests (34 passes).'
-Assert-True ($verify -match 'MinimumPassed 16') 'Verify must require all CLI black-box tests (16 passes).'
+    Assert-True ($verify -match 'MinimumPassed 143') 'Verify must require both in-process and worker engine suites plus all path-safety/compatibility regressions (143 passes).'
+    Assert-True ($verify -match 'MinimumPassed 47') 'Verify must require all core unit tests (47 passes).'
+    Assert-True ($verify -match 'MinimumPassed 61') 'Verify must require all app-level tests (61 passes).'
+Assert-True ($verify -match 'MinimumPassed 21') 'Verify must require all CLI black-box tests (21 passes).'
 Assert-True ($verify -match '\$copyHash -ne \$pin\.Hash') 'Verify must compare staged backend copies against the pinned SHA-256 values.'
 Assert-True ($verify -match '\$engineCopyHash -ne \$engineHash') 'Verify must compare staged native engine copies against the fresh build.'
 Assert-True ($package -match 'Assert-HelloZipPinnedEngineFiles') 'Package script must verify staged backend SHA-256 values before packaging.'
 Assert-True ($package -match 'HelloZip\.Worker\.exe') 'Package script must require and stage HelloZip.Worker.exe.'
 Assert-True ($buildInstallers -match 'HelloZip\.Worker\.exe') 'Installer builder must require HelloZip.Worker.exe.'
+
+# Fuzz tooling contracts: t/x/l modes, encrypted-seed password, enforced extraction limits,
+# JSON validation for list mode, and nightly CI coverage of both t and l modes.
+$fuzzScriptPath = Join-Path $here 'fuzz_archives.py'
+Assert-True (Test-Path -LiteralPath $fuzzScriptPath -PathType Leaf) 'Missing tools\fuzz_archives.py.'
+$fuzzScript = Get-Content -LiteralPath $fuzzScriptPath -Raw -Encoding UTF8
+Assert-True ($fuzzScript -match '"--mode"') 'fuzz_archives.py must expose --mode.'
+Assert-True ($fuzzScript -match 'choices=\("t", "x", "l"\)') 'fuzz_archives.py --mode must accept t, x and l.'
+Assert-True ($fuzzScript -match 'HZ_FUZZ_PASSWORD') 'fuzz_archives.py must support HZ_FUZZ_PASSWORD for encrypted seeds.'
+Assert-True ($fuzzScript -match 'HZ_FUZZ_MAX_EXTRACT_BYTES' -and $fuzzScript -match 'HZ_FUZZ_MAX_EXTRACT_FILES') 'fuzz_archives.py must enforce extraction size/file limits.'
+Assert-True ($fuzzScript -match 'HZ_FUZZ_TIMEOUT') 'fuzz_archives.py must enforce a per-case timeout.'
+Assert-True ($fuzzScript -match 'TerminateJobObject') 'fuzz_archives.py must terminate the whole process tree via a Job Object when a limit fires.'
+Assert-True ($fuzzScript -match 'json\.loads') 'fuzz_archives.py list mode must validate JSON output.'
+$workflowPath = Join-Path $root '.github\workflows\verify.yml'
+Assert-True (Test-Path -LiteralPath $workflowPath -PathType Leaf) 'Missing .github\workflows\verify.yml.'
+$workflowText = Get-Content -LiteralPath $workflowPath -Raw -Encoding UTF8
+Assert-True ($workflowText -match 'fuzz_archives\.py --mode t') 'Nightly CI must run fuzz mode t.'
+Assert-True ($workflowText -match 'fuzz_archives\.py --mode l') 'Nightly CI must run fuzz mode l.'
+
+# Q4 static analysis / Q3 baseline / Q6 reproducible build contracts.
+$editorConfigPath = Join-Path $root '.editorconfig'
+Assert-True (Test-Path -LiteralPath $editorConfigPath -PathType Leaf) 'Missing .editorconfig for analyzer policy.'
+$editorConfigText = Get-Content -LiteralPath $editorConfigPath -Raw -Encoding UTF8
+foreach ($rule in @('CA2000', 'CA2213', 'CA1001', 'CA5392')) {
+    Assert-True ($editorConfigText -match ("dotnet_diagnostic\." + $rule + "\.severity\s*=\s*warning")) "EditorConfig must explicitly enable $rule."
+}
+$buildPropsText = Get-Content -LiteralPath (Join-Path $root 'Directory.Build.props') -Raw -Encoding UTF8
+Assert-True ($buildPropsText -match 'EnableNETAnalyzers[^>]*>true<') 'Directory.Build.props must enable .NET analyzers.'
+Assert-True ($buildPropsText -match 'AnalysisLevel[^>]*>latest-recommended<') 'Directory.Build.props must pin AnalysisLevel=latest-recommended.'
+Assert-True ($buildPropsText -match 'Deterministic>true<') 'Directory.Build.props must keep Deterministic=true.'
+Assert-True (Test-Path -LiteralPath (Join-Path $root 'docs\STATIC_ANALYSIS.md') -PathType Leaf) 'Missing docs\STATIC_ANALYSIS.md.'
+Assert-True (Test-Path -LiteralPath (Join-Path $root 'docs\PERFORMANCE.md') -PathType Leaf) 'Missing docs\PERFORMANCE.md.'
+$measureScript = Get-Content -LiteralPath (Join-Path $here 'Measure-Baseline.ps1') -Raw -Encoding UTF8
+Assert-True ($measureScript -match 'HelloZip\.Worker') 'Measure-Baseline.ps1 must sample the Worker process.'
+Assert-True ($measureScript -match 'PeakWorkingSet64') 'Measure-Baseline.ps1 must record Worker peak working set.'
+Assert-True ($measureScript -match 'large-7z-create' -and $measureScript -match 'small-7z-extract' -and $measureScript -match 'deep-7z-create') 'Measure-Baseline.ps1 must cover large/small/deep cases.'
+Assert-True ($verify -notmatch 'Measure-Baseline\.ps1') 'Verify must not run Measure-Baseline.ps1 in the default gate.'
+$reproScript = Get-Content -LiteralPath (Join-Path $here 'Test-ReproducibleBuild.ps1') -Raw -Encoding UTF8
+Assert-True ($reproScript -match 'Get-FileHash') 'Test-ReproducibleBuild.ps1 must compare SHA-256 hashes.'
+Assert-True ($reproScript -match 'Invoke-CleanBuild') 'Test-ReproducibleBuild.ps1 must perform two clean builds.'
+Assert-True ($verify -notmatch 'Test-ReproducibleBuild\.ps1') 'Verify must not run Test-ReproducibleBuild.ps1 in the default gate.'
+$engineProjText = Get-Content -LiteralPath (Join-Path $root 'src\HelloZip.Engine\HelloZip.Engine.vcxproj') -Raw -Encoding UTF8
+$shellProjText = Get-Content -LiteralPath (Join-Path $root 'src\HelloZip.ShellExtension\HelloZip.ShellExtension.vcxproj') -Raw -Encoding UTF8
+Assert-True ($engineProjText -match '/Brepro') 'HelloZip.Engine.vcxproj must enable /Brepro.'
+Assert-True ($shellProjText -match '/Brepro') 'HelloZip.ShellExtension.vcxproj must enable /Brepro.'
+Assert-True ($package -match 'LastWriteTime') 'Package script must pin portable ZIP entry timestamps.'
+Assert-True ($package -match 'EntryName') 'Package script must sort portable ZIP entries deterministically.'
 
 # ---- 4. Behaviour tests for the shared module ----
 . $commonPath

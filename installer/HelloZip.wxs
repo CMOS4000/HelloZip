@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
-     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:netfx="http://wixtoolset.org/schemas/v4/wxs/netfx">
   <Package Name="HelloZip"
            Manufacturer="HelloZip"
            Version="$(var.Version)"
@@ -9,6 +10,15 @@
            Language="2052"
            Compressed="yes"
            InstallerVersion="500">
+    <!-- HelloZip is framework-dependent: refuse to install on machines without the
+         .NET 10 Desktop Runtime (x64) and point the user at the official download page. -->
+    <netfx:DotNetCompatibilityCheck Property="DOTNETDESKTOPRUNTIME"
+                                    RuntimeType="desktop"
+                                    Platform="x64"
+                                    Version="10.0.0"
+                                    RollForward="major" />
+    <Launch Condition="DOTNETDESKTOPRUNTIME = 0 OR Installed"
+            Message="HelloZip 需要 .NET 10 Desktop Runtime（x64）。请先安装后重试：https://dotnet.microsoft.com/download/dotnet/10.0" />
     <!-- Install new files (including versioned shell\<version>\HelloZip.ShellExtension.dll)
          BEFORE removing the previous version, so Explorer locking an old shell DLL never
          blocks upgrading or forces an Explorer restart prompt. -->

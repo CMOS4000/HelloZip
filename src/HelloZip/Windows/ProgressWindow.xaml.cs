@@ -29,6 +29,8 @@ public sealed class ProgressWindowContext
 public partial class ProgressWindow : Window
 {
     private readonly Func<ProgressWindowContext, Task> _work;
+    private readonly bool _countItems;
+    private readonly uint _sizeUnit;
     private readonly Stopwatch _stopwatch = new();
     private readonly object _progressLock = new();
     private ProgressWindowContext _context = null!;
@@ -47,7 +49,8 @@ public partial class ProgressWindow : Window
     private ProcessPriorityClass _originalPriority = ProcessPriorityClass.Normal;
 
     public ProgressWindow(
-        Window? owner, string title, string description, Func<ProgressWindowContext, Task> work)
+        Window? owner, string title, string description, Func<ProgressWindowContext, Task> work,
+        bool countItems = false, uint sizeUnit = 1)
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
@@ -56,6 +59,16 @@ public partial class ProgressWindow : Window
         TitleText.Text = title;
         DescriptionText.Text = description;
         _work = work;
+        _countItems = countItems;
+        _sizeUnit = sizeUnit;
+        if (_countItems)
+        {
+            // Paste/drag operations report item counts, not bytes: label them accordingly and
+            // hide the compression ratio row, which has no meaning for a plain copy.
+            TotalSizeLabel.Text = LocalizationService.T("Progress.TotalItems", "总项目");
+            RatioLabel.Visibility = Visibility.Collapsed;
+            RatioText.Visibility = Visibility.Collapsed;
+        }
         ContentRendered += OnContentRendered;
         Closing += (_, args) =>
         {
@@ -89,7 +102,10 @@ public partial class ProgressWindow : Window
                 try { using var proc = Process.GetCurrentProcess(); proc.PriorityClass = _originalPriority; }
                 catch { }
             }
-            _context?.Control.Dispose();
+            // Never free the shared control memory here: a forced close (for example during
+            // application shutdown) can happen while the background operation still polls it.
+            // Request cancellation instead; OnContentRendered disposes it once the work returns.
+            try { _context?.Control.Cancel(); } catch (ObjectDisposedException) { }
             _context = null!;
         };
     }
@@ -97,17 +113,72 @@ public partial class ProgressWindow : Window
     public bool Succeeded { get; private set; }
     public bool WasCancelled { get; private set; }
     public string? ErrorMessage { get; private set; }
+    /// <summary>HRESULT of the failing operation (0 when not an engine failure).</summary>
+    public int ErrorHResult { get; private set; }
+
+    /// <summary>Test seam: runs the work synchronously without showing a modal window.</summary>
+    internal static bool RunWorkHeadlessForTests { get; set; }
 
     public bool Run()
     {
+        if (RunWorkHeadlessForTests)
+            return RunHeadless();
         ShowDialog();
         return Succeeded;
+    }
+
+    private bool RunHeadless()
+    {
+        // Suppress progress/status UI updates (PostProgress/PostStatus check _windowClosed).
+        _windowClosed = true;
+        var context = new ProgressWindowContext(this);
+        _context = context;
+        _stopwatch.Start();
+        try
+        {
+            _work(context).GetAwaiter().GetResult();
+            if (_cancelRequested || context.Control.IsCancellationRequested)
+            {
+                WasCancelled = true;
+                _finished = true;
+                return false;
+            }
+            Succeeded = true;
+            _finished = true;
+            return true;
+        }
+        catch (HelloZipException exception)
+        {
+            if (_cancelRequested || exception.HResultCode == unchecked((int)0x80004004))
+                WasCancelled = true;
+            else
+            {
+                ErrorMessage = exception.Message;
+                ErrorHResult = exception.HResultCode;
+            }
+            _finished = true;
+            return false;
+        }
+        catch (Exception exception)
+        {
+            if (_cancelRequested)
+                WasCancelled = true;
+            else
+                ErrorMessage = exception.Message;
+            _finished = true;
+            return false;
+        }
+        finally
+        {
+            context.Control.Dispose();
+        }
     }
 
     private async void OnContentRendered(object? sender, EventArgs e)
     {
         ContentRendered -= OnContentRendered;
-        _context = new ProgressWindowContext(this);
+        var context = new ProgressWindowContext(this);
+        _context = context;
         _stopwatch.Start();
         _lastUiUpdate = DateTime.MinValue;
         try
@@ -116,7 +187,7 @@ public partial class ProgressWindow : Window
             {
                 try
                 {
-                    await _work(_context);
+                    await _work(context);
                 }
                 finally
                 {
@@ -127,7 +198,7 @@ public partial class ProgressWindow : Window
             });
             // Some composite operations (notably "compress each item separately") end their
             // loop normally when cancelled. Treat that as cancellation, never success.
-            if (_cancelRequested || _context.Control.IsCancellationRequested)
+            if (_cancelRequested || context.Control.IsCancellationRequested)
             {
                 WasCancelled = true;
                 _finished = true;
@@ -155,6 +226,7 @@ public partial class ProgressWindow : Window
             else
             {
                 ErrorMessage = exception.Message;
+                ErrorHResult = exception.HResultCode;
             }
             _finished = true;
             if (!_windowClosed)
@@ -174,6 +246,12 @@ public partial class ProgressWindow : Window
                 TaskbarProgress.ProgressState = WasCancelled ? TaskbarItemProgressState.None : TaskbarItemProgressState.Error;
                 try { DialogResult = false; } catch (InvalidOperationException) { }
             }
+        }
+        finally
+        {
+            // Safe here: the background work has returned, so no native code still reads the
+            // shared control flags. A forced close before this point only cancels the control.
+            context.Control.Dispose();
         }
     }
 
@@ -230,16 +308,32 @@ public partial class ProgressWindow : Window
         ElapsedText.Text = FormatDuration(_stopwatch.Elapsed);
         var elapsedSeconds = Math.Max(_stopwatch.Elapsed.TotalSeconds, 0.001);
         var speed = completed / elapsedSeconds;
-        SpeedText.Text = speed > 0 ? FileSizeFormatter.Format((ulong)speed, 1) + "/s" : "—";
-        if (speed > 0 && total > completed)
-            RemainingText.Text = FormatDuration(TimeSpan.FromSeconds((total - completed) / speed));
+        if (_countItems)
+        {
+            SpeedText.Text = speed > 0
+                ? LocalizationService.F("Progress.ItemsPerSecondFmt", "{0} 项/秒", Math.Max(1UL, (ulong)Math.Round(speed)))
+                : "—";
+            if (speed > 0 && total > completed)
+                RemainingText.Text = FormatDuration(TimeSpan.FromSeconds((total - completed) / speed));
+            else
+                RemainingText.Text = total > 0 ? "00:00" : "—";
+            ProcessedText.Text = LocalizationService.F("Progress.ItemCountFmt", "{0} 项", completed);
+            TotalSizeText.Text = LocalizationService.F("Progress.ItemCountFmt", "{0} 项", total);
+            RatioText.Text = "—";
+        }
         else
-            RemainingText.Text = total > 0 ? "00:00" : "—";
-        ProcessedText.Text = FileSizeFormatter.Format(completed, 1);
-        TotalSizeText.Text = FileSizeFormatter.Format(total, 1);
-        RatioText.Text = (lastPacked > 0 && completed > 0)
-            ? $"{Math.Min(999.0, lastPacked * 100.0 / completed):0}%"
-            : "—";
+        {
+            SpeedText.Text = speed > 0 ? FileSizeFormatter.Format((ulong)speed, _sizeUnit) + "/s" : "—";
+            if (speed > 0 && total > completed)
+                RemainingText.Text = FormatDuration(TimeSpan.FromSeconds((total - completed) / speed));
+            else
+                RemainingText.Text = total > 0 ? "00:00" : "—";
+            ProcessedText.Text = FileSizeFormatter.Format(completed, _sizeUnit);
+            TotalSizeText.Text = FileSizeFormatter.Format(total, _sizeUnit);
+            RatioText.Text = (lastPacked > 0 && completed > 0)
+                ? $"{Math.Min(999.0, lastPacked * 100.0 / completed):0}%"
+                : "—";
+        }
         if ((_context is null || !_context.Control.IsPaused) && !string.IsNullOrEmpty(lastPath))
             CurrentFileText.Text = lastPath;
     }

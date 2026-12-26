@@ -6,6 +6,7 @@
   <data name="Toolbar.Test" xml:space="preserve"><value>Test</value></data>
   <data name="Toolbar.Delete" xml:space="preserve"><value>Delete</value></data>
   <data name="Toolbar.Options" xml:space="preserve"><value>Options</value></data>
+  <data name="Toolbar.Hash" xml:space="preserve"><value>Hash</value></data>
   <data name="FileList.Empty" xml:space="preserve"><value>This folder is empty</value></data>
   <data name="FileList.NameHeader" xml:space="preserve"><value>Name</value></data>
   <data name="FileList.SizeHeader" xml:space="preserve"><value>Size</value></data>
@@ -45,9 +46,13 @@
   <data name="Common.PasswordBookPickTooltip" xml:space="preserve"><value>Choose a saved password</value></data>
   <data name="Common.PasswordBookButton" xml:space="preserve"><value>Passwords</value></data>
   <data name="Common.ShowPassword" xml:space="preserve"><value>Show password</value></data>
+  <data name="Common.CopyDiagnostics" xml:space="preserve"><value>Copy diagnostics</value></data>
+  <data name="Common.CopyDiagnosticsDone" xml:space="preserve"><value>Copied</value></data>
+  <data name="Common.CopyDiagnosticsFailed" xml:space="preserve"><value>Copy failed</value></data>
   <data name="Common.BusyMessage" xml:space="preserve"><value>Another task is currently running. Please wait for it to finish.</value></data>
   <data name="Common.EmptyNotAllowed" xml:space="preserve"><value>This field cannot be empty.</value></data>
   <data name="Common.InvalidChars" xml:space="preserve"><value>The name contains invalid characters.</value></data>
+  <data name="Common.InvalidName" xml:space="preserve"><value>Invalid name: it cannot contain invalid characters, end with a dot or space, use a reserved device name, or exceed 255 characters.</value></data>
 
   <!-- Main window -->
   <data name="Main.UpTooltip" xml:space="preserve"><value>Up one level (Backspace)</value></data>
@@ -74,11 +79,37 @@
   <data name="Main.StatusEmpty" xml:space="preserve"><value>Empty folder</value></data>
   <data name="Main.StatusSelected" xml:space="preserve"><value>{0} of {1} selected</value></data>
   <data name="Main.StatusCount" xml:space="preserve"><value>{0} items</value></data>
+  <data name="Main.Loading" xml:space="preserve"><value>Loading…</value></data>
   <data name="Status.TotalPrefix" xml:space="preserve"><value>Total: </value></data>
   <data name="Main.CtxSplit" xml:space="preserve"><value>Split file...</value></data>
   <data name="Main.CtxCombine" xml:space="preserve"><value>Combine volumes...</value></data>
   <data name="Main.CtxExternalEdit" xml:space="preserve"><value>Open with external editor</value></data>
   <data name="Main.CtxExternalDiff" xml:space="preserve"><value>Compare selected files</value></data>
+  <data name="Toolbar.More" xml:space="preserve"><value>More</value></data>
+  <data name="Toolbar.MoreTooltip" xml:space="preserve"><value>More actions (not affected by right-click menu visibility settings)</value></data>
+  <data name="Common.PasswordDropdownName" xml:space="preserve"><value>Choose a saved password from the password book</value></data>
+  <data name="Main.MoreRename" xml:space="preserve"><value>Rename</value></data>
+  <data name="Main.MoreNewFolder" xml:space="preserve"><value>New folder</value></data>
+  <data name="Main.MoreCopy" xml:space="preserve"><value>Copy</value></data>
+  <data name="Main.MoreCut" xml:space="preserve"><value>Cut</value></data>
+  <data name="Main.MorePaste" xml:space="preserve"><value>Paste</value></data>
+  <data name="Main.MoreHash" xml:space="preserve"><value>File hashes...</value></data>
+  <data name="Main.MoreProperties" xml:space="preserve"><value>Properties</value></data>
+  <data name="Main.MoreSplit" xml:space="preserve"><value>Split file...</value></data>
+  <data name="Main.MoreCombine" xml:space="preserve"><value>Combine volumes...</value></data>
+  <data name="Main.MoreShortcuts" xml:space="preserve"><value>Keyboard shortcuts</value></data>
+  <data name="Main.MoreOptions" xml:space="preserve"><value>Options...</value></data>
+  <data name="Main.ShortcutHelpTitle" xml:space="preserve"><value>Keyboard shortcuts</value></data>
+  <data name="Main.ShortcutHelpBody" xml:space="preserve"><value>F1  Show keyboard shortcuts
+F2  Rename
+Delete  Delete
+Ctrl+C / Ctrl+X / Ctrl+V  Copy / Cut / Paste
+Ctrl+A  Select all
+Backspace  Up one level
+F5  Refresh
+Ctrl+L / Alt+D  Focus the address bar
+Alt+Left / mouse side button / browser Back key  Go back
+Alt+Right / mouse side button / browser Forward key  Go forward</value></data>
 
   <!-- Main window messages & commands -->
   <data name="Msg.OpenPathTitle" xml:space="preserve"><value>Open path</value></data>
@@ -227,6 +258,9 @@ Please re-enter the password:</value></data>
   <data name="Cmd.RenameFailedTitle" xml:space="preserve"><value>Rename failed</value></data>
   <data name="Cmd.ItemExists" xml:space="preserve"><value>An item with the same name already exists.</value></data>
   <data name="Cmd.RenameFailedMsg" xml:space="preserve"><value>Rename failed: {0}</value></data>
+  <data name="Cmd.OutputInsideInput" xml:space="preserve"><value>The output archive "{0}" already exists inside the input folder being compressed; overwriting or appending would include the old archive in the new one.
+Move the output outside the input folder or remove the old file first.</value></data>
+  <data name="FileOp.RenameFolderUnknown" xml:space="preserve"><value>Could not determine the folder being renamed.</value></data>
   <data name="Cmd.NewFolderTitle" xml:space="preserve"><value>New folder</value></data>
   <data name="Cmd.NewFolderLabel" xml:space="preserve"><value>Folder name:</value></data>
   <data name="Cmd.NewFolderDefault" xml:space="preserve"><value>New Folder</value></data>
@@ -285,6 +319,17 @@ Please re-enter the password:</value></data>
   <data name="Tool.EditorTitle" xml:space="preserve"><value>External editor</value></data>
   <data name="Tool.EditorNotConfigured" xml:space="preserve"><value>Configure a valid editor path under Options → Files &amp; Tools first.</value></data>
   <data name="Tool.EditorLaunchFailed" xml:space="preserve"><value>Unable to launch external editor: {0}</value></data>
+  <data name="Tool.EditorArchiveReadOnlyConfirm" xml:space="preserve"><value>You are browsing inside an archive: the file will be extracted to a temporary folder as a temporary copy (not the file inside the archive).
+
+Changes made in the external editor will NOT be saved back to the archive, and the temporary folder is cleaned up when HelloZip exits.
+
+Continue anyway?</value></data>
+  <data name="Main.CtxExternalEditReadOnly" xml:space="preserve"><value>Open in external editor (temporary copy, not saved back)</value></data>
+  <data name="Cmd.OpenEntryTempConfirm" xml:space="preserve"><value>This entry will be extracted to a temporary folder and opened with the default program or configured viewer.
+
+Changes to the temporary copy will NOT be saved back to the archive, and the temporary folder is cleaned up when HelloZip exits.
+
+Continue?</value></data>
   <data name="Tool.DiffTitle" xml:space="preserve"><value>Compare files</value></data>
   <data name="Tool.DiffNotConfigured" xml:space="preserve"><value>Configure a valid diff tool path under Options → Files &amp; Tools first.</value></data>
   <data name="Tool.DiffSelectTwo" xml:space="preserve"><value>Select exactly two files to compare.</value></data>
@@ -316,7 +361,7 @@ Please re-enter the password:</value></data>
   <data name="Settings.HideExplorerMenuIcons" xml:space="preserve"><value>Hide context menu icons</value></data>
   <data name="Settings.CascadedNote" xml:space="preserve"><value>Cascading applies only to the classic context menu ("Show more options" on Windows 11 or Windows 10).</value></data>
   <data name="Settings.AppMenuTitle" xml:space="preserve"><value>In-app context menu</value></data>
-  <data name="Settings.AppMenuNote" xml:space="preserve"><value>Only common items are listed; split, combine, and compare appear automatically for matching selections.</value></data>
+  <data name="Settings.AppMenuNote" xml:space="preserve"><value>These toggles only affect the file-list right-click menu; the toolbar More menu and keyboard shortcuts are always available, and split/compare items appear automatically for matching selections.</value></data>
   <data name="Settings.MenuOpen" xml:space="preserve"><value>Open</value></data>
   <data name="Settings.MenuRename" xml:space="preserve"><value>Rename</value></data>
   <data name="Settings.MenuDelete" xml:space="preserve"><value>Delete</value></data>
@@ -375,6 +420,9 @@ This resets font, appearance, menus, extraction strategy, work folder, and exter
   <data name="Settings.SaveFailed" xml:space="preserve"><value>Failed to save settings: configuration storage is read-only.</value></data>
   <data name="Settings.AboutVersionFmt" xml:space="preserve"><value>HelloZip {0}.{1}.{2} (x64)</value></data>
   <data name="Settings.AboutTagline" xml:space="preserve"><value>Modern lightweight archive manager</value></data>
+  <data name="Settings.DiagnosticsTitle" xml:space="preserve"><value>Diagnostics</value></data>
+  <data name="Settings.DiagnosticsDesc" xml:space="preserve"><value>Copy the version, engine backend paths and SHA-256, last error, worker restart count, and stderr tail (passwords/tokens redacted) for bug reports.</value></data>
+  <data name="Settings.DiagnosticsCopyFailed" xml:space="preserve"><value>The clipboard is unavailable, so diagnostics could not be copied.</value></data>
   <data name="Settings.LicenseTitle" xml:space="preserve"><value>Open-source licenses</value></data>
   <data name="Settings.LicenseDesc" xml:space="preserve"><value>HelloZip's own source code is licensed under MIT; archive engines are based on 7-Zip and 7-Zip-zstd under GNU LGPL and related licenses.</value></data>
   <data name="Settings.OpenLicenses" xml:space="preserve"><value>Open licenses</value></data>
@@ -423,9 +471,11 @@ This resets font, appearance, menus, extraction strategy, work folder, and exter
   <data name="Create.VolumeSize" xml:space="preserve"><value>Split size:</value></data>
   <data name="Create.NoSplit" xml:space="preserve"><value>No split</value></data>
   <data name="Create.Password" xml:space="preserve"><value>Password:</value></data>
+  <data name="Create.ConfirmPassword" xml:space="preserve"><value>Confirm:</value></data>
+  <data name="Create.PasswordMismatch" xml:space="preserve"><value>The two passwords do not match.</value></data>
   <data name="Create.EncryptHeaders" xml:space="preserve"><value>Encrypt file names</value></data>
   <data name="Create.CreateSfx" xml:space="preserve"><value>Create SFX archive</value></data>
-  <data name="Create.CreateSfxTooltip" xml:space="preserve"><value>Creates a self-extracting .exe archive (requires external 7z.sfx / 7zCon.sfx; configurable in Advanced options)</value></data>
+  <data name="Create.CreateSfxTooltip" xml:space="preserve"><value>Creates a self-extracting .exe archive (requires external 7z.sfx / 7zCon.sfx)</value></data>
   <data name="Create.DeleteAfter" xml:space="preserve"><value>Delete sources after</value></data>
 <data name="Create.DeleteAfterPermanent" xml:space="preserve"><value>Permanently delete sources after (no Recycle Bin)</value></data>
 <data name="Create.DeleteAfterTooltipRecycle" xml:space="preserve"><value>After compressing, source files are moved to the Recycle Bin and can be restored from there.</value></data>
@@ -456,7 +506,7 @@ This resets font, appearance, menus, extraction strategy, work folder, and exter
   <data name="Create.PreviewVolumeFmt" xml:space="preserve"><value>Split output: {0}.001 ...</value></data>
   <data name="Create.PreviewTagAppend" xml:space="preserve"><value>append</value></data>
   <data name="Create.ErrFolderMissing" xml:space="preserve"><value>Choose an existing destination folder.</value></data>
-  <data name="Create.ErrInvalidName" xml:space="preserve"><value>Enter a valid archive file name.</value></data>
+  <data name="Create.ErrInvalidName" xml:space="preserve"><value>Enter a valid archive file name (no invalid characters, no trailing dot or space, no reserved device name, at most 255 characters).</value></data>
   <data name="Create.ErrHeaderPassword" xml:space="preserve"><value>A password is required when "Encrypt file names" is checked.</value></data>
   <data name="Create.ErrSfxVolume" xml:space="preserve"><value>Self-extracting (SFX) archives cannot use split volumes.</value></data>
   <data name="Create.ErrSfxModule" xml:space="preserve"><value>Choose a valid SFX module.</value></data>
@@ -541,6 +591,9 @@ Choose another location or uncheck "Delete sources after compressing".</value></
   <data name="Progress.TotalSize" xml:space="preserve"><value>Total size</value></data>
   <data name="Progress.Processed" xml:space="preserve"><value>Processed</value></data>
   <data name="Progress.Ratio" xml:space="preserve"><value>Ratio</value></data>
+  <data name="Progress.TotalItems" xml:space="preserve"><value>Total items</value></data>
+  <data name="Progress.ItemsPerSecondFmt" xml:space="preserve"><value>{0} items/s</value></data>
+  <data name="Progress.ItemCountFmt" xml:space="preserve"><value>{0} items</value></data>
   <data name="Progress.Background" xml:space="preserve"><value>Background</value></data>
   <data name="Progress.Foreground" xml:space="preserve"><value>Foreground</value></data>
   <data name="Progress.Pause" xml:space="preserve"><value>Pause</value></data>
@@ -568,6 +621,7 @@ Choose another location or uncheck "Delete sources after compressing".</value></
   <data name="PwdBook.OverwriteConfirm" xml:space="preserve"><value>An entry named "{0}" already exists. Overwrite it?</value></data>
   <data name="PwdBook.DuplicateName" xml:space="preserve"><value>An entry named "{0}" already exists.</value></data>
   <data name="PwdBook.SaveFailed" xml:space="preserve"><value>Unable to save the password book.</value></data>
+  <data name="PwdBook.ConfirmDeleteMsg" xml:space="preserve"><value>Delete the password entry "{0}"?</value></data>
   <data name="PwdEntry.NameLabel" xml:space="preserve"><value>Name:</value></data>
   <data name="PwdEntry.PasswordLabel" xml:space="preserve"><value>Password:</value></data>
   <data name="PwdEntry.ErrRequired" xml:space="preserve"><value>Both name and password are required.</value></data>

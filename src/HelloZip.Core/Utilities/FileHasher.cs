@@ -1,5 +1,9 @@
 using System.Buffers.Binary;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
 
 namespace HelloZip.Core.Utilities;
 
@@ -22,9 +26,42 @@ public static class FileHasher
         using var stream = new FileStream(
             path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
             bufferSize: 1 << 20, FileOptions.SequentialScan);
+        if (!GetFileInformationByHandle(stream.SafeFileHandle, out var before))
+            throw new IOException("无法读取文件信息以校验哈希计算期间的一致性，请重试。");
         var value = Compute(stream, kind, cancellationToken);
+        if (!GetFileInformationByHandle(stream.SafeFileHandle, out var after))
+            throw new IOException("无法确认文件在计算哈希期间是否被修改，请重试。");
+        var unchanged =
+            before.FileSizeHigh == after.FileSizeHigh &&
+            before.FileSizeLow == after.FileSizeLow &&
+            before.CreationTime.dwHighDateTime == after.CreationTime.dwHighDateTime &&
+            before.CreationTime.dwLowDateTime == after.CreationTime.dwLowDateTime &&
+            before.LastWriteTime.dwHighDateTime == after.LastWriteTime.dwHighDateTime &&
+            before.LastWriteTime.dwLowDateTime == after.LastWriteTime.dwLowDateTime;
+        if (!unchanged)
+            throw new IOException("文件在计算哈希期间被修改，结果不可靠，请重试。");
         return new HashResult(kind.ToString(), value);
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public FILETIME CreationTime;
+        public FILETIME LastAccessTime;
+        public FILETIME LastWriteTime;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(
+        SafeFileHandle hFile, out ByHandleFileInformation lpFileInformation);
 
     public static string Compute(Stream stream, HashKind kind, CancellationToken cancellationToken = default)
     {
@@ -73,10 +110,10 @@ public static class FileHasher
 
         return kind switch
         {
-            HashKind.Crc32 => (crc32 ^ 0xFFFFFFFFu).ToString("x8"),
-            HashKind.Crc64 => (crc64 ^ ulong.MaxValue).ToString("x16"),
+            HashKind.Crc32 => (crc32 ^ 0xFFFFFFFFu).ToString("x8", CultureInfo.InvariantCulture),
+            HashKind.Crc64 => (crc64 ^ ulong.MaxValue).ToString("x16", CultureInfo.InvariantCulture),
             HashKind.Sha1 or HashKind.Sha256 => Convert.ToHexString(incremental!.GetHashAndReset()).ToLowerInvariant(),
-            HashKind.XxHash64 => xxHash.Finish().ToString("x16"),
+            HashKind.XxHash64 => xxHash.Finish().ToString("x16", CultureInfo.InvariantCulture),
             HashKind.Blake3 => Convert.ToHexString(blake3.Finalize(32)).ToLowerInvariant(),
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };

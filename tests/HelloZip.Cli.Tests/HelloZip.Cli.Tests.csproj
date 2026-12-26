@@ -5,6 +5,7 @@
     <RootNamespace>HelloZip.Cli.Tests</RootNamespace>
     <AssemblyName>HelloZip.Cli.Tests</AssemblyName>
     <InvariantGlobalization>false</InvariantGlobalization>
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\HelloZip.Core\HelloZip.Core.csproj" />

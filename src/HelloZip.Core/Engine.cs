@@ -256,8 +256,7 @@ public sealed class Engine : IDisposable
     private IntPtr RequireHandle()
     {
         var handle = Volatile.Read(ref _handle);
-        if (handle == IntPtr.Zero)
-            throw new ObjectDisposedException(nameof(Engine));
+        ObjectDisposedException.ThrowIf(handle == IntPtr.Zero, nameof(Engine));
         return handle;
     }
 

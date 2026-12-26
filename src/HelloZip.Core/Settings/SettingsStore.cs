@@ -72,45 +72,55 @@ public sealed class SettingsStore
         };
     }
 
-    public bool Save(HelloZipSettings input)
+    public RegistryWriteResult LastSaveResult { get; private set; } = RegistryWriteResult.Ok;
+
+    public bool Save(HelloZipSettings input) => SaveDetailed(input).Succeeded;
+
+    public RegistryWriteResult SaveDetailed(HelloZipSettings input)
     {
         ArgumentNullException.ThrowIfNull(input);
         var s = Normalize(input);
         var fm = _root + "\\FM";
         var opt = _root + "\\Options";
-        var ok = true;
-        ok &= _backend.SetString(_root + "\\FontSettings", "Family", s.FontFamily);
-        ok &= _backend.SetDWord(_root + "\\FontSettings", "SizeTenths", s.FontSizeTenths);
-        ok &= _backend.SetDWord(fm, "FileSizeUnit", s.FileSizeUnit);
-        ok &= _backend.SetDWord(fm, "XamlContextMenuMask", s.ContextMenuMask);
-        ok &= _backend.SetDWord(fm, "ShowRealFileIcons", s.ShowRealFileIcons ? 1u : 0u);
-        ok &= _backend.SetDWord(fm, "ShowTypeColumn", s.ShowTypeColumn ? 1u : 0u);
-        ok &= _backend.SetString(fm, "XamlColumnOrder", s.ColumnOrder);
-        ok &= _backend.SetDWord(fm, "XamlColumnNameWidth", s.ColumnNameWidth);
-        ok &= _backend.SetDWord(fm, "XamlColumnSizeWidth", s.ColumnSizeWidth);
-        ok &= _backend.SetDWord(fm, "XamlColumnModifiedWidth", s.ColumnModifiedWidth);
+        var result = RegistryWriteResult.Ok;
+        void Apply(RegistryWriteResult write)
+        {
+            if (result.Succeeded && !write.Succeeded)
+                result = write;
+        }
+        Apply(_backend.SetString(_root + "\\FontSettings", "Family", s.FontFamily));
+        Apply(_backend.SetDWord(_root + "\\FontSettings", "SizeTenths", s.FontSizeTenths));
+        Apply(_backend.SetDWord(fm, "FileSizeUnit", s.FileSizeUnit));
+        Apply(_backend.SetDWord(fm, "XamlContextMenuMask", s.ContextMenuMask));
+        Apply(_backend.SetDWord(fm, "ShowRealFileIcons", s.ShowRealFileIcons ? 1u : 0u));
+        Apply(_backend.SetDWord(fm, "ShowTypeColumn", s.ShowTypeColumn ? 1u : 0u));
+        Apply(_backend.SetString(fm, "XamlColumnOrder", s.ColumnOrder));
+        Apply(_backend.SetDWord(fm, "XamlColumnNameWidth", s.ColumnNameWidth));
+        Apply(_backend.SetDWord(fm, "XamlColumnSizeWidth", s.ColumnSizeWidth));
+        Apply(_backend.SetDWord(fm, "XamlColumnModifiedWidth", s.ColumnModifiedWidth));
 
-        ok &= _backend.SetDWord(opt, "CompressSingleArchive", s.CompressSingleArchive ? 1u : 0u);
-        ok &= _backend.SetDWord(opt, "DeleteSourceToRecycleBin", s.DeleteSourceToRecycleBin ? 1u : 0u);
-        ok &= _backend.SetDWord(opt, "SmartExtractSingleMode", s.SmartExtractSingleMode);
-        ok &= _backend.SetDWord(opt, "SmartExtractMultiMode", s.SmartExtractMultiMode);
-        ok &= _backend.SetDWord(opt, "SmartExtractGroupIntoFolder", s.SmartExtractGroupIntoFolder ? 1u : 0u);
-        ok &= _backend.SetString(opt, "SmartExtractLastFolder", s.SmartExtractLastFolder);
-        ok &= _backend.SetDWord(opt, "ExplorerContextMenuMask", s.ExplorerMenuMask);
-        ok &= _backend.SetDWord(opt, "CascadedExplorerMenu", s.CascadedExplorerMenu ? 1u : 0u);
-        ok &= _backend.SetDWord(opt, "HideExplorerMenuIcons", s.HideExplorerMenuIcons ? 1u : 0u);
-        ok &= _backend.SetDWord(opt, "SuppressCompressCompletePrompt", s.SuppressCompressCompletePrompt ? 1u : 0u);
-        ok &= _backend.SetDWord(opt, "SuppressExtractCompletePrompt", s.SuppressExtractCompletePrompt ? 1u : 0u);
-        ok &= _backend.SetDWord(opt, "ExtractOnOpen", s.ExtractOnOpen ? 1u : 0u);
-        ok &= _backend.SetDWord(opt, "PropagateZoneId", s.PropagateZoneId);
-        ok &= _backend.SetDWord(opt, "WorkFolderMode", s.WorkFolderMode);
-        ok &= _backend.SetString(opt, "WorkFolderPath", s.WorkFolderPath);
-        ok &= _backend.SetDWord(opt, "WorkFolderRemovableOnly", s.WorkFolderRemovableOnly ? 1u : 0u);
-        ok &= _backend.SetString(opt, "ViewerPath", s.ViewerPath);
-        ok &= _backend.SetString(opt, "EditorPath", s.EditorPath);
-        ok &= _backend.SetString(opt, "DiffPath", s.DiffPath);
-        ok &= _backend.SetString(opt, "Language", s.Language);
-        return ok;
+        Apply(_backend.SetDWord(opt, "CompressSingleArchive", s.CompressSingleArchive ? 1u : 0u));
+        Apply(_backend.SetDWord(opt, "DeleteSourceToRecycleBin", s.DeleteSourceToRecycleBin ? 1u : 0u));
+        Apply(_backend.SetDWord(opt, "SmartExtractSingleMode", s.SmartExtractSingleMode));
+        Apply(_backend.SetDWord(opt, "SmartExtractMultiMode", s.SmartExtractMultiMode));
+        Apply(_backend.SetDWord(opt, "SmartExtractGroupIntoFolder", s.SmartExtractGroupIntoFolder ? 1u : 0u));
+        Apply(_backend.SetString(opt, "SmartExtractLastFolder", s.SmartExtractLastFolder));
+        Apply(_backend.SetDWord(opt, "ExplorerContextMenuMask", s.ExplorerMenuMask));
+        Apply(_backend.SetDWord(opt, "CascadedExplorerMenu", s.CascadedExplorerMenu ? 1u : 0u));
+        Apply(_backend.SetDWord(opt, "HideExplorerMenuIcons", s.HideExplorerMenuIcons ? 1u : 0u));
+        Apply(_backend.SetDWord(opt, "SuppressCompressCompletePrompt", s.SuppressCompressCompletePrompt ? 1u : 0u));
+        Apply(_backend.SetDWord(opt, "SuppressExtractCompletePrompt", s.SuppressExtractCompletePrompt ? 1u : 0u));
+        Apply(_backend.SetDWord(opt, "ExtractOnOpen", s.ExtractOnOpen ? 1u : 0u));
+        Apply(_backend.SetDWord(opt, "PropagateZoneId", s.PropagateZoneId));
+        Apply(_backend.SetDWord(opt, "WorkFolderMode", s.WorkFolderMode));
+        Apply(_backend.SetString(opt, "WorkFolderPath", s.WorkFolderPath));
+        Apply(_backend.SetDWord(opt, "WorkFolderRemovableOnly", s.WorkFolderRemovableOnly ? 1u : 0u));
+        Apply(_backend.SetString(opt, "ViewerPath", s.ViewerPath));
+        Apply(_backend.SetString(opt, "EditorPath", s.EditorPath));
+        Apply(_backend.SetString(opt, "DiffPath", s.DiffPath));
+        Apply(_backend.SetString(opt, "Language", s.Language));
+        LastSaveResult = result;
+        return result;
     }
 
     /// <summary>
@@ -174,16 +184,16 @@ public sealed class SettingsStore
     public static bool SaveColumnWidths(IRegistryBackend backend, uint nameW, uint sizeW, uint modW, string root = HelloZipDefaults.RegistryRoot)
     {
         var fm = root.TrimEnd('\\') + "\\FM";
-        return backend.SetDWord(fm, "XamlColumnNameWidth", Math.Clamp(nameW, 120u, 2400u))
-               & backend.SetDWord(fm, "XamlColumnSizeWidth", Math.Clamp(sizeW, 72u, 800u))
-               & backend.SetDWord(fm, "XamlColumnModifiedWidth", Math.Clamp(modW, 100u, 800u));
+        return backend.SetDWord(fm, "XamlColumnNameWidth", Math.Clamp(nameW, 120u, 2400u)).Succeeded
+             & backend.SetDWord(fm, "XamlColumnSizeWidth", Math.Clamp(sizeW, 72u, 800u)).Succeeded
+             & backend.SetDWord(fm, "XamlColumnModifiedWidth", Math.Clamp(modW, 100u, 800u)).Succeeded;
     }
 
     public static bool SaveColumnOrder(IRegistryBackend backend, string order, string root = HelloZipDefaults.RegistryRoot)
-        => backend.SetString(root.TrimEnd('\\') + "\\FM", "XamlColumnOrder", NormalizeColumnOrder(order));
+        => backend.SetString(root.TrimEnd('\\') + "\\FM", "XamlColumnOrder", NormalizeColumnOrder(order)).Succeeded;
 
     public static bool SaveSmartExtractLastFolder(IRegistryBackend backend, string folder, string root = HelloZipDefaults.RegistryRoot)
-        => backend.SetString(root.TrimEnd('\\') + "\\Options", "SmartExtractLastFolder", folder ?? string.Empty);
+        => backend.SetString(root.TrimEnd('\\') + "\\Options", "SmartExtractLastFolder", folder ?? string.Empty).Succeeded;
 
     private static string NormalizeFamily(string? family)
     {

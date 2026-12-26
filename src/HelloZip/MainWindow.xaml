@@ -134,12 +134,15 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ListViewItem">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                        <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}">
                             <ContentPresenter />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource ListItemHoverBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource ListItemSelectedBrush}" />
@@ -206,7 +209,7 @@
         </Style>
     </Window.Resources>
 
-    <Grid>
+    <Grid x:Name="RootLayout">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -245,6 +248,15 @@
                         Click="OptionsButton_Click" ToolTip="{DynamicResource Loc.Toolbar.Options}" AutomationProperties.Name="{DynamicResource Loc.Toolbar.Options}">
                     <TextBlock Text="&#xE713;" FontFamily="{DynamicResource AppIconFont}" FontSize="16" />
                 </Button>
+                <Rectangle Width="1" Height="18" Fill="#D4D4D4" Margin="5,0" VerticalAlignment="Center" />
+                <Button x:Name="MoreButton" Style="{StaticResource ToolbarButtonStyle}"
+                        Width="Auto" MinWidth="76" Padding="10,0"
+                        Click="MoreButton_Click" ToolTip="{DynamicResource Loc.Toolbar.MoreTooltip}" AutomationProperties.Name="{DynamicResource Loc.Toolbar.MoreTooltip}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="&#xE712;" FontFamily="{DynamicResource AppIconFont}" FontSize="13" Margin="0,0,6,0" VerticalAlignment="Center" />
+                        <TextBlock Text="{DynamicResource Loc.Toolbar.More}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
             </StackPanel>
 
             <!-- Subtle indicator shown only when browsing inside an archive -->
@@ -278,6 +290,7 @@
                     MinHeight="34"
                     Padding="0"
                     ToolTip="{DynamicResource Loc.Main.UpTooltip}"
+                    AutomationProperties.Name="{DynamicResource Loc.Main.UpTooltip}"
                     Click="UpButton_Click">
                 <TextBlock Text="&#xE74A;" FontFamily="{DynamicResource AppIconFont}" FontSize="13" />
             </Button>
@@ -309,6 +322,7 @@
                             Height="30"
                             Margin="0,0,1,0"
                             ToolTip="{DynamicResource Loc.Main.HistoryTooltip}"
+                            AutomationProperties.Name="{DynamicResource Loc.Main.HistoryTooltip}"
                             Click="HistoryButton_Click">
                         <TextBlock Text="&#xE70D;" FontFamily="{DynamicResource AppIconFont}" FontSize="10"
                                    Foreground="{StaticResource TextSecondaryBrush}" />
@@ -395,6 +409,7 @@
                             Margin="0,0,2,0"
                             Panel.ZIndex="10"
                             ToolTip="{DynamicResource Loc.Main.ColumnLayoutTooltip}"
+                            AutomationProperties.Name="{DynamicResource Loc.Main.ColumnLayoutTooltip}"
                             Click="ColumnLayoutButton_Click">
                         <TextBlock Text="&#xE712;" FontFamily="{DynamicResource AppIconFont}" FontSize="13" />
                     </Button>

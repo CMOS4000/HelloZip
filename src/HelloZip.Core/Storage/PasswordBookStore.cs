@@ -37,11 +37,39 @@ public sealed class PasswordBookStore
     public string ValueName { get; }
     public string ProtectedValueName => ValueName + "Protected";
 
+    /// <summary>
+    /// True when a stored protected value exists but cannot be decrypted (for example after
+    /// copying the profile to another user or machine, or after corruption). In that state
+    /// Load() falls back to the legacy plaintext value when present, and Save() refuses to
+    /// overwrite the unreadable ciphertext so the original data is never destroyed.
+    /// </summary>
+    public bool ProtectedLoadFailed { get; private set; }
+
+    /// <summary>Human-readable reason for <see cref="ProtectedLoadFailed"/>, or null.</summary>
+    public string? ProtectedLoadError { get; private set; }
+
+    /// <summary>Structured outcome of the most recent save/migration write (permission denied, read-only, I/O failure, ...).</summary>
+    public RegistryWriteResult LastWriteResult { get; private set; } = RegistryWriteResult.Ok;
+
     public IReadOnlyList<PasswordEntry> Load()
     {
         var protectedValue = _backend.GetString(_keyPath, ProtectedValueName);
-        if (!string.IsNullOrEmpty(protectedValue) && TryUnprotect(protectedValue, out var serialized))
-            return Deserialize(serialized);
+        if (!string.IsNullOrEmpty(protectedValue))
+        {
+            if (TryUnprotect(protectedValue, out var serialized))
+            {
+                ProtectedLoadFailed = false;
+                ProtectedLoadError = null;
+                return Deserialize(serialized);
+            }
+            ProtectedLoadFailed = true;
+            ProtectedLoadError = "已保存的受保护密码本无法解密（可能来自其他用户/计算机，或数据已损坏）。";
+        }
+        else
+        {
+            ProtectedLoadFailed = false;
+            ProtectedLoadError = null;
+        }
         // Legacy HelloZip profiles stored readable escaped text in "Entries". Keep reading them
         // until the next successful Save migrates the book to DPAPI protection.
         return Deserialize(_backend.GetString(_keyPath, ValueName) ?? string.Empty);
@@ -49,34 +77,69 @@ public sealed class PasswordBookStore
 
     /// <summary>
     /// Startup migration for legacy plaintext password books. If a protected copy
-    /// already decrypts, any stale plaintext copy is cleared. Otherwise a legacy
-    /// plaintext value is protected and only removed after the protected write
+    /// already decrypts, any stale plaintext copy is cleared. An unreadable protected
+    /// copy is never overwritten (the book becomes read-only for this session). Otherwise
+    /// a legacy plaintext value is protected and only removed after the protected write
     /// succeeds. Returns false when the backend refused the write; the original
     /// plaintext value is then left intact for the next attempt.
     /// </summary>
     public bool MigrateLegacyPlaintext()
     {
         var protectedValue = _backend.GetString(_keyPath, ProtectedValueName) ?? string.Empty;
-        if (!string.IsNullOrEmpty(protectedValue) &&
-            TryUnprotect(protectedValue, out _)) {
+        if (!string.IsNullOrEmpty(protectedValue))
+        {
+            if (!TryUnprotect(protectedValue, out _))
+            {
+                ProtectedLoadFailed = true;
+                ProtectedLoadError = "已保存的受保护密码本无法解密（可能来自其他用户/计算机，或数据已损坏）。";
+                LastWriteResult = RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, ProtectedLoadError);
+                return true;
+            }
+            ProtectedLoadFailed = false;
+            ProtectedLoadError = null;
             if (!string.IsNullOrEmpty(_backend.GetString(_keyPath, ValueName)))
-                return _backend.SetString(_keyPath, ValueName, string.Empty);
+            {
+                var clearResult = _backend.SetString(_keyPath, ValueName, string.Empty);
+                LastWriteResult = clearResult;
+                return clearResult.Succeeded;
+            }
+            LastWriteResult = RegistryWriteResult.Ok;
             return true;
         }
+        ProtectedLoadFailed = false;
+        ProtectedLoadError = null;
         var legacy = _backend.GetString(_keyPath, ValueName) ?? string.Empty;
         if (string.IsNullOrEmpty(legacy))
+        {
+            LastWriteResult = RegistryWriteResult.Ok;
             return true;
+        }
         return Save(Deserialize(legacy));
     }
 
     public bool Save(IEnumerable<PasswordEntry> entries)
     {
+        // Never replace an existing protected value that could not be decrypted.
+        if (ProtectedLoadFailed)
+        {
+            LastWriteResult = RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, ProtectedLoadError);
+            return false;
+        }
         if (!TryProtect(Serialize(entries), out var protectedValue))
+        {
+            LastWriteResult = RegistryWriteResult.Fail(RegistryOperationStatus.Unknown, "密码本加密失败。");
             return false;
-        if (!_backend.SetString(_keyPath, ProtectedValueName, protectedValue))
+        }
+        var protectedWrite = _backend.SetString(_keyPath, ProtectedValueName, protectedValue);
+        if (!protectedWrite.Succeeded)
+        {
+            LastWriteResult = protectedWrite;
             return false;
+        }
         // Remove the readable legacy copy only after the protected value is durable.
-        return _backend.SetString(_keyPath, ValueName, string.Empty);
+        var clearWrite = _backend.SetString(_keyPath, ValueName, string.Empty);
+        LastWriteResult = clearWrite;
+        return clearWrite.Succeeded;
     }
 
     public static IReadOnlyList<PasswordEntry> Deserialize(string serialized)

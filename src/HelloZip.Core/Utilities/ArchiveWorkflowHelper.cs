@@ -3,46 +3,59 @@ namespace HelloZip.Core.Utilities;
 /// <summary>Shared archive creation/extraction workflow helpers used by both WPF GUI and CLI.</summary>
 public static class ArchiveWorkflowHelper
 {
-    private static readonly (string Suffix, string Format)[] CompoundOutputSuffixes =
-    [
-        (".tar.zst", "zstd"), (".tar.zstd", "zstd"), (".tar.gz", "gzip"),
-        (".tar.gzip", "gzip"), (".tar.bz2", "bzip2"), (".tar.bzip2", "bzip2"),
-        (".tar.xz", "xz"), (".tar.br", "brotli"), (".tar.brotli", "brotli"),
-        (".tar.lz4", "lz4"), (".tar.lz5", "lz5"), (".tar.liz", "lizard"),
-    ];
+    // Output-extension -> canonical format name. ArchiveOptionBuilder.WritableFormats is the
+    // primary table (every writable extension, short display alias and canonical format name);
+    // only read-only and alternate extensions that are not writable creation targets are listed
+    // explicitly. Compound TAR suffixes come from ArchivePathSplitter.CompoundFormatEntries.
+    private static readonly Dictionary<string, string> OutputExtensionFormats = BuildOutputExtensionFormats();
+
+    private static Dictionary<string, string> BuildOutputExtensionFormats()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var format in ArchiveOptionBuilder.WritableFormats)
+        {
+            map[format.Extension.TrimStart('.')] = format.Name;
+            map[format.DisplayName] = format.Name;
+            map[format.Name] = format.Name;
+        }
+        map["zipx"] = "zip";
+        map["lz"] = "lzip";
+        map["lzma"] = "lzma";
+        map["z"] = "compress";
+        return map;
+    }
+
+    /// <summary>
+    /// Returns the archive format an output name's extension promises, or null for names that
+    /// carry no recognised archive extension. Shared by format inference and by the CLI's
+    /// explicit-format validation so the two rules can never disagree.
+    /// </summary>
+    public static string? TryGetFormatFromOutputExtension(string? outputPath)
+    {
+        // Windows stores "out.7z." and "out.7z " as "out.7z" (GetFullPathNameW strips trailing
+        // dots/spaces), so the promise of the name is read from that same effective leaf.
+        var rawName = Path.GetFileName(outputPath ?? string.Empty);
+        var name = rawName.TrimEnd('.', ' ').ToLowerInvariant();
+        if (ArchivePathSplitter.TryGetCompoundFormat(name) is { } compoundFormat)
+            return compoundFormat;
+        return OutputExtensionFormats.TryGetValue(Path.GetExtension(name).TrimStart('.'), out var format)
+            ? format
+            : null;
+    }
 
     /// <summary>Infers the target compression format from an output path, defaulting to 7z.</summary>
     public static string InferFormat(string outputPath)
-    {
-        var name = Path.GetFileName(outputPath ?? string.Empty).ToLowerInvariant();
-        foreach (var (suffix, format) in CompoundOutputSuffixes)
-        {
-            if (name.EndsWith(suffix, StringComparison.Ordinal))
-                return format;
-        }
-        return Path.GetExtension(name).TrimStart('.') switch
-        {
-            "7z" => "7z",
-            "zip" or "zipx" => "zip",
-            "tar" => "tar",
-            "wim" => "wim",
-            "zst" or "zstd" or "tzst" or "tzstd" => "zstd",
-            "gz" or "gzip" or "tgz" or "tpz" => "gzip",
-            "bz2" or "bzip2" or "tbz" or "tbz2" => "bzip2",
-            "xz" or "txz" => "xz",
-            "br" or "brotli" or "tbr" => "brotli",
-            "lz4" or "tlz4" => "lz4",
-            "lz5" or "tlz5" => "lz5",
-            "liz" or "tliz" => "lizard",
-            _ => "7z",
-        };
-    }
+        => TryGetFormatFromOutputExtension(outputPath) ?? "7z";
 
     /// <summary>
     /// Generates a collision-free sibling path using "stem (n).ext".
     /// When <paramref name="fallbackToGuid"/> is false, returns null after exhausting numbered slots.
     /// </summary>
-    public static string? GetUniquePath(string destinationPath, int maxAttempts = 9999, bool fallbackToGuid = true)
+    public static string? GetUniquePath(
+        string destinationPath,
+        int maxAttempts = 9999,
+        bool fallbackToGuid = true,
+        ISet<string>? reserved = null)
     {
         var directory = Path.GetDirectoryName(destinationPath) ?? string.Empty;
         var name = Path.GetFileName(destinationPath);
@@ -55,11 +68,22 @@ public static class ArchiveWorkflowHelper
         for (var i = 1; i <= maxAttempts; i++)
         {
             var candidate = Path.Combine(directory, $"{stem} ({i}){extension}");
-            if (!File.Exists(candidate) && !Directory.Exists(candidate))
-                return candidate;
+            if (File.Exists(candidate) || Directory.Exists(candidate))
+                continue;
+            if (reserved is not null && reserved.Contains(candidate))
+                continue;
+            return candidate;
         }
         return fallbackToGuid ? destinationPath + "." + Guid.NewGuid().ToString("N")[..8] : null;
     }
+
+    /// <summary>
+    /// True when <paramref name="outputArchivePath"/> lies inside any directory input tree
+    /// (including same-path or descendant). Shared by CLI and GUI to prevent self-embedding
+    /// archives when TAR-wrapping or overwriting an existing output.
+    /// </summary>
+    public static bool IsOutputInsideInputTree(string outputArchivePath, IReadOnlyList<string> inputs)
+        => IsInsideAnyInputTree(outputArchivePath, inputs);
 
     /// <summary>
     /// Optionally wraps inputs into a temporary .tar archive inside a private directory before running
@@ -79,11 +103,25 @@ public static class ArchiveWorkflowHelper
             createFinal(inputs);
             return;
         }
+        // Refuse overwriting an existing TAR-wrapped output inside one of its own directory
+        // input trees: the TAR scan would capture the old archive inside the new one and cause
+        // unbounded nested bloat. (A brand-new output does not exist during the scan, and the
+        // private .hz-tar-* temp dir is placed outside the input tree by ResolveSafeTarTempParent.)
+        if ((File.Exists(outputArchivePath) || Directory.Exists(outputArchivePath)) &&
+            IsInsideAnyInputTree(outputArchivePath, inputs))
+        {
+            throw new InvalidOperationException(
+                "输出归档路径 \"" + outputArchivePath + "\" 已存在且位于待压缩的输入目录内，TAR 打包会将旧输出包含进新归档。" +
+                "请将输出路径移到输入目录之外，或先移除旧文件。");
+        }
+        // R2-09: the temporary directory must never be created inside an input tree, otherwise
+        // the engine's input scan picks the empty .hz-tar-* directory up as an archive member.
+        // Keep the familiar "<stem>.tar" name when it fits the 255-char component limit; very
+        // long output names fall back to a short leaf instead of failing.
         var stem = ArchivePathSplitter.StripKnownArchiveSuffix(Path.GetFileName(outputArchivePath));
         if (string.IsNullOrWhiteSpace(stem))
             stem = "archive";
-        // R2-09: the temporary directory must never be created inside an input tree, otherwise
-        // the engine's input scan picks the empty .hz-tar-* directory up as an archive member.
+        var tempTarLeaf = stem.Length + 4 <= 255 ? stem + ".tar" : "payload.tar";
         var safeTempParent = ResolveSafeTarTempParent(tempParentDirectory, inputs);
         var tempTarDirectory = Path.Combine(
             safeTempParent,
@@ -91,7 +129,7 @@ public static class ArchiveWorkflowHelper
         Directory.CreateDirectory(tempTarDirectory);
         try
         {
-            var tempTarPath = Path.Combine(tempTarDirectory, stem + ".tar");
+            var tempTarPath = Path.Combine(tempTarDirectory, tempTarLeaf);
             engine.CreateArchive(inputs, tempTarPath, "tar", tarOptions);
             createFinal([tempTarPath]);
         }

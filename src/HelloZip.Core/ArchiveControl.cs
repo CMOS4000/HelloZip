@@ -51,8 +51,7 @@ public sealed class ArchiveControl : IDisposable
     internal NativeControl ToNative()
     {
         var memory = _memory;
-        if (Volatile.Read(ref _disposed) != 0 || memory == IntPtr.Zero)
-            throw new ObjectDisposedException(nameof(ArchiveControl));
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0 || memory == IntPtr.Zero, nameof(ArchiveControl));
         return new NativeControl
         {
             CancelFlag = memory,
@@ -79,8 +78,7 @@ public sealed class ArchiveControl : IDisposable
     private unsafe ref int GetSlot(int byteOffset)
     {
         var memory = _memory;
-        if (Volatile.Read(ref _disposed) != 0 || memory == IntPtr.Zero)
-            throw new ObjectDisposedException(nameof(ArchiveControl));
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0 || memory == IntPtr.Zero, nameof(ArchiveControl));
         return ref *(int*)((byte*)memory + byteOffset);
     }
 

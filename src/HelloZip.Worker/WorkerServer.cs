@@ -11,12 +11,39 @@ using HelloZip.Core.Worker;
 namespace HelloZip.Worker;
 
 /// <summary>Single-client, current-user-only worker protocol server.</summary>
-internal sealed class WorkerServer
+internal sealed class WorkerServer : IDisposable
 {
+    public void Dispose()
+    {
+        // RunAsync already disposes the frames/engine in CleanupAsync; Dispose covers
+        // lifetime/early exit paths and satisfies CA1001/CA2213 for the owned resources.
+        try { _engine?.Dispose(); } catch { }
+        _engine = null;
+        try { _frames?.Dispose(); } catch { }
+        try { _lifetime.Dispose(); } catch { }
+    }
+
+    /// <summary>
+    /// Maximum time a worker callback (password/overwrite/fileCommitted) may wait for the host
+    /// to answer. The host freezes its own inactivity deadline while a callback is pending (the
+    /// user may legitimately leave a dialog open), so a lost or deadlocked host handler would
+    /// otherwise block the single executor forever. Overridable through
+    /// HELLOZIP_WORKER_CALLBACK_TIMEOUT_MS for tests.
+    /// </summary>
+    internal static TimeSpan HostCallbackTimeout { get; set; } = ReadHostCallbackTimeout();
+
+    private static TimeSpan ReadHostCallbackTimeout()
+    {
+        var raw = Environment.GetEnvironmentVariable("HELLOZIP_WORKER_CALLBACK_TIMEOUT_MS");
+        return int.TryParse(raw, out var ms) && ms > 0
+            ? TimeSpan.FromMilliseconds(ms)
+            : TimeSpan.FromMinutes(10);
+    }
+
     private readonly string _pipeName;
     private readonly string _token;
-    private readonly Channel<HostRequest> _requests = Channel.CreateUnbounded<HostRequest>(
-        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+    private readonly Channel<HostRequest> _requests = Channel.CreateBounded<HostRequest>(
+        new BoundedChannelOptions(256) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.Wait });
     private readonly Channel<OutboundItem> _outbound = Channel.CreateUnbounded<OutboundItem>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _callbackWaiters = new();
@@ -31,6 +58,7 @@ internal sealed class WorkerServer
     private Task? _writerTask;
     private long _nextCallbackId;
     private int _transportClosed;
+    private int _transportFault;
     private volatile bool _shutdownRequested;
 
     private readonly record struct HostRequest(long Id, string Method, JsonElement Params);
@@ -53,7 +81,7 @@ internal sealed class WorkerServer
     {
         using var pipe = new NamedPipeServerStream(
             _pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
         try
         {
             using var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -74,8 +102,9 @@ internal sealed class WorkerServer
             _readerTask = Task.Run(ReadLoopAsync);
             _writerTask = Task.Run(WriteLoopAsync);
             await ProcessRequestsAsync().ConfigureAwait(false);
+            var transportFaulted = Volatile.Read(ref _transportFault) != 0;
             _shutdownRequested = true;
-            return 0;
+            return transportFaulted ? 1 : 0;
         }
         catch (Exception exception)
         {
@@ -91,11 +120,13 @@ internal sealed class WorkerServer
 
     private async Task<bool> ValidateHelloAsync(JsonElement frame)
     {
-        if (!frame.TryGetProperty("method", out var method) || method.GetString() != "hello" ||
+        if (!frame.TryGetProperty("method", out var method) ||
+            method.ValueKind != JsonValueKind.String || method.GetString() != "hello" ||
             !frame.TryGetProperty("id", out var idElement) || !idElement.TryGetInt64(out var id) ||
-            !frame.TryGetProperty("params", out var parameters))
+            !frame.TryGetProperty("params", out var parameters) || parameters.ValueKind != JsonValueKind.Object)
             return false;
-        var supplied = parameters.TryGetProperty("token", out var tokenElement)
+        var supplied = parameters.TryGetProperty("token", out var tokenElement) &&
+                       tokenElement.ValueKind == JsonValueKind.String
             ? tokenElement.GetString() ?? string.Empty : string.Empty;
         var suppliedBytes = Encoding.UTF8.GetBytes(supplied);
         var expectedBytes = Encoding.UTF8.GetBytes(_token);
@@ -105,7 +136,9 @@ internal sealed class WorkerServer
         Array.Clear(expectedBytes, 0, expectedBytes.Length);
         if (!tokenOk) return false;
         if (!parameters.TryGetProperty("protocolVersion", out var versionElement) ||
-            versionElement.GetInt32() != WorkerProtocol.Version)
+            versionElement.ValueKind != JsonValueKind.Number ||
+            !versionElement.TryGetInt32(out var protocolVersion) ||
+            protocolVersion != WorkerProtocol.Version)
             return false;
         await _frames!.WriteAsync(new
         {
@@ -126,7 +159,9 @@ internal sealed class WorkerServer
                 var frame = await _frames!.ReadAsync(_lifetime.Token).ConfigureAwait(false);
                 if (frame is null)
                     break;
-                if (!frame.Value.TryGetProperty("type", out var typeElement)) continue;
+                if (!frame.Value.TryGetProperty("type", out var typeElement) ||
+                    typeElement.ValueKind != JsonValueKind.String)
+                    continue;
                 var type = typeElement.GetString();
                 if (type == "response")
                     HandleCallbackResponse(frame.Value);
@@ -139,7 +174,11 @@ internal sealed class WorkerServer
         }
         catch (Exception exception)
         {
-            if (!_shutdownRequested) Console.Error.WriteLine("HelloZip.Worker protocol read failed: " + exception.Message);
+            if (!_shutdownRequested)
+            {
+                Interlocked.Exchange(ref _transportFault, 1);
+                Console.Error.WriteLine("HelloZip.Worker protocol read failed: " + exception.Message);
+            }
         }
         finally
         {
@@ -150,7 +189,8 @@ internal sealed class WorkerServer
     private void HandleHostRequest(JsonElement frame)
     {
         if (!frame.TryGetProperty("id", out var idElement) || !idElement.TryGetInt64(out var id) ||
-            !frame.TryGetProperty("method", out var methodElement))
+            !frame.TryGetProperty("method", out var methodElement) ||
+            methodElement.ValueKind != JsonValueKind.String)
             return;
         var method = methodElement.GetString() ?? string.Empty;
         var parameters = frame.TryGetProperty("params", out var paramsElement) ? paramsElement.Clone() : default;
@@ -164,6 +204,7 @@ internal sealed class WorkerServer
             return;
         }
 
+        int? registeredControlId = null;
         if (parameters.ValueKind == JsonValueKind.Object &&
             parameters.TryGetProperty("controlId", out var controlElement) &&
             controlElement.ValueKind == JsonValueKind.Number && controlElement.TryGetInt32(out var controlId))
@@ -173,8 +214,16 @@ internal sealed class WorkerServer
             var paused = parameters.TryGetProperty("paused", out var pausedElement) && pausedElement.ValueKind == JsonValueKind.True;
             var canceled = parameters.TryGetProperty("canceled", out var canceledElement) && canceledElement.ValueKind == JsonValueKind.True;
             _controls.Register(controlId, paused, canceled);
+            registeredControlId = controlId;
         }
-        _requests.Writer.TryWrite(new HostRequest(id, method, parameters));
+        if (!_requests.Writer.TryWrite(new HostRequest(id, method, parameters)))
+        {
+            // The request never reaches the executor's finally block, so release the control
+            // registered above instead of leaking it until transport shutdown.
+            if (registeredControlId is { } rejectedControlId)
+                _controls.Complete(rejectedControlId);
+            EnqueueError(id, unchecked((int)0x8007000E), "Worker request queue is full.", null);
+        }
     }
 
     private void HandleCallbackResponse(JsonElement frame)
@@ -192,6 +241,9 @@ internal sealed class WorkerServer
     {
         await foreach (var request in _requests.Reader.ReadAllAsync().ConfigureAwait(false))
         {
+            // The transport is gone: queued requests can no longer report results or call back.
+            if (Volatile.Read(ref _transportClosed) != 0)
+                break;
             if (request.Method == "shutdown")
             {
                 EnqueueResponse(request.Id, new WorkerShutdownResult());
@@ -209,7 +261,11 @@ internal sealed class WorkerServer
             }
             catch (Exception exception)
             {
-                EnqueueError(request.Id, unchecked((int)0x80004005), exception.Message, exception.GetType().Name);
+                // Compose the message here so every wire error carries its HRESULT code; the
+                // host rehydrates it verbatim instead of double-wrapping it.
+                var wire = new HelloZipException(
+                    exception.Message, unchecked((int)0x80004005), exception.GetType().Name);
+                EnqueueError(request.Id, wire.HResultCode, wire.Message, wire.NativeDetail);
             }
             finally
             {
@@ -485,6 +541,8 @@ internal sealed class WorkerServer
 
     private async Task<JsonElement> RequestHostAsync(string method, long contextId, object parameters)
     {
+        if (Volatile.Read(ref _transportClosed) != 0)
+            throw new HelloZipException("Engine worker transport is closed.", unchecked((int)0x80004004));
         var id = Interlocked.Increment(ref _nextCallbackId);
         var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         _callbackWaiters[id] = tcs;
@@ -493,9 +551,18 @@ internal sealed class WorkerServer
             _callbackWaiters.TryRemove(id, out _);
             throw new HelloZipException("Engine worker is shutting down.", unchecked((int)0x80004004));
         }
+        var timeout = HostCallbackTimeout;
+        using var timeoutCts = new CancellationTokenSource(timeout);
+        using var registration = timeoutCts.Token.Register(() => tcs.TrySetCanceled(timeoutCts.Token));
         try
         {
             return await tcs.Task.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw new HelloZipException(
+                $"Engine worker host callback '{method}' timed out after {timeout.TotalSeconds:0.#} seconds.",
+                unchecked((int)0x800705B4));
         }
         finally
         {
@@ -593,7 +660,11 @@ internal sealed class WorkerServer
         catch (Exception exception)
         {
             // Only real transport I/O failures (pipe closed/broken, write errors) reach here.
-            if (!_shutdownRequested) Console.Error.WriteLine("HelloZip.Worker protocol write failed: " + exception.Message);
+            if (!_shutdownRequested)
+            {
+                Interlocked.Exchange(ref _transportFault, 1);
+                Console.Error.WriteLine("HelloZip.Worker protocol write failed: " + exception.Message);
+            }
             HandleTransportClosed();
         }
     }
@@ -664,6 +735,9 @@ internal sealed class WorkerServer
         if (Interlocked.Exchange(ref _transportClosed, 1) != 0) return;
         _controls.CancelAll();
         _requests.Writer.TryComplete();
+        // Complete the outbound channel too: after this point no callback request could ever be
+        // delivered, so RequestHostAsync must fail immediately instead of waiting forever.
+        _outbound.Writer.TryComplete();
         foreach (var pair in _callbackWaiters)
         {
             if (_callbackWaiters.TryRemove(pair.Key, out var waiter))
@@ -735,6 +809,7 @@ internal sealed class WorkerServer
             {
                 if (!_entries.TryGetValue(id, out var control))
                 {
+                    if (_entries.Count >= 4096) return; // bounded under hostile/malformed input
                     control = new ArchiveControl();
                     _entries[id] = control;
                     control.IsPaused = paused;

@@ -4,13 +4,74 @@ using Microsoft.Win32;
 
 namespace HelloZip.Core.Storage;
 
+/// <summary>Outcome of a registry/profile backend operation.</summary>
+public enum RegistryOperationStatus
+{
+    Success = 0,
+    NotFound,
+    PermissionDenied,
+    ReadOnly,
+    IoFailure,
+    InvalidData,
+    Unknown,
+}
+
+/// <summary>Structured result of a backend write (success, permission denied, read-only/corrupt profile, I/O failure).</summary>
+public readonly record struct RegistryWriteResult(RegistryOperationStatus Status, string? ErrorMessage = null)
+{
+    public bool Succeeded => Status == RegistryOperationStatus.Success;
+
+    public static RegistryWriteResult Ok { get; } = new(RegistryOperationStatus.Success);
+
+    public static RegistryWriteResult Fail(RegistryOperationStatus status, string? error = null)
+        => new(status, error);
+
+    public static implicit operator bool(RegistryWriteResult result) => result.Succeeded;
+
+    public static RegistryWriteResult FromException(Exception exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        return exception switch
+        {
+            UnauthorizedAccessException => Fail(RegistryOperationStatus.PermissionDenied, exception.Message),
+            System.Security.SecurityException => Fail(RegistryOperationStatus.PermissionDenied, exception.Message),
+            IOException => Fail(RegistryOperationStatus.IoFailure, exception.Message),
+            _ => Fail(RegistryOperationStatus.Unknown, exception.Message),
+        };
+    }
+}
+
+/// <summary>Structured result of a string read; a missing value is distinct from an unreadable backend.</summary>
+public readonly record struct RegistryStringResult(string? Value, RegistryOperationStatus Status, string? ErrorMessage = null)
+{
+    public bool Succeeded => Status == RegistryOperationStatus.Success;
+    public bool Found => Succeeded && Value is not null;
+}
+
+/// <summary>Structured result of a DWORD read; a missing value is distinct from an unreadable backend.</summary>
+public readonly record struct RegistryDWordResult(uint? Value, RegistryOperationStatus Status, string? ErrorMessage = null)
+{
+    public bool Succeeded => Status == RegistryOperationStatus.Success;
+    public bool Found => Succeeded && Value is not null;
+}
+
 /// <summary>Minimal string/DWORD registry facade so settings can be tested without touching the real registry.</summary>
 public interface IRegistryBackend
 {
     string? GetString(string subKey, string valueName);
     uint? GetDWord(string subKey, string valueName);
-    bool SetString(string subKey, string valueName, string value);
-    bool SetDWord(string subKey, string valueName, uint value);
+    RegistryWriteResult SetString(string subKey, string valueName, string value);
+    RegistryWriteResult SetDWord(string subKey, string valueName, uint value);
+
+    RegistryStringResult ReadString(string subKey, string valueName)
+        => GetString(subKey, valueName) is { } value
+            ? new(value, RegistryOperationStatus.Success)
+            : new(null, RegistryOperationStatus.NotFound);
+
+    RegistryDWordResult ReadDWord(string subKey, string valueName)
+        => GetDWord(subKey, valueName) is { } value
+            ? new(value, RegistryOperationStatus.Success)
+            : new(null, RegistryOperationStatus.NotFound);
 }
 
 public sealed class InMemoryRegistryBackend : IRegistryBackend
@@ -30,18 +91,28 @@ public sealed class InMemoryRegistryBackend : IRegistryBackend
             return _values.TryGetValue(Key(subKey, valueName), out var value) && value is uint number ? number : null;
     }
 
-    public bool SetString(string subKey, string valueName, string value)
+    public RegistryStringResult ReadString(string subKey, string valueName)
+        => GetString(subKey, valueName) is { } value
+            ? new(value, RegistryOperationStatus.Success)
+            : new(null, RegistryOperationStatus.NotFound);
+
+    public RegistryDWordResult ReadDWord(string subKey, string valueName)
+        => GetDWord(subKey, valueName) is { } value
+            ? new(value, RegistryOperationStatus.Success)
+            : new(null, RegistryOperationStatus.NotFound);
+
+    public RegistryWriteResult SetString(string subKey, string valueName, string value)
     {
         lock (_sync)
             _values[Key(subKey, valueName)] = value;
-        return true;
+        return RegistryWriteResult.Ok;
     }
 
-    public bool SetDWord(string subKey, string valueName, uint value)
+    public RegistryWriteResult SetDWord(string subKey, string valueName, uint value)
     {
         lock (_sync)
             _values[Key(subKey, valueName)] = value;
-        return true;
+        return RegistryWriteResult.Ok;
     }
 
     private static string Key(string subKey, string valueName) => subKey + "\\" + valueName;
@@ -101,32 +172,57 @@ public sealed class FileRegistryBackend : IRegistryBackend
         }
     }
 
-    public bool SetString(string subKey, string valueName, string value)
+    public RegistryStringResult ReadString(string subKey, string valueName)
     {
         lock (_sync)
         {
             if (_loadFailed)
-                return false;
+                return new(null, RegistryOperationStatus.ReadOnly, _loadFailureReason);
+            return GetString(subKey, valueName) is { } value
+                ? new(value, RegistryOperationStatus.Success)
+                : new(null, RegistryOperationStatus.NotFound);
+        }
+    }
+
+    public RegistryDWordResult ReadDWord(string subKey, string valueName)
+    {
+        lock (_sync)
+        {
+            if (_loadFailed)
+                return new(null, RegistryOperationStatus.ReadOnly, _loadFailureReason);
+            return GetDWord(subKey, valueName) is { } value
+                ? new(value, RegistryOperationStatus.Success)
+                : new(null, RegistryOperationStatus.NotFound);
+        }
+    }
+
+    public RegistryWriteResult SetString(string subKey, string valueName, string value)
+    {
+        lock (_sync)
+        {
+            if (_loadFailed)
+                return RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, _loadFailureReason ?? "配置文件损坏或只读");
             var next = new Dictionary<string, StoredValue>(_values, StringComparer.OrdinalIgnoreCase)
             {
                 [Key(subKey, valueName)] = new StoredValue { Kind = "String", Value = value },
             };
             var rawNext = new Dictionary<string, JsonElement>(_rawEntries, StringComparer.OrdinalIgnoreCase);
             rawNext.Remove(Key(subKey, valueName));
-            if (!Persist(next, rawNext))
-                return false;
+            var persist = Persist(next, rawNext);
+            if (!persist.Succeeded)
+                return persist;
             _values = next;
             _rawEntries = rawNext;
-            return true;
+            return RegistryWriteResult.Ok;
         }
     }
 
-    public bool SetDWord(string subKey, string valueName, uint value)
+    public RegistryWriteResult SetDWord(string subKey, string valueName, uint value)
     {
         lock (_sync)
         {
             if (_loadFailed)
-                return false;
+                return RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, _loadFailureReason ?? "配置文件损坏或只读");
             var next = new Dictionary<string, StoredValue>(_values, StringComparer.OrdinalIgnoreCase)
             {
                 [Key(subKey, valueName)] = new StoredValue
@@ -137,11 +233,12 @@ public sealed class FileRegistryBackend : IRegistryBackend
             };
             var rawNext = new Dictionary<string, JsonElement>(_rawEntries, StringComparer.OrdinalIgnoreCase);
             rawNext.Remove(Key(subKey, valueName));
-            if (!Persist(next, rawNext))
-                return false;
+            var persist = Persist(next, rawNext);
+            if (!persist.Succeeded)
+                return persist;
             _values = next;
             _rawEntries = rawNext;
-            return true;
+            return RegistryWriteResult.Ok;
         }
     }
 
@@ -237,10 +334,10 @@ public sealed class FileRegistryBackend : IRegistryBackend
         _loadFailureReason = reason;
     }
 
-    private bool Persist(Dictionary<string, StoredValue> snapshot, Dictionary<string, JsonElement> rawSnapshot)
+    private RegistryWriteResult Persist(Dictionary<string, StoredValue> snapshot, Dictionary<string, JsonElement> rawSnapshot)
     {
         if (_loadFailed)
-            return false;
+            return RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, _loadFailureReason ?? "配置文件损坏或只读");
         string? temp = null;
         try
         {
@@ -274,9 +371,9 @@ public sealed class FileRegistryBackend : IRegistryBackend
             }
             File.Move(temp, _filePath, overwrite: true);
             temp = null;
-            return true;
+            return RegistryWriteResult.Ok;
         }
-        catch
+        catch (Exception exception)
         {
             try
             {
@@ -287,7 +384,7 @@ public sealed class FileRegistryBackend : IRegistryBackend
             {
                 // best-effort temp cleanup
             }
-            return false;
+            return RegistryWriteResult.FromException(exception);
         }
     }
 
@@ -336,35 +433,80 @@ public sealed class WindowsRegistryBackend : IRegistryBackend
         }
     }
 
-    public bool SetString(string subKey, string valueName, string value)
+    public RegistryStringResult ReadString(string subKey, string valueName)
     {
         try
         {
-            using var key = Registry.CurrentUser.CreateSubKey(subKey, writable: true);
+            using var key = Registry.CurrentUser.OpenSubKey(subKey, writable: false);
             if (key is null)
-                return false;
-            key.SetValue(valueName, value, RegistryValueKind.String);
-            return true;
+                return new(null, RegistryOperationStatus.NotFound);
+            var value = key.GetValue(valueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+            return value is not null
+                ? new(value, RegistryOperationStatus.Success)
+                : new(null, RegistryOperationStatus.NotFound);
         }
-        catch
+        catch (Exception exception)
         {
-            return false;
+            var failure = RegistryWriteResult.FromException(exception);
+            return new(null, failure.Status, failure.ErrorMessage);
         }
     }
 
-    public bool SetDWord(string subKey, string valueName, uint value)
+    public RegistryDWordResult ReadDWord(string subKey, string valueName)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(subKey, writable: false);
+            if (key is null)
+                return new(null, RegistryOperationStatus.NotFound);
+            var value = key.GetValue(valueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            var converted = value switch
+            {
+                int signed => unchecked((uint)signed),
+                uint unsigned => unsigned,
+                long signedLong when signedLong >= 0 && signedLong <= uint.MaxValue => (uint)signedLong,
+                _ => (uint?)null,
+            };
+            return converted is { } dword
+                ? new(dword, RegistryOperationStatus.Success)
+                : new(null, RegistryOperationStatus.NotFound);
+        }
+        catch (Exception exception)
+        {
+            var failure = RegistryWriteResult.FromException(exception);
+            return new(null, failure.Status, failure.ErrorMessage);
+        }
+    }
+
+    public RegistryWriteResult SetString(string subKey, string valueName, string value)
     {
         try
         {
             using var key = Registry.CurrentUser.CreateSubKey(subKey, writable: true);
             if (key is null)
-                return false;
-            key.SetValue(valueName, unchecked((int)value), RegistryValueKind.DWord);
-            return true;
+                return RegistryWriteResult.Fail(RegistryOperationStatus.Unknown, "无法创建注册表项：" + subKey);
+            key.SetValue(valueName, value, RegistryValueKind.String);
+            return RegistryWriteResult.Ok;
         }
-        catch
+        catch (Exception exception)
         {
-            return false;
+            return RegistryWriteResult.FromException(exception);
+        }
+    }
+
+    public RegistryWriteResult SetDWord(string subKey, string valueName, uint value)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(subKey, writable: true);
+            if (key is null)
+                return RegistryWriteResult.Fail(RegistryOperationStatus.Unknown, "无法创建注册表项：" + subKey);
+            key.SetValue(valueName, unchecked((int)value), RegistryValueKind.DWord);
+            return RegistryWriteResult.Ok;
+        }
+        catch (Exception exception)
+        {
+            return RegistryWriteResult.FromException(exception);
         }
     }
 }

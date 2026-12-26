@@ -6,6 +6,7 @@
   <data name="Toolbar.Test" xml:space="preserve"><value>测试</value></data>
   <data name="Toolbar.Delete" xml:space="preserve"><value>删除</value></data>
   <data name="Toolbar.Options" xml:space="preserve"><value>选项</value></data>
+  <data name="Toolbar.Hash" xml:space="preserve"><value>哈希校验</value></data>
   <data name="FileList.Empty" xml:space="preserve"><value>此文件夹为空</value></data>
   <data name="FileList.NameHeader" xml:space="preserve"><value>名称</value></data>
   <data name="FileList.SizeHeader" xml:space="preserve"><value>大小</value></data>
@@ -45,9 +46,13 @@
   <data name="Common.PasswordBookPickTooltip" xml:space="preserve"><value>从密码本选择已保存密码</value></data>
   <data name="Common.PasswordBookButton" xml:space="preserve"><value>密码本</value></data>
   <data name="Common.ShowPassword" xml:space="preserve"><value>显示密码</value></data>
+  <data name="Common.CopyDiagnostics" xml:space="preserve"><value>复制诊断信息</value></data>
+  <data name="Common.CopyDiagnosticsDone" xml:space="preserve"><value>已复制</value></data>
+  <data name="Common.CopyDiagnosticsFailed" xml:space="preserve"><value>复制失败</value></data>
   <data name="Common.BusyMessage" xml:space="preserve"><value>当前已有任务正在执行，请等待其完成。</value></data>
   <data name="Common.EmptyNotAllowed" xml:space="preserve"><value>内容不能为空。</value></data>
   <data name="Common.InvalidChars" xml:space="preserve"><value>名称包含无效字符。</value></data>
+  <data name="Common.InvalidName" xml:space="preserve"><value>名称无效：不能包含非法字符、结尾的点或空格、保留设备名，且长度不能超过 255 个字符。</value></data>
 
   <!-- Main window -->
   <data name="Main.UpTooltip" xml:space="preserve"><value>上一级（Backspace）</value></data>
@@ -74,11 +79,37 @@
   <data name="Main.StatusEmpty" xml:space="preserve"><value>空文件夹</value></data>
   <data name="Main.StatusSelected" xml:space="preserve"><value>选定 {0} / {1} 个项目</value></data>
   <data name="Main.StatusCount" xml:space="preserve"><value>共 {0} 个项目</value></data>
+  <data name="Main.Loading" xml:space="preserve"><value>正在加载…</value></data>
   <data name="Status.TotalPrefix" xml:space="preserve"><value>总计：</value></data>
   <data name="Main.CtxSplit" xml:space="preserve"><value>分卷文件...</value></data>
   <data name="Main.CtxCombine" xml:space="preserve"><value>合并分卷...</value></data>
   <data name="Main.CtxExternalEdit" xml:space="preserve"><value>使用外部编辑器打开</value></data>
   <data name="Main.CtxExternalDiff" xml:space="preserve"><value>比较选中文件</value></data>
+  <data name="Toolbar.More" xml:space="preserve"><value>更多</value></data>
+  <data name="Toolbar.MoreTooltip" xml:space="preserve"><value>更多操作（不受右键菜单隐藏设置影响）</value></data>
+  <data name="Common.PasswordDropdownName" xml:space="preserve"><value>从密码本选择已保存密码</value></data>
+  <data name="Main.MoreRename" xml:space="preserve"><value>重命名</value></data>
+  <data name="Main.MoreNewFolder" xml:space="preserve"><value>新建文件夹</value></data>
+  <data name="Main.MoreCopy" xml:space="preserve"><value>复制</value></data>
+  <data name="Main.MoreCut" xml:space="preserve"><value>剪切</value></data>
+  <data name="Main.MorePaste" xml:space="preserve"><value>粘贴</value></data>
+  <data name="Main.MoreHash" xml:space="preserve"><value>哈希校验...</value></data>
+  <data name="Main.MoreProperties" xml:space="preserve"><value>属性</value></data>
+  <data name="Main.MoreSplit" xml:space="preserve"><value>分卷文件...</value></data>
+  <data name="Main.MoreCombine" xml:space="preserve"><value>合并分卷...</value></data>
+  <data name="Main.MoreShortcuts" xml:space="preserve"><value>快捷键帮助</value></data>
+  <data name="Main.MoreOptions" xml:space="preserve"><value>选项...</value></data>
+  <data name="Main.ShortcutHelpTitle" xml:space="preserve"><value>快捷键帮助</value></data>
+  <data name="Main.ShortcutHelpBody" xml:space="preserve"><value>F1  显示快捷键帮助
+F2  重命名
+Delete  删除
+Ctrl+C / Ctrl+X / Ctrl+V  复制 / 剪切 / 粘贴
+Ctrl+A  全选
+Backspace  上一级
+F5  刷新
+Ctrl+L / Alt+D  聚焦地址栏
+Alt+Left / 鼠标侧键 / 浏览器后退键  后退
+Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
 
   <!-- Main window messages & commands -->
   <data name="Msg.OpenPathTitle" xml:space="preserve"><value>打开路径</value></data>
@@ -227,6 +258,9 @@
   <data name="Cmd.RenameFailedTitle" xml:space="preserve"><value>重命名失败</value></data>
   <data name="Cmd.ItemExists" xml:space="preserve"><value>同名项目已存在。</value></data>
   <data name="Cmd.RenameFailedMsg" xml:space="preserve"><value>重命名失败：{0}</value></data>
+  <data name="Cmd.OutputInsideInput" xml:space="preserve"><value>输出归档“{0}”已存在且位于待压缩的输入目录内，覆盖或追加会把旧归档包含进新归档。
+请将输出位置移到输入目录之外，或先移除旧文件。</value></data>
+  <data name="FileOp.RenameFolderUnknown" xml:space="preserve"><value>无法确定重命名所在的文件夹。</value></data>
   <data name="Cmd.NewFolderTitle" xml:space="preserve"><value>新建文件夹</value></data>
   <data name="Cmd.NewFolderLabel" xml:space="preserve"><value>文件夹名称：</value></data>
   <data name="Cmd.NewFolderDefault" xml:space="preserve"><value>新建文件夹</value></data>
@@ -285,6 +319,17 @@
   <data name="Tool.EditorTitle" xml:space="preserve"><value>外部编辑器</value></data>
   <data name="Tool.EditorNotConfigured" xml:space="preserve"><value>请先在“选项 → 文件与工具”中配置有效的编辑器路径。</value></data>
   <data name="Tool.EditorLaunchFailed" xml:space="preserve"><value>无法启动外部编辑器：{0}</value></data>
+  <data name="Tool.EditorArchiveReadOnlyConfirm" xml:space="preserve"><value>当前处于压缩包浏览模式：文件将被解压到临时目录供查看（临时副本，不是压缩包内文件）。
+
+在外部编辑器中做的修改不会写回压缩包，退出 HelloZip 后临时目录会被清理。
+
+是否仍要继续？</value></data>
+  <data name="Main.CtxExternalEditReadOnly" xml:space="preserve"><value>使用外部编辑器打开（临时副本，不写回）</value></data>
+  <data name="Cmd.OpenEntryTempConfirm" xml:space="preserve"><value>该条目将被解压到临时目录，并用默认程序或已配置的查看器打开。
+
+对临时副本的修改不会写回压缩包，退出 HelloZip 后临时目录会被清理。
+
+是否继续？</value></data>
   <data name="Tool.DiffTitle" xml:space="preserve"><value>文件比较</value></data>
   <data name="Tool.DiffNotConfigured" xml:space="preserve"><value>请先在“选项 → 文件与工具”中配置有效的文件比较工具路径。</value></data>
   <data name="Tool.DiffSelectTwo" xml:space="preserve"><value>请同时选中两个文件后再执行比较。</value></data>
@@ -316,7 +361,7 @@
   <data name="Settings.HideExplorerMenuIcons" xml:space="preserve"><value>右键菜单不显示图标</value></data>
   <data name="Settings.CascadedNote" xml:space="preserve"><value>层叠开关仅影响经典右键菜单（Win11“显示更多选项”或旧版菜单）。</value></data>
   <data name="Settings.AppMenuTitle" xml:space="preserve"><value>软件内右键菜单</value></data>
-  <data name="Settings.AppMenuNote" xml:space="preserve"><value>仅列常用项；分卷、对比等操作按选中文件自动显示。</value></data>
+  <data name="Settings.AppMenuNote" xml:space="preserve"><value>此处仅控制文件列表的右键菜单；工具栏“更多”菜单与快捷键始终可用，分卷、对比等操作按选中文件自动显示。</value></data>
   <data name="Settings.MenuOpen" xml:space="preserve"><value>打开</value></data>
   <data name="Settings.MenuRename" xml:space="preserve"><value>重命名</value></data>
   <data name="Settings.MenuDelete" xml:space="preserve"><value>删除</value></data>
@@ -375,6 +420,9 @@
   <data name="Settings.SaveFailed" xml:space="preserve"><value>保存设置失败：配置存储不可写。</value></data>
   <data name="Settings.AboutVersionFmt" xml:space="preserve"><value>HelloZip {0}.{1}.{2}（x64）</value></data>
   <data name="Settings.AboutTagline" xml:space="preserve"><value>现代轻量化压缩文件管理器</value></data>
+  <data name="Settings.DiagnosticsTitle" xml:space="preserve"><value>诊断信息</value></data>
+  <data name="Settings.DiagnosticsDesc" xml:space="preserve"><value>复制版本、引擎后端路径与 SHA-256、最近错误、工作进程重启次数及 stderr 尾部（已脱敏密码/令牌），便于反馈问题。</value></data>
+  <data name="Settings.DiagnosticsCopyFailed" xml:space="preserve"><value>无法访问剪贴板，诊断信息复制失败。</value></data>
   <data name="Settings.LicenseTitle" xml:space="preserve"><value>开源许可与声明</value></data>
   <data name="Settings.LicenseDesc" xml:space="preserve"><value>HelloZip 自有代码采用 MIT 协议开源；压缩内核基于 7-Zip 与 7-Zip-zstd，遵循 GNU LGPL 与相关开源许可。</value></data>
   <data name="Settings.OpenLicenses" xml:space="preserve"><value>查看许可文件</value></data>
@@ -423,9 +471,11 @@
   <data name="Create.VolumeSize" xml:space="preserve"><value>分卷大小：</value></data>
   <data name="Create.NoSplit" xml:space="preserve"><value>不分卷</value></data>
   <data name="Create.Password" xml:space="preserve"><value>输入密码：</value></data>
+  <data name="Create.ConfirmPassword" xml:space="preserve"><value>确认密码：</value></data>
+  <data name="Create.PasswordMismatch" xml:space="preserve"><value>两次输入的密码不一致。</value></data>
   <data name="Create.EncryptHeaders" xml:space="preserve"><value>加密文件名</value></data>
   <data name="Create.CreateSfx" xml:space="preserve"><value>创建自解压文件</value></data>
-  <data name="Create.CreateSfxTooltip" xml:space="preserve"><value>生成 .exe 自解压文件（需要外部 7z.sfx / 7zCon.sfx 模块，可在“高级选项”中指定）</value></data>
+  <data name="Create.CreateSfxTooltip" xml:space="preserve"><value>生成 .exe 自解压文件（需要外部 7z.sfx / 7zCon.sfx 模块）</value></data>
   <data name="Create.DeleteAfter" xml:space="preserve"><value>压缩后删除源文件</value></data>
 <data name="Create.DeleteAfterPermanent" xml:space="preserve"><value>压缩后永久删除源文件（不进回收站）</value></data>
 <data name="Create.DeleteAfterTooltipRecycle" xml:space="preserve"><value>压缩完成后将源文件移至回收站，可从回收站还原。</value></data>
@@ -456,7 +506,7 @@
   <data name="Create.PreviewVolumeFmt" xml:space="preserve"><value>分卷输出：{0}.001 …</value></data>
   <data name="Create.PreviewTagAppend" xml:space="preserve"><value>追加</value></data>
   <data name="Create.ErrFolderMissing" xml:space="preserve"><value>请选择存在的输出文件夹。</value></data>
-  <data name="Create.ErrInvalidName" xml:space="preserve"><value>请输入有效的压缩文件名。</value></data>
+  <data name="Create.ErrInvalidName" xml:space="preserve"><value>请输入有效的压缩文件名（不能包含非法字符、结尾的点或空格、保留设备名，且长度不能超过 255 个字符）。</value></data>
   <data name="Create.ErrHeaderPassword" xml:space="preserve"><value>勾选“加密文件名”时必须输入密码。</value></data>
   <data name="Create.ErrSfxVolume" xml:space="preserve"><value>自解压文件（SFX）不能同时启用分卷。</value></data>
   <data name="Create.ErrSfxModule" xml:space="preserve"><value>请选择有效的 SFX 模块。</value></data>
@@ -541,6 +591,9 @@
   <data name="Progress.TotalSize" xml:space="preserve"><value>总大小</value></data>
   <data name="Progress.Processed" xml:space="preserve"><value>已处理</value></data>
   <data name="Progress.Ratio" xml:space="preserve"><value>压缩率</value></data>
+  <data name="Progress.TotalItems" xml:space="preserve"><value>总项目</value></data>
+  <data name="Progress.ItemsPerSecondFmt" xml:space="preserve"><value>{0} 项/秒</value></data>
+  <data name="Progress.ItemCountFmt" xml:space="preserve"><value>{0} 项</value></data>
   <data name="Progress.Background" xml:space="preserve"><value>后台</value></data>
   <data name="Progress.Foreground" xml:space="preserve"><value>前台</value></data>
   <data name="Progress.Pause" xml:space="preserve"><value>暂停</value></data>
@@ -568,6 +621,7 @@
   <data name="PwdBook.OverwriteConfirm" xml:space="preserve"><value>名称“{0}”已存在，是否覆盖该条目？</value></data>
   <data name="PwdBook.DuplicateName" xml:space="preserve"><value>名称“{0}”已存在。</value></data>
   <data name="PwdBook.SaveFailed" xml:space="preserve"><value>无法写入密码本配置。</value></data>
+  <data name="PwdBook.ConfirmDeleteMsg" xml:space="preserve"><value>确定删除密码条目“{0}”吗？</value></data>
   <data name="PwdEntry.NameLabel" xml:space="preserve"><value>显示名称：</value></data>
   <data name="PwdEntry.PasswordLabel" xml:space="preserve"><value>密码：</value></data>
   <data name="PwdEntry.ErrRequired" xml:space="preserve"><value>显示名称和密码都不能为空。</value></data>

@@ -354,6 +354,8 @@
                                                  svc:InputAssist.ShowClearButton="True"
                                                  TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
                                         <Button x:Name="WorkBrowseButton" Grid.Column="2" Content="..."
+                                                ToolTip="{DynamicResource Loc.Common.BrowseEllipsis}"
+                                                AutomationProperties.Name="{DynamicResource Loc.Common.BrowseEllipsis}"
                                                 Style="{StaticResource SettingsBrowseButtonStyle}" Click="BrowseWorkFolder_Click" />
                                     </Grid>
                                     <CheckBox x:Name="WorkRemovableCheck" Content="{DynamicResource Loc.Settings.WorkRemovableOnly}" Style="{StaticResource SettingsCheckBoxStyle}"
@@ -399,7 +401,9 @@
                                         <TextBox x:Name="ViewerPathBox" Grid.Column="1" Style="{StaticResource FlatTextBoxStyle}"
                                                  svc:InputAssist.ShowClearButton="True"
                                                  TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
-                                        <Button Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="viewer" Click="BrowseTool_Click" />
+                                        <Button Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="viewer"
+                                                ToolTip="{DynamicResource Loc.Common.BrowseEllipsis}"
+                                                AutomationProperties.Name="{DynamicResource Loc.Common.BrowseEllipsis}" Click="BrowseTool_Click" />
                                     </Grid>
                                     <Grid Margin="0,0,0,10">
                                         <Grid.ColumnDefinitions>
@@ -412,7 +416,9 @@
                                         <TextBox x:Name="EditorPathBox" Grid.Column="1" Style="{StaticResource FlatTextBoxStyle}"
                                                  svc:InputAssist.ShowClearButton="True"
                                                  TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
-                                        <Button Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="editor" Click="BrowseTool_Click" />
+                                        <Button Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="editor"
+                                                ToolTip="{DynamicResource Loc.Common.BrowseEllipsis}"
+                                                AutomationProperties.Name="{DynamicResource Loc.Common.BrowseEllipsis}" Click="BrowseTool_Click" />
                                     </Grid>
                                     <Grid>
                                         <Grid.ColumnDefinitions>
@@ -425,7 +431,9 @@
                                         <TextBox x:Name="DiffPathBox" Grid.Column="1" Style="{StaticResource FlatTextBoxStyle}"
                                                  svc:InputAssist.ShowClearButton="True"
                                                  TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
-                                        <Button Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="diff" Click="BrowseTool_Click" />
+                                        <Button Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="diff"
+                                                ToolTip="{DynamicResource Loc.Common.BrowseEllipsis}"
+                                                AutomationProperties.Name="{DynamicResource Loc.Common.BrowseEllipsis}" Click="BrowseTool_Click" />
                                     </Grid>
                                 </StackPanel>
                             </Border>
@@ -453,6 +461,22 @@
                                             </Hyperlink>
                                         </TextBlock>
                                     </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{DynamicResource Loc.Settings.DiagnosticsTitle}" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                        <TextBlock Text="{DynamicResource Loc.Settings.DiagnosticsDesc}"
+                                                   Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button x:Name="CopyDiagnosticsButton" Grid.Column="1" Content="{DynamicResource Loc.Common.CopyDiagnostics}" Style="{StaticResource SettingsActionButtonStyle}"
+                                            Click="CopyDiagnostics_Click" />
                                 </Grid>
                             </Border>
 

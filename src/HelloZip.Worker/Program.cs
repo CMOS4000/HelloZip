@@ -1,5 +1,8 @@
 using HelloZip.Worker;
 
+// Q4 (CA5392): P/Invokes in the worker target kernel32 only; restrict default search to System32.
+[assembly: System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+
 namespace HelloZip.Worker;
 
 internal static class Program
@@ -22,7 +25,7 @@ internal static class Program
                 return 2;
             }
             ProcessMitigations.TryEnable();
-            var server = new WorkerServer(pipeName, token);
+            using var server = new WorkerServer(pipeName, token);
             return await server.RunAsync().ConfigureAwait(false);
         }
         catch (Exception exception)

@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,57 @@ using Int32 = int32_t;
 using UInt32 = uint32_t;
 using Int64 = int64_t;
 using UInt64 = uint64_t;
+
+// ---- Export-boundary exception guards ----
+// C++ exceptions must never cross the extern "C" ABI boundary of
+// hello_zip_engine.h. Every HZ_* export wraps its body as a function-try-block
+// (`<signature> HZ_EXPORT_TRY { ... } HZ_EXPORT_CATCH_<kind>`, with the macro
+// placed on the line before the opening brace). std::bad_alloc maps to
+// E_OUTOFMEMORY for int32_t/HRESULT results and to 0 (or is swallowed) for
+// uint32_t/uint64_t/void results; any other exception maps to E_FAIL / 0 / void.
+// HZ_GetAbiVersion cannot throw and HZ_CreateEngine has its own guarded body.
+#define HZ_EXPORT_TRY try
+#define HZ_EXPORT_CATCH_INT32                               \
+    catch (const std::bad_alloc&) { return E_OUTOFMEMORY; } \
+    catch (...) { return E_FAIL; }
+#define HZ_EXPORT_CATCH_UINT32                              \
+    catch (const std::bad_alloc&) { return 0; }             \
+    catch (...) { return 0; }
+#define HZ_EXPORT_CATCH_UINT64                              \
+    catch (const std::bad_alloc&) { return 0; }             \
+    catch (...) { return 0; }
+#define HZ_EXPORT_CATCH_VOID                                \
+    catch (const std::bad_alloc&) {}                        \
+    catch (...) {}
+
+// ---- COM callback boundary guards ----
+// 7-Zip invokes our COM callbacks from its own separately built frames, so a C++
+// exception (for example std::bad_alloc while copying a path) must never unwind
+// into 7z.dll. Allocation-heavy callbacks delegate to an Impl method wrapped as:
+//     HZ_COM_TRY { return Impl(...); } HZ_COM_CATCH_HRESULT
+#define HZ_COM_TRY try
+#define HZ_COM_CATCH_HRESULT                                  \
+    catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }   \
+    catch (...) { return E_FAIL; }
+
+// ---- Shared resource limits and buffer sizes ----
+// Single source for the native limits that are mirrored by the managed side
+// (HelloZip.Core PathNameRules / ArchiveWorkflowHelper) and asserted by the
+// Core consistency test (NativeLimitsConsistency).
+constexpr uint32_t kMaxPasswordLength = 4096; // maximum password characters (NUL not included)
+constexpr uint32_t kMaxPasswordChars = 4097;  // callback buffer: 4096 chars plus trailing NUL
+constexpr uint32_t kMaxRenameChars = 1024;    // overwrite-callback rename buffer (wchar_t, incl. NUL)
+// Conservative extraction resource ceilings to prevent zip-bomb / handle-exhaustion
+// denial of service while remaining far above normal desktop archives.
+constexpr uint64_t kMaxArchiveItems = 500000;
+constexpr uint64_t kMaxExtractItems = 500000;
+// Directory handles are kept in a bounded LRU cache; evicted directories are
+// reopened component-by-component (validating reparse points) on demand, so
+// large legitimate trees are never rejected by an artificial handle ceiling.
+constexpr size_t kDirectoryHandleCacheSize = 1024;
+// NTFS limits a single path component to 255 UTF-16 code units; mirrored by the
+// managed PathNameRules / ArchiveWorkflowHelper leaf-length checks.
+constexpr size_t kMaxFileNameChars = 255;
 
 /*
  * The declarations below are an independently written, minimal subset of the
@@ -368,6 +420,23 @@ struct HZ_Archive
     bool pePrefixedContainer = false;
 };
 
+// Zeroes a password copy's characters when the guard leaves scope (including
+// exception unwinding). The string itself is not resized; callers keep using it.
+class PasswordZeroGuard
+{
+public:
+    explicit PasswordZeroGuard(std::wstring* target) noexcept : target_(target) {}
+    ~PasswordZeroGuard()
+    {
+        if (target_ && !target_->empty())
+            ::SecureZeroMemory(target_->data(), target_->size() * sizeof(wchar_t));
+    }
+    PasswordZeroGuard(const PasswordZeroGuard&) = delete;
+    PasswordZeroGuard& operator=(const PasswordZeroGuard&) = delete;
+private:
+    std::wstring* target_;
+};
+
 // ---- Engine lifetime / errors (engine_loader.cpp) ----
 void EngineAddRef(HZ_Engine* engine) noexcept;
 void EngineRelease(HZ_Engine* engine) noexcept;
@@ -399,24 +468,51 @@ bool EnsureDirectoryRecursive(const std::wstring& absolutePath);
 HRESULT OpenInFileStream(
     const std::wstring& path, bool randomAccess, hz::IInStream** outStream);
 HRESULT OpenVolumeSetStream(const std::wstring& baseArchivePath, hz::IInStream** outStream);
-HRESULT CreateOutFileStream(
-    const std::wstring& path, bool overwrite, hz::IOutStream** outStream);
 
-// ---- Handle-relative extraction I/O (engine_streams.cpp) ----
+// ---- Handle-relative output I/O (engine_streams.cpp) ----
 //
-// Every extraction write is anchored at a directory handle that was opened
-// component by component from the volume/share root. The kernel resolves the
-// leaf name relative to that handle, so a directory that is converted in place
-// to a junction (FSCTL_SET_REPARSE_POINT) after it was guarded cannot redirect
-// the operation: NtCreateFile returns STATUS_REPARSE_POINT_ENCOUNTERED and
-// creates nothing outside the guarded tree.
+// Every extraction write and every archive create/update/split staging write is
+// anchored at a directory handle that was opened component by component from the
+// volume/share root. The kernel resolves the leaf name relative to that handle,
+// so a directory that is converted in place to a junction
+// (FSCTL_SET_REPARSE_POINT) after it was guarded cannot redirect the operation:
+// NtCreateFile returns STATUS_REPARSE_POINT_ENCOUNTERED and creates nothing
+// outside the guarded tree. Promotion and cleanup use the open file handle
+// (FILE_RENAME_INFO::RootDirectory / FileDispositionInfo), never a path.
 HRESULT OpenRootDirectory(const std::wstring& rootPath, HANDLE* outHandle) noexcept;
 HRESULT OpenDirectoryRelative(
     HANDLE parentDirectory, const std::wstring& leafName, bool createIfMissing,
     HANDLE* outHandle) noexcept;
+// Opens the immediate parent directory of absoluteFilePath component by
+// component from the volume/share root (every component validated as a plain
+// directory) and returns the guarded directory handle.
+HRESULT OpenParentDirectoryForPath(
+    const std::wstring& absoluteFilePath, HANDLE* outHandle) noexcept;
+// Creates a regular file leaf relative to a guarded parent directory handle.
+// overwrite=false uses FILE_CREATE (exclusive; never overwrites an existing
+// file). overwrite=true uses FILE_OVERWRITE_IF (normal create/overwrite
+// semantics). Access includes read/write/delete so the returned handle can be
+// promoted by RenameOutFileStreamHandle or removed by DeleteFileByHandle.
+HRESULT CreateOutFileHandleRelative(
+    HANDLE parentDirectory, const std::wstring& leafName, bool overwrite,
+    HANDLE* outHandle, ULONG share = FILE_SHARE_READ) noexcept;
+// Same as CreateOutFileHandleRelative, wrapped in an IOutStream that owns the
+// handle until released.
+HRESULT CreateOutFileStreamRelative(
+    HANDLE parentDirectory, const std::wstring& leafName, bool overwrite,
+    hz::IOutStream** outStream, HANDLE* outHandle);
 HRESULT CreateTransactionalOutFileStreamRelative(
     HANDLE parentDirectory, const std::wstring& leafName,
     hz::IOutStream** outStream, HANDLE* outHandle);
+// Sidecar update-lock file open relative to a guarded parent directory handle:
+// createNew=true uses FILE_CREATE + FILE_DELETE_ON_CLOSE (exclusive share 0);
+// createNew=false opens a pre-existing file with FILE_OPEN and share 0 without
+// delete-on-close. Returns the raw NTSTATUS so callers can distinguish a name
+// collision, a sharing violation and a delete-pending retry.
+long OpenLockFileRelative(
+    HANDLE parentDirectory, const std::wstring& leafName, bool createNew,
+    HANDLE* outHandle) noexcept;
+HRESULT HResultFromNtStatus(long status) noexcept;
 HRESULT RenameOutFileStreamHandle(
     HANDLE fileHandle, HANDLE parentDirectory, const std::wstring& leafName,
     bool replace) noexcept;
@@ -454,3 +550,25 @@ HRESULT PasswordFromCallback(
 extern "C" int32_t HZ_OpenArchiveInternal(
     HZ_Engine* engine, const wchar_t* archivePath,
     HZ_PasswordCallback pwdCb, void* userData, HZ_Archive** outArchive, bool preferZs);
+
+bool SplitAbsolutePathComponents(
+    const std::wstring& fullPath, std::wstring* outRoot,
+    std::vector<std::wstring>* outParts);
+
+// Opens every ancestor directory of absoluteFilePath (volume/share root through the
+// immediate parent) with FILE_READ_ATTRIBUTES|SYNCHRONIZE and share mode READ|WRITE but
+// NOT DELETE, so none of them can be renamed, deleted or replaced by a junction while the
+// returned handles stay open. When rejectReparsePoints is true every opened directory is
+// also verified to be a plain directory (a reparse point fails with ERROR_CANT_ACCESS_FILE).
+// Handles are appended to outHandles; the caller closes them. Returns S_OK on success, or
+// the failing HRESULT with *outFailedPath / *outError describing the directory that failed.
+HRESULT PinAncestorDirectories(
+    const std::wstring& absoluteFilePath, bool rejectReparsePoints,
+    std::vector<HANDLE>* outHandles, std::wstring* outFailedPath, DWORD* outError);
+
+// Data-only verification used before mutating an encrypted archive: tests the selected
+// items (decryption + CRC) without applying extraction path rules or touching the disk.
+// A failure is reported like an extraction failure; E_ABORT means cancellation.
+HRESULT HZ_ExtractArchiveVerifyData(
+    HZ_Archive* archive, const uint32_t* indices, uint32_t indexCount,
+    HZ_PasswordCallback pwdCb, void* userData, const HZ_Control* control);

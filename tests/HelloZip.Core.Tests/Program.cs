@@ -1,9 +1,12 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using HelloZip.Core.Settings;
+using HelloZip.Core.Diagnostics;
 using HelloZip.Core.Storage;
 using HelloZip.Core.Utilities;
 using Microsoft.Win32.SafeHandles;
@@ -43,6 +46,7 @@ internal static class Program
         Run(nameof(FileRegistryBackendFailsClosed), FileRegistryBackendFailsClosed);
         Run(nameof(FileRegistryBackendPreservesBadEntries), FileRegistryBackendPreservesBadEntries);
         Run(nameof(FileSplitterVolumeValidation), FileSplitterVolumeValidation);
+        Run(nameof(FileSplitterTransactionalSafety), FileSplitterTransactionalSafety);
         Run(nameof(SfxBuilderStrictValidation), SfxBuilderStrictValidation);
         Run(nameof(PathSafetyAndTreeCopy), PathSafetyAndTreeCopy);
         Run(nameof(CoreAbiContracts), CoreAbiContracts);
@@ -57,6 +61,13 @@ internal static class Program
         Run(nameof(FileTreeCopierSubstAndUncRoots), FileTreeCopierSubstAndUncRoots);
         Run(nameof(SfxBuilderOverwriteExistingSafety), SfxBuilderOverwriteExistingSafety);
         Run(nameof(TarWrapSafeTempParent), TarWrapSafeTempParent);
+        Run(nameof(AuditReport1CoreRegressions), AuditReport1CoreRegressions);
+        Run(nameof(FollowupCoreRegressions), FollowupCoreRegressions);
+        Run(nameof(Round5CoreHardening), Round5CoreHardening);
+        Run(nameof(FormatTablesConsistency), FormatTablesConsistency);
+        Run(nameof(NativeLimitsConsistency), NativeLimitsConsistency);
+        Run(nameof(ErrorSemanticsAndRegistryResults), ErrorSemanticsAndRegistryResults);
+        Run(nameof(DiagnosticsReportRedactsAndPins), DiagnosticsReportRedactsAndPins);
         Console.WriteLine($"Result: {_passed} passed, {Failures.Count} failed");
         if (Failures.Count == 0)
             return 0;
@@ -1249,6 +1260,191 @@ internal static class Program
         }
     }
 
+    private static void FileSplitterTransactionalSafety()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.SplitTransactional", Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(temp);
+            var source = Path.Combine(temp, "data.bin");
+            var original = new byte[5000];
+            new Random(77).NextBytes(original);
+            File.WriteAllBytes(source, original);
+            var parts = Path.Combine(temp, "parts");
+            Equal(3, FileSplitter.Split(source, parts, 2048), "transactional fixture split");
+            var manifest = Path.Combine(parts, "data.bin.hz-parts.json");
+            Check(File.Exists(manifest), "Split writes the completion manifest");
+            Check(manifest.EndsWith(".hz-parts.json", StringComparison.Ordinal), "manifest has a distinct name");
+            Check(!Directory.EnumerateFiles(parts, "*.hz-vol-*").Any() && !Directory.EnumerateFiles(parts, "*.hz-manifest-*.tmp").Any(),
+                "successful Split leaves no staging files");
+
+            static string CopySet(string sourceDir, string destDir, bool includeManifest)
+            {
+                Directory.CreateDirectory(destDir);
+                foreach (var file in Directory.GetFiles(sourceDir))
+                {
+                    var name = Path.GetFileName(file);
+                    if (!includeManifest && name.EndsWith(".hz-parts.json", StringComparison.Ordinal))
+                        continue;
+                    File.Copy(file, Path.Combine(destDir, name));
+                }
+                return destDir;
+            }
+
+            // A truncated final volume changed length: the manifest must catch it before publish.
+            var truncated = CopySet(parts, Path.Combine(temp, "truncated"), includeManifest: true);
+            File.WriteAllBytes(Path.Combine(truncated, "data.bin.003"), new byte[100]);
+            var truncatedOut = Path.Combine(temp, "truncated-out.bin");
+            ExpectIOException(() => FileSplitter.Combine(Path.Combine(truncated, "data.bin.001"), truncatedOut),
+                "truncated final volume is rejected by the manifest length check");
+            Check(!File.Exists(truncatedOut), "truncated volume leaves no final output");
+            Check(!Directory.EnumerateFiles(temp, "*.hz-merge-*").Any(), "truncated volume leaves no merge staging file");
+
+            // Same-length corruption: the manifest SHA-256 must catch content damage.
+            var corrupt = CopySet(parts, Path.Combine(temp, "corrupt"), includeManifest: true);
+            var corruptPart = Path.Combine(corrupt, "data.bin.002");
+            var corruptBytes = File.ReadAllBytes(corruptPart);
+            corruptBytes[0] ^= 0x5A;
+            File.WriteAllBytes(corruptPart, corruptBytes);
+            var corruptOut = Path.Combine(temp, "corrupt-out.bin");
+            ExpectIOException(() => FileSplitter.Combine(Path.Combine(corrupt, "data.bin.001"), corruptOut),
+                "same-length corruption is rejected by the manifest SHA-256");
+            Check(!File.Exists(corruptOut), "corrupt volume leaves no final output");
+            Check(!Directory.EnumerateFiles(temp, "*.hz-merge-*").Any(), "corrupt volume leaves no merge staging file");
+
+            // A pre-existing manifest is never silently mixed with a new split.
+            var mixed = CopySet(parts, Path.Combine(temp, "mixed"), includeManifest: true);
+            foreach (var name in new[] { "data.bin.001", "data.bin.002", "data.bin.003" })
+                File.Delete(Path.Combine(mixed, name));
+            ExpectIOException(() => FileSplitter.Split(source, mixed, 2048),
+                "an orphaned manifest blocks a new split instead of producing mixed metadata");
+            Check(File.Exists(Path.Combine(mixed, "data.bin.hz-parts.json")), "orphaned manifest is preserved");
+            Check(!File.Exists(Path.Combine(mixed, "data.bin.001")) && !Directory.EnumerateFiles(mixed, "*.hz-vol-*").Any(),
+                "manifest-collision rejection leaves no new volumes or staging files");
+
+            // Legacy sets without a manifest remain readable when the last volume is shorter.
+            var legacy = CopySet(parts, Path.Combine(temp, "legacy"), includeManifest: false);
+            var legacyOut = Path.Combine(temp, "legacy-out.bin");
+            FileSplitter.Combine(Path.Combine(legacy, "data.bin.001"), legacyOut);
+            Check(original.SequenceEqual(File.ReadAllBytes(legacyOut)), "legacy shorter-last set combines byte-for-byte");
+
+            // A legacy full-sized final volume may be missing trailing volumes; never silently
+            // produce a truncated merge for a multi-volume set.
+            var ambiguousSource = Path.Combine(temp, "ambiguous.bin");
+            var ambiguousBytes = new byte[4096];
+            new Random(78).NextBytes(ambiguousBytes);
+            File.WriteAllBytes(ambiguousSource, ambiguousBytes);
+            var ambiguousParts = Path.Combine(temp, "ambiguous-parts");
+            Equal(2, FileSplitter.Split(ambiguousSource, ambiguousParts, 2048), "ambiguous fixture split");
+            var ambiguousLegacy = Path.Combine(temp, "ambiguous-legacy");
+            Directory.CreateDirectory(ambiguousLegacy);
+            File.Copy(Path.Combine(ambiguousParts, "ambiguous.bin.001"), Path.Combine(ambiguousLegacy, "ambiguous.bin.001"));
+            File.Copy(Path.Combine(ambiguousParts, "ambiguous.bin.002"), Path.Combine(ambiguousLegacy, "ambiguous.bin.002"));
+            var ambiguousOut = Path.Combine(temp, "ambiguous-out.bin");
+            ExpectIOException(() => FileSplitter.Combine(Path.Combine(ambiguousLegacy, "ambiguous.bin.001"), ambiguousOut),
+                "legacy full-sized last volume without manifest fails closed");
+            Check(!File.Exists(ambiguousOut), "ambiguous legacy set leaves no truncated output");
+
+            // A missing volume followed by a higher-numbered stale fragment is a broken set even
+            // when the manifest's declared count still matches the contiguous prefix. The gap
+            // scan used to live only in the legacy branch.
+            var gapped = CopySet(parts, Path.Combine(temp, "gapped"), includeManifest: true);
+            File.WriteAllBytes(Path.Combine(gapped, "data.bin.005"), new byte[2048]);
+            var gappedOut = Path.Combine(temp, "gapped-out.bin");
+            ExpectIOException(() => FileSplitter.Combine(Path.Combine(gapped, "data.bin.001"), gappedOut),
+                "a manifest set with a gap and a stray higher volume must not combine");
+            Check(!File.Exists(gappedOut), "gapped manifest set leaves no output");
+
+            // Legal long leaves (up to 255 characters) must still work: staging names are short
+            // random leaves, not the final leaf plus a fixed suffix.
+            var longNameSource = Path.Combine(temp, new string('n', 230) + ".bin");
+            File.WriteAllBytes(longNameSource, new byte[4096]);
+            var longParts = Path.Combine(temp, "long-parts");
+            Equal(2, FileSplitter.Split(longNameSource, longParts, 2048), "a 230-character leaf still splits");
+            var longOut = Path.Combine(temp, new string('o', 230) + ".out");
+            FileSplitter.Combine(Path.Combine(longParts, new string('n', 230) + ".bin.001"), longOut);
+            Check(File.ReadAllBytes(longOut).AsSpan().SequenceEqual(new byte[4096]),
+                "a 230-character combine output roundtrips");
+
+            // Cancellation and progress failures must clean up staging; an already-requested
+            // cancel leaves no final volume at all.
+            var cancelDir = Path.Combine(temp, "cancel-parts");
+            using (var control = new ArchiveControl())
+            {
+                control.Cancel();
+                var canceled = false;
+                try { FileSplitter.Split(source, cancelDir, 2048, control: control); }
+                catch (OperationCanceledException) { canceled = true; }
+                Check(canceled, "pre-canceled Split throws OperationCanceledException");
+                Check(!Directory.Exists(cancelDir) || !Directory.EnumerateFileSystemEntries(cancelDir).Any(),
+                    "pre-canceled Split leaves no volumes, manifest or staging");
+            }
+
+            var throwingDir = Path.Combine(temp, "throwing-parts");
+            var splitThrown = false;
+            try
+            {
+                FileSplitter.Split(source, throwingDir, 2048, progress: (done, _, _) =>
+                {
+                    if (done >= 2048) throw new InvalidOperationException("stop split");
+                });
+            }
+            catch (InvalidOperationException) { splitThrown = true; }
+            Check(splitThrown, "Split surfaces a progress callback failure");
+            Check(!Directory.Exists(throwingDir) || !Directory.EnumerateFileSystemEntries(throwingDir).Any(),
+                "Split failure removes staged volumes and manifest, leaving no final part");
+
+            using (var cancelCombine = new ArchiveControl())
+            {
+                cancelCombine.Cancel();
+                var cancelOut = Path.Combine(temp, "cancel-combine.bin");
+                var canceled = false;
+                try { FileSplitter.Combine(Path.Combine(parts, "data.bin.001"), cancelOut, control: cancelCombine); }
+                catch (OperationCanceledException) { canceled = true; }
+                Check(canceled, "pre-canceled Combine throws OperationCanceledException");
+                Check(!File.Exists(cancelOut) && !Directory.EnumerateFiles(temp, "*.hz-merge-*").Any(),
+                    "pre-canceled Combine leaves neither output nor staging");
+            }
+
+            var throwingOut = Path.Combine(temp, "throwing-combine.bin");
+            var combineThrown = false;
+            try
+            {
+                FileSplitter.Combine(Path.Combine(parts, "data.bin.001"), throwingOut,
+                    progress: (_, _, _) => throw new InvalidOperationException("stop combine"));
+            }
+            catch (InvalidOperationException) { combineThrown = true; }
+            Check(combineThrown, "Combine surfaces a progress callback failure");
+            Check(!File.Exists(throwingOut) && !Directory.EnumerateFiles(temp, "*.hz-merge-*").Any(),
+                "Combine failure removes its staging file and never publishes a partial output");
+
+            // An output created during Combine is preserved; publish is no-replace and staging is removed.
+            var racedOut = Path.Combine(temp, "raced-combine.bin");
+            var createdRaceSentinel = false;
+            var raceThrown = false;
+            try
+            {
+                FileSplitter.Combine(Path.Combine(parts, "data.bin.001"), racedOut, progress: (_, _, _) =>
+                {
+                    if (!createdRaceSentinel)
+                    {
+                        File.WriteAllText(racedOut, "foreign sentinel");
+                        createdRaceSentinel = true;
+                    }
+                });
+            }
+            catch (IOException) { raceThrown = true; }
+            Check(createdRaceSentinel && raceThrown, "Combine rejects an output that appeared during reading");
+            Check(File.Exists(racedOut) && File.ReadAllText(racedOut) == "foreign sentinel",
+                "concurrently created Combine output is preserved");
+            Check(!Directory.EnumerateFiles(temp, "*.hz-merge-*").Any(), "raced Combine removes its staging file");
+        }
+        finally
+        {
+            try { if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
     private static void SfxBuilderStrictValidation()
     {
         var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.SfxStrict", Guid.NewGuid().ToString("N"));
@@ -1338,6 +1534,27 @@ internal static class Program
         Check(!PathSafety.IsSamePath(@"C:\foo", @"C:\foobar"), "same path rejects prefix-only match");
         Check(!PathSafety.IsSamePath(null, @"C:\foo"), "same path null is false");
         Check(PathSafety.IsSameOrDescendant(@"C:\foo", @"C:\foo"), "same path is same-or-descendant");
+
+        // NTFS hard links are a second name for the same file; IsSamePath must see through the
+        // different spelling so output==input guards hold.
+        var hardRoot = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.HardLink", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(hardRoot);
+        try
+        {
+            var original = Path.Combine(hardRoot, "real.txt");
+            File.WriteAllText(original, "identity");
+            var alias = Path.Combine(hardRoot, "alias.txt");
+            if (CreateHardLinkW(alias, original, IntPtr.Zero))
+            {
+                Check(PathSafety.IsSamePath(original, alias), "hard-linked files are the same path identity");
+                Check(!PathSafety.IsSamePath(original, Path.Combine(hardRoot, "other.txt")),
+                    "a missing or unrelated sibling is not the same path");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(hardRoot, recursive: true); } catch { }
+        }
         Check(PathSafety.IsSameOrDescendant(@"C:\foo\bar", @"C:\foo"), "direct child is descendant");
         Check(PathSafety.IsSameOrDescendant(@"C:\foo\bar\baz.txt", @"C:\foo\"), "deep child with trailing root separator");
         Check(PathSafety.IsSameOrDescendant(@"C:\foo", @"C:\foo\"), "same path with trailing root separator");
@@ -2143,6 +2360,10 @@ internal static class Program
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseHandle(nint hObject);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, nint lpSecurityAttributes);
+
     private static void SfxBuilderOverwriteExistingSafety()
     {
         var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.SfxOverwrite", Guid.NewGuid().ToString("N"));
@@ -2213,7 +2434,7 @@ internal static class Program
             var deadline = DateTime.UtcNow.AddSeconds(30);
             while (DateTime.UtcNow < deadline && !raceTask.IsCompleted)
             {
-                if (Directory.EnumerateFiles(temp, "race-out.exe.hz-sfx-*").Any())
+                if (Directory.EnumerateFiles(temp, "*.hz-sfx-*").Any())
                 {
                     try
                     {
@@ -2234,7 +2455,7 @@ internal static class Program
             Check(raceError is IOException, "output appearing during build makes default Build fail with IOException, got: " + (raceError?.GetType().Name ?? "success"));
             Check(File.ReadAllBytes(raceOut).SequenceEqual(raceSentinel), "concurrently created output is preserved, not silently overwritten");
             Check(File.Exists(raceArchive), "source archive kept when the race publish fails");
-            Check(!Directory.EnumerateFiles(temp, "race-out.exe.hz-sfx-*").Any(), "race: temp file cleaned up after failed publish");
+            Check(!Directory.EnumerateFiles(temp, "*.hz-sfx-*").Any(), "race: temp file cleaned up after failed publish");
             Check(File.ReadAllBytes(module).SequenceEqual(validBytes), "race: module untouched");
         }
         finally
@@ -2663,5 +2884,470 @@ internal static class Program
         {
             return false;
         }
+    }
+
+    private static void AuditReport1CoreRegressions()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests", "audit1-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            // 1) ArchivePathSplitter and ArchiveWorkflowHelper agree on all compound aliases (§3.10)
+            Equal("lzip", ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("single.tlz"), "tlz maps to lzip");
+            Equal("lzip", ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("single.tar.lz"), "tar.lz maps to lzip");
+            Equal("lzma", ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("single.tar.lzma"), "tar.lzma maps to lzma");
+            Equal("compress", ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("single.tz"), "tz maps to compress");
+            Equal("compress", ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("single.taz"), "taz maps to compress");
+            Equal("zstd", ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("single.tzst"), "tzst maps to zstd");
+            Equal("gzip", ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("single.tgz"), "tgz maps to gzip");
+
+            // 2) ZoneIdHelper.ReadZoneStream reads >4096 bytes without truncation (§3.10)
+            var zoneFile = Path.Combine(temp, "large-zone.txt");
+            File.WriteAllText(zoneFile, "payload");
+            var largeZone = "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=" + new string('a', 5200) + "\r\n";
+            File.WriteAllBytes(zoneFile + ":Zone.Identifier", System.Text.Encoding.ASCII.GetBytes(largeZone));
+            var readZone = ZoneIdHelper.ReadZoneStream(zoneFile);
+            Check(readZone is not null, "large Zone.Identifier must be read");
+            Equal(largeZone.Length, readZone!.Length, "large Zone.Identifier must not be truncated at 4096 bytes");
+            Check(System.Text.Encoding.ASCII.GetString(readZone).EndsWith("aaa\r\n", StringComparison.Ordinal),
+                "large Zone.Identifier tail must be intact");
+
+            // 3) FileTreeCopier preserves NTFS alternate data streams including Zone.Identifier (§3.5)
+            var srcDir = Path.Combine(temp, "ads-src");
+            var dstDir = Path.Combine(temp, "ads-dst");
+            Directory.CreateDirectory(srcDir);
+            var srcFile = Path.Combine(srcDir, "doc.txt");
+            File.WriteAllText(srcFile, "hello ads");
+            const string zoneText = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.invalid/\r\n";
+            File.WriteAllText(srcFile + ":Zone.Identifier", zoneText);
+            File.WriteAllText(srcFile + ":AuditCustom", "custom-stream-value");
+            FileTreeCopier.CopyDirectory(srcDir, dstDir);
+            var dstFile = Path.Combine(dstDir, "doc.txt");
+            Equal("hello ads", File.ReadAllText(dstFile), "default stream copied");
+            Equal(zoneText, File.ReadAllText(dstFile + ":Zone.Identifier"), "Zone.Identifier ADS preserved");
+            Equal("custom-stream-value", File.ReadAllText(dstFile + ":AuditCustom"), "custom ADS preserved");
+
+            // 4) ArchiveWorkflowHelper.IsOutputInsideInputTree detects output inside directory input (§3.2)
+            var inputDir = Path.Combine(temp, "input-dir");
+            Directory.CreateDirectory(inputDir);
+            var nestedOut = Path.Combine(inputDir, "bundle.tar.gz");
+            Check(ArchiveWorkflowHelper.IsOutputInsideInputTree(nestedOut, [inputDir]),
+                "output inside directory input must be detected");
+            Check(!ArchiveWorkflowHelper.IsOutputInsideInputTree(Path.Combine(temp, "outside.tar.gz"), [inputDir]),
+                "output outside directory input must be allowed");
+        }
+        finally
+        {
+            ClearReadOnlyAndDelete(temp);
+        }
+    }
+
+    private static void FollowupCoreRegressions()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.Followup", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            // 1) Drag-out descriptor names reject dot segments, drives, ADS colons and device names.
+            Check(!PathNameRules.TryNormalizeRelativePath("..\\evil.txt", out _), "parent segment rejected");
+            Check(!PathNameRules.TryNormalizeRelativePath("C:\\abs.txt", out _), "drive path rejected");
+            Check(!PathNameRules.TryNormalizeRelativePath("a:b.txt", out _), "ADS colon rejected");
+            Check(!PathNameRules.TryNormalizeRelativePath("CON", out _), "device name rejected");
+            Check(PathNameRules.TryNormalizeRelativePath("folder/sub/file.txt", out var normalized) &&
+                  normalized == "folder\\sub\\file.txt", "normal relative path normalized");
+
+            // 2) FileTreeStats skips junction cycles and honours cancellation.
+            var cycle = Path.Combine(temp, "cycle");
+            Directory.CreateDirectory(cycle);
+            File.WriteAllText(Path.Combine(cycle, "file.txt"), "x");
+            if (TryCreateJunction(Path.Combine(cycle, "loop"), cycle))
+            {
+                var stats = FileTreeStats.Count([cycle]);
+                Equal(1, stats.Folders, "junction loop is not counted as a directory");
+                Equal(1, stats.Files, "regular file counted exactly once");
+                using var cancelled = new ArchiveControl();
+                cancelled.Cancel();
+                var canceled = FileTreeStats.Count([cycle], cancelled);
+                Equal(0, canceled.Folders, "cancelled count returns no folders");
+                Equal(0, canceled.Files, "cancelled count returns no files");
+            }
+
+            // 3) GetUniquePath avoids names already reserved earlier in the same batch.
+            var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                Path.Combine(temp, "dup.txt"),
+                Path.Combine(temp, "dup (1).txt"),
+            };
+            Equal(Path.Combine(temp, "dup (2).txt"),
+                ArchiveWorkflowHelper.GetUniquePath(Path.Combine(temp, "dup.txt"), reserved: reserved),
+                "reserved target names are skipped");
+
+            // 4) Long-leaf split uses the short manifest suffix up to 251 chars, rejects 252 clearly.
+            var longDir = Path.Combine(temp, "split-long");
+            Directory.CreateDirectory(longDir);
+            var name245 = new string('x', 241) + ".bin";
+            var source245 = Path.Combine(longDir, name245);
+            var payload = Enumerable.Range(0, 4096).Select(i => (byte)i).ToArray();
+            File.WriteAllBytes(source245, payload);
+            var out245 = Path.Combine(temp, "split-out-245");
+            Equal(4, FileSplitter.Split(source245, out245, 1024), "245-char leaf split succeeds");
+            Check(File.Exists(Path.Combine(out245, name245 + ".hzm")), "long leaf uses short manifest suffix");
+            var combined245 = Path.Combine(temp, "combined-245.bin");
+            FileSplitter.Combine(Path.Combine(out245, name245 + ".001"), combined245);
+            Check(File.ReadAllBytes(combined245).SequenceEqual(payload), "long-leaf combine matches source");
+
+            var name252 = new string('x', 248) + ".bin";
+            var source252 = Path.Combine(longDir, name252);
+            File.WriteAllBytes(source252, payload);
+            var threwLong = false;
+            try { FileSplitter.Split(source252, Path.Combine(temp, "split-out-252"), 1024); }
+            catch (IOException ex)
+            {
+                threwLong = ex.Message.Contains("251", StringComparison.Ordinal);
+            }
+            Check(threwLong, "252-char leaf split is rejected with a clear 251-char limit message");
+
+            // 5) An oversized Zone.Identifier is surfaced as a propagation failure, not silently ignored.
+            var archive = Path.Combine(temp, "zone-archive.bin");
+            File.WriteAllText(archive, "payload");
+            var bigZone = "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=" + new string('a', 70000) + "\r\n";
+            File.WriteAllBytes(archive + ":Zone.Identifier", Encoding.ASCII.GetBytes(bigZone));
+            var target = Path.Combine(temp, "zone-target.bin");
+            File.WriteAllText(target, "data");
+            var propagator = new ZoneIdPropagator(archive, 1);
+            Equal(1, propagator.Propagate(target), "oversized zone stream reports failure");
+            Check(!File.Exists(target + ":Zone.Identifier"), "oversized zone stream is not written");
+        }
+        finally
+        {
+            ClearReadOnlyAndDelete(temp);
+        }
+    }
+
+    private static void Round5CoreHardening()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "hz-core-r5-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            // 1) FileTreeStats must not follow a junction passed directly as an input root.
+            var real = Path.Combine(temp, "real");
+            Directory.CreateDirectory(real);
+            File.WriteAllText(Path.Combine(real, "a.txt"), "x");
+            var link = Path.Combine(temp, "link");
+            if (TryCreateJunction(link, real))
+            {
+                var (folders, files) = FileTreeStats.Count([link]);
+                Check(folders == 0 && files == 0, $"reparse-point root is not enumerated (got {folders}/{files})");
+            }
+
+            // 2) ReswLocalizationStore must reject traversal-like locale codes.
+            var store = new ReswLocalizationStore(Path.Combine(temp, "no-strings-here"));
+            store.SetLocale("..\\..\\Windows\\Temp");
+            Check(store.ActiveLocale is "zh-Hans" or "en", "unsafe locale code falls back to a safe locale: " + store.ActiveLocale);
+            Check(store.Get("X", "fallback") == "fallback", "unsafe locale does not load external resw files");
+
+            // 3) PasswordBookStore: unreadable protected data is never overwritten and legacy data stays readable.
+            var backend = new InMemoryRegistryBackend();
+            var book = new PasswordBookStore(backend, "Software\\HelloZipTest");
+            backend.SetString("Software\\HelloZipTest\\PasswordBook", book.ProtectedValueName, "!!!not-base64!!!");
+            backend.SetString("Software\\HelloZipTest\\PasswordBook", book.ValueName,
+                PasswordBookStore.Serialize([new PasswordEntry("legacy", "secret")]));
+            var loaded = book.Load();
+            Check(book.ProtectedLoadFailed, "undecryptable protected value is flagged");
+            Check(loaded.Count == 1 && loaded[0].Name == "legacy", "legacy plaintext entries remain visible");
+            Check(!book.Save([new PasswordEntry("new", "pw")]), "Save refuses to overwrite unreadable protected data");
+            Equal("!!!not-base64!!!", backend.GetString("Software\\HelloZipTest\\PasswordBook", book.ProtectedValueName),
+                "protected ciphertext left untouched");
+            Check(book.MigrateLegacyPlaintext(), "migration does not fail startup on unreadable protected data");
+            Equal("!!!not-base64!!!", backend.GetString("Software\\HelloZipTest\\PasswordBook", book.ProtectedValueName),
+                "migration does not overwrite unreadable protected data");
+
+            // 4) A rejected Split must not create the output directory.
+            var missingDir = Path.Combine(temp, "never-created");
+            var threw = false;
+            try { FileSplitter.Split(Path.Combine(temp, "missing.bin"), missingDir, 1024); }
+            catch (FileNotFoundException) { threw = true; }
+            Check(threw, "split with missing source throws");
+            Check(!Directory.Exists(missingDir), "rejected Split does not create the output directory");
+
+            // 5) Shared credential-error classification.
+            Check(CredentialErrors.IsPasswordFailure(new HelloZipException("x", unchecked((int)0x80004004))),
+                "E_ABORT counts as a password failure");
+            Check(CredentialErrors.IsPasswordFailure(new HelloZipException("Archive needs a password", unchecked((int)0x80070005))),
+                "E_ACCESSDENIED with password wording counts");
+            Check(!CredentialErrors.IsPasswordFailure(new HelloZipException("Access denied for 'wrong password'", unchecked((int)0x80070005))),
+                "quoted path containing 'password' is not a credential failure");
+            Check(!CredentialErrors.IsPasswordFailure(new HelloZipException("Could not replace destination file", unchecked((int)0x80070005))),
+                "destination replace failure is not a credential failure");
+            Check(CredentialErrors.IsCredentialFailure(new HelloZipException("data error", unchecked((int)0x80070570)), true),
+                "data error on an encrypted archive counts as credential failure");
+            Check(!CredentialErrors.IsCredentialFailure(new HelloZipException("data error", unchecked((int)0x80070570)), false),
+                "data error on an unencrypted archive is not a credential failure");
+
+            // 6) PathNameRules rejects over-long and Windows-aliasing names.
+            Check(!PathNameRules.IsValidSubfolderName(new string('a', 256)), "256-char component rejected");
+            Check(PathNameRules.IsValidSubfolderName(new string('a', 255)), "255-char component accepted");
+            Check(!PathNameRules.IsValidSubfolderName("trail."), "trailing dot rejected");
+            Check(!PathNameRules.IsValidSubfolderName("NUL.txt"), "reserved device name rejected");
+            Check(PathNameRules.IsValidSubfolderName("normal name.txt"), "ordinary name accepted");
+        }
+        finally
+        {
+            ClearReadOnlyAndDelete(temp);
+        }
+    }
+
+    private static void FormatTablesConsistency()
+    {
+        // ArchiveOptionBuilder.WritableFormats is the primary extension table: every writable
+        // extension, short display alias and canonical format name infers back to itself.
+        foreach (var format in ArchiveOptionBuilder.WritableFormats)
+        {
+            var extension = format.Extension.TrimStart('.');
+            Equal(format.Name, ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("sample." + extension),
+                $"writable extension {format.Extension} infers {format.Name}");
+            Equal(format.Name, ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("sample." + format.DisplayName),
+                $"writable alias {format.DisplayName} infers {format.Name}");
+            Equal(format.Name, ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("sample." + format.Name),
+                $"writable format name {format.Name} infers {format.Name}");
+            Check(ArchiveTypes.IsArchiveExtension(extension),
+                $"ArchiveTypes recognizes writable extension {extension}");
+        }
+
+        // Every compound TAR suffix resolves to the same format through the shared splitter table,
+        // and its final extension segment is a recognized archive extension.
+        foreach (var (suffix, format) in ArchivePathSplitter.CompoundFormatEntries)
+        {
+            Equal(format, ArchivePathSplitter.TryGetCompoundFormat("sample" + suffix),
+                $"compound suffix {suffix} resolves to {format}");
+            Equal(format, ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("sample" + suffix),
+                $"compound suffix {suffix} infers {format}");
+            var lastSegment = suffix.TrimStart('.').Split('.')[^1];
+            Check(ArchiveTypes.IsArchiveExtension(lastSegment),
+                $"ArchiveTypes recognizes compound suffix segment {lastSegment} from {suffix}");
+        }
+
+        // Read-only and alternate extensions keep their historical inference.
+        Equal("zip", ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("sample.zipx"), "zipx alias infers zip");
+        Equal("lzip", ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("sample.lz"), "lz alias infers lzip");
+        Equal("lzma", ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("sample.lzma"), "lzma alias infers lzma");
+        Equal("compress", ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("sample.z"), "z alias infers compress");
+        Check(ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("sample.txt") is null,
+            "unknown extension infers nothing");
+        Check(ArchiveWorkflowHelper.TryGetFormatFromOutputExtension("noextension") is null,
+            "extensionless name infers nothing");
+    }
+
+    private static string FindRepositoryFile(string relativePath)
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            var candidate = Path.Combine(directory.FullName, relativePath);
+            if (File.Exists(candidate))
+                return candidate;
+        }
+        throw new Exception($"Could not locate repository file '{relativePath}' above '{AppContext.BaseDirectory}'");
+    }
+
+    private static int ParseNativeConstant(string header, string name)
+    {
+        var match = Regex.Match(header, @"\b" + Regex.Escape(name) + @"\s*=\s*(\d+)\b");
+        if (!match.Success)
+            throw new Exception($"Native constant '{name}' was not found in internal.h");
+        return int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+    }
+
+    private static void NativeLimitsConsistency()
+    {
+        var internalHeader = FindRepositoryFile(Path.Combine("src", "HelloZip.Engine", "src", "internal.h"));
+        var header = File.ReadAllText(internalHeader);
+        Equal(4096, ParseNativeConstant(header, "kMaxPasswordLength"), "native password character limit");
+        Equal(4097, ParseNativeConstant(header, "kMaxPasswordChars"), "native password callback buffer");
+        Equal(255, ParseNativeConstant(header, "kMaxFileNameChars"), "native NTFS leaf-name limit");
+        Equal(500000, ParseNativeConstant(header, "kMaxArchiveItems"), "native archive item limit");
+        Equal(500000, ParseNativeConstant(header, "kMaxExtractItems"), "native extraction item budget");
+        Equal(1024, ParseNativeConstant(header, "kDirectoryHandleCacheSize"), "native directory handle cache size");
+        Equal(1024, ParseNativeConstant(header, "kMaxRenameChars"), "native rename callback buffer");
+
+        // The managed leaf-name rule enforces the same 255-char NTFS component limit.
+        Check(PathNameRules.IsValidSubfolderName(new string('a', 255)), "managed leaf limit accepts 255 chars");
+        Check(!PathNameRules.IsValidSubfolderName(new string('a', 256)), "managed leaf limit rejects 256 chars");
+    }
+
+    private static void ErrorSemanticsAndRegistryResults()
+    {
+        // Native HZ_E_CREDENTIAL_FAILURE (0x8007052E) is classified without phrase matching.
+        var credential = new HelloZipException("open failed", unchecked((int)0x8007052E));
+        Equal(HelloZipErrorCategory.Credential, credential.Category, "HZ_E_CREDENTIAL_FAILURE category");
+        Check(CredentialErrors.IsPasswordFailure(credential), "credential failure recognized");
+        Check(CredentialErrors.IsPasswordFailure(unchecked((int)0x8007052E), null), "raw credential HRESULT recognized");
+
+        // E_ABORT stays a cancellation/credential class (CLI exit 3 compatibility).
+        var cancelled = new HelloZipException("cancelled", unchecked((int)0x80004004));
+        Equal(HelloZipErrorCategory.Cancelled, cancelled.Category, "E_ABORT category");
+        Check(CredentialErrors.IsPasswordFailure(cancelled), "cancelled credential prompt is a password failure");
+
+        // E_ACCESSDENIED only falls back to phrase matching for legacy native messages.
+        var legacyCredential = new HelloZipException("open failed", unchecked((int)0x80070005), "wrong password");
+        Equal(HelloZipErrorCategory.Credential, legacyCredential.Category, "legacy E_ACCESSDENIED + phrase category");
+        var aclDenied = new HelloZipException("write failed", unchecked((int)0x80070005), "Access to the path 'x' is denied.");
+        Equal(HelloZipErrorCategory.AccessDenied, aclDenied.Category, "ACL E_ACCESSDENIED category");
+        Check(!CredentialErrors.IsPasswordFailure(aclDenied), "ACL denial is not a password failure");
+        var corrupt = new HelloZipException("open failed", unchecked((int)0x80070570));
+        Equal(HelloZipErrorCategory.InvalidData, corrupt.Category, "corrupt data category");
+        var outOfMemory = new HelloZipException("alloc", unchecked((int)0x8007000E));
+        Equal(HelloZipErrorCategory.OutOfMemory, outOfMemory.Category, "out of memory category");
+
+        // Structured registry write/read results.
+        var memory = new InMemoryRegistryBackend();
+        var write = memory.SetString("Software\\HelloZip\\Options", "ViewerPath", @"C:\view.exe");
+        Check(write.Succeeded && write.Status == RegistryOperationStatus.Success, "in-memory write succeeds");
+        Check(write, "implicit bool conversion preserves the bool convenience");
+        var read = memory.ReadString("Software\\HelloZip\\Options", "ViewerPath");
+        Check(read.Found && read.Value == @"C:\view.exe", "structured read returns the value");
+        Equal(RegistryOperationStatus.NotFound, memory.ReadDWord("Software\\HelloZip\\Options", "Missing").Status, "missing value is NotFound");
+        Equal(RegistryOperationStatus.PermissionDenied,
+            RegistryWriteResult.FromException(new UnauthorizedAccessException("denied")).Status, "unauthorized maps to PermissionDenied");
+        Equal(RegistryOperationStatus.IoFailure,
+            RegistryWriteResult.FromException(new IOException("disk")).Status, "IO exception maps to IoFailure");
+
+        var root = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.ErrorSemantics", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // Corrupt profile -> read-only writes with structured status and password book refuses to overwrite.
+            var corruptProfile = Path.Combine(root, "corrupt.json");
+            File.WriteAllText(corruptProfile, "{not valid json");
+            var corruptBackend = new FileRegistryBackend(corruptProfile);
+            Check(corruptBackend.LoadFailed, "corrupt profile marked as failed");
+            var corruptWrite = corruptBackend.SetString("Software\\HelloZip\\Options", "ViewerPath", "x");
+            Check(!corruptWrite.Succeeded && corruptWrite.Status == RegistryOperationStatus.ReadOnly, "corrupt profile write is ReadOnly");
+            Check(!string.IsNullOrWhiteSpace(corruptWrite.ErrorMessage), "read-only write keeps a reason");
+            var corruptRead = corruptBackend.ReadString("Software\\HelloZip\\Options", "ViewerPath");
+            Equal(RegistryOperationStatus.ReadOnly, corruptRead.Status, "corrupt profile read reports ReadOnly");
+            var book = new PasswordBookStore(corruptBackend);
+            Check(!book.Save([new PasswordEntry("site", "secret")]), "password book refuses to overwrite corrupt profile");
+            Equal(RegistryOperationStatus.ReadOnly, book.LastWriteResult.Status, "password book exposes ReadOnly write result");
+
+            // A file blocking the profile's parent directory makes persistence fail with IoFailure.
+            var blocker = Path.Combine(root, "blocker.txt");
+            File.WriteAllText(blocker, "x");
+            var ioBackend = new FileRegistryBackend(Path.Combine(blocker, "profile.json"));
+            var ioWrite = ioBackend.SetDWord("Software\\HelloZip\\Options", "ExtractOnOpen", 1);
+            Check(!ioWrite.Succeeded && ioWrite.Status == RegistryOperationStatus.IoFailure, "blocked parent write is IoFailure");
+
+            // SettingsStore exposes the structured failure while Save() still returns bool.
+            var settingsStore = new SettingsStore(corruptBackend);
+            Check(!settingsStore.Save(new HelloZipSettings()), "settings save fails on corrupt profile");
+            Equal(RegistryOperationStatus.ReadOnly, settingsStore.LastSaveResult.Status, "settings store exposes structured result");
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    private static void DiagnosticsReportRedactsAndPins()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.Diagnostics", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var backendFile = Path.Combine(root, "7z.dll");
+            File.WriteAllBytes(backendFile, Encoding.UTF8.GetBytes("diagnostics-backend-sample"));
+            var sha = DiagnosticsReport.ComputeSha256(backendFile);
+            Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(backendFile))).ToLowerInvariant(),
+                sha, "ComputeSha256 matches SHA-256 of the file");
+            Equal(null, DiagnosticsReport.ComputeSha256(Path.Combine(root, "missing.dll")), "missing file yields null hash");
+            Equal(null, DiagnosticsReport.ComputeSha256(null), "null path yields null hash");
+
+            // Redaction removes password/token assignments, command-line switches, and the profile path.
+            var profile = @"C:\Users\Alice";
+            var secretText = "HZ_PASSWORD=hunter2 HELLOZIP_WORKER_TOKEN=deadbeefcafebabe " +
+                             "password: s3cr3t token=abc123 --password topsecret -p mypass " +
+                             @"failed at C:\Users\Alice\AppData\Local\Temp\x.log";
+            var redacted = DiagnosticsReport.Redact(secretText, profile);
+            foreach (var secret in new[] { "hunter2", "deadbeefcafebabe", "s3cr3t", "abc123", "topsecret", "mypass", "Alice" })
+                Check(!redacted.Contains(secret, StringComparison.OrdinalIgnoreCase), $"redaction must remove '{secret}': {redacted}");
+            Check(redacted.Contains("HZ_PASSWORD=***", StringComparison.Ordinal), "assignment key is kept with masked value");
+            Check(redacted.Contains("%USERPROFILE%", StringComparison.Ordinal), "profile path is rewritten");
+            Equal(string.Empty, DiagnosticsReport.Redact(null), "null redaction is empty");
+            Equal("…tail", DiagnosticsReport.Tail("0123456789tail", 4), "Tail keeps the requested suffix");
+            Equal("short", DiagnosticsReport.Tail("  short  ", 20), "Tail trims and keeps short text");
+
+            var snapshot = new DiagnosticsSnapshot
+            {
+                Version = "9.9.9",
+                AbiVersion = 3,
+                Runtime = ".NET test runtime",
+                OperatingSystem = "TestOS",
+                ZsBackendPath = backendFile,
+                ZsBackendSha256 = sha ?? string.Empty,
+                ZsBackendMatchesPin = false,
+                OfficialBackendPath = Path.Combine(root, "7z-official.dll"),
+                OfficialBackendSha256 = "(missing)",
+                OfficialBackendMatchesPin = null,
+                ConfigLocation = @"HKCU\Software\HelloZip",
+                LogDirectory = Path.Combine(root, "logs"),
+                WorkerRestartCount = 2,
+                WorkerProcessId = 4242,
+                LastErrorHResult = unchecked((int)0x8007052E),
+                LastErrorMessage = "wrong password=hunter2",
+                WorkerStderrTail = "HZ_PASSWORD=tailsecret HELLOZIP_WORKER_TOKEN=abcdef0123\n" + new string('x', 3000),
+            };
+            var report = DiagnosticsReport.Build(snapshot);
+            Check(report.Contains("version=9.9.9", StringComparison.Ordinal), "report includes version");
+            Check(report.Contains("abi=3", StringComparison.Ordinal), "report includes ABI");
+            Check(report.Contains("backend_zs_sha256=" + sha, StringComparison.Ordinal), "report includes computed SHA-256");
+            Check(report.Contains("backend_zs_sha256_pinned=" + DiagnosticsReport.PinnedZsBackendSha256, StringComparison.Ordinal), "report includes pinned ZS hash");
+            Check(report.Contains("backend_zs_pin_match=no", StringComparison.Ordinal), "report states pin mismatch");
+            Check(report.Contains("backend_official_pin_match=unknown", StringComparison.Ordinal), "missing backend has unknown pin state");
+            Check(report.Contains("config=HKCU\\Software\\HelloZip", StringComparison.Ordinal), "report includes config location");
+            Check(report.Contains("worker_restarts=2", StringComparison.Ordinal), "report includes worker restart count");
+            Check(report.Contains("last_error_hresult=0x8007052E", StringComparison.Ordinal), "report includes last error HRESULT");
+            Check(report.Contains("worker_stderr_tail=", StringComparison.Ordinal), "report includes worker stderr tail");
+            Check(!report.Contains("hunter2", StringComparison.Ordinal), "report must not contain the error-message password");
+            Check(!report.Contains("tailsecret", StringComparison.Ordinal), "report must not contain HZ_PASSWORD from stderr");
+            Check(!report.Contains("abcdef0123", StringComparison.Ordinal), "report must not contain the worker token from stderr");
+            Check(report.Length < 4000, "report trims a huge stderr tail");
+
+            // Pin constants stay aligned with the native loader byte arrays.
+            var loaderPath = Path.Combine(FindRepositoryRoot(), "src", "HelloZip.Engine", "src", "engine_loader.cpp");
+            Check(File.Exists(loaderPath), "engine_loader.cpp must exist at " + loaderPath);
+            var loader = File.ReadAllText(loaderPath);
+            static string NativePinHex(string source, string symbol)
+            {
+                var match = System.Text.RegularExpressions.Regex.Match(
+                    source, symbol + @"\s*=\s*\{(?<body>.*?)\};",
+                    System.Text.RegularExpressions.RegexOptions.Singleline);
+                if (!match.Success)
+                    throw new Exception("could not parse " + symbol + " from engine_loader.cpp");
+                var bytes = System.Text.RegularExpressions.Regex.Matches(match.Groups["body"].Value, @"0x([0-9A-Fa-f]{1,2})")
+                    .Select(m => Convert.ToByte(m.Groups[1].Value, 16))
+                    .ToArray();
+                return Convert.ToHexString(bytes).ToLowerInvariant();
+            }
+            Equal(DiagnosticsReport.PinnedZsBackendSha256, NativePinHex(loader, "kExpectedZsSha256"),
+                "DiagnosticsReport ZS pin matches engine_loader.cpp");
+            Equal(DiagnosticsReport.PinnedOfficialBackendSha256, NativePinHex(loader, "kExpectedOfficialSha256"),
+                "DiagnosticsReport official pin matches engine_loader.cpp");
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "HelloZip.slnx")))
+                return directory.FullName;
+            directory = directory.Parent;
+        }
+        return AppContext.BaseDirectory;
     }
 }

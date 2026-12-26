@@ -1,12 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
-     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:netfx="http://wixtoolset.org/schemas/v4/wxs/netfx">
   <Bundle Name="HelloZip"
           Version="$(var.Version)"
           Manufacturer="HelloZip"
           UpgradeCode="{223351CC-09B5-47BB-B8F7-5763036CE55B}"
           IconSourceFile="$(var.IconFile)"
           Compressed="yes">
+    <!-- Fail early with a clear, actionable message instead of a generic MSI error when
+         the .NET 10 Desktop Runtime (x64) is missing. -->
+    <netfx:DotNetCoreSearch RuntimeType="desktop"
+                            Platform="x64"
+                            MajorVersion="10"
+                            Variable="DotNet10DesktopVersion" />
+    <bal:Condition Condition="DotNet10DesktopVersion &gt;= &quot;10.0.0&quot;" Message="HelloZip 需要 .NET 10 Desktop Runtime（x64）。请先安装后重试：https://dotnet.microsoft.com/download/dotnet/10.0" />
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl="" />
     </BootstrapperApplication>

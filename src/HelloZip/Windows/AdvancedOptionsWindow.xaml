@@ -63,6 +63,12 @@
                             <ComboBox x:Name="EncryptionMethodCombo" Grid.Column="1" DisplayMemberPath="Label" />
                         </Grid>
                     </Grid>
+                    <CheckBox x:Name="CreateSfxCheck"
+                              Content="{DynamicResource Loc.Create.CreateSfx}"
+                              ToolTip="{DynamicResource Loc.Create.CreateSfxTooltip}"
+                              Margin="0,0,0,8"
+                              Checked="CreateSfxCheck_Changed"
+                              Unchecked="CreateSfxCheck_Changed" />
                     <Grid x:Name="SfxModuleRow" IsEnabled="False">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" SharedSizeGroup="AdvLabel" />
@@ -74,7 +80,10 @@
                         <TextBox x:Name="SfxModuleBox" Grid.Column="1" Style="{StaticResource FlatTextBoxStyle}"
                                  svc:InputAssist.Placeholder="{DynamicResource Loc.Adv.SfxPlaceholder}"
                                  svc:InputAssist.ShowClearButton="True" />
-                        <Button Grid.Column="3" Content="..." MinWidth="44" Click="BrowseSfxModule_Click" />
+                        <Button Grid.Column="3" Content="..." MinWidth="44"
+                                ToolTip="{DynamicResource Loc.Adv.PickSfxTitle}"
+                                AutomationProperties.Name="{DynamicResource Loc.Adv.PickSfxTitle}"
+                                Click="BrowseSfxModule_Click" />
                     </Grid>
                 </StackPanel>
             </Border>

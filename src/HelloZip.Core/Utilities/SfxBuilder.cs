@@ -307,7 +307,12 @@ public static class SfxBuilder
         if (!overwriteExisting && (File.Exists(fullOut) || Directory.Exists(fullOut)))
             throw new IOException("输出 SFX 文件已存在，拒绝覆盖：" + fullOut);
 
-        var tempPath = fullOut + $".hz-sfx-{Environment.ProcessId}-{Environment.TickCount64}-{Guid.NewGuid():N}";
+        // Short random staging leaf in the same directory (255-character component limit: the old
+        // "<output>.hz-sfx-<pid>-<tick>-<guid>" broke legal long output names).
+        var outDirectory = Path.GetDirectoryName(fullOut);
+        if (string.IsNullOrEmpty(outDirectory))
+            outDirectory = ".";
+        var tempPath = Path.Combine(outDirectory, $".hz-sfx-{Environment.ProcessId}-{Environment.TickCount64}-{Guid.NewGuid():N}");
         try
         {
             var buffer = new byte[1 << 20];

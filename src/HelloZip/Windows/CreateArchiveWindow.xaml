@@ -372,10 +372,19 @@
                                                      Background="Transparent"
                                                      MaxLength="4096"
                                                      PasswordChanged="PasswordInput_PasswordChanged" />
+                                        <TextBox x:Name="PasswordPlain"
+                                                 Grid.Column="0"
+                                                 Style="{StaticResource FlatTextBoxStyle}"
+                                                 BorderThickness="0"
+                                                 Background="Transparent"
+                                                 MaxLength="4096"
+                                                 Visibility="Collapsed"
+                                                 TextChanged="PasswordPlain_TextChanged" />
                                         <Button x:Name="PasswordDropdownButton"
                                                 Grid.Column="1"
                                                 Style="{StaticResource ComboChevronButtonStyle}"
                                                 ToolTip="{DynamicResource Loc.Common.PasswordBookPickTooltip}"
+                                                AutomationProperties.Name="{DynamicResource Loc.Common.PasswordDropdownName}"
                                                 Click="PasswordDropdownButton_Click">
                                             <TextBlock Text="&#xE70D;" FontFamily="{DynamicResource AppIconFont}" FontSize="10"
                                                        Foreground="{StaticResource TextSecondaryBrush}" />
@@ -383,6 +392,21 @@
                                     </Grid>
                                 </Border>
                                 <Button Grid.Column="2" Content="{DynamicResource Loc.Common.PasswordBookButton}" MinWidth="78" Margin="8,0,0,0" Click="PasswordBook_Click" />
+                            </Grid>
+
+                            <Grid x:Name="ConfirmPasswordRow" Margin="0,8,0,0" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="CreateRightLabel" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.ConfirmPassword}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                                <Border Grid.Column="1" Style="{StaticResource PasswordComboBorderStyle}">
+                                    <PasswordBox x:Name="ConfirmPasswordInput"
+                                                 Style="{StaticResource PasswordInputStyle}"
+                                                 BorderThickness="0"
+                                                 Background="Transparent"
+                                                 MaxLength="4096" />
+                                </Border>
                             </Grid>
                         </StackPanel>
                     </Grid>
@@ -411,12 +435,11 @@
                                   VerticalAlignment="Center"
                                   Content="{DynamicResource Loc.Create.DeleteAfter}"
                                   Checked="DeleteAfterCheck_Changed" Unchecked="DeleteAfterCheck_Changed" />
-                        <CheckBox x:Name="CreateSfxCheck"
+                        <CheckBox x:Name="ShowPasswordCheck"
                                   Grid.Column="5"
                                   VerticalAlignment="Center"
-                                  Content="{DynamicResource Loc.Create.CreateSfx}"
-                                  ToolTip="{DynamicResource Loc.Create.CreateSfxTooltip}"
-                                  Checked="CreateSfxCheck_Changed" Unchecked="CreateSfxCheck_Changed" />
+                                  Content="{DynamicResource Loc.Common.ShowPassword}"
+                                  Checked="ShowPassword_Changed" Unchecked="ShowPassword_Changed" />
                         <CheckBox x:Name="EncryptHeadersCheck"
                                   Grid.Column="7"
                                   VerticalAlignment="Center"

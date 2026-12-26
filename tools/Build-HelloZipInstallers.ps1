@@ -23,11 +23,43 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-if ([string]::IsNullOrWhiteSpace($WixPath)) {
+$expectedWixVersion = '5.0.2'
+$expectedWixPackageSha512 = 'z+fu1deTcaV+TRCo4+6HrJ48Sdnj+yeQjjMStTI3GW7NxFEPaknYCdxrf0qEvgdXrjYdjLnkZKCsNSqTTOo2OA=='
+$usingLocalWixTool = [string]::IsNullOrWhiteSpace($WixPath)
+if ($usingLocalWixTool) {
     $WixPath = Join-Path $PSScriptRoot '.tools\wix\wix.exe'
 }
 if (-not (Test-Path -LiteralPath $WixPath -PathType Leaf)) {
-    throw "WiX Toolset v5 was not found at '$WixPath'. Install it locally with: dotnet tool install --tool-path tools\.tools\wix wix --version 5.0.2"
+    throw "WiX Toolset v5 was not found at '$WixPath'. Install it locally with: dotnet tool install --tool-path tools\.tools\wix wix --version $expectedWixVersion"
+}
+$wixVersionText = ''
+$wixVersionExit = 1
+$previousErrorActionPreference = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    $wixVersionText = (& $WixPath --version 2>&1 | Out-String).Trim()
+    $wixVersionExit = $LASTEXITCODE
+} catch {
+    $wixVersionText = $_.Exception.Message
+} finally {
+    $ErrorActionPreference = $previousErrorActionPreference
+}
+if ($wixVersionExit -ne 0 -or $wixVersionText -notmatch ('^' + [regex]::Escape($expectedWixVersion) + '(\+[0-9a-fA-F]+)?$')) {
+    throw "WiX Toolset $expectedWixVersion is required, but '$WixPath' reported '$wixVersionText'. Reinstall with: dotnet tool install --tool-path tools\.tools\wix wix --version $expectedWixVersion"
+}
+if ($usingLocalWixTool) {
+    $wixStoreRoot = Join-Path $PSScriptRoot ".tools\wix\.store\wix\$expectedWixVersion"
+    $wixHashFile = $null
+    if (Test-Path -LiteralPath $wixStoreRoot -PathType Container) {
+        $wixHashFile = Get-ChildItem -LiteralPath $wixStoreRoot -Recurse -File -Filter "wix.$expectedWixVersion.nupkg.sha512" | Select-Object -First 1
+    }
+    if ($null -eq $wixHashFile) {
+        throw "WiX $expectedWixVersion package hash file (wix.$expectedWixVersion.nupkg.sha512) was not found under '$wixStoreRoot'. Reinstall with: dotnet tool install --tool-path tools\.tools\wix wix --version $expectedWixVersion"
+    }
+    $actualWixPackageSha512 = (Get-Content -LiteralPath $wixHashFile.FullName -Raw).Trim()
+    if ($actualWixPackageSha512 -ne $expectedWixPackageSha512) {
+        throw "WiX $expectedWixVersion package hash mismatch. Expected $expectedWixPackageSha512, got $actualWixPackageSha512. Reinstall with: dotnet tool install --tool-path tools\.tools\wix wix --version $expectedWixVersion"
+    }
 }
 if ([string]::IsNullOrWhiteSpace($IconFile)) {
     $IconFile = Join-Path $root 'src\HelloZip\Assets\HelloZip.ico'
@@ -243,9 +275,14 @@ try {
         if (-not (Test-Path -LiteralPath $uiExtensionRoot -PathType Container)) {
             Invoke-Wix @('extension', 'add', 'WixToolset.UI.wixext/5.0.2') 'WiX UI extension add'
         }
+        $netfxExtensionRoot = Join-Path $root '.wix\extensions\WixToolset.Netfx.wixext\5.0.2'
+        if (-not (Test-Path -LiteralPath $netfxExtensionRoot -PathType Container)) {
+            Invoke-Wix @('extension', 'add', 'WixToolset.Netfx.wixext/5.0.2') 'WiX Netfx extension add'
+        }
         $msiArgs = @(
             'build', '-arch', 'x64', '-pdbtype', 'none',
             '-ext', 'WixToolset.UI.wixext',
+            '-ext', 'WixToolset.Netfx.wixext',
             '-culture', 'zh-CN',
             '-d', "Version=$Version", '-d', "PayloadDir=$PayloadDir", '-d', "IconFile=$IconFile",
             '-o', $tempMsi, $msiSource
@@ -270,6 +307,7 @@ try {
         $bundleArgs = @(
             'build', '-arch', 'x64', '-pdbtype', 'none',
             '-ext', 'WixToolset.BootstrapperApplications.wixext',
+            '-ext', 'WixToolset.Netfx.wixext',
             '-d', "Version=$Version", '-d', "MsiPath=$tempMsi", '-d', "IconFile=$IconFile",
             '-o', $tempExe, $bundleSource
         )

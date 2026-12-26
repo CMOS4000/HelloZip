@@ -38,6 +38,8 @@ public partial class CreateArchiveWindow : Window
     private readonly AppSession _session;
     private readonly IReadOnlyList<string> _inputPaths;
     private bool _initializing = true;
+    private bool _updatingPassword;
+    private bool _closed;
     private string _format = "7z";
     private List<PasswordEntry> _passwordEntries = [];
     private AdvancedCompressOptions _advanced = new();
@@ -98,6 +100,7 @@ public partial class CreateArchiveWindow : Window
             NameBox.Focus();
             NameBox.SelectAll();
         };
+        Closed += (_, _) => _closed = true;
     }
 
     public CreateArchiveRequest? Request { get; private set; }
@@ -105,6 +108,7 @@ public partial class CreateArchiveWindow : Window
     private void PopulatePreview(IReadOnlyList<string> paths)
     {
         var items = new List<PreviewItem>();
+        var directoryPaths = new List<string>();
         ulong totalBytes = 0;
         var unit = _session.Settings.FileSizeUnit;
         foreach (var rawPath in paths)
@@ -113,17 +117,24 @@ public partial class CreateArchiveWindow : Window
             var name = Path.GetFileName(trimmed);
             var isDir = Directory.Exists(trimmed);
             ulong size = 0;
-            try
+            if (isDir)
             {
-                if (File.Exists(trimmed))
-                {
-                    var info = new FileInfo(trimmed);
-                    size = info.Length < 0 ? 0UL : (ulong)info.Length;
-                }
+                directoryPaths.Add(trimmed);
             }
-            catch
+            else
             {
-                size = 0;
+                try
+                {
+                    if (File.Exists(trimmed))
+                    {
+                        var info = new FileInfo(trimmed);
+                        size = info.Length < 0 ? 0UL : (ulong)info.Length;
+                    }
+                }
+                catch
+                {
+                    size = 0;
+                }
             }
             totalBytes += size;
             items.Add(new PreviewItem
@@ -138,6 +149,76 @@ public partial class CreateArchiveWindow : Window
         PreviewSummaryText.Text = totalBytes > 0
             ? LocalizationService.F("Create.SummaryWithSize", "共 {0} 个项目，总大小：{1}", items.Count, FileSizeFormatter.Format(totalBytes, unit))
             : LocalizationService.F("Create.SummaryNoSize", "共 {0} 个项目", items.Count);
+        if (directoryPaths.Count > 0)
+        {
+            var baseBytes = totalBytes;
+            var itemCount = items.Count;
+            _ = Task.Run(() =>
+            {
+                ulong dirBytes = 0;
+                var entriesScanned = 0;
+                const int maxEntries = 200000;
+                var truncated = false;
+                var stack = new Stack<string>(directoryPaths);
+                while (stack.Count > 0 && !_closed)
+                {
+                    var dir = stack.Pop();
+                    try
+                    {
+                        if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                            continue;
+                        foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
+                        {
+                            if (_closed)
+                                return;
+                            try
+                            {
+                                if (++entriesScanned > maxEntries)
+                                {
+                                    truncated = true;
+                                    stack.Clear();
+                                    break;
+                                }
+                                var attrs = File.GetAttributes(entry);
+                                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                                    continue;
+                                if ((attrs & FileAttributes.Directory) != 0)
+                                {
+                                    stack.Push(entry);
+                                }
+                                else
+                                {
+                                    var fi = new FileInfo(entry);
+                                    if (fi.Length > 0)
+                                        dirBytes += (ulong)fi.Length;
+                                }
+                            }
+                            catch
+                            {
+                                // Skip inaccessible entries during size preview.
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // Skip inaccessible directories during size preview.
+                    }
+                }
+                if (_closed)
+                    return;
+                var finalBytes = baseBytes + dirBytes;
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (_closed)
+                        return;
+                    if (finalBytes > 0)
+                    {
+                        var formatted = FileSizeFormatter.Format(finalBytes, unit) + (truncated ? "+" : string.Empty);
+                        PreviewSummaryText.Text = LocalizationService.F("Create.SummaryWithSize", "共 {0} 个项目，总大小：{1}", itemCount, formatted);
+                    }
+                });
+            });
+        }
     }
 
     private static string DefaultStem(IReadOnlyList<string> paths)
@@ -177,9 +258,8 @@ public partial class CreateArchiveWindow : Window
         SelectChoice(SolidCombo, _format == "7z" ? "1" : "0");
         SelectChoice(VolumeCombo, "");
         SelectChoice(ThreadsCombo, "");
-        if (CreateSfxCheck is not null)
-            CreateSfxCheck.IsChecked = false;
         _advanced.CreateSfx = false;
+        ShowPasswordCheck.IsChecked = false;
         EncryptHeadersCheck.IsChecked = false;
         UpdateMethodChoices();
         UpdateLevelChoices(ArchiveOptionBuilder.GetDefaultLevel(_format, CurrentMethod));
@@ -298,12 +378,8 @@ public partial class CreateArchiveWindow : Window
             return;
         var previousFormat = _format;
         _format = choice.Value;
-        if (_format != "7z" && _advanced.CreateSfx)
-        {
+        if (_format != "7z")
             _advanced.CreateSfx = false;
-            if (CreateSfxCheck is not null)
-                CreateSfxCheck.IsChecked = false;
-        }
         if (!_initializing)
         {
             var stripped = ArchivePathSplitter.StripKnownArchiveSuffix(NameBox.Text);
@@ -426,16 +502,14 @@ public partial class CreateArchiveWindow : Window
         var hasPassword = supportsPwd && !string.IsNullOrEmpty(CurrentPassword);
         if (PasswordComboBorder is not null) PasswordComboBorder.IsEnabled = supportsPwd;
         if (PasswordInput is not null) PasswordInput.IsEnabled = supportsPwd;
+        if (PasswordPlain is not null) PasswordPlain.IsEnabled = supportsPwd;
+        if (ShowPasswordCheck is not null) ShowPasswordCheck.IsEnabled = supportsPwd;
         if (PasswordDropdownButton is not null) PasswordDropdownButton.IsEnabled = supportsPwd && _passwordEntries.Count > 0;
-        if (CreateSfxCheck is not null)
-        {
-            CreateSfxCheck.IsEnabled = is7z;
-            if (!is7z)
-            {
-                CreateSfxCheck.IsChecked = false;
-                _advanced.CreateSfx = false;
-            }
-        }
+        var showPlain = ShowPasswordCheck?.IsChecked == true;
+        if (ConfirmPasswordRow is not null)
+            ConfirmPasswordRow.Visibility = supportsPwd && hasPassword && !showPlain ? Visibility.Visible : Visibility.Collapsed;
+        if (!is7z)
+            _advanced.CreateSfx = false;
         // Only 7z supports header encryption, and it requires a non-empty password.
         // Uncheck automatically when disabling so clearing the password never leaves a checked disabled box.
         var canEncryptHeaders = is7z && hasPassword;
@@ -505,19 +579,6 @@ public partial class CreateArchiveWindow : Window
             _advanced.DeleteAfterToRecycleBin = DeleteAfterCheck.IsChecked == true;
     }
 
-    private void CreateSfxCheck_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_initializing || CreateSfxCheck is null)
-            return;
-        var sfx = _format == "7z" && CreateSfxCheck.IsChecked == true;
-        _advanced.CreateSfx = sfx;
-        if (sfx && string.IsNullOrWhiteSpace(_advanced.SfxModulePath))
-            _advanced.SfxModulePath = SfxBuilder.FindDefaultModule(AppContext.BaseDirectory) ?? string.Empty;
-        UpdateSfxSuffix();
-        UpdateOptionsUi();
-        UpdateOutputPreview();
-    }
-
     private void CompressEachCheck_Changed(object sender, RoutedEventArgs e)
     {
         if (_initializing || NameBox is null)
@@ -577,16 +638,63 @@ public partial class CreateArchiveWindow : Window
         menu.IsOpen = true;
     }
 
-    private string CurrentPassword => PasswordInput.Password;
+    private string CurrentPassword => ShowPasswordCheck?.IsChecked == true ? PasswordPlain.Text : PasswordInput.Password;
 
     private void SetPassword(string value)
     {
+        _updatingPassword = true;
         PasswordInput.Password = value;
+        PasswordPlain.Text = value;
+        ConfirmPasswordInput.Password = value;
+        _updatingPassword = false;
         UpdateOptionsUi();
     }
 
     private void PasswordInput_PasswordChanged(object sender, RoutedEventArgs e)
     {
+        if (_updatingPassword)
+            return;
+        _updatingPassword = true;
+        PasswordPlain.Text = PasswordInput.Password;
+        _updatingPassword = false;
+        if (!_initializing)
+            UpdateOptionsUi();
+    }
+
+    private void PasswordPlain_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_updatingPassword)
+            return;
+        _updatingPassword = true;
+        PasswordInput.Password = PasswordPlain.Text;
+        ConfirmPasswordInput.Password = PasswordPlain.Text;
+        _updatingPassword = false;
+        if (!_initializing)
+            UpdateOptionsUi();
+    }
+
+    private void ShowPassword_Changed(object sender, RoutedEventArgs e)
+    {
+        if (PasswordPlain is null || PasswordInput is null)
+            return;
+        var show = ShowPasswordCheck.IsChecked == true;
+        if (show)
+        {
+            _updatingPassword = true;
+            PasswordPlain.Text = PasswordInput.Password;
+            ConfirmPasswordInput.Password = PasswordInput.Password;
+            _updatingPassword = false;
+            PasswordInput.Visibility = Visibility.Collapsed;
+            PasswordPlain.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _updatingPassword = true;
+            PasswordInput.Password = PasswordPlain.Text;
+            _updatingPassword = false;
+            PasswordPlain.Visibility = Visibility.Collapsed;
+            PasswordInput.Visibility = Visibility.Visible;
+        }
         if (!_initializing)
             UpdateOptionsUi();
     }
@@ -738,14 +846,20 @@ public partial class CreateArchiveWindow : Window
             MessageDialog.Error(this, LocalizationService.T("Create.ErrFolderMissing", "请选择存在的输出文件夹。"), title);
             return;
         }
-        if (!each && (string.IsNullOrEmpty(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-            name.Contains('\\') || name.Contains('/')))
+        if (!each && !PathNameRules.IsValidSubfolderName(name))
         {
-            MessageDialog.Error(this, LocalizationService.T("Create.ErrInvalidName", "请输入有效的压缩文件名。"), title);
+            MessageDialog.Error(this, LocalizationService.T("Create.ErrInvalidName", "请输入有效的压缩文件名（不能包含非法字符、结尾的点或空格、保留设备名，且长度不能超过 255 个字符）。"), title);
             return;
         }
         var supportsPwd = ArchiveOptionBuilder.SupportsPassword(_format);
         var password = supportsPwd ? CurrentPassword : string.Empty;
+        if (supportsPwd && !string.IsNullOrEmpty(password) && ShowPasswordCheck.IsChecked != true &&
+            !string.Equals(password, ConfirmPasswordInput.Password, StringComparison.Ordinal))
+        {
+            MessageDialog.Error(this, LocalizationService.T("Create.PasswordMismatch", "两次输入的密码不一致。"), title);
+            ConfirmPasswordInput.Focus();
+            return;
+        }
         var encryptHeaders = _format == "7z" && EncryptHeadersCheck.IsChecked == true;
         if (encryptHeaders && string.IsNullOrEmpty(password))
         {
@@ -770,7 +884,10 @@ public partial class CreateArchiveWindow : Window
             }
             _advanced.SfxModulePath = sfxModule;
         }
-        if (!each && !string.IsNullOrEmpty(volume) && File.Exists(output))
+        // Volume creation writes "<output>.001/.002/…" and never the base path, so an existing
+        // first volume must be detected here (not later in the main window) to keep the dialog open.
+        if (!each && !string.IsNullOrEmpty(volume) &&
+            (File.Exists(output) || Directory.Exists(output) || File.Exists(output + ".001")))
         {
             MessageDialog.Error(this, LocalizationService.T("Create.ErrVolumeExists", "分卷创建要求目标归档路径尚不存在。"), title);
             return;

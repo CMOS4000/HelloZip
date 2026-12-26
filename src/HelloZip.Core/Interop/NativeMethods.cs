@@ -1,5 +1,9 @@
 using System.Runtime.InteropServices;
 
+// Q4 (CA5392): every P/Invoke in HelloZip.Core targets Windows system DLLs (or the
+// HelloZip.Engine.dll resolved explicitly below), so restrict default DLL search to System32.
+[assembly: System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+
 namespace HelloZip.Core.Interop;
 
 internal static unsafe class NativeMethods

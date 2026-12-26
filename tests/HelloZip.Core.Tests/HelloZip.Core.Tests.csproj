@@ -4,6 +4,7 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <RootNamespace>HelloZip.Core.Tests</RootNamespace>
     <AssemblyName>HelloZip.Core.Tests</AssemblyName>
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\HelloZip.Core\HelloZip.Core.csproj" />

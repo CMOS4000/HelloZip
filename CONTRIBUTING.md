@@ -15,12 +15,30 @@
 | `src/HelloZip.Cli` | 独立命令行工具 `hz.exe` | 仅引用 `HelloZip.Core`，禁止引用 WPF |
 | `src/HelloZip` | WPF 桌面端 | 通过 `WorkerEngine` 执行归档操作；界面规范见 [Documents/UI_DESIGN_SYSTEM.md](Documents/UI_DESIGN_SYSTEM.md) |
 
+## 工具链版本
+
+| 组件 | 版本 | 固定 / 校验方式 |
+| --- | --- | --- |
+| .NET SDK | 11.0.101 | `global.json`（`rollForward: latestFeature`）；项目目标框架仍为 `net10.0-windows` |
+| MSVC 工具集 | `PlatformToolset v145`（VS 18） | `.vcxproj`；可用环境变量 `HZ_PLATFORM_TOOLSET=v143` 覆盖 |
+| Windows SDK | 10.0.26100.0 | `.vcxproj` |
+| WiX Toolset | 5.0.2 | `tools\Build-HelloZipInstallers.ps1` 校验 `wix.exe --version` 与 `wix.5.0.2.nupkg.sha512` |
+| Python | 3.x | 仅 `tools\fuzz_archives.py` 需要 |
+
+## 持续集成
+
+`.github/workflows/verify.yml`：
+
+- push / PR：`tools\Verify-HelloZip.ps1 -Clean -SkipWpfSmoke`；
+- 每日定时 / 手动触发：完整 Verify（含 WPF 自检）与 `python tools\fuzz_archives.py --mode t` / `--mode l`（`HZ_FUZZ_PER_SEED=72`）；
+- 工作流按 runner 是否存在 VS 18 自动选择 `HZ_PLATFORM_TOOLSET=v145` 或回退 `v143`。
+
 ## 开发与测试红线
 
 1. **仅 x64**，不引入 ARM64 或 MSIX。
 2. **隔离测试**：开发调试与自动化测试不得读写真实 `HKCU\Software\HelloZip`，统一使用 `--data-dir` / `FileRegistryBackend` / `InMemoryRegistryBackend`。
-3. **不直接在开发机注册 Shell 扩展**：安装验证使用 `wix msi validate`、`msiexec /a` 管理解包与进程内 COM 冒烟测试。
-4. **零警告标准**：C#（`TreatWarningsAsErrors=true`）与 C++（`Level4` + 警告即错误）Release x64 必须 **0 警告 / 0 错误**。
+3. **Shell 扩展注册约定**：日常开发不直接在开发机注册 Shell 扩展，静态/解包验证使用 `wix msi validate`、`msiexec /a` 与进程内 COM 冒烟测试；发布验收时运行 `tools\Test-InstallFlow.ps1`（静默安装→校验→重装→卸载并清理，不纳入 Verify 默认门禁），Explorer 可见性按 `docs\RELEASE_CHECKLIST.md` 人工确认。
+4. **零警告标准**：C#（`TreatWarningsAsErrors=true` + .NET 分析器 `latest-recommended`）与 C++（`Level4` + 警告即错误）Release x64 必须 **0 警告 / 0 错误**；分析器规则与抑制理由见 `.editorconfig` 与 [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md)，新增误报须按文档流程注明理由。
 5. **PowerShell 脚本**：`tools\*.ps1` 保持兼容 **Windows PowerShell 5.1**；`tools\Verify-HelloZip.ps1` 同时支持 **PowerShell 7（`pwsh`）**，架构检查读取 PE Machine 头（x64 为 `0x8664`），不要改回 `AssemblyName.ProcessorArchitecture`。
 6. **已移除功能**：压缩预设（含 `CompressPresetStore`、`PresetMapping`、预设管理/保存窗口及旧预设存储读取）已从当前版本移除，不要再以现行功能的名义恢复文档、界面文案或测试断言。
 
@@ -40,4 +58,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\Test-InstallerScripts.
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\Verify-HelloZip.ps1 -Clean
 # 或在 PowerShell 7 下运行 Verify（同样支持）
 pwsh -NoProfile -File tools\Verify-HelloZip.ps1 -Clean
+# 可选（不纳入默认门禁）：
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\Test-ReproducibleBuild.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\Measure-Baseline.ps1
 ```
+
+发布步骤与版本策略见 [docs/RELEASING.md](docs/RELEASING.md)，发布前验收见 [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)。

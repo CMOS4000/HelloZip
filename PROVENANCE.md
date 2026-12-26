@@ -21,7 +21,7 @@
 
 | 新项目 | 旧工作树来源 | 移植内容 |
 | --- | --- | --- |
-| `src/HelloZip.Core/Utilities/ArchiveTypes.cs` | `NanaZip.Project/HelloZip.ArchiveTypes.h` | 扩展名表及顺序（旧版 64 项；1.2.1 移除当前内核不支持的 `.asar` 及由 handler 管理的分卷后缀 `.r00/.swm/.z01` 后为 60 项）、扩展名判断、文件名/文件系统判断 |
+| `src/HelloZip.Core/Utilities/ArchiveTypes.cs` | `NanaZip.Project/HelloZip.ArchiveTypes.h` | 扩展名表及顺序（旧版 64 项；1.2.1 移除当前内核不支持的 `.asar` 及由 handler 管理的分卷后缀 `.r00/.swm/.z01` 后为 60 项；当前版本扩展名表为 71 项）、扩展名判断、文件名/文件系统判断 |
 | `src/HelloZip/Services/FontHelper.cs` | `NanaZip.Modern/FontResources.cpp`（及旧 `NanaZip.Project/NanaZip.FontSettings.h` 的换算规则） | 显式字体回退、字重后缀/别名、字体测量与 `GlyphLiftDip` 补偿公式、`MakeCenteredPadding` |
 | `src/HelloZip.Core/Settings/SettingsStore.cs`、`HelloZipSettings.cs` | `NanaZip.Project/HelloZip.SettingsStore.h` | `FontSettings`/`FM`/`Options` 键、默认值、18 位上下文菜单掩码及默认排除项、字体/列顺序/大小单位规范化、智能解压模式 |
 | `src/HelloZip.Core/Utilities/SmartExtractPolicy.cs` | `NanaZip.Project/HelloZip.SmartExtractPolicy.h` | 单包/多包直解、建文件夹、收拢到同一文件夹的判定和默认文件夹名 |
@@ -29,7 +29,7 @@
 
 **已移除功能的历史披露（不属于当前代码清单）**：
 
-- **压缩预设**：在审计修复前的工作树中曾移植过自研层的 `src/HelloZip.Core/Storage/CompressPresetStore.cs` 与 `TextFieldCodec.cs`，旧工作树来源为 `NanaZip.Project/HelloZip.CompressPresets.h`：旧版 19 个 tab 字段（8 个头字段 + 11 个 combo）的兼容解析；1.2.1 扩展为 24 字段（12 个 combo + 4 个扩展字段）；转义/反转义、大小写不敏感 Upsert。对应的 `PresetMapping.cs`、`PresetManagerWindow.*`、`SavePresetWindow.*` 亦为旧自研层的 C# 实现。这些源码、设置字段、界面入口与相关测试已在当前 `0.0.1` 工作树中删除，当前版本不再提供压缩预设，也不再读取旧预设存储；此处仅保留来源披露以备审计，不再指向任何现存文件。
+- **压缩预设**：在审计修复前的工作树中曾移植过自研层的 `src/HelloZip.Core/Storage/CompressPresetStore.cs` 与 `TextFieldCodec.cs`，旧工作树来源为 `NanaZip.Project/HelloZip.CompressPresets.h`：旧版 19 个 tab 字段（8 个头字段 + 11 个 combo）的兼容解析；1.2.1 扩展为 24 字段（12 个 combo + 4 个扩展字段）；转义/反转义、大小写不敏感 Upsert。对应的 `PresetMapping.cs`、`PresetManagerWindow.*`、`SavePresetWindow.*` 亦为旧自研层的 C# 实现。这些源码、设置字段、界面入口与相关测试已在当前 `0.1.0` 工作树中删除，当前版本不再提供压缩预设，也不再读取旧预设存储；此处仅保留来源披露以备审计，不再指向任何现存文件。
 
 这些是 HelloZip 在旧工作树中的自研层，不应误记为“抄了官方 NanaZip 上游主体代码”；但也不应把当前的 C# 版本描述成仅保持文件格式兼容的独立实现。审计时，旧工作树中的 `ArchiveTypes` 扩展名列表与新 C# 存在 128 个连续 token 的相同块；`FontHelper` 与旧 `FontResources.cpp` 的注释、公式和常量对应；其余模块在跨语言语法差异下 token 命中很低，但字段/规则/默认值逐项对应。
 

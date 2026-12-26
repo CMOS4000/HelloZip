@@ -6,8 +6,10 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PlatformTarget>x64</PlatformTarget>
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\HelloZip\HelloZip.csproj" />
   </ItemGroup>
+  <Import Project="..\..\build\CopyWorkerRuntime.targets" />
 </Project>

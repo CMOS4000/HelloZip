@@ -91,6 +91,12 @@ public partial class PasswordBookWindow : Window
         var index = EntriesList.SelectedIndex;
         if (index < 0 || index >= _entries.Count)
             return;
+        if (!MessageDialog.Confirm(
+                this,
+                LocalizationService.F("PwdBook.ConfirmDeleteMsg", "确定删除密码条目“{0}”吗？", _entries[index].Name),
+                LocalizationService.T("PwdBook.Title", "密码本"),
+                LocalizationService.T("Common.Delete", "删除")))
+            return;
         _entries.RemoveAt(index);
         RefreshRows(Math.Min(index, _entries.Count - 1));
     }

@@ -1,5 +1,6 @@
 using System.Collections.Specialized;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Windows;
@@ -15,15 +16,17 @@ using HelloZip.Core;
 using HelloZip.Core.Settings;
 using HelloZip.Core.Storage;
 using HelloZip.Core.Utilities;
+using ViewMode = HelloZip.Services.ArchiveViewMode;
 
 namespace HelloZip;
 
-public partial class MainWindow : Window
+public partial class MainWindow : Window, IDisposable
 {
-    private enum ViewMode
+    /// <summary>Cancels and disposes the pending view-request CTS (also called from Closed).</summary>
+    public void Dispose()
     {
-        FileSystem,
-        Archive,
+        CancelPendingViewRequests();
+        GC.SuppressFinalize(this);
     }
 
     private enum ListDisplayMode
@@ -36,6 +39,11 @@ public partial class MainWindow : Window
 
     private sealed class FileItemViewModel
     {
+        private ImageSource? _iconImage;
+        private ImageSource? _largeIconImage;
+        private bool _smallIconResolved;
+        private bool _largeIconResolved;
+
         public required string Name { get; init; }
         public string FullPath { get; init; } = string.Empty;
         public string RelativePath { get; init; } = string.Empty;
@@ -47,8 +55,34 @@ public partial class MainWindow : Window
         public string TypeText { get; init; } = string.Empty;
         public string ModifiedText { get; init; } = string.Empty;
         public long ModifiedSortTicks { get; init; }
-        public ImageSource? IconImage { get; init; }
-        public ImageSource? LargeIconImage { get; init; }
+        // Icons are resolved lazily when the list realizes an item, so a directory with tens of
+        // thousands of entries never blocks the UI thread fetching every shell icon up front.
+        public Func<ImageSource?>? SmallIconProvider { get; init; }
+        public Func<ImageSource?>? LargeIconProvider { get; init; }
+        public ImageSource? IconImage
+        {
+            get
+            {
+                if (!_smallIconResolved)
+                {
+                    _smallIconResolved = true;
+                    _iconImage = SmallIconProvider?.Invoke();
+                }
+                return _iconImage;
+            }
+        }
+        public ImageSource? LargeIconImage
+        {
+            get
+            {
+                if (!_largeIconResolved)
+                {
+                    _largeIconResolved = true;
+                    _largeIconImage = LargeIconProvider?.Invoke();
+                }
+                return _largeIconImage;
+            }
+        }
         public Visibility ImageVisibility => IconImage is not null ? Visibility.Visible : Visibility.Collapsed;
         public Visibility GlyphVisibility => IconImage is null ? Visibility.Visible : Visibility.Collapsed;
         public Visibility LargeImageVisibility => LargeIconImage is not null ? Visibility.Visible : Visibility.Collapsed;
@@ -71,17 +105,23 @@ public partial class MainWindow : Window
     private readonly AppSession _session;
     private readonly AppOptions _options;
     private readonly IArchiveEngine? _engine;
+    private readonly ArchiveSessionController _sessionController = new();
+    private readonly NavigationService _navigation = new();
+    private readonly FileOperationService _fileOperations = new();
+    private FileSystemListService _fileSystemList = new();
+    private int _viewRequestVersion;
+    private CancellationTokenSource? _viewRequestCts;
+    private string? _statusTextBeforeLoading;
     private readonly List<FileItemViewModel> _allItems = [];
     private List<FileItemViewModel> _viewItems = [];
-    private readonly List<string> _history = [];
     private readonly Dictionary<string, MenuItem> _contextItems = new(StringComparer.OrdinalIgnoreCase);
-    private ViewMode _mode = ViewMode.FileSystem;
+    private readonly Dictionary<string, MenuItem> _moreItems = new(StringComparer.OrdinalIgnoreCase);
+    private MenuItem? _moreSplitMenuItem;
+    private MenuItem? _moreCombineMenuItem;
+    private MenuItem? _moreShortcutsMenuItem;
+    private MenuItem? _moreOptionsMenuItem;
+    private ContextMenu? _moreMenu;
     private string _currentDirectory = string.Empty;
-    private IArchiveSession? _archive;
-    private string _archivePath = string.Empty;
-    private string _archivePassword = string.Empty;
-    private string _archivePrefix = string.Empty;
-    private IReadOnlyList<EntryInfo> _archiveEntries = [];
     private string _sortKey = "Name";
     private bool _sortAscending = true;
     private bool _showTypeColumn;
@@ -100,6 +140,8 @@ public partial class MainWindow : Window
     private ListDisplayMode _displayMode = ListDisplayMode.Details;
     private GridView? _detailsView;
     private bool _startupHandled;
+    private readonly Queue<string[]> _pendingExternalArgs = new();
+    private bool _startupSettled;
     // True once the original launch command has been scheduled: either headless startup in
     // EnableHeadlessMode or the first interactive MainWindow_Loaded. A later interactive Show of
     // a headless primary instance must initialize the UI but never replay that command (R2-04).
@@ -111,12 +153,85 @@ public partial class MainWindow : Window
     private bool _interactiveUiInitialized;
     private bool _windowClosed;
     private int _activeHeadlessCommands;
+    private bool _showWhenIdleRequested;
     private int _externalActionDepth;
     private bool? _appliedShowRealIcons;
     private uint? _appliedFileSizeUnit;
     private string? _appliedLocale;
 
     private Window? DialogOwner => IsVisible && _externalActionDepth == 0 ? this : null;
+
+    /// <summary>Test seam: replaces the directory enumeration service without a WPF window.</summary>
+    internal FileSystemListService FileSystemList
+    {
+        get => _fileSystemList;
+        set => _fileSystemList = value;
+    }
+
+    /// <summary>Test seam: observes error dialogs instead of blocking on a modal message box.</summary>
+    internal Action<string, string>? ErrorNoticeSink { get; set; }
+
+    /// <summary>Test seam: observes informational notices instead of blocking on a modal message box.</summary>
+    internal Action<string, string>? InfoNoticeSink { get; set; }
+
+    /// <summary>
+    /// Test seam: behaves as if the window were interactively shown without creating a visible
+    /// window (no Loaded side effects, no ShutdownMode changes).
+    /// </summary>
+    internal bool TestUiMode { get; set; }
+
+    /// <summary>Test seam: intercepts completion dialogs; returns true to simulate a deletion.</summary>
+    internal Func<OperationCompleteOptions, bool>? CompletionDialogOverride { get; set; }
+
+    /// <summary>Test seam: replaces recycle-bin deletion of original archives in completion flows.</summary>
+    internal Func<IReadOnlyList<string>, OperationDeleteResult>? ArchiveRecycleOverride { get; set; }
+
+    private bool IsUiActive => IsVisible || TestUiMode;
+
+    internal bool HeadlessModeActive => _headlessMode;
+    internal int ActiveHeadlessCommands => _activeHeadlessCommands;
+    internal bool ShowWhenIdleRequested => _showWhenIdleRequested;
+
+    private bool ShowCompletionDialog(OperationCompleteOptions options)
+    {
+        if (CompletionDialogOverride is { } sink)
+            return sink(options);
+        var dialog = new OperationCompleteDialog(DialogOwner, options);
+        dialog.ShowDialog();
+        return dialog.DeletedAny;
+    }
+
+    /// <summary>Test hook: exposes the "More" menu action keys for contract tests.</summary>
+    internal IReadOnlyList<string> MoreMenuKeys()
+    {
+        var keys = new List<string>();
+        if (_moreMenu is null)
+            return keys;
+        foreach (var entry in _moreMenu.Items)
+        {
+            if (entry is MenuItem { Tag: string tag })
+                keys.Add(tag);
+        }
+        return keys;
+    }
+
+    /// <summary>Test hook: looks up a "More" menu item by its action key.</summary>
+    internal MenuItem? MoreMenuItem(string key)
+    {
+        if (_moreItems.TryGetValue(key, out var item))
+            return item;
+        return key switch
+        {
+            "split" => _moreSplitMenuItem,
+            "combine" => _moreCombineMenuItem,
+            "shortcuts" => _moreShortcutsMenuItem,
+            "options" => _moreOptionsMenuItem,
+            _ => null,
+        };
+    }
+
+    /// <summary>Test seam: supplies password retry input without opening a modal prompt.</summary>
+    internal Func<string, string, string?>? PasswordPromptOverride { get; set; }
 
     internal void EnableHeadlessMode()
     {
@@ -125,6 +240,24 @@ public partial class MainWindow : Window
         // secondary "[]" activation) must not schedule it again (R2-04).
         _startupCommandConsumed = true;
         Dispatcher.BeginInvoke(new Action(async () => await RunHeadlessCommandAsync(_options)), DispatcherPriority.Normal);
+        SettleStartupAndDrainExternalArgs();
+    }
+
+    /// <summary>
+    /// Marks startup initialization as settled and releases forwarded requests that arrived
+    /// before the first view was ready. Draining runs at ApplicationIdle so an interactive
+    /// startup command scheduled by the first Loaded keeps its chronological priority.
+    /// </summary>
+    internal void SettleStartupAndDrainExternalArgs()
+    {
+        if (_startupSettled)
+            return;
+        _startupSettled = true;
+        while (_pendingExternalArgs.Count > 0)
+        {
+            var args = _pendingExternalArgs.Dequeue();
+            Dispatcher.BeginInvoke(new Action(() => ProcessExternalArgs(args)), DispatcherPriority.ApplicationIdle);
+        }
     }
 
     /// <summary>Test hook mirroring what <see cref="EnableHeadlessMode"/> does to the flag.</summary>
@@ -181,8 +314,23 @@ public partial class MainWindow : Window
 
     private void EnsureShownForInteractive()
     {
+        // Showing the window runs Loaded -> LoadFileSystem -> ResetArchiveState, which must
+        // not dispose the browsing archive while a headless command is still using it.
+        // Defer the interactive switch until the headless command has finished.
+        if (_activeHeadlessCommands > 0)
+        {
+            _showWhenIdleRequested = true;
+            return;
+        }
+        ShowForInteractiveCore();
+    }
+
+    private void ShowForInteractiveCore()
+    {
         _headlessMode = false;
         EnsureInteractiveUiInitialized();
+        if (TestUiMode)
+            return;
         Application.Current.ShutdownMode = ShutdownMode.OnMainWindowClose;
         if (!IsVisible)
             Show();
@@ -192,12 +340,28 @@ public partial class MainWindow : Window
     }
 
     public MainWindow(AppSession session, AppOptions options)
+        : this(session, options, engineOverride: null)
+    {
+    }
+
+    internal MainWindow(AppSession session, AppOptions options, IArchiveEngine? engineOverride)
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        _commands = new CommandDispatcher(
+            _operationGate,
+            CancelPendingViewRequests,
+            SetOperationBusy,
+            (exception, errorTitle) =>
+            {
+                DiagnosticsService.RecordError(exception);
+                MessageDialog.Error(DialogOwner, exception.Message, errorTitle);
+            },
+            ShowBusy);
         _session = session;
         _options = options;
-        _engine = session.GetEngine();
+        _engine = engineOverride ?? session.GetEngine();
+        MessageDialog.DiagnosticsProvider = () => DiagnosticsService.BuildReport(_session);
         if (!options.IsHeadlessCommand)
             EnsureInteractiveUiInitialized();
         _session.SettingsChanged += Session_SettingsChanged;
@@ -205,9 +369,12 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _windowClosed = true;
+            Dispose();
+            // Wake any queued forwarded/startup command so a closing window (especially a
+            // headless instance waiting in the queue) cannot hang forever.
+            _operationGate.Close();
             _session.SettingsChanged -= Session_SettingsChanged;
-            _archive?.Dispose();
-            _archive = null;
+            _sessionController.Reset();
         };
         if (_engine is null)
         {
@@ -231,10 +398,11 @@ public partial class MainWindow : Window
         var startDir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         if (string.IsNullOrEmpty(startDir) || !Directory.Exists(startDir))
             startDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        LoadFileSystem(startDir);
+        _ = LoadFileSystemAsync(startDir);
+        SettleStartupAndDrainExternalArgs();
     }
 
-    private void MainWindow_Loaded(object sender, RoutedEventArgs e)
+    private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
         if (_startupHandled)
         {
@@ -244,14 +412,26 @@ public partial class MainWindow : Window
         _startupHandled = true;
         EnsureInteractiveUiInitialized();
         ApplySettingsToUi();
+        try
+        {
+            await InitializeStartupViewAsync();
+        }
+        finally
+        {
+            SettleStartupAndDrainExternalArgs();
+        }
+    }
+
+    internal async Task InitializeStartupViewAsync()
+    {
         if (_options.SelfTest)
         {
-            var commandPath = _options.CommandPaths.FirstOrDefault();
+            var commandPath = _options.CommandPaths.Count > 0 ? _options.CommandPaths[0] : null;
             if (_options.Command == CliCommand.Open && !string.IsNullOrWhiteSpace(commandPath) &&
                 File.Exists(commandPath) && ArchiveTypes.IsArchiveFileName(commandPath))
-                OpenArchiveWithPrompt(Path.GetFullPath(commandPath), promptOnFailure: false);
+                await OpenArchiveWithPromptAsync(Path.GetFullPath(commandPath), promptOnFailure: false);
             else
-                LoadFileSystem(AppContext.BaseDirectory);
+                await LoadFileSystemAsync(AppContext.BaseDirectory);
             return;
         }
         var startDir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
@@ -267,21 +447,33 @@ public partial class MainWindow : Window
                 var target = Path.GetFullPath(_options.CommandPaths[0]);
                 if (Directory.Exists(target))
                 {
-                    LoadFileSystem(target);
+                    await LoadFileSystemAsync(target);
                     return;
                 }
                 if (File.Exists(target) && ArchiveTypes.IsArchiveFileName(target))
                 {
-                    Title = Path.GetFileName(target) + " - HelloZip";
-                    if (OpenArchiveWithPrompt(target))
+                    var shiftHeld = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+                    if (_session.Settings.ExtractOnOpen && !shiftHeld)
+                    {
+                        var parent = Path.GetDirectoryName(target);
+                        await LoadFileSystemAsync(!string.IsNullOrEmpty(parent) && Directory.Exists(parent) ? parent : startDir);
+                        // Route through the operation gate like every other extraction entry point;
+                        // a raw BeginInvoke let a secondary activation re-enter concurrently.
+                        _ = Dispatcher.BeginInvoke(
+                            new Action(() => _ = ExecuteWhenIdleAsync(() => ExecuteSmartExtractAsync([target], promptFolder: false))),
+                            DispatcherPriority.ApplicationIdle);
                         return;
-                    var parent = Path.GetDirectoryName(target);
-                    LoadFileSystem(!string.IsNullOrEmpty(parent) && Directory.Exists(parent) ? parent : startDir);
+                    }
+                    Title = Path.GetFileName(target) + " - HelloZip";
+                    if (await OpenArchiveWithPromptAsync(target))
+                        return;
+                    var parentDir = Path.GetDirectoryName(target);
+                    await LoadFileSystemAsync(!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) ? parentDir : startDir);
                     return;
                 }
                 if (File.Exists(target))
                 {
-                    LoadFileSystem(Path.GetDirectoryName(target) ?? startDir);
+                    await LoadFileSystemAsync(Path.GetDirectoryName(target) ?? startDir);
                     SelectFileByName(Path.GetFileName(target));
                     return;
                 }
@@ -290,11 +482,17 @@ public partial class MainWindow : Window
             {
                 MessageDialog.Error(DialogOwner, exception.Message, "HelloZip");
             }
-            LoadFileSystem(startDir);
+            await LoadFileSystemAsync(startDir);
             return;
         }
 
-        LoadFileSystem(startDir);
+        // A forwarded request may already have opened an archive or folder (a headless primary
+        // shown by a secondary activation, or a forwarded --open racing the first Loaded). Never
+        // reset that view back to the default folder.
+        if (_sessionController.Archive is not null || _sessionController.Mode == ViewMode.Archive ||
+            _allItems.Count > 0 || !string.IsNullOrEmpty(_currentDirectory))
+            return;
+        await LoadFileSystemAsync(startDir);
         // Only an interactive first start schedules the original command, and only once. A headless
         // primary that is later shown by a secondary activation already consumed it in
         // EnableHeadlessMode, so the UI initializes and loads the directory but nothing replays (R2-04).
@@ -338,12 +536,12 @@ public partial class MainWindow : Window
         FitColumnsToViewport();
         if ((iconsChanged || unitChanged || localeChanged) &&
             _engine is not null &&
-            (_mode == ViewMode.Archive ? _archive is not null : Directory.Exists(_currentDirectory)))
+            (_sessionController.Mode == ViewMode.Archive ? _sessionController.Archive is not null : Directory.Exists(_currentDirectory)))
         {
-            if (_mode == ViewMode.Archive)
-                RefreshArchiveView();
+            if (_sessionController.Mode == ViewMode.Archive)
+                _ = RefreshArchiveViewAsync();
             else
-                LoadFileSystem(_currentDirectory);
+                _ = LoadFileSystemAsync(_currentDirectory);
         }
     }
 
@@ -369,6 +567,64 @@ public partial class MainWindow : Window
         }
         AttachExternalToolMenuItems(menu);
         FileList.ContextMenu = menu;
+        BuildMoreMenu();
+    }
+
+    /// <summary>
+    /// Toolbar "More" menu: collects actions that otherwise live only in the right-click
+    /// menu or shortcuts. It is intentionally independent of <c>ContextMenuMask</c> (the
+    /// right-click visibility toggles in Settings) so hiding context-menu entries never
+    /// removes the discoverable toolbar entry points.
+    /// </summary>
+    private void BuildMoreMenu()
+    {
+        var menu = new ContextMenu();
+        MenuItem AddAction(string key, string locKey, string fallback, RoutedEventHandler handler, string? gesture = null)
+        {
+            var item = new MenuItem
+            {
+                Header = LocalizationService.T(locKey, fallback),
+                Tag = key,
+                InputGestureText = gesture ?? string.Empty,
+            };
+            item.Click += handler;
+            _moreItems[key] = item;
+            menu.Items.Add(item);
+            return item;
+        }
+        AddAction("rename", "Main.MoreRename", "重命名", ContextMenuItem_Click, "F2");
+        AddAction("newfolder", "Main.MoreNewFolder", "新建文件夹", ContextMenuItem_Click);
+        menu.Items.Add(new Separator());
+        AddAction("copy", "Main.MoreCopy", "复制", ContextMenuItem_Click, "Ctrl+C");
+        AddAction("cut", "Main.MoreCut", "剪切", ContextMenuItem_Click, "Ctrl+X");
+        AddAction("paste", "Main.MorePaste", "粘贴", ContextMenuItem_Click, "Ctrl+V");
+        menu.Items.Add(new Separator());
+        AddAction("hash", "Main.MoreHash", "哈希校验...", ContextMenuItem_Click);
+        AddAction("properties", "Main.MoreProperties", "属性", ContextMenuItem_Click);
+        _moreSplitMenuItem = new MenuItem { Header = LocalizationService.T("Main.MoreSplit", "分卷文件..."), Tag = "split" };
+        _moreSplitMenuItem.Click += MoreSplit_Click;
+        menu.Items.Add(_moreSplitMenuItem);
+        _moreCombineMenuItem = new MenuItem { Header = LocalizationService.T("Main.MoreCombine", "合并分卷..."), Tag = "combine" };
+        _moreCombineMenuItem.Click += MoreCombine_Click;
+        menu.Items.Add(_moreCombineMenuItem);
+        menu.Items.Add(new Separator());
+        _moreShortcutsMenuItem = AddAction("shortcuts", "Main.MoreShortcuts", "快捷键帮助", MoreShortcuts_Click, "F1");
+        _moreOptionsMenuItem = AddAction("options", "Main.MoreOptions", "选项...", OptionsButton_Click);
+        // These two are always enabled; keep them out of the catalog-driven enable loop.
+        _moreItems.Remove("shortcuts");
+        _moreItems.Remove("options");
+        _moreMenu = menu;
+        MoreButton.ContextMenu = menu;
+    }
+
+    private void MoreButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (MoreButton.ContextMenu is not { } menu)
+            return;
+        UpdateMenuStates();
+        menu.PlacementTarget = MoreButton;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
     }
 
     private void ApplyMenuMask()
@@ -383,21 +639,18 @@ public partial class MainWindow : Window
 
     private void PushHistory(string displayPath)
     {
-        _history.RemoveAll(item => string.Equals(item, displayPath, StringComparison.OrdinalIgnoreCase));
-        _history.Insert(0, displayPath);
-        if (_history.Count > 24)
-            _history.RemoveRange(24, _history.Count - 24);
+        _navigation.PushHistory(displayPath);
         SetAddressText(displayPath);
     }
 
     private void SetAddressText(string text)
     {
         AddressTextBox.Text = text;
-        if (_mode == ViewMode.Archive && _archive is not null)
+        if (_sessionController.Mode == ViewMode.Archive && _sessionController.Archive is not null)
         {
-            Title = Path.GetFileName(_archivePath) + (_archivePrefix.Length > 0 ? "/" + _archivePrefix.TrimEnd('/') : string.Empty) + " - HelloZip";
+            Title = Path.GetFileName(_sessionController.ArchivePath) + (_sessionController.ArchivePrefix.Length > 0 ? "/" + _sessionController.ArchivePrefix.TrimEnd('/') : string.Empty) + " - HelloZip";
             AddressIconImage.Source = _showRealIcons
-                ? ShellIconService.GetIconForPath(_archivePath, isDirectory: false, isRealPath: false)
+                ? ShellIconService.GetIconForPath(_sessionController.ArchivePath, isDirectory: false, isRealPath: false)
                 : null;
         }
         else
@@ -408,299 +661,445 @@ public partial class MainWindow : Window
     }
 
     private static string ArchiveAddressForPrefix(string archivePath, string prefix)
-        => archivePath + (prefix.Length > 0 ? " :: /" + prefix.TrimEnd('/') : " :: /");
+        => NavigationService.ArchiveAddressForPrefix(archivePath, prefix);
 
     private string ArchiveAddressDisplay()
-        => ArchiveAddressForPrefix(_archivePath, _archivePrefix);
+        => NavigationService.ArchiveAddressForPrefix(_sessionController.ArchivePath, _sessionController.ArchivePrefix);
 
     private void RestoreAddressText()
     {
-        if (_mode == ViewMode.Archive && _archive is not null)
+        if (_sessionController.Mode == ViewMode.Archive && _sessionController.Archive is not null)
             SetAddressText(ArchiveAddressDisplay());
         else
             SetAddressText(_currentDirectory);
     }
 
-    /// <summary>
-    /// Releases the live archive and clears every field that describes it, returning to a
-    /// consistent file-system state. Used before navigation and before reopening after a
-    /// destructive archive edit so a failed reopen can never leave Archive mode without an archive.
-    /// </summary>
-    private void ResetArchiveState()
+    private sealed record ArchiveListFormatting(
+        uint FileSizeUnit,
+        string FolderTypeText,
+        string EntryTypeExtFormat,
+        string FileTypeText);
+
+    private (int Version, CancellationToken Token) BeginViewRequest()
     {
-        _archive?.Dispose();
-        _archive = null;
-        _archivePath = string.Empty;
-        _archivePassword = string.Empty;
-        _archivePrefix = string.Empty;
-        _archiveEntries = [];
-        _mode = ViewMode.FileSystem;
+        var version = ++_viewRequestVersion;
+        var previous = _viewRequestCts;
+        _viewRequestCts = new CancellationTokenSource();
+        try
+        {
+            previous?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        return (version, _viewRequestCts.Token);
     }
 
-    private void LoadFileSystem(string path)
+    /// <summary>Cancels any pending directory/archive load or refresh and invalidates its result.</summary>
+    internal void CancelPendingViewRequests()
     {
-        // Any navigation/refresh ends an in-progress inline rename. Without this the stale
-        // target could be renamed inside the directory/archive that is opened next.
-        CancelInlineRename();
-        if (string.IsNullOrWhiteSpace(path))
-            return;
-        string fullPath;
-        try
+        _viewRequestVersion++;
+        var previous = _viewRequestCts;
+        _viewRequestCts = null;
+        if (previous is not null)
         {
-            fullPath = Path.GetFullPath(path);
-        }
-        catch
-        {
-            MessageDialog.Error(this, LocalizationService.T("Msg.InvalidFolderPath", "文件夹路径无效。"), LocalizationService.T("Msg.OpenPathTitle", "打开路径"));
-            RestoreAddressText();
-            return;
-        }
-        if (!Directory.Exists(fullPath))
-        {
-            MessageDialog.Error(this, LocalizationService.F("Msg.FolderNotFound", "文件夹不存在：{0}", fullPath), LocalizationService.T("Msg.OpenPathTitle", "打开路径"));
-            RestoreAddressText();
-            return;
-        }
-
-        var items = new List<FileItemViewModel>();
-        try
-        {
-            var directory = new DirectoryInfo(fullPath);
-            var options = new EnumerationOptions
-            {
-                IgnoreInaccessible = true,
-                RecurseSubdirectories = false,
-                AttributesToSkip = 0,
-                ReturnSpecialDirectories = false,
-            };
-            foreach (var entry in directory.EnumerateFileSystemInfos("*", options))
-            {
-                if (entry is DirectoryInfo dir)
-                {
-                    items.Add(new FileItemViewModel
-                    {
-                        Name = dir.Name,
-                        FullPath = dir.FullName,
-                        IsDirectory = true,
-                        TypeText = LocalizationService.T("Main.TypeFolder", "文件夹"),
-                        ModifiedText = dir.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss"),
-                        ModifiedSortTicks = dir.LastWriteTime.Ticks,
-                        IconImage = _showRealIcons ? ShellIconService.GetFolderIcon(large: false) : null,
-                        LargeIconImage = _showRealIcons ? ShellIconService.GetFolderIcon(large: true) : null,
-                        IconGlyph = "\uE8D5",
-                        IconBrush = FolderIconBrush,
-                    });
-                }
-                else if (entry is FileInfo file)
-                {
-                    var size = file.Length < 0 ? 0UL : (ulong)file.Length;
-                    var isArchive = ArchiveTypes.IsArchiveFileName(file.Name);
-                    var extension = file.Extension.TrimStart('.');
-                    items.Add(new FileItemViewModel
-                    {
-                        Name = file.Name,
-                        FullPath = file.FullName,
-                        IsDirectory = false,
-                        IsArchive = isArchive,
-                        Size = size,
-                        SizeText = FileSizeFormatter.Format(size, _session.Settings.FileSizeUnit),
-                        TypeText = isArchive
-                            ? (extension.Length > 0
-                                ? LocalizationService.F("Main.TypeArchiveExt", "{0} 压缩包", extension.ToUpperInvariant())
-                                : LocalizationService.T("Main.TypeArchive", "压缩包"))
-                            : (extension.Length > 0
-                                ? LocalizationService.F("Main.TypeFileExt", "{0} 文件", extension.ToUpperInvariant())
-                                : LocalizationService.T("Main.TypeFile", "文件")),
-                        ModifiedText = file.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss"),
-                        ModifiedSortTicks = file.LastWriteTime.Ticks,
-                        IconImage = _showRealIcons ? ShellIconService.GetIconForPath(file.FullName, isDirectory: false, isRealPath: true, large: false) : null,
-                        LargeIconImage = _showRealIcons ? ShellIconService.GetIconForPath(file.FullName, isDirectory: false, isRealPath: true, large: true) : null,
-                        IconGlyph = isArchive ? "\uE7B8" : "\uE8A5",
-                        IconBrush = isArchive ? ArchiveIconBrush : FileIconBrush,
-                    });
-                }
-            }
-        }
-        catch (Exception exception)
-        {
-            MessageDialog.Error(this, LocalizationService.F("Msg.ReadFolderFailed", "无法读取文件夹：{0}", exception.Message), LocalizationService.T("Msg.OpenPathTitle", "打开路径"));
-            RestoreAddressText();
-            return;
-        }
-
-        RecordNavigationTarget(fullPath);
-        ResetArchiveState();
-        _currentDirectory = fullPath;
-        _allItems.Clear();
-        _allItems.AddRange(items);
-        ModeBadgeText.Text = LocalizationService.T("Main.ModeFileBrowse", "文件浏览");
-        ArchiveModeBadge.Visibility = Visibility.Collapsed;
-        PushHistory(_currentDirectory);
-        ApplySort();
-        UpdateCommandAvailability();
-    }
-
-    private bool OpenArchiveWithPrompt(string path, string? initialPassword = null, bool promptOnFailure = true)
-    {
-        CancelInlineRename();
-        if (_engine is null)
-        {
-            MessageDialog.Error(DialogOwner, LocalizationService.T("Common.EngineNotReady", "7z.dll 引擎尚未就绪。"), LocalizationService.T("Msg.OpenArchiveTitle", "打开压缩包"));
-            return false;
-        }
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            MessageDialog.Error(DialogOwner, LocalizationService.T("Msg.ArchivePathEmpty", "压缩包路径为空。"), LocalizationService.T("Msg.OpenArchiveTitle", "打开压缩包"));
-            RestoreAddressText();
-            return false;
-        }
-        string fullPath;
-        try
-        {
-            fullPath = Path.GetFullPath(path);
-        }
-        catch (Exception exception)
-        {
-            MessageDialog.Error(DialogOwner, LocalizationService.F("Msg.OpenArchiveFailed", "无法打开压缩包：{0}", exception.Message), LocalizationService.T("Msg.OpenArchiveTitle", "打开压缩包"));
-            RestoreAddressText();
-            return false;
-        }
-        var password = initialPassword;
-        for (var attempt = 0; attempt < 3; attempt++)
-        {
-            // The opened session is disposed in finally unless ownership is transferred to _archive;
-            // otherwise a failing GetEntries() on a damaged archive would leak worker handles (HZ-26).
-            IArchiveSession? opened = null;
             try
             {
-                opened = _engine.OpenArchive(fullPath, string.IsNullOrEmpty(password) ? null : () => password);
-                var entries = opened.GetEntries();
-                RecordNavigationTarget(fullPath + " :: /");
-                var old = _archive;
-                _archive = opened;
-                opened = null;
-                _archiveEntries = entries;
-                _archivePath = fullPath;
-                _archivePassword = password ?? string.Empty;
-                _archivePrefix = string.Empty;
-                _mode = ViewMode.Archive;
-                old?.Dispose();
-                ModeBadgeText.Text = LocalizationService.F("Main.ModeArchiveFmt", "压缩包 · {0}", _archive.FormatName);
-                ArchiveModeBadge.Visibility = Visibility.Visible;
-                RefreshArchiveView(pushHistory: true);
-                return true;
+                previous.Cancel();
             }
-            catch (HelloZipException exception)
+            catch (ObjectDisposedException)
             {
-                var passwordMentioned = exception.Message.Contains("password", StringComparison.OrdinalIgnoreCase);
-                if (!promptOnFailure || attempt >= 2 || (!passwordMentioned && string.IsNullOrEmpty(password)))
-                {
-                    MessageDialog.Error(DialogOwner, exception.Message, LocalizationService.T("Msg.OpenArchiveTitle", "打开压缩包"));
-                    break;
-                }
-                var entered = TextInputDialog.Prompt(
-                    DialogOwner,
-                    passwordMentioned
-                        ? LocalizationService.T("Common.EnterPasswordTitle", "输入密码")
-                        : LocalizationService.T("Common.WrongPasswordTitle", "密码可能不正确"),
-                    passwordMentioned
-                        ? LocalizationService.F("Msg.ArchiveNeedsPassword", "压缩包“{0}”需要密码：", Path.GetFileName(fullPath))
-                        : LocalizationService.F("Msg.ArchiveRetryPassword", "无法打开“{0}”。请重试密码：", Path.GetFileName(fullPath)),
-                    isPassword: true);
-                if (entered is null)
-                    break;
-                password = entered;
             }
-            catch (Exception exception)
-            {
-                MessageDialog.Error(DialogOwner, LocalizationService.F("Msg.OpenArchiveFailed", "无法打开压缩包：{0}", exception.Message), LocalizationService.T("Msg.OpenArchiveTitle", "打开压缩包"));
-                break;
-            }
-            finally
-            {
-                opened?.Dispose();
-            }
+            // In-flight operations only observe CancellationToken.IsCancellationRequested after
+            // cancellation; disposing here prevents leaking a CTS on every navigation (Q4/CA2213).
+            previous.Dispose();
         }
-        RestoreAddressText();
-        return false;
+        HideLoadingIndicator();
     }
 
-    private void RefreshArchiveView(bool pushHistory = false)
+    private bool IsCurrentViewRequest(int version) => version == _viewRequestVersion;
+
+    private void ShowLoadingIndicator()
     {
-        CancelInlineRename();
-        if (_archive is null)
+        if (SelectionCountText is null)
             return;
-        var prefix = _archivePrefix;
-        var items = new List<FileItemViewModel>();
-        var seenDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in _archiveEntries)
+        _statusTextBeforeLoading ??= SelectionCountText.Text;
+        SelectionCountText.Text = LocalizationService.T("Main.Loading", "正在加载…");
+    }
+
+    private void HideLoadingIndicator()
+    {
+        if (SelectionCountText is null || _statusTextBeforeLoading is null)
+            return;
+        SelectionCountText.Text = _statusTextBeforeLoading;
+        _statusTextBeforeLoading = null;
+    }
+
+    private T InvokeOnUi<T>(Func<T> action)
+        => Dispatcher.CheckAccess() ? action() : Dispatcher.Invoke(action);
+
+    private void InvokeOnUi(Action action)
+    {
+        if (Dispatcher.CheckAccess())
+            action();
+        else
+            Dispatcher.Invoke(action);
+    }
+
+    private void ShowErrorNotice(string message, string title)
+    {
+        DiagnosticsService.RecordError(message);
+        if (ErrorNoticeSink is { } sink)
         {
-            var raw = entry.RelativePath.Replace('\\', '/').TrimStart('/');
-            if (raw.Length == 0)
-                continue;
-            if (prefix.Length > 0)
+            sink(message, title);
+            return;
+        }
+        MessageDialog.Error(DialogOwner, message, title);
+    }
+
+    private FileSystemListOptions CaptureFileSystemListOptions()
+        => new(
+            _session.Settings.FileSizeUnit,
+            LocalizationService.T("Main.TypeFolder", "文件夹"),
+            LocalizationService.T("Main.TypeArchive", "压缩包"),
+            LocalizationService.T("Main.TypeArchiveExt", "{0} 压缩包"),
+            LocalizationService.T("Main.TypeFile", "文件"),
+            LocalizationService.T("Main.TypeFileExt", "{0} 文件"));
+
+    private ArchiveListFormatting CaptureArchiveFormatting()
+        => new(
+            _session.Settings.FileSizeUnit,
+            LocalizationService.T("Main.TypeFolder", "文件夹"),
+            LocalizationService.T("Main.TypeEntryExt", "{0} 条目"),
+            LocalizationService.T("Main.TypeFile", "文件"));
+
+    private static List<FileItemViewModel> BuildFileSystemItems(
+        IReadOnlyList<FileSystemListEntry> entries,
+        bool showRealIcons,
+        CancellationToken cancellationToken)
+    {
+        var items = new List<FileItemViewModel>(entries.Count);
+        foreach (var entry in entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (entry.IsDirectory)
             {
-                if (!raw.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                raw = raw[prefix.Length..];
-            }
-            raw = raw.Trim('/');
-            if (raw.Length == 0)
-                continue;
-            var slash = raw.IndexOf('/');
-            var first = slash < 0 ? raw : raw[..slash];
-            if (first.Length == 0)
-                continue;
-            var modified = FormatFileTime(entry.MTimeUtcFileTime);
-            var modifiedText = FormatFileTimeText(entry.MTimeUtcFileTime);
-            var direct = slash < 0;
-            if (direct && !entry.IsDirectory)
-            {
-                if (!seenFiles.Add(first))
-                    continue;
-                var size = entry.Size;
-                var extension = Path.GetExtension(first).TrimStart('.');
                 items.Add(new FileItemViewModel
                 {
-                    Name = first,
-                    RelativePath = entry.RelativePath,
-                    IsDirectory = false,
-                    IsArchive = ArchiveTypes.IsArchiveFileName(first),
-                    ArchiveIndex = entry.Index,
-                    Size = size,
-                    SizeText = FileSizeFormatter.Format(size, _session.Settings.FileSizeUnit),
-                    TypeText = extension.Length > 0
-                        ? LocalizationService.F("Main.TypeEntryExt", "{0} 条目", extension.ToUpperInvariant())
-                        : LocalizationService.T("Main.TypeFile", "文件"),
-                    ModifiedText = modifiedText,
-                    ModifiedSortTicks = modified.Ticks,
-                    IconImage = _showRealIcons ? ShellIconService.GetIconForPath(first, isDirectory: false, isRealPath: false, large: false) : null,
-                    LargeIconImage = _showRealIcons ? ShellIconService.GetIconForPath(first, isDirectory: false, isRealPath: false, large: true) : null,
-                    IconGlyph = ArchiveTypes.IsArchiveFileName(first) ? "\uE7B8" : "\uE8A5",
-                    IconBrush = ArchiveTypes.IsArchiveFileName(first) ? ArchiveIconBrush : FileIconBrush,
+                    Name = entry.Name,
+                    FullPath = entry.FullPath,
+                    IsDirectory = true,
+                    TypeText = entry.TypeText,
+                    ModifiedText = entry.ModifiedText,
+                    ModifiedSortTicks = entry.ModifiedSortTicks,
+                    SmallIconProvider = showRealIcons ? () => ShellIconService.GetFolderIcon(large: false) : null,
+                    LargeIconProvider = showRealIcons ? () => ShellIconService.GetFolderIcon(large: true) : null,
+                    IconGlyph = "\uE8D5",
+                    IconBrush = FolderIconBrush,
                 });
             }
-            else if (seenDirectories.Add(first))
+            else
+            {
+                var fullPath = entry.FullPath;
+                var isArchive = entry.IsArchive;
+                items.Add(new FileItemViewModel
+                {
+                    Name = entry.Name,
+                    FullPath = fullPath,
+                    IsDirectory = false,
+                    IsArchive = isArchive,
+                    Size = entry.Size ?? 0UL,
+                    SizeText = entry.SizeText,
+                    TypeText = entry.TypeText,
+                    ModifiedText = entry.ModifiedText,
+                    ModifiedSortTicks = entry.ModifiedSortTicks,
+                    SmallIconProvider = showRealIcons
+                        ? () => ShellIconService.GetIconForPath(fullPath, isDirectory: false, isRealPath: true, large: false)
+                        : null,
+                    LargeIconProvider = showRealIcons
+                        ? () => ShellIconService.GetIconForPath(fullPath, isDirectory: false, isRealPath: true, large: true)
+                        : null,
+                    IconGlyph = isArchive ? "\uE7B8" : "\uE8A5",
+                    IconBrush = isArchive ? ArchiveIconBrush : FileIconBrush,
+                });
+            }
+        }
+        return items;
+    }
+
+    private static List<FileItemViewModel> BuildArchiveItems(
+        IReadOnlyList<ArchiveViewEntry> entries,
+        ArchiveListFormatting formatting,
+        bool showRealIcons,
+        CancellationToken cancellationToken)
+    {
+        var items = new List<FileItemViewModel>(entries.Count);
+        foreach (var entry in entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var modified = FormatFileTime(entry.ModifiedFileTime);
+            var modifiedText = FormatFileTimeText(entry.ModifiedFileTime);
+            if (!entry.IsDirectory)
+            {
+                var size = entry.Size ?? 0UL;
+                var extension = Path.GetExtension(entry.Name).TrimStart('.');
+                var name = entry.Name;
+                var isArchive = entry.IsArchive;
+                items.Add(new FileItemViewModel
+                {
+                    Name = name,
+                    RelativePath = entry.RelativePath,
+                    IsDirectory = false,
+                    IsArchive = isArchive,
+                    ArchiveIndex = entry.ArchiveIndex,
+                    Size = size,
+                    SizeText = FileSizeFormatter.Format(size, formatting.FileSizeUnit),
+                    TypeText = extension.Length > 0
+                        ? string.Format(CultureInfo.CurrentCulture, formatting.EntryTypeExtFormat, extension.ToUpperInvariant())
+                        : formatting.FileTypeText,
+                    ModifiedText = modifiedText,
+                    ModifiedSortTicks = modified.Ticks,
+                    SmallIconProvider = showRealIcons
+                        ? () => ShellIconService.GetIconForPath(name, isDirectory: false, isRealPath: false, large: false)
+                        : null,
+                    LargeIconProvider = showRealIcons
+                        ? () => ShellIconService.GetIconForPath(name, isDirectory: false, isRealPath: false, large: true)
+                        : null,
+                    IconGlyph = isArchive ? "\uE7B8" : "\uE8A5",
+                    IconBrush = isArchive ? ArchiveIconBrush : FileIconBrush,
+                });
+            }
+            else
             {
                 items.Add(new FileItemViewModel
                 {
-                    Name = first,
-                    RelativePath = prefix + first,
+                    Name = entry.Name,
+                    RelativePath = entry.RelativePath,
                     IsDirectory = true,
-                    TypeText = LocalizationService.T("Main.TypeFolder", "文件夹"),
+                    TypeText = formatting.FolderTypeText,
                     ModifiedText = modifiedText,
                     ModifiedSortTicks = modified.Ticks,
-                    IconImage = _showRealIcons ? ShellIconService.GetFolderIcon(large: false) : null,
-                    LargeIconImage = _showRealIcons ? ShellIconService.GetFolderIcon(large: true) : null,
+                    SmallIconProvider = showRealIcons ? () => ShellIconService.GetFolderIcon(large: false) : null,
+                    LargeIconProvider = showRealIcons ? () => ShellIconService.GetFolderIcon(large: true) : null,
                     IconGlyph = "\uE8D5",
                     IconBrush = FolderIconBrush,
                 });
             }
         }
+        return items;
+    }
+
+    internal async Task<bool> LoadFileSystemAsync(string path, bool suppressHistoryRecord = false)
+    {
+        // Any navigation/refresh ends an in-progress inline rename. Without this the stale
+        // target could be renamed inside the directory/archive that is opened next.
+        CancelInlineRename();
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+        var (version, token) = BeginViewRequest();
+        ShowLoadingIndicator();
+        var options = CaptureFileSystemListOptions();
+        var showRealIcons = _showRealIcons;
+        FileSystemListResult result;
+        List<FileItemViewModel>? items = null;
+        try
+        {
+            result = await FileSystemList.EnumerateAsync(path, options, token).ConfigureAwait(true);
+            if (!IsCurrentViewRequest(version) || token.IsCancellationRequested || _windowClosed)
+                return false;
+            if (result.Status == FileSystemListStatus.Success)
+            {
+                items = await Task.Run(
+                    () => BuildFileSystemItems(result.Entries, showRealIcons, token),
+                    token).ConfigureAwait(true);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (IsCurrentViewRequest(version))
+            {
+                HideLoadingIndicator();
+                RestoreAddressText();
+            }
+            return false;
+        }
+        catch (Exception exception)
+        {
+            if (!IsCurrentViewRequest(version))
+                return false;
+            HideLoadingIndicator();
+            ShowErrorNotice(
+                LocalizationService.F("Msg.ReadFolderFailed", "无法读取文件夹：{0}", exception.Message),
+                LocalizationService.T("Msg.OpenPathTitle", "打开路径"));
+            RestoreAddressText();
+            return false;
+        }
+        if (!IsCurrentViewRequest(version) || token.IsCancellationRequested || _windowClosed)
+            return false;
+        switch (result.Status)
+        {
+            case FileSystemListStatus.InvalidPath:
+                HideLoadingIndicator();
+                ShowErrorNotice(
+                    LocalizationService.T("Msg.InvalidFolderPath", "文件夹路径无效。"),
+                    LocalizationService.T("Msg.OpenPathTitle", "打开路径"));
+                RestoreAddressText();
+                return false;
+            case FileSystemListStatus.NotFound:
+                HideLoadingIndicator();
+                ShowErrorNotice(
+                    LocalizationService.F("Msg.FolderNotFound", "文件夹不存在：{0}", result.FullPath),
+                    LocalizationService.T("Msg.OpenPathTitle", "打开路径"));
+                RestoreAddressText();
+                return false;
+            case FileSystemListStatus.Failed:
+                HideLoadingIndicator();
+                ShowErrorNotice(
+                    LocalizationService.F("Msg.ReadFolderFailed", "无法读取文件夹：{0}", result.ErrorMessage ?? string.Empty),
+                    LocalizationService.T("Msg.OpenPathTitle", "打开路径"));
+                RestoreAddressText();
+                return false;
+        }
+
+        if (!suppressHistoryRecord)
+            RecordNavigationTarget(result.FullPath);
+        _sessionController.Reset();
+        _currentDirectory = result.FullPath;
+        _allItems.Clear();
+        _allItems.AddRange(items ?? []);
+        ModeBadgeText.Text = LocalizationService.T("Main.ModeFileBrowse", "文件浏览");
+        ArchiveModeBadge.Visibility = Visibility.Collapsed;
+        PushHistory(_currentDirectory);
+        ApplySort();
+        _statusTextBeforeLoading = null;
+        UpdateCommandAvailability();
+        return true;
+    }
+
+    internal async Task<bool> OpenArchiveWithPromptAsync(
+        string path,
+        string? initialPassword = null,
+        bool promptOnFailure = true,
+        bool preservePrefix = false,
+        bool suppressHistoryRecord = false)
+    {
+        CancelInlineRename();
+        var (version, token) = BeginViewRequest();
+        ShowLoadingIndicator();
+        var callbacks = new ArchiveOpenCallbacks
+        {
+            ShowError = (message, title) => InvokeOnUi(() => ShowErrorNotice(message, title)),
+            PromptPassword = (title, message) => InvokeOnUi(() =>
+                PasswordPromptOverride is { } prompt
+                    ? prompt(title, message)
+                    : TextInputDialog.Prompt(DialogOwner, title, message, isPassword: true)),
+            RecordNavigationTarget = suppressHistoryRecord
+                ? _ => { }
+                : target => InvokeOnUi(() => RecordNavigationTarget(target)),
+        };
+        ArchiveOpenResult result;
+        try
+        {
+            result = await _sessionController.OpenArchiveAsync(
+                _engine,
+                path,
+                initialPassword,
+                promptOnFailure,
+                preservePrefix,
+                callbacks,
+                token,
+                () => IsCurrentViewRequest(version) && !token.IsCancellationRequested && !_windowClosed)
+                .ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            if (IsCurrentViewRequest(version))
+            {
+                HideLoadingIndicator();
+                RestoreAddressText();
+            }
+            return false;
+        }
+        catch (Exception exception)
+        {
+            if (!IsCurrentViewRequest(version))
+                return false;
+            HideLoadingIndicator();
+            ShowErrorNotice(
+                LocalizationService.F("Msg.OpenArchiveFailed", "无法打开压缩包：{0}", exception.Message),
+                LocalizationService.T("Msg.OpenArchiveTitle", "打开压缩包"));
+            RestoreAddressText();
+            return false;
+        }
+        if (!IsCurrentViewRequest(version) || token.IsCancellationRequested || _windowClosed)
+            return false;
+        if (!result.Success)
+        {
+            HideLoadingIndicator();
+            if (result.RestoreAddress)
+                RestoreAddressText();
+            return false;
+        }
+        ModeBadgeText.Text = LocalizationService.F("Main.ModeArchiveFmt", "压缩包 · {0}", _sessionController.Archive!.FormatName);
+        ArchiveModeBadge.Visibility = Visibility.Visible;
+        await RefreshArchiveViewCoreAsync(version, token, pushHistory: true).ConfigureAwait(true);
+        return true;
+    }
+
+    internal async Task<bool> RefreshArchiveViewAsync(bool pushHistory = false)
+    {
+        CancelInlineRename();
+        if (_sessionController.Archive is null)
+            return false;
+        var (version, token) = BeginViewRequest();
+        return await RefreshArchiveViewCoreAsync(version, token, pushHistory).ConfigureAwait(true);
+    }
+
+    private async Task<bool> RefreshArchiveViewCoreAsync(int version, CancellationToken token, bool pushHistory)
+    {
+        ShowLoadingIndicator();
+        var entries = _sessionController.ArchiveEntries;
+        var prefix = _sessionController.ArchivePrefix;
+        var showRealIcons = _showRealIcons;
+        var formatting = CaptureArchiveFormatting();
+        List<FileItemViewModel> items;
+        try
+        {
+            items = await Task.Run(() =>
+            {
+                token.ThrowIfCancellationRequested();
+                var visible = ArchiveSessionController.ProjectVisibleEntries(entries, prefix);
+                token.ThrowIfCancellationRequested();
+                return BuildArchiveItems(visible, formatting, showRealIcons, token);
+            }, token).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            if (IsCurrentViewRequest(version))
+                HideLoadingIndicator();
+            return false;
+        }
+        catch (Exception exception)
+        {
+            if (IsCurrentViewRequest(version))
+            {
+                HideLoadingIndicator();
+                ShowErrorNotice(
+                    LocalizationService.F("Msg.OpenArchiveFailed", "无法打开压缩包：{0}", exception.Message),
+                    LocalizationService.T("Msg.OpenArchiveTitle", "打开压缩包"));
+            }
+            return false;
+        }
+        if (!IsCurrentViewRequest(version) || token.IsCancellationRequested || _windowClosed)
+            return false;
+        if (_sessionController.Archive is null)
+        {
+            HideLoadingIndicator();
+            return false;
+        }
         _allItems.Clear();
         _allItems.AddRange(items);
-        ModeBadgeText.Text = LocalizationService.F("Main.ModeArchiveFmt", "压缩包 · {0}", _archive.FormatName);
+        ModeBadgeText.Text = LocalizationService.F("Main.ModeArchiveFmt", "压缩包 · {0}", _sessionController.Archive.FormatName);
         ArchiveModeBadge.Visibility = Visibility.Visible;
         var display = ArchiveAddressDisplay();
         if (pushHistory)
@@ -708,7 +1107,9 @@ public partial class MainWindow : Window
         else
             SetAddressText(display);
         ApplySort();
+        _statusTextBeforeLoading = null;
         UpdateCommandAvailability();
+        return true;
     }
 
     private static DateTime FormatFileTime(long fileTime)
@@ -865,11 +1266,15 @@ public partial class MainWindow : Window
         _session.Settings.ColumnNameWidth = (uint)Math.Clamp(Math.Round(_savedNameWidth), 120.0, 2400.0);
         _session.Settings.ColumnSizeWidth = (uint)Math.Clamp(Math.Round(_savedSizeWidth), 72.0, 800.0);
         _session.Settings.ColumnModifiedWidth = (uint)Math.Clamp(Math.Round(_savedModifiedWidth), 100.0, 800.0);
-        SettingsStore.SaveColumnWidths(
-            _session.Backend,
-            _session.Settings.ColumnNameWidth,
-            _session.Settings.ColumnSizeWidth,
-            _session.Settings.ColumnModifiedWidth);
+        // Persist through the single settings entry point so a read-only profile reports
+        // the same failure as every other option instead of failing silently.
+        if (!_session.PersistSettings(_session.Settings))
+        {
+            MessageDialog.Error(
+                this,
+                LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"),
+                LocalizationService.T("Settings.Title", "选项"));
+        }
     }
 
     private void SetDisplayMode(ListDisplayMode mode)
@@ -1055,7 +1460,7 @@ public partial class MainWindow : Window
         }
         if (selected.Count == 1)
             ModifiedStatusText.Text = selected[0].ModifiedText;
-        else if (_mode == ViewMode.FileSystem && Directory.Exists(_currentDirectory))
+        else if (_sessionController.Mode == ViewMode.FileSystem && Directory.Exists(_currentDirectory))
         {
             try
             {
@@ -1074,24 +1479,6 @@ public partial class MainWindow : Window
         StatusSep2.Visibility = string.IsNullOrEmpty(ModifiedStatusText.Text) ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private bool CanMutateOpenArchive()
-    {
-        if (_mode != ViewMode.Archive || _archive is null)
-            return false;
-        // SFX containers (.exe / .sfx wrapping an embedded 7z) are reported as format "7z" by
-        // the engine, but the engine's append/delete/rename rewrite would emit a plain 7z and
-        // strip the SFX stub. Treat them as read-only so drag-append, delete and rename all
-        // refuse through this single guard. Trim trailing dots/spaces so Win32-normalized SFX
-        // names (for example "setup.exe.") are recognised as well.
-        var extension = Path.GetExtension(_archivePath.TrimEnd('.', ' '));
-        if (string.Equals(extension, ".exe", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(extension, ".sfx", StringComparison.OrdinalIgnoreCase))
-            return false;
-        var fmt = _archive.FormatName;
-        return string.Equals(fmt, "7z", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(fmt, "zip", StringComparison.OrdinalIgnoreCase);
-    }
-
     private void UpdateCommandAvailability()
     {
         if (AddButton is null)
@@ -1099,11 +1486,11 @@ public partial class MainWindow : Window
         var selected = SelectedItems();
         var hasSelection = selected.Count > 0;
         var hasArchiveSelection = selected.Any(item => !item.IsDirectory && item.IsArchive);
-        var canOperateOnArchive = _mode == ViewMode.Archive || hasArchiveSelection;
-        AddButton.IsEnabled = _mode == ViewMode.FileSystem;
+        var canOperateOnArchive = _sessionController.Mode == ViewMode.Archive || hasArchiveSelection;
+        AddButton.IsEnabled = _sessionController.Mode == ViewMode.FileSystem;
         ExtractButton.IsEnabled = canOperateOnArchive;
         TestButton.IsEnabled = canOperateOnArchive;
-        DeleteButton.IsEnabled = (_mode == ViewMode.FileSystem && hasSelection) || (CanMutateOpenArchive() && hasSelection);
+        DeleteButton.IsEnabled = (_sessionController.Mode == ViewMode.FileSystem && hasSelection) || (_sessionController.CanMutateOpenArchive && hasSelection);
         OptionsButton.IsEnabled = true;
         UpdateMenuStates();
     }
@@ -1112,26 +1499,31 @@ public partial class MainWindow : Window
     {
         var selected = SelectedItems();
         var hasSelection = selected.Count > 0;
-        var fs = _mode == ViewMode.FileSystem;
-        var canMutateArc = CanMutateOpenArchive();
+        var fs = _sessionController.Mode == ViewMode.FileSystem;
+        var canMutateArc = _sessionController.CanMutateOpenArchive;
         var hasArchiveSelection = selected.Any(item => !item.IsDirectory && item.IsArchive);
-        foreach (var (key, item) in _contextItems)
+        bool IsEnabledFor(string key) => key switch
         {
-            item.IsEnabled = key switch
-            {
-                "open" => hasSelection,
-                "rename" => (fs || canMutateArc) && selected.Count == 1,
-                "delete" => (fs || canMutateArc) && hasSelection,
-                "copy" or "cut" => fs && hasSelection,
-                "paste" => fs,
-                "newfolder" => fs,
-                "addtoarchive" => fs && hasSelection,
-                "extract" or "extracthere" or "testarchive" => _mode == ViewMode.Archive || hasArchiveSelection,
-                "hash" => fs && selected.Any(i => !i.IsDirectory),
-                "properties" => hasSelection || _mode == ViewMode.Archive,
-                _ => false,
-            };
-        }
+            "open" => hasSelection,
+            "rename" => (fs || canMutateArc) && selected.Count == 1,
+            "delete" => (fs || canMutateArc) && hasSelection,
+            "copy" or "cut" => fs && hasSelection,
+            "paste" => fs,
+            "newfolder" => fs,
+            "addtoarchive" => fs && hasSelection,
+            "extract" or "extracthere" or "testarchive" => _sessionController.Mode == ViewMode.Archive || hasArchiveSelection,
+            "hash" => fs && selected.Any(i => !i.IsDirectory),
+            "properties" => hasSelection || _sessionController.Mode == ViewMode.Archive,
+            _ => false,
+        };
+        foreach (var (key, item) in _contextItems)
+            item.IsEnabled = IsEnabledFor(key);
+        foreach (var (key, item) in _moreItems)
+            item.IsEnabled = IsEnabledFor(key);
+        if (_moreSplitMenuItem is not null)
+            _moreSplitMenuItem.IsEnabled = fs;
+        if (_moreCombineMenuItem is not null)
+            _moreCombineMenuItem.IsEnabled = fs;
         UpdateExternalToolMenuStates(selected);
     }
 
@@ -1145,7 +1537,10 @@ public partial class MainWindow : Window
     {
         var item = ItemsControl.ContainerFromElement(FileList, e.OriginalSource as DependencyObject) as ListViewItem;
         if (item is null)
+        {
+            FileList.SelectedItems.Clear();
             return;
+        }
         if (!item.IsSelected)
         {
             if ((Keyboard.Modifiers & ModifierKeys.Control) == 0)
@@ -1171,13 +1566,14 @@ public partial class MainWindow : Window
     private void HistoryButton_Click(object sender, RoutedEventArgs e)
     {
         var menu = new ContextMenu();
-        if (_history.Count == 0)
+        var history = _navigation.History;
+        if (history.Count == 0)
         {
             menu.Items.Add(new MenuItem { Header = LocalizationService.T("Main.NoHistory", "暂无历史记录"), IsEnabled = false });
         }
         else
         {
-            foreach (var item in _history)
+            foreach (var item in history)
             {
                 var menuItem = new MenuItem { Header = item };
                 menuItem.Click += (_, _) => NavigateToAddress(item);
@@ -1193,53 +1589,49 @@ public partial class MainWindow : Window
         => NavigateToAddress(AddressTextBox.Text);
 
     private void NavigateToAddress(string raw)
+        => ExecuteNavigation(() => { _ = NavigateToAddressCoreAsync(raw); });
+
+    private async Task NavigateToAddressCoreAsync(string raw, bool suppressHistoryRecord = false)
     {
-        var text = (raw ?? string.Empty).Trim().Trim('"');
-        if (text.Length == 0)
-        {
-            RestoreAddressText();
-            return;
-        }
         try
         {
-            var separator = text.IndexOf(" :: ", StringComparison.Ordinal);
-            if (separator < 0 && text.StartsWith("::", StringComparison.Ordinal) &&
-                (text.Length == 2 || char.IsWhiteSpace(text[2]) || text[2] == '/' || text[2] == '\\'))
+            var parsed = NavigationService.ParseAddress(raw);
+            if (parsed.Kind == NavigationAddressKind.Empty)
             {
-                // Tolerate a trimmed " :: /" address whose archive path is empty; it must be
-                // reported as an error instead of reaching Path.GetFullPath("").
-                separator = 0;
+                RestoreAddressText();
+                return;
             }
-            if (separator >= 0)
+            if (parsed.Kind == NavigationAddressKind.Archive)
             {
-                var archivePath = separator == 0 ? string.Empty : text[..separator].Trim();
-                var remainder = separator == 0 ? text[2..] : text[(separator + 4)..];
-                if (archivePath.Length == 0)
+                if (parsed.ArchivePathMissing)
                 {
-                    MessageDialog.Error(this, LocalizationService.T("Msg.ArchivePathRequired", "压缩包路径不能为空。"), LocalizationService.T("Msg.OpenPathTitle", "打开路径"));
+                    ShowErrorNotice(
+                        LocalizationService.T("Msg.ArchivePathRequired", "压缩包路径不能为空。"),
+                        LocalizationService.T("Msg.OpenPathTitle", "打开路径"));
                     RestoreAddressText();
                     return;
                 }
-                var prefix = remainder.Trim().TrimStart('/', '\\').Replace('\\', '/');
-                if (prefix.Length > 0 && !prefix.EndsWith('/'))
-                    prefix += "/";
-                if (_mode != ViewMode.Archive || !string.Equals(_archivePath, archivePath, StringComparison.OrdinalIgnoreCase))
+                var archivePath = parsed.ArchivePath;
+                var prefix = parsed.Prefix;
+                if (_sessionController.Mode != ViewMode.Archive || !string.Equals(_sessionController.ArchivePath, archivePath, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (!OpenArchiveWithPrompt(archivePath))
+                    if (!await OpenArchiveWithPromptAsync(archivePath, suppressHistoryRecord: suppressHistoryRecord).ConfigureAwait(true))
                         return;
                 }
-                else if (!string.Equals(_archivePrefix, prefix, StringComparison.OrdinalIgnoreCase))
+                else if (!string.Equals(_sessionController.ArchivePrefix, prefix, StringComparison.OrdinalIgnoreCase))
                 {
-                    RecordNavigationTarget(ArchiveAddressForPrefix(_archivePath, prefix));
+                    if (!suppressHistoryRecord)
+                        RecordNavigationTarget(ArchiveAddressForPrefix(_sessionController.ArchivePath, prefix));
                 }
                 CancelInlineRename();
-                _archivePrefix = prefix;
-                RefreshArchiveView(pushHistory: true);
+                _sessionController.ArchivePrefix = prefix;
+                await RefreshArchiveViewAsync(pushHistory: true).ConfigureAwait(true);
                 return;
             }
+            var text = parsed.Text;
             if (Directory.Exists(text))
             {
-                LoadFileSystem(text);
+                await LoadFileSystemAsync(text, suppressHistoryRecord).ConfigureAwait(true);
                 return;
             }
             if (File.Exists(text))
@@ -1247,20 +1639,24 @@ public partial class MainWindow : Window
                 var full = Path.GetFullPath(text);
                 if (ArchiveTypes.IsArchiveFileName(full))
                 {
-                    OpenArchiveWithPrompt(full);
+                    await OpenArchiveWithPromptAsync(full, suppressHistoryRecord: suppressHistoryRecord).ConfigureAwait(true);
                     return;
                 }
                 var parent = Path.GetDirectoryName(full);
                 if (!string.IsNullOrEmpty(parent))
-                    LoadFileSystem(parent);
+                    await LoadFileSystemAsync(parent, suppressHistoryRecord).ConfigureAwait(true);
                 return;
             }
-            MessageDialog.Error(this, LocalizationService.F("Msg.PathNotFound", "路径不存在：{0}", text), LocalizationService.T("Msg.OpenPathTitle", "打开路径"));
+            ShowErrorNotice(
+                LocalizationService.F("Msg.PathNotFound", "路径不存在：{0}", text),
+                LocalizationService.T("Msg.OpenPathTitle", "打开路径"));
             RestoreAddressText();
         }
         catch (Exception exception)
         {
-            MessageDialog.Error(this, LocalizationService.F("Msg.OpenPathFailed", "无法打开路径：{0}", exception.Message), LocalizationService.T("Msg.OpenPathTitle", "打开路径"));
+            ShowErrorNotice(
+                LocalizationService.F("Msg.OpenPathFailed", "无法打开路径：{0}", exception.Message),
+                LocalizationService.T("Msg.OpenPathTitle", "打开路径"));
             RestoreAddressText();
         }
     }
@@ -1269,28 +1665,29 @@ public partial class MainWindow : Window
         => NavigateUp();
 
     private void NavigateUp()
+        => ExecuteNavigation(() => { _ = NavigateUpCoreAsync(); });
+
+    private async Task NavigateUpCoreAsync()
     {
-        if (_mode == ViewMode.Archive && _archive is not null)
+        if (_sessionController.Mode == ViewMode.Archive && _sessionController.Archive is not null)
         {
-            if (_archivePrefix.Length > 0)
+            if (_sessionController.ArchivePrefix.Length > 0)
             {
-                var trimmed = _archivePrefix.TrimEnd('/');
-                var slash = trimmed.LastIndexOf('/');
-                var parentPrefix = slash < 0 ? string.Empty : trimmed[..(slash + 1)];
-                RecordNavigationTarget(ArchiveAddressForPrefix(_archivePath, parentPrefix));
-                _archivePrefix = parentPrefix;
-                RefreshArchiveView(pushHistory: true);
+                var parentPrefix = _sessionController.GetParentPrefix();
+                RecordNavigationTarget(ArchiveAddressForPrefix(_sessionController.ArchivePath, parentPrefix));
+                _sessionController.ArchivePrefix = parentPrefix;
+                await RefreshArchiveViewAsync(pushHistory: true).ConfigureAwait(true);
                 return;
             }
-            var archiveDirectory = Path.GetDirectoryName(_archivePath) ?? _currentDirectory;
-            LoadFileSystem(archiveDirectory);
+            var archiveDirectory = Path.GetDirectoryName(_sessionController.ArchivePath) ?? _currentDirectory;
+            await LoadFileSystemAsync(archiveDirectory).ConfigureAwait(true);
             return;
         }
         if (string.IsNullOrEmpty(_currentDirectory))
             return;
         var parent = Directory.GetParent(_currentDirectory);
         if (parent is not null)
-            LoadFileSystem(parent.FullName);
+            await LoadFileSystemAsync(parent.FullName).ConfigureAwait(true);
     }
 
     private void FileList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
@@ -1307,35 +1704,69 @@ public partial class MainWindow : Window
             OpenItem(item);
     }
 
-    private void OpenItem(FileItemViewModel item)
+    private async void OpenItem(FileItemViewModel item)
     {
-        if (_mode == ViewMode.Archive)
+        // Directory navigation and opening an archive are view changes: start them through the
+        // navigation guard so the operation lease is released immediately and the window stays
+        // responsive while the background load runs.
+        if (item.IsDirectory)
+        {
+            ExecuteNavigation(() => { _ = OpenDirectoryItemCoreAsync(item); });
+            return;
+        }
+        if (_sessionController.Mode == ViewMode.FileSystem && item.IsArchive)
+        {
+            var shiftHeld = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+            if (!(_session.Settings.ExtractOnOpen && !shiftHeld))
+            {
+                ExecuteNavigation(() => { _ = OpenArchiveWithPromptAsync(item.FullPath); });
+                return;
+            }
+        }
+        await ExecuteSafeAsync(() => OpenItemCoreAsync(item), LocalizationService.T("Msg.OpenFileTitle", "打开文件"));
+    }
+
+    private async Task OpenDirectoryItemCoreAsync(FileItemViewModel item)
+    {
+        if (_sessionController.Mode == ViewMode.Archive)
+        {
+            if (_sessionController.Archive is null)
+                return;
+            var nextPrefix = _sessionController.EnterDirectoryPrefix(item.Name);
+            RecordNavigationTarget(ArchiveAddressForPrefix(_sessionController.ArchivePath, nextPrefix));
+            _sessionController.ArchivePrefix = nextPrefix;
+            await RefreshArchiveViewAsync(pushHistory: true).ConfigureAwait(true);
+            return;
+        }
+        await LoadFileSystemAsync(item.FullPath).ConfigureAwait(true);
+    }
+
+    private async Task OpenItemCoreAsync(FileItemViewModel item)
+    {
+        if (_sessionController.Mode == ViewMode.Archive)
         {
             if (item.IsDirectory)
             {
-                var nextPrefix = _archivePrefix + item.Name + "/";
-                RecordNavigationTarget(ArchiveAddressForPrefix(_archivePath, nextPrefix));
-                _archivePrefix = nextPrefix;
-                RefreshArchiveView(pushHistory: true);
+                await OpenDirectoryItemCoreAsync(item).ConfigureAwait(true);
             }
             else
             {
-                OpenArchiveEntry(item);
+                OpenArchiveEntryCore(item);
             }
             return;
         }
         if (item.IsDirectory)
         {
-            LoadFileSystem(item.FullPath);
+            await LoadFileSystemAsync(item.FullPath).ConfigureAwait(true);
             return;
         }
         if (item.IsArchive)
         {
             var shiftHeld = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
             if (_session.Settings.ExtractOnOpen && !shiftHeld)
-                _ = ExecuteSafeAsync(() => ExecuteSmartExtractAsync([item.FullPath], promptFolder: false), LocalizationService.T("Cmd.SmartExtractTitle", "智能解压"));
+                await ExecuteSmartExtractAsync([item.FullPath], promptFolder: false);
             else
-                OpenArchiveWithPrompt(item.FullPath);
+                await OpenArchiveWithPromptAsync(item.FullPath).ConfigureAwait(true);
             return;
         }
         try
@@ -1373,6 +1804,24 @@ public partial class MainWindow : Window
             return;
         var ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
         var alt = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
+        if (e.Key == Key.F1)
+        {
+            ShowShortcutHelp();
+            e.Handled = true;
+            return;
+        }
+        if (alt && e.SystemKey == Key.Left)
+        {
+            NavigateBack();
+            e.Handled = true;
+            return;
+        }
+        if (alt && e.SystemKey == Key.Right)
+        {
+            NavigateForward();
+            e.Handled = true;
+            return;
+        }
         if ((ctrl && e.Key == Key.L) || (alt && e.SystemKey == Key.D))
         {
             AddressTextBox.Focus();
@@ -1380,17 +1829,20 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (IsEditingText())
+            return;
         if (e.Key == Key.F5)
         {
-            if (_mode == ViewMode.Archive && !string.IsNullOrEmpty(_archivePath))
-                OpenArchiveWithPrompt(_archivePath, _archivePassword);
-            else if (!string.IsNullOrEmpty(_currentDirectory))
-                LoadFileSystem(_currentDirectory);
+            ExecuteNavigation(() =>
+            {
+                if (_sessionController.Mode == ViewMode.Archive && !string.IsNullOrEmpty(_sessionController.ArchivePath))
+                    _ = OpenArchiveWithPromptAsync(_sessionController.ArchivePath, _sessionController.ArchivePassword, preservePrefix: true);
+                else if (!string.IsNullOrEmpty(_currentDirectory))
+                    _ = LoadFileSystemAsync(_currentDirectory);
+            });
             e.Handled = true;
             return;
         }
-        if (IsEditingText())
-            return;
         if (e.Key == Key.Back && !AddressTextBox.IsKeyboardFocusWithin)
         {
             NavigateUp();
@@ -1443,22 +1895,26 @@ public partial class MainWindow : Window
 
     private void Window_DragOver(object sender, DragEventArgs e)
     {
-        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Effects = !_operationGate.IsBusy && e.Data.GetDataPresent(DataFormats.FileDrop)
+            ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
     }
 
-    private void Window_Drop(object sender, DragEventArgs e)
+    private async void Window_Drop(object sender, DragEventArgs e)
+        => await ExecuteSafeAsync(() => Window_DropCoreAsync(e), LocalizationService.T("Msg.DragDropTitle", "拖放"));
+
+    private async Task Window_DropCoreAsync(DragEventArgs e)
     {
         var paths = GetDroppedFiles(e);
         if (paths.Count == 0)
             return;
-        if (_mode == ViewMode.Archive)
+        if (_sessionController.Mode == ViewMode.Archive)
         {
             if (paths.Count == 1 && File.Exists(paths[0]) && ArchiveTypes.IsArchiveFileName(paths[0]))
             {
-                OpenArchiveWithPrompt(paths[0]);
+                await OpenArchiveWithPromptAsync(paths[0]);
             }
-            else if (CanMutateOpenArchive() && _engine is not null && _archive is not null)
+            else if (_sessionController.CanMutateOpenArchive && _engine is not null && _sessionController.Archive is { } archive)
             {
                 if (MessageDialog.Confirm(
                         this,
@@ -1467,17 +1923,15 @@ public partial class MainWindow : Window
                         LocalizationService.T("Common.Add", "添加")))
                 {
                     var pwd = EnsureArchivePasswordForMutation();
-                    if (pwd == string.Empty && (_archiveEntries.Any(entry => entry.IsEncrypted) || _archive.HeadersEncrypted))
+                    if (pwd == string.Empty && (_sessionController.ArchiveEntries.Any(entry => entry.IsEncrypted) || archive.HeadersEncrypted))
                         return;
-                    var fmt = _archive.FormatName.ToLowerInvariant();
-                    var archivePath = _archivePath;
-                    var headersEncrypted = _archive.HeadersEncrypted;
+                    var fmt = archive.FormatName.ToLowerInvariant();
+                    var archivePath = _sessionController.ArchivePath;
+                    var headersEncrypted = archive.HeadersEncrypted;
                     // ExecuteCreateAsync releases the browsing handle only for the rewrite
                     // and reopens it after success, failure or cancellation.
-                    _ = ExecuteSafeAsync(
-                        () => ExecuteCreateAsync(new CreateArchiveRequest(
-                            paths, archivePath, fmt, "level=5", pwd, headersEncrypted, AppendExisting: true)),
-                        LocalizationService.T("Msg.DragAppendTitle", "追加到压缩包"));
+                    await ExecuteCreateAsync(new CreateArchiveRequest(
+                        paths, archivePath, fmt, "level=5", pwd, headersEncrypted, AppendExisting: true));
                 }
             }
             else
@@ -1488,38 +1942,46 @@ public partial class MainWindow : Window
         }
         if (string.IsNullOrEmpty(_currentDirectory))
             return;
-        var failed = new List<string>();
-        foreach (var path in paths)
+        var currentDirectory = _currentDirectory;
+        var plan = _fileOperations.PlanDrop(currentDirectory, paths, ConfirmFileOverwrite);
+        var workItems = plan.Items;
+        var failed = plan.Errors;
+        if (workItems.Count > 0)
         {
-            try
-            {
-                if (Directory.Exists(path))
+            var progress = new ProgressWindow(
+                this,
+                LocalizationService.T("Msg.DragDropTitle", "拖放"),
+                currentDirectory,
+                ctx =>
                 {
-                    var target = Path.Combine(_currentDirectory, Path.GetFileName(path.TrimEnd('\\', '/')));
-                    if (PathSafety.IsSamePath(path, target))
-                        continue;
-                    if (PathSafety.IsSameOrDescendant(target, path))
-                        throw new IOException(LocalizationService.T("Msg.DragCopyIntoSelf", "不能将文件夹复制到自身或自身的子目录中。"));
-                    if (Directory.Exists(target) || File.Exists(target))
-                        throw new IOException(LocalizationService.F("Msg.DragFolderExists", "目标文件夹已存在：{0}", target));
-                    FileTreeCopier.CopyDirectory(path, target);
-                }
-                else if (File.Exists(path))
-                {
-                    var target = Path.Combine(_currentDirectory, Path.GetFileName(path));
-                    if (PathSafety.IsSamePath(path, target))
-                        continue;
-                    if (File.Exists(target) && !ConfirmFileOverwrite(target))
-                        continue;
-                    File.Copy(path, target, overwrite: true);
-                }
-            }
-            catch (Exception exception)
-            {
-                failed.Add(Path.GetFileName(path) + ": " + exception.Message);
-            }
+                    for (var i = 0; i < workItems.Count; i++)
+                    {
+                        if (ctx.Control.IsCancellationRequested)
+                            break;
+                        var item = workItems[i];
+                        var name = Path.GetFileName(item.Source.TrimEnd('\\', '/'));
+                        ctx.SetStatus(name);
+                        ctx.Report(new ArchiveProgress((ulong)i, (ulong)workItems.Count, name, 0UL));
+                        try
+                        {
+                            FileOperationService.ExecuteTransferItem(item, cut: false);
+                        }
+                        catch (Exception exception)
+                        {
+                            lock (failed)
+                                failed.Add(name + ": " + exception.Message);
+                        }
+                        ctx.Report(new ArchiveProgress((ulong)(i + 1), (ulong)workItems.Count, name, 0UL));
+                    }
+                    ctx.Report(new ArchiveProgress((ulong)workItems.Count, (ulong)workItems.Count, string.Empty, 0UL));
+                    return Task.CompletedTask;
+                },
+                countItems: true,
+                sizeUnit: _session.Settings.FileSizeUnit);
+            if (!progress.Run() && !progress.WasCancelled && !string.IsNullOrEmpty(progress.ErrorMessage))
+                failed.Add(progress.ErrorMessage);
         }
-        LoadFileSystem(_currentDirectory);
+        _ = LoadFileSystemAsync(currentDirectory);
         if (failed.Count > 0)
             MessageDialog.Error(this, LocalizationService.F("Msg.DragFailed", "部分项目无法拖入：\n{0}", string.Join("\n", failed)), LocalizationService.T("Msg.DragDropTitle", "拖放"));
     }

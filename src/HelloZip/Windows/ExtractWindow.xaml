@@ -75,6 +75,7 @@
                     <Button x:Name="PasswordDropdownButton" Grid.Column="1"
                             Style="{StaticResource JoinedInputButtonStyle}" Width="32"
                             ToolTip="{DynamicResource Loc.Common.PasswordBookPickTooltip}"
+                            AutomationProperties.Name="{DynamicResource Loc.Common.PasswordDropdownName}"
                             Click="PasswordDropdownButton_Click">
                         <TextBlock Text="&#xE70D;" FontFamily="{DynamicResource AppIconFont}" FontSize="10"
                                    Foreground="{StaticResource TextSecondaryBrush}" />

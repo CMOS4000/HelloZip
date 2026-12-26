@@ -14,7 +14,8 @@ public sealed record VirtualFileItem(
     string FileName,
     ulong Length,
     DateTime LastWriteTimeUtc,
-    Func<Stream> OpenStream);
+    Func<Stream> OpenStream,
+    bool IsDirectory = false);
 
 /// <summary>
 /// COM IDataObject implementing CFSTR_FILEDESCRIPTORW + CFSTR_FILECONTENTS (TYMED_ISTREAM)
@@ -35,6 +36,7 @@ public sealed class VirtualFileDataObject : ComIDataObject
     private const uint FD_FILESIZE = 0x00000040;
     private const uint FD_UNICODE = 0x80000000;
     private const uint FILE_ATTRIBUTE_NORMAL = 0x00000080;
+    private const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
 
     private static readonly short CfFileDescriptorW = (short)RegisterClipboardFormat("FileGroupDescriptorW");
     private static readonly short CfFileContents = (short)RegisterClipboardFormat("FileContents");
@@ -127,7 +129,13 @@ public sealed class VirtualFileDataObject : ComIDataObject
             var index = format.lindex;
             if (index < 0 || index >= _items.Count)
                 Marshal.ThrowExceptionForHR(DV_E_LINDEX);
+            if (_items[index].IsDirectory)
+                Marshal.ThrowExceptionForHR(DV_E_FORMATETC);
+            // CA2000: ownership of ManagedComStream is handed to OLE through the STGMEDIUM
+            // interface pointer; the caller releases it with ReleaseStgMedium.
+#pragma warning disable CA2000
             var comStream = new ManagedComStream(_items[index]);
+#pragma warning restore CA2000
             var unk = Marshal.GetComInterfaceForObject<ManagedComStream, ComIStream>(comStream);
             medium = new STGMEDIUM
             {
@@ -152,7 +160,10 @@ public sealed class VirtualFileDataObject : ComIDataObject
         {
             if ((format.tymed & TYMED.TYMED_ISTREAM) == 0)
                 return DV_E_TYMED;
-            return format.lindex == -1 || (format.lindex >= 0 && format.lindex < _items.Count) ? S_OK : DV_E_LINDEX;
+            // Must agree with GetData, which only serves concrete non-directory item indices
+            // (a wildcard lindex of -1 would be accepted here and then rejected there).
+            return format.lindex >= 0 && format.lindex < _items.Count && !_items[format.lindex].IsDirectory
+                ? S_OK : DV_E_LINDEX;
         }
         return DV_E_FORMATETC;
     }
@@ -205,9 +216,10 @@ public sealed class VirtualFileDataObject : ComIDataObject
         {
             var item = items[i];
             var offset = 4 + i * descSize;
-            var flags = FD_ATTRIBUTES | FD_WRITESTIME | FD_FILESIZE | FD_UNICODE;
+            var flags = FD_ATTRIBUTES | FD_WRITESTIME | FD_UNICODE | (item.IsDirectory ? 0u : FD_FILESIZE);
             BitConverter.TryWriteBytes(buffer.AsSpan(offset, 4), flags);
-            BitConverter.TryWriteBytes(buffer.AsSpan(offset + 36, 4), FILE_ATTRIBUTE_NORMAL);
+            BitConverter.TryWriteBytes(buffer.AsSpan(offset + 36, 4),
+                item.IsDirectory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL);
             long fileTime = 0;
             try
             {
@@ -219,9 +231,12 @@ public sealed class VirtualFileDataObject : ComIDataObject
                 fileTime = 0;
             }
             BitConverter.TryWriteBytes(buffer.AsSpan(offset + 56, 8), fileTime);
-            // nFileSizeHigh at +64, nFileSizeLow at +68
-            BitConverter.TryWriteBytes(buffer.AsSpan(offset + 64, 4), (uint)(item.Length >> 32));
-            BitConverter.TryWriteBytes(buffer.AsSpan(offset + 68, 4), (uint)(item.Length & 0xFFFFFFFFUL));
+            // nFileSizeHigh at +64, nFileSizeLow at +68 (directory descriptors leave them zero)
+            if (!item.IsDirectory)
+            {
+                BitConverter.TryWriteBytes(buffer.AsSpan(offset + 64, 4), (uint)(item.Length >> 32));
+                BitConverter.TryWriteBytes(buffer.AsSpan(offset + 68, 4), (uint)(item.Length & 0xFFFFFFFFUL));
+            }
             // cFileName (WCHAR[260]) at +72
             var name = item.FileName ?? string.Empty;
             if (name.Length > 259)

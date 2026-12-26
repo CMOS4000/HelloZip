@@ -10,5 +10,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="HelloZip.Core.Tests" />
     <InternalsVisibleTo Include="HelloZip.Worker" />
+    <InternalsVisibleTo Include="HelloZip.Engine.Tests" />
   </ItemGroup>
 </Project>

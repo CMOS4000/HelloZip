@@ -415,6 +415,27 @@ public partial class SettingsWindow : Window
         }
     }
 
+    private void CopyDiagnostics_Click(object sender, RoutedEventArgs e)
+    {
+        var title = LocalizationService.T("Settings.DiagnosticsTitle", "诊断信息");
+        if (!DiagnosticsService.TryCopy(DiagnosticsService.BuildReport(_session)))
+        {
+            MessageDialog.Error(
+                this,
+                LocalizationService.T("Settings.DiagnosticsCopyFailed", "无法访问剪贴板，诊断信息复制失败。"),
+                title);
+            return;
+        }
+        CopyDiagnosticsButton.Content = LocalizationService.T("Common.CopyDiagnosticsDone", "已复制");
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            CopyDiagnosticsButton.Content = LocalizationService.T("Common.CopyDiagnostics", "复制诊断信息");
+        };
+        timer.Start();
+    }
+
     private void ProjectLink_RequestNavigate(object sender, RequestNavigateEventArgs e)
     {
         e.Handled = true;

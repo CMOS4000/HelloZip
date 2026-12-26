@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Text;
@@ -52,6 +53,11 @@ internal static class Program
             ("single-file .tar.* names wrap a real tar (ustar)", SingleFileTarCompoundWraps),
             ("ACL access denied is not misreported as a password failure", FileAccessDeniedIsOperationFailure),
             ("hz.deps.json has no WPF dependencies", NoWpfDependencies),
+            ("tar-wrap rejects output inside input dir and unsupported alias", TarWrapSelfEmbedAndAliasRejected),
+            ("follow-up hardening: strip paths, control chars, zone, self-embed, many dirs", FollowupHardening),
+            ("password sources: --password-stdin, HZ_PASSWORD, priority and no echo", PasswordInputSources),
+            ("output language selection --lang zh|en", LanguageSelection),
+            ("diagnostics: --version --verbose and diag", DiagnosticsOutput),
         };
 
         try
@@ -127,17 +133,23 @@ internal static class Program
     private static CliResult RunCli(params string[] args) => RunCliIn(null, null, args);
 
     private static CliResult RunCliIn(string? workingDirectory, IDictionary<string, string>? environment, params string[] args)
+        => RunCliWithInput(null, workingDirectory, environment, args);
+
+    private static CliResult RunCliWithInput(string? standardInput, string? workingDirectory, IDictionary<string, string>? environment, params string[] args)
     {
         var info = new ProcessStartInfo(_hzPath)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
             WorkingDirectory = workingDirectory ?? _root,
         };
+        // Never let a password from the developer machine leak into the test process.
+        info.Environment.Remove("HZ_PASSWORD");
         if (environment is not null)
         {
             foreach (var pair in environment) info.Environment[pair.Key] = pair.Value;
@@ -146,6 +158,9 @@ internal static class Program
         using var process = Process.Start(info) ?? throw new Exception("Could not start hz.exe.");
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
+        if (standardInput is not null)
+            process.StandardInput.Write(standardInput);
+        process.StandardInput.Close();
         if (!process.WaitForExit(180_000))
         {
             try { process.Kill(entireProcessTree: true); } catch { }
@@ -318,6 +333,47 @@ internal static class Program
         Expect(0, "extract multi tar", "x", multiTar, "-o", multiOut);
         Equal("first file", ReadText(Path.Combine(multiOut, "first.txt")), "first wrapped file");
         Equal("second file", ReadText(Path.Combine(multiOut, "second.txt")), "second wrapped file");
+
+        // An explicit -f must agree with an output extension that promises a format. The old
+        // behavior silently produced zstd bytes in a file named mismatch.tar.gz.
+        var mismatch = PathOf("mismatch.tar.gz");
+        var mismatchResult = RunCli("a", mismatch, first, "-f", "zstd");
+        Equal(2, mismatchResult.ExitCode, "an explicit format that contradicts the output extension is a usage error\n" + mismatchResult.Both);
+        Check(!File.Exists(mismatch), "a rejected format mismatch must not create an output file");
+        var containerMismatch = PathOf("containerMismatch.7z");
+        Equal(2, RunCli("a", containerMismatch, first, "-f", "zip").ExitCode,
+            "an explicit zip format with a .7z output name must be rejected");
+        Check(!File.Exists(containerMismatch), "a container format mismatch must not create an output file");
+        // A name without a recognised archive extension carries no promise and stays allowed.
+        var unknownExtension = PathOf("payload.bin");
+        Expect(0, "explicit format with an opaque extension", "a", unknownExtension, first, "-f", "zstd");
+        using (var opaque = Json(Expect(0, "list opaque-extension zstd output", "l", unknownExtension, "--json")))
+            Equal("zstd", opaque.RootElement.GetProperty("format").GetString(), "explicit format applies to an opaque extension");
+
+        // Single-file stream output whose name uses a TAR alias must still contain a real TAR
+        // layer: .tar.tzst / .tar.txz / .tar.tbz2 / .tzst (previously only .tar.<canonical>).
+        foreach (var (aliasName, formatKey) in new[]
+                 {
+                     ("alias-tar.tzst", "zstd"), ("alias-tar.txz", "xz"),
+                     ("alias-tar.tbz2", "bzip2"),
+                 })
+        {
+            var aliasPath = PathOf(aliasName);
+            Expect(0, $"single-file stream alias {aliasName}", "a", aliasPath, first, "-f", formatKey);
+            using var aliasList = Json(Expect(0, $"list {aliasName}", "l", aliasPath, "--json"));
+            Check(!aliasList.RootElement.GetProperty("entries")[0].GetProperty("path").GetString()!
+                    .EndsWith(".txt", StringComparison.OrdinalIgnoreCase),
+                $"{aliasName} must wrap the input into a TAR entry");
+            var aliasOut = PathOf("out-" + aliasName);
+            Expect(0, $"extract {aliasName}", "x", aliasPath, "-o", aliasOut);
+            var inner = Directory.GetFiles(aliasOut).Single();
+            using var innerStream = File.OpenRead(inner);
+            var magic = new byte[262];
+            var read = innerStream.ReadAtLeast(magic, magic.Length, throwOnEndOfStream: false);
+            Check(read == 262 && magic[257] == (byte)'u' && magic[258] == (byte)'s' &&
+                  magic[259] == (byte)'t' && magic[260] == (byte)'a' && magic[261] == (byte)'r',
+                $"{aliasName} must contain a real ustar TAR layer");
+        }
 
         var privateTemp = PathOf("private-temp");
         Directory.CreateDirectory(privateTemp);
@@ -538,6 +594,21 @@ internal static class Program
             var paths = listing.RootElement.GetProperty("entries").EnumerateArray()
                 .Select(e => e.GetProperty("path").GetString()).ToArray();
             Check(paths.Length == 1 && paths[0] == "append-second.txt", "overwrite should replace archive contents");
+        }
+
+        // Output == input must be rejected before any file is touched, for both container
+        // and stream formats. Container update would embed the old archive in itself; stream
+        // compression would discard the original after reading it.
+        var selfInput = PathOf("self-overwrite-source.txt");
+        WriteText(selfInput, "source content that must survive a rejected self-overwrite");
+        var selfHash = Sha256File(selfInput);
+        foreach (var format in new[] { "7z", "zstd" })
+        {
+            var selfResult = Expect(2, $"self-overwrite rejected for {format}",
+                "a", selfInput, selfInput, "-f", format, "--overwrite");
+            Equal(selfHash, Sha256File(selfInput), $"self-overwrite {format} must leave the source unchanged");
+            Check(selfResult.StandardError.Contains("不能与输入路径相同", StringComparison.Ordinal),
+                $"self-overwrite {format} should explain the same-path rejection: {selfResult.StandardError}");
         }
     }
 
@@ -762,5 +833,279 @@ internal static class Program
             throw new TimeoutException(executable + " timed out");
         }
         return new CliResult(process.ExitCode, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult(), executable);
+    }
+
+    private static void TarWrapSelfEmbedAndAliasRejected()
+    {
+        var dir = Path.Combine(_root, "tar-self");
+        Directory.CreateDirectory(dir);
+        var payload = Path.Combine(dir, "payload.txt");
+        File.WriteAllText(payload, "hello");
+        var selfOut = Path.Combine(dir, "bundle.tar.gz");
+        File.WriteAllText(selfOut, "old-archive");
+
+        var selfRes = RunCli("a", selfOut, dir, "--overwrite");
+        Equal(2, selfRes.ExitCode, "tar-wrap overwrite inside directory input must exit 2\n" + selfRes.Both);
+
+        var tzOut = Path.Combine(_root, "single.tz");
+        var tzRes = RunCli("a", tzOut, payload);
+        Equal(2, tzRes.ExitCode, "unsupported .tz alias must exit 2 instead of falling back to 7z\n" + tzRes.Both);
+        Check(!File.Exists(tzOut), "unsupported .tz alias must not write a disguised 7z file");
+    }
+
+    private static void FollowupHardening()
+    {
+        var dir = PathOf("followup");
+        Directory.CreateDirectory(dir);
+
+        // 1) --strip must not turn absolute/dot-dot paths into accepted relative paths.
+        foreach (var (label, badName) in new[] { ("drive", "C:\\evil\\x.txt"), ("dotdot", "..\\evil\\x.txt") })
+        {
+            var badZip = Path.Combine(dir, "bad-" + label + ".zip");
+            using (var zip = ZipFile.Open(badZip, ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry(badName);
+                using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
+                writer.Write("x");
+            }
+            var outDir = Path.Combine(dir, "bad-out-" + label);
+            var res = RunCli("x", badZip, "-o", outDir, "--strip");
+            Equal(1, res.ExitCode, $"--strip must reject {badName}\n" + res.Both);
+            Check(!Directory.Exists(outDir) || !Directory.EnumerateFiles(outDir, "*", SearchOption.AllDirectories).Any(),
+                $"no file may be extracted for rejected path {badName}");
+        }
+
+        // 2) Control characters in archive entry names are escaped in text output.
+        var ctrlZip = Path.Combine(dir, "ctrl.zip");
+        using (var zip = ZipFile.Open(ctrlZip, ZipArchiveMode.Create))
+        {
+            using (var w = new StreamWriter(zip.CreateEntry("evil\u001b]52;c;x\u0007name.txt").Open())) w.Write("a");
+            using (var w = new StreamWriter(zip.CreateEntry("line\nbreak.txt").Open())) w.Write("b");
+        }
+        var ctrl = Expect(0, "list control-char archive", "l", ctrlZip);
+        Check(!ctrl.StandardOutput.Contains('\u001b'), "raw ESC must not reach stdout");
+        Check(ctrl.StandardOutput.Contains("\\x1B", StringComparison.Ordinal), "ESC is escaped visibly");
+        Check(ctrl.StandardOutput.Contains("\\x0A", StringComparison.Ordinal), "newline is escaped visibly");
+
+        // 3) CLI extraction propagates Zone.Identifier to extracted files.
+        var zoneSrc = Path.Combine(dir, "zone-payload.txt");
+        WriteText(zoneSrc, "zone-data");
+        var zoneZip = Path.Combine(dir, "zone.zip");
+        Expect(0, "create zone archive", "a", zoneZip, zoneSrc);
+        const string zoneText = "[ZoneTransfer]\r\nZoneId=3\r\n";
+        File.WriteAllText(zoneZip + ":Zone.Identifier", zoneText, Encoding.ASCII);
+        var zoneOut = Path.Combine(dir, "zone-out");
+        Expect(0, "extract zone archive", "x", zoneZip, "-o", zoneOut);
+        Equal(zoneText, File.ReadAllText(Path.Combine(zoneOut, "zone-payload.txt") + ":Zone.Identifier"),
+            "CLI extraction must propagate Zone.Identifier");
+
+        // 4) Overwriting an existing archive inside its own directory input is rejected for all formats.
+        foreach (var ext in new[] { "7z", "zip", "tar" })
+        {
+            var input = Path.Combine(dir, "self-" + ext);
+            Directory.CreateDirectory(input);
+            WriteText(Path.Combine(input, "p.txt"), "payload");
+            var output = Path.Combine(input, "bundle." + ext);
+            Expect(0, $"create {ext} inside input", "a", output, input);
+            var before = File.ReadAllBytes(output);
+            var res = RunCli("a", output, input, "--overwrite");
+            Equal(2, res.ExitCode, $"{ext} overwrite inside input dir must exit 2\n" + res.Both);
+            Check(File.ReadAllBytes(output).SequenceEqual(before), $"{ext} archive must be unchanged after rejection");
+        }
+
+        // 5) Directory handle cache supports more than 1024 directories in one archive.
+        var manyZip = Path.Combine(dir, "many-dirs.zip");
+        using (var zip = ZipFile.Open(manyZip, ZipArchiveMode.Create))
+        {
+            for (var i = 0; i < 1300; i++)
+                zip.CreateEntry($"d{i:0000}/");
+        }
+        var manyOut = Path.Combine(dir, "many-out");
+        Expect(0, "extract 1300-directory archive", "x", manyZip, "-o", manyOut);
+        Equal(1300, Directory.GetDirectories(manyOut).Length, "all 1300 directories extracted");
+    }
+
+    private static void PasswordInputSources()
+    {
+        var dir = PathOf("password-sources");
+        Directory.CreateDirectory(dir);
+        var input = Path.Combine(dir, "secret.txt");
+        WriteText(input, "password source payload");
+        var archive = Path.Combine(dir, "secret-he.7z");
+        const string right = "stdin-env-right-pw";
+        const string wrong = "stdin-env-wrong-pw";
+        Expect(0, "create encrypted 7z baseline", "a", archive, input, "-p", right, "--he");
+
+        // --password-stdin reads exactly one line and strips the trailing CRLF/LF.
+        foreach (var lineEnding in new[] { "\r\n", "\n", "" })
+        {
+            var stdin = RunCliWithInput(right + lineEnding, null, null, "t", archive, "--password-stdin");
+            Equal(0, stdin.ExitCode, $"--password-stdin with line ending '{lineEnding.Replace("\r", "\\r").Replace("\n", "\\n")}' must succeed\n" + stdin.Both);
+            Check(!stdin.Both.Contains(right, StringComparison.Ordinal), "password must never be echoed");
+        }
+        var stdinList = RunCliWithInput(right + "\r\n", null, null, "l", archive, "--password-stdin", "--json");
+        using (var doc = Json(stdinList))
+            Check(doc.RootElement.GetProperty("headersEncrypted").GetBoolean(), "stdin password should open encrypted headers");
+        Check(!stdinList.Both.Contains(right, StringComparison.Ordinal), "password must never be echoed in JSON listing");
+        var stdinExtract = Path.Combine(dir, "stdin-out");
+        var extracted = RunCliWithInput(right + "\r\n", null, null, "x", archive, "-o", stdinExtract, "--password-stdin");
+        Equal(0, extracted.ExitCode, "extract with --password-stdin\n" + extracted.Both);
+        Equal("password source payload", ReadText(Path.Combine(stdinExtract, "secret.txt")), "stdin password extraction content");
+
+        // HZ_PASSWORD environment variable works when no explicit option is given.
+        var env = new Dictionary<string, string> { ["HZ_PASSWORD"] = right };
+        var envTest = RunCliIn(null, env, "t", archive);
+        Equal(0, envTest.ExitCode, "HZ_PASSWORD must authenticate\n" + envTest.Both);
+        Check(!envTest.Both.Contains(right, StringComparison.Ordinal), "env password must never be echoed");
+        var envExtract = Path.Combine(dir, "env-out");
+        var envResult = RunCliIn(null, env, "x", archive, "-o", envExtract);
+        Equal(0, envResult.ExitCode, "extract with HZ_PASSWORD\n" + envResult.Both);
+        Equal("password source payload", ReadText(Path.Combine(envExtract, "secret.txt")), "env password extraction content");
+        var envCreate = Path.Combine(dir, "env-created.zip");
+        var envCreateResult = RunCliIn(null, env, "a", envCreate, input);
+        Equal(0, envCreateResult.ExitCode, "create encrypted zip with HZ_PASSWORD\n" + envCreateResult.Both);
+        Expect(0, "test env-created archive with -p", "t", envCreate, "-p", right);
+
+        // Empty stdin / no stdin data is a usage error; an empty environment variable is ignored
+        // and behaves like a missing password (exit 3 for an encrypted archive).
+        Equal(2, RunCliWithInput("\n", null, null, "t", archive, "--password-stdin").ExitCode, "empty stdin line is a usage error");
+        Equal(2, RunCliWithInput("", null, null, "t", archive, "--password-stdin").ExitCode, "closed stdin is a usage error");
+        Equal(3, RunCliIn(null, new Dictionary<string, string> { ["HZ_PASSWORD"] = "" }, "t", archive).ExitCode,
+            "empty HZ_PASSWORD must be treated as absent");
+
+        // Wrong passwords via stdin / env exit 3 and are never echoed.
+        var wrongStdin = RunCliWithInput(wrong + "\r\n", null, null, "t", archive, "--password-stdin");
+        Equal(3, wrongStdin.ExitCode, "wrong stdin password must exit 3\n" + wrongStdin.Both);
+        Check(!wrongStdin.Both.Contains(wrong, StringComparison.Ordinal), "wrong stdin password must never be echoed");
+        var wrongEnv = RunCliIn(null, new Dictionary<string, string> { ["HZ_PASSWORD"] = wrong }, "t", archive);
+        Equal(3, wrongEnv.ExitCode, "wrong env password must exit 3\n" + wrongEnv.Both);
+        Check(!wrongEnv.Both.Contains(wrong, StringComparison.Ordinal), "wrong env password must never be echoed");
+
+        // Priority: -p > --password-stdin > HZ_PASSWORD.
+        var wrongEnvMap = new Dictionary<string, string> { ["HZ_PASSWORD"] = wrong };
+        var pWins = RunCliWithInput(wrong + "\r\n", null, wrongEnvMap, "t", archive, "--password-stdin", "-p", right);
+        Equal(0, pWins.ExitCode, "-p must take priority over --password-stdin and HZ_PASSWORD\n" + pWins.Both);
+        Check(!pWins.Both.Contains(right, StringComparison.Ordinal) && !pWins.Both.Contains(wrong, StringComparison.Ordinal),
+            "passwords must never be echoed");
+        var stdinWins = RunCliWithInput(right + "\r\n", null, wrongEnvMap, "t", archive, "--password-stdin");
+        Equal(0, stdinWins.ExitCode, "--password-stdin must take priority over HZ_PASSWORD\n" + stdinWins.Both);
+        // Creating an archive with --password-stdin (all input options share the same password source).
+        var created = Path.Combine(dir, "stdin-created.zip");
+        var createdResult = RunCliWithInput(right + "\r\n", null, wrongEnvMap, "a", created, input, "--password-stdin");
+        Equal(0, createdResult.ExitCode, "create encrypted archive with --password-stdin\n" + createdResult.Both);
+        Check(!createdResult.Both.Contains(right, StringComparison.Ordinal), "creation password must never be echoed");
+        Expect(0, "test archive created with stdin password", "t", created, "-p", right);
+
+        // --help documents both new password sources.
+        var help = Expect(0, "help", "--help");
+        Check(help.StandardOutput.Contains("--password-stdin", StringComparison.Ordinal), "help must document --password-stdin");
+        Check(help.StandardOutput.Contains("HZ_PASSWORD", StringComparison.Ordinal), "help must document HZ_PASSWORD");
+    }
+
+    private static void LanguageSelection()
+    {
+        var defaultHelp = Expect(0, "default help", "--help");
+        Check(defaultHelp.StandardOutput.Contains("用法:", StringComparison.Ordinal), "default CLI language must stay Chinese");
+        Check(!defaultHelp.StandardOutput.Contains("Usage:", StringComparison.Ordinal), "default help must not switch to English");
+
+        var englishHelp = Expect(0, "english help", "--help", "--lang", "en");
+        Check(englishHelp.StandardOutput.Contains("Usage:", StringComparison.Ordinal), "--lang en help must be English");
+        Check(englishHelp.StandardOutput.Contains("Exit codes:", StringComparison.Ordinal), "--lang en help must document exit codes");
+        var englishSubHelp = Expect(0, "english subcommand help", "l", "--help", "--lang", "en");
+        Check(englishSubHelp.StandardOutput.Contains("Usage:", StringComparison.Ordinal), "subcommand help must honour --lang en");
+        var equalsForm = Expect(0, "english help via --lang=en", "--lang=en", "--help");
+        Check(equalsForm.StandardOutput.Contains("Usage:", StringComparison.Ordinal), "--lang=en must be accepted");
+
+        var englishFormats = Expect(0, "english formats", "--lang", "en", "formats");
+        Check(englishFormats.StandardOutput.Contains("Dual-engine capabilities: 65 formats / 36 codecs", StringComparison.Ordinal),
+            "--lang en formats must localize capability summary: " + englishFormats.StandardOutput);
+        Check(!englishFormats.StandardOutput.Contains("双引擎能力", StringComparison.Ordinal), "English output must not contain Chinese summary");
+        var chineseFormats = Expect(0, "chinese formats", "formats");
+        Check(chineseFormats.StandardOutput.Contains("双引擎能力: 65 种格式 / 36 种编解码器", StringComparison.Ordinal),
+            "default formats output must remain Chinese");
+        Expect(0, "english formats json", "--lang", "en", "formats", "--json");
+
+        var englishUsage = RunCli("--lang", "en", "l");
+        Equal(2, englishUsage.ExitCode, "missing positional with --lang en exits 2");
+        Check(englishUsage.StandardError.Contains("Incorrect number of arguments", StringComparison.Ordinal),
+            "usage error must be English: " + englishUsage.StandardError);
+        Check(englishUsage.StandardError.Contains("Run 'hz --help' for usage.", StringComparison.Ordinal),
+            "usage hint must be English: " + englishUsage.StandardError);
+        var chineseUsage = RunCli("l");
+        Equal(2, chineseUsage.ExitCode, "missing positional without --lang exits 2");
+        Check(chineseUsage.StandardError.Contains("参数数量不正确", StringComparison.Ordinal), "default usage error must stay Chinese");
+        Check(chineseUsage.StandardError.Contains("使用 'hz --help' 查看用法。", StringComparison.Ordinal), "default usage hint must stay Chinese");
+
+        var englishUnknown = RunCli("--lang", "en", "nope");
+        Equal(2, englishUnknown.ExitCode, "unknown subcommand exits 2");
+        Check(englishUnknown.StandardError.Contains("Unknown subcommand 'nope'.", StringComparison.Ordinal),
+            "unknown subcommand must be English: " + englishUnknown.StandardError);
+        var englishUnknownOption = RunCli("--lang", "en", "l", PathOf("missing.7z"), "--bogus");
+        Equal(2, englishUnknownOption.ExitCode, "unknown option exits 2");
+        Check(englishUnknownOption.StandardError.Contains("Unknown option '--bogus'.", StringComparison.Ordinal),
+            "unknown option must be English: " + englishUnknownOption.StandardError);
+        var englishExtractConflict = RunCli("--lang", "en", "x", PathOf("missing.zip"), "--skip", "--overwrite");
+        Equal(2, englishExtractConflict.ExitCode, "conflicting extract policies exit 2");
+        Check(englishExtractConflict.StandardError.Contains("Only one of --overwrite, --skip, or --rename", StringComparison.Ordinal),
+            "extract policy error must be English: " + englishExtractConflict.StandardError);
+        var englishAddUsage = RunCli("--lang", "en", "a");
+        Equal(2, englishAddUsage.ExitCode, "a without inputs exits 2");
+        Check(englishAddUsage.StandardError.Contains("a requires an output path and at least one input path", StringComparison.Ordinal),
+            "add usage error must be English: " + englishAddUsage.StandardError);
+
+        // Exit codes stay identical across languages for the same failure.
+        var zhMissing = RunCli("l", PathOf("does-not-exist.zip"));
+        var enMissing = RunCli("--lang", "en", "l", PathOf("does-not-exist.zip"));
+        Equal(zhMissing.ExitCode, enMissing.ExitCode, "exit code must not depend on --lang");
+        Equal(1, enMissing.ExitCode, "missing archive still exits 1");
+        Check(enMissing.StandardError.StartsWith("hz: ", StringComparison.Ordinal), "errors keep the hz: prefix");
+
+        // JSON listing is language-independent and --lang works after the subcommand too.
+        var input = PathOf("lang-sample.txt");
+        WriteText(input, "lang sample");
+        var archive = PathOf("lang-sample.zip");
+        Expect(0, "create lang sample", "a", archive, input);
+        using (var json = Json(Expect(0, "json listing with --lang en", "l", archive, "--json", "--lang", "en")))
+            Equal("zip", json.RootElement.GetProperty("format").GetString(), "JSON listing unaffected by --lang");
+
+        // A password value that literally spells --lang must not be eaten as a language option.
+        var dashed = PathOf("dash-lang.zip");
+        const string dashedPassword = "--lang";
+        Expect(0, "create archive with password named --lang", "a", dashed, input, "-p", dashedPassword);
+        Expect(0, "test archive with password named --lang", "t", dashed, "-p", dashedPassword);
+
+        var invalid = RunCli("--lang", "fr", "formats");
+        Equal(2, invalid.ExitCode, "unsupported language must be a usage error");
+        Check(invalid.StandardError.Contains("不支持的语言", StringComparison.Ordinal), "invalid language error uses default language: " + invalid.StandardError);
+        Equal(2, RunCli("--lang").ExitCode, "--lang without a value is a usage error");
+    }
+
+    private static void DiagnosticsOutput()
+    {
+        var expectedVersion = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.8.1";
+        var verbose = Expect(0, "--version --verbose", "--version", "--verbose");
+        Check(verbose.StandardOutput.StartsWith("hz " + expectedVersion, StringComparison.Ordinal),
+            "verbose version output starts with the version line");
+        Check(verbose.StandardOutput.Contains("HelloZip diagnostics", StringComparison.Ordinal), "verbose output includes diagnostics header");
+        Check(verbose.StandardOutput.Contains("abi=3", StringComparison.Ordinal), "verbose output includes ABI");
+        Check(verbose.StandardOutput.Contains("backend_zs_pin_match=yes", StringComparison.Ordinal),
+            "staged ZS backend matches its pin: " + verbose.StandardOutput);
+        Check(verbose.StandardOutput.Contains("backend_official_pin_match=yes", StringComparison.Ordinal),
+            "staged official backend matches its pin");
+        Check(verbose.StandardOutput.Contains("d480e5f7acf03183dc8cd9fe341a06d34e768b3c6606c0db4aec2a7d0eb5098e", StringComparison.Ordinal),
+            "diagnostics includes the ZS SHA-256");
+        Check(verbose.StandardOutput.Contains("500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e", StringComparison.Ordinal),
+            "diagnostics includes the official SHA-256");
+        Check(!verbose.StandardError.Contains("Unhandled", StringComparison.OrdinalIgnoreCase), "diagnostics must not fail");
+
+        var diag = Expect(0, "diag", "diag");
+        Check(diag.StandardOutput.Contains("HelloZip diagnostics", StringComparison.Ordinal), "diag command prints diagnostics");
+        Check(diag.StandardOutput.Contains("version=" + expectedVersion, StringComparison.Ordinal), "diag includes version");
+        var diagEnglish = Expect(0, "diag with --lang en", "diag", "--lang", "en");
+        Check(diagEnglish.StandardOutput.Contains("HelloZip diagnostics", StringComparison.Ordinal), "diag works with --lang en");
+        Expect(2, "diag rejects positionals", "diag", "extra");
+
+        var help = Expect(0, "help mentions diag", "--help");
+        Check(help.StandardOutput.Contains("hz diag", StringComparison.Ordinal), "help documents the diag command");
     }
 }

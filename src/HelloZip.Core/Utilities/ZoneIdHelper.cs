@@ -79,6 +79,17 @@ public static class ZoneIdHelper
     public static bool IsMode2Extension(string? extension)
         => !string.IsNullOrEmpty(extension) && Mode2Extensions.Contains(extension);
 
+    public const int MaxZoneStreamBytes = 64 * 1024;
+    private const int ErrorFileNotFound = 2;
+    private const int ErrorPathNotFound = 3;
+    private const int ErrorNotSupported = 50;
+
+    /// <summary>
+    /// Reads the file's Zone.Identifier stream. Returns null when the stream does not exist
+    /// (or the volume does not support ADS). Any other open/read failure throws
+    /// <see cref="IOException"/> so callers can distinguish "no zone" from "could not read"
+    /// instead of silently reporting successful propagation.
+    /// </summary>
     public static byte[]? ReadZoneStream(string filePath)
     {
         if (string.IsNullOrWhiteSpace(filePath))
@@ -86,13 +97,30 @@ public static class ZoneIdHelper
         var extended = ToExtendedPath(filePath);
         var handle = CreateFileW(extended + ":Zone.Identifier", GENERIC_READ, FILE_SHARE_ALL, 0, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, 0);
         if (handle == InvalidHandle || handle == 0)
-            return null;
+        {
+            var error = Marshal.GetLastWin32Error();
+            if (error is ErrorFileNotFound or ErrorPathNotFound or ErrorNotSupported)
+                return null;
+            throw new IOException($"无法读取 Zone.Identifier 流（Win32 错误 {error}）：{filePath}");
+        }
         try
         {
             var buffer = new byte[4096];
-            if (!ReadFile(handle, buffer, (uint)buffer.Length, out var read, 0) || read == 0)
-                return null;
-            return buffer[..(int)read];
+            using var ms = new MemoryStream();
+            while (true)
+            {
+                if (!ReadFile(handle, buffer, (uint)buffer.Length, out var read, 0))
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    throw new IOException($"读取 Zone.Identifier 流失败（Win32 错误 {error}）：{filePath}");
+                }
+                if (read == 0)
+                    break;
+                if (ms.Length + read > MaxZoneStreamBytes)
+                    throw new InvalidDataException($"Zone.Identifier stream exceeds the {MaxZoneStreamBytes}-byte safety limit.");
+                ms.Write(buffer, 0, (int)read);
+            }
+            return ms.Length == 0 ? null : ms.ToArray();
         }
         finally
         {
@@ -242,6 +270,7 @@ public sealed class ZoneIdPropagator
 {
     private readonly uint _mode;
     private readonly byte[]? _zoneBytes;
+    private readonly bool _zoneReadFailed;
     private readonly ConcurrentDictionary<string, byte> _seen = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -262,7 +291,11 @@ public sealed class ZoneIdPropagator
         }
         catch
         {
+            // A stream that exists but cannot be read (for example one larger than the
+            // 64 KiB safety limit) must not be silently treated as "no zone": surface it
+            // as a propagation failure so callers can report it.
             _zoneBytes = null;
+            _zoneReadFailed = true;
         }
     }
 
@@ -274,7 +307,11 @@ public sealed class ZoneIdPropagator
     /// </summary>
     public int Propagate(string filePath)
     {
-        if (_mode == 0 || _zoneBytes is null)
+        if (_mode == 0)
+            return 0;
+        if (_zoneReadFailed)
+            return 1;
+        if (_zoneBytes is null)
             return 0;
         if (string.IsNullOrWhiteSpace(filePath))
             return 1;

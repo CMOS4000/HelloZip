@@ -16,6 +16,9 @@ public static class PathNameRules
     {
         if (string.IsNullOrWhiteSpace(name))
             return false;
+        // NTFS limits a single path component to 255 UTF-16 code units.
+        if (name.Length > 255)
+            return false;
         if (name is "." or "..")
             return false;
         // Windows strips trailing spaces and dots from a path segment, so "folder " / "folder." alias
@@ -28,5 +31,30 @@ public static class PathNameRules
             return false;
         var stem = name.Split('.')[0].TrimEnd(' ');
         return !ReservedDeviceNames.Contains(stem, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Validates an archive-relative path for use as a virtual file drag-out descriptor name.
+    /// Every component must be a legal Windows file name; dot segments, drive/ADS colons,
+    /// trailing dots/spaces, reserved device names and control characters are rejected.
+    /// Returns the normalized backslash-separated relative path.
+    /// </summary>
+    public static bool TryNormalizeRelativePath(string? rawPath, out string normalized)
+    {
+        normalized = string.Empty;
+        if (string.IsNullOrEmpty(rawPath))
+            return false;
+        var segments = rawPath.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+            return false;
+        var parts = new List<string>(segments.Length);
+        foreach (var segment in segments)
+        {
+            if (!IsValidSubfolderName(segment))
+                return false;
+            parts.Add(segment);
+        }
+        normalized = string.Join('\\', parts);
+        return true;
     }
 }

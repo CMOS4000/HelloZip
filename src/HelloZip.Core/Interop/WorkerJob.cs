@@ -9,6 +9,7 @@ internal sealed class WorkerJob : IDisposable
     private const uint JobObjectExtendedLimitInformationClass = 9;
     private const uint JobObjectLimitKillOnJobClose = 0x00002000;
     private const uint JobObjectLimitActiveProcess = 0x00000008;
+    private const uint JobObjectLimitJobMemory = 0x00000200;
 
     private IntPtr _handle;
 
@@ -22,8 +23,17 @@ internal sealed class WorkerJob : IDisposable
         try
         {
             var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
-            info.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose | JobObjectLimitActiveProcess;
+            info.BasicLimitInformation.LimitFlags =
+                JobObjectLimitKillOnJobClose | JobObjectLimitActiveProcess | JobObjectLimitJobMemory;
             info.BasicLimitInformation.ActiveProcessLimit = 1;
+            var totalRam = (ulong)Math.Max(0, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
+            // Cap the worker at 75% of RAM (clamped to [2 GiB, 16 GiB]) so runaway
+            // archives/allocations cannot exhaust host memory while large legitimate
+            // LZMA2 compressions still succeed.
+            var limitBytes = totalRam > 0
+                ? Math.Clamp(totalRam * 3 / 4, 2UL << 30, 16UL << 30)
+                : 4UL << 30;
+            info.JobMemoryLimit = checked((UIntPtr)limitBytes);
             if (!SetInformationJobObject(handle, JobObjectExtendedLimitInformationClass, ref info, (uint)Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()))
                 throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Could not configure worker Job Object limits.");
             return new WorkerJob(handle);
@@ -38,7 +48,7 @@ internal sealed class WorkerJob : IDisposable
     public void Assign(Process process)
     {
         ArgumentNullException.ThrowIfNull(process);
-        if (_handle == IntPtr.Zero) throw new ObjectDisposedException(nameof(WorkerJob));
+        ObjectDisposedException.ThrowIf(_handle == IntPtr.Zero, nameof(WorkerJob));
         if (!AssignProcessToJobObject(_handle, process.Handle))
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Could not assign the worker process to its Job Object.");
     }

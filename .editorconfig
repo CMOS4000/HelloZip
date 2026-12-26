@@ -1,0 +1,37 @@
+root = true
+
+# Q4 static analysis policy (see docs/STATIC_ANALYSIS.md).
+# Shipped projects enable .NET analyzers at AnalysisLevel=latest-recommended in
+# Directory.Build.props; test projects opt out. Rules below are either explicitly
+# enabled because they catch real reliability/security bugs, or disabled with a
+# justification. Keep the build at 0 warnings: Verify-HelloZip.ps1 fails on any CAxxxx line.
+
+[*.cs]
+
+# --- High-value rules kept on as warnings (and treated as errors by TreatWarningsAsErrors) ---
+dotnet_diagnostic.CA2000.severity = warning   # Dispose objects before losing scope
+dotnet_diagnostic.CA2213.severity = warning   # Disposable fields should be disposed
+dotnet_diagnostic.CA1001.severity = warning   # Types that own disposable fields should be disposable
+dotnet_diagnostic.CA5392.severity = warning   # Use DefaultDllImportSearchPaths attribute for P/Invokes
+
+# --- Rules disabled with justification (all other latest-recommended rules stay active) ---
+# CA1031: Broad catches are deliberate at UI/worker best-effort boundaries and are reviewed
+# manually; enabling it would flood the build without a practical signal.
+dotnet_diagnostic.CA1031.severity = none
+# CA1305: UI string building intentionally follows the current user culture. Core/CLI hex
+# formatting was fixed to use CultureInfo.InvariantCulture manually.
+dotnet_diagnostic.CA1305.severity = none
+# CA2201: Self-test probes throw System.Exception to report failed assertions, and the COM
+# drag-data helper deliberately translates GlobalAlloc failure to OutOfMemoryException.
+dotnet_diagnostic.CA2201.severity = none
+# CA1822: WPF code-behind and instance services keep instance methods for readability and
+# test seams; marking them static would only cause churn.
+dotnet_diagnostic.CA1822.severity = none
+# CA1859: Concrete-type suggestions are micro-optimizations; interface/IReadOnlyList return
+# types are kept for API stability and readability.
+dotnet_diagnostic.CA1859.severity = none
+# CA1068: Existing public parameter order (CancellationToken before optional callbacks) is
+# kept for source compatibility with callers and tests.
+dotnet_diagnostic.CA1068.severity = none
+# CA1711: JsonFrameStream wraps a Stream and the name is descriptive.
+dotnet_diagnostic.CA1711.severity = none

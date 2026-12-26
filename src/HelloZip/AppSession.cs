@@ -75,6 +75,9 @@ public sealed class AppSession : IDisposable
 
     public string? EngineError => _engineError;
 
+    /// <summary>Currently created engine instance (null before the first use); never triggers a start.</summary>
+    public IArchiveEngine? CurrentEngine => _engine;
+
     public void ApplyResources()
     {
         Localization.ApplyUi(Settings.Language);
@@ -82,10 +85,15 @@ public sealed class AppSession : IDisposable
         FontHelper.ApplyToResources(Application.Current.Resources, Settings.FontFamily, Settings.FontSizeTenths);
     }
 
+    /// <summary>Structured outcome of the most recent settings save (permission denied, read-only, I/O failure, ...).</summary>
+    public RegistryWriteResult LastPersistResult { get; private set; } = RegistryWriteResult.Ok;
+
     public bool PersistSettings(HelloZipSettings settings)
     {
         var normalized = SettingsStore.Normalize(settings);
-        if (!SettingsStore.Save(normalized))
+        var result = SettingsStore.SaveDetailed(normalized);
+        LastPersistResult = result;
+        if (!result.Succeeded)
             return false;
         Settings = normalized;
         ApplyResources();

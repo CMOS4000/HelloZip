@@ -12,6 +12,25 @@ namespace {
 
 thread_local std::wstring g_startupError;
 
+// Holds every directory on a file's ancestor chain open without FILE_SHARE_DELETE for the
+// whole verify + load window (see PinAncestorDirectories). Renaming, deleting or replacing
+// any ancestor (including swapping it for a junction) requires DELETE access on that
+// directory, which the missing share bit denies; so the path LoadLibraryExW resolves cannot
+// be redirected after the SHA-256 check. Pinning only the immediate parent left higher
+// ancestors swappable.
+struct AncestorDirectoryPins
+{
+    std::vector<HANDLE> handles;
+
+    ~AncestorDirectoryPins()
+    {
+        for (HANDLE handle : handles) {
+            if (handle != INVALID_HANDLE_VALUE)
+                ::CloseHandle(handle);
+        }
+    }
+};
+
 // These pins are intentionally enforced in the native loader as well as by the
 // packaging/verification scripts. A renamed copy of the ZS DLL must never be
 // accepted into the "official" slot, because CAB/MSCF routing trusts that slot.
@@ -157,6 +176,23 @@ HRESULT LoadBackendModule(
             L"%s was not found at '%s': %s", label, absolute.c_str(),
             FormatLastWin32Error(error).c_str());
         return HRESULT_FROM_WIN32(error);
+    }
+
+    // Pin every ancestor directory without FILE_SHARE_DELETE for the whole verify + load
+    // window: a local attacker cannot rename an ancestor (or swap it for a junction) between
+    // the SHA-256 check and LoadLibraryExW resolving the path again.
+    AncestorDirectoryPins ancestorPins;
+    {
+        std::wstring failedPath;
+        DWORD pinError = 0;
+        const HRESULT pinHr = PinAncestorDirectories(
+            absolute, /*rejectReparsePoints=*/false, &ancestorPins.handles, &failedPath, &pinError);
+        if (FAILED(pinHr)) {
+            SetStartupError(
+                L"Could not pin the directory of %s '%s': %s",
+                label, failedPath.c_str(), FormatLastWin32Error(pinError).c_str());
+            return pinHr;
+        }
     }
 
     // Open the DLL without FILE_SHARE_WRITE or FILE_SHARE_DELETE and verify its
@@ -650,49 +686,67 @@ int32_t HZ_CreateEngine(
         return E_INVALIDARG;
     }
 
-    HZ_Engine* engine = new (std::nothrow) HZ_Engine();
-    if (!engine) {
+    HZ_Engine* engine = nullptr;
+    try {
+        engine = new (std::nothrow) HZ_Engine();
+        if (!engine) {
+            SetStartupError(L"Out of memory while creating HelloZip engine");
+            return E_OUTOFMEMORY;
+        }
+
+        HRESULT hr = LoadBackendModule(
+            &engine->zs, sevenZipDllPath, L"7-Zip ZS 7z.dll", false);
+        if (FAILED(hr)) {
+            EngineRelease(engine);
+            return hr;
+        }
+        hr = LoadBackendModule(
+            &engine->official, officialSevenZipDllPath, L"official 7-Zip 7z.dll", true);
+        if (FAILED(hr)) {
+            EngineRelease(engine);
+            return hr;
+        }
+
+        if (!BuildCapabilityMaps(engine)) {
+            SetStartupError(L"Could not enumerate the capabilities of the two 7-Zip backends");
+            EngineRelease(engine);
+            return E_FAIL;
+        }
+
+        *outEngine = engine;
+        return S_OK;
+    } catch (const std::bad_alloc&) {
+        if (engine)
+            EngineRelease(engine);
         SetStartupError(L"Out of memory while creating HelloZip engine");
         return E_OUTOFMEMORY;
-    }
-
-    HRESULT hr = LoadBackendModule(
-        &engine->zs, sevenZipDllPath, L"7-Zip ZS 7z.dll", false);
-    if (FAILED(hr)) {
-        EngineRelease(engine);
-        return hr;
-    }
-    hr = LoadBackendModule(
-        &engine->official, officialSevenZipDllPath, L"official 7-Zip 7z.dll", true);
-    if (FAILED(hr)) {
-        EngineRelease(engine);
-        return hr;
-    }
-
-    if (!BuildCapabilityMaps(engine)) {
-        SetStartupError(L"Could not enumerate the capabilities of the two 7-Zip backends");
-        EngineRelease(engine);
+    } catch (...) {
+        if (engine)
+            EngineRelease(engine);
+        SetStartupError(L"Unexpected native error while creating HelloZip engine");
         return E_FAIL;
     }
-
-    *outEngine = engine;
-    return S_OK;
 }
 
 void HZ_DestroyEngine(HZ_Engine* engine)
+HZ_EXPORT_TRY
 {
     EngineRelease(engine);
 }
+HZ_EXPORT_CATCH_VOID
 
 int32_t HZ_GetFormatCount(HZ_Engine* engine, uint32_t* outCount)
+HZ_EXPORT_TRY
 {
     if (!engine || !outCount)
         return E_INVALIDARG;
     *outCount = static_cast<uint32_t>(engine->formats.size());
     return S_OK;
 }
+HZ_EXPORT_CATCH_INT32
 
 int32_t HZ_GetFormatInfo(HZ_Engine* engine, uint32_t index, HZ_FormatInfo* outInfo)
+HZ_EXPORT_TRY
 {
     if (!engine || !outInfo)
         return E_INVALIDARG;
@@ -731,16 +785,20 @@ int32_t HZ_GetFormatInfo(HZ_Engine* engine, uint32_t index, HZ_FormatInfo* outIn
         outInfo->flags = static_cast<uint32_t>(numeric);
     return S_OK;
 }
+HZ_EXPORT_CATCH_INT32
 
 int32_t HZ_GetMethodCount(HZ_Engine* engine, uint32_t* outCount)
+HZ_EXPORT_TRY
 {
     if (!engine || !outCount)
         return E_INVALIDARG;
     *outCount = static_cast<uint32_t>(engine->methods.size());
     return S_OK;
 }
+HZ_EXPORT_CATCH_INT32
 
 int32_t HZ_GetMethodInfo(HZ_Engine* engine, uint32_t index, HZ_MethodInfo* outInfo)
+HZ_EXPORT_TRY
 {
     if (!engine || !outInfo)
         return E_INVALIDARG;
@@ -782,8 +840,10 @@ int32_t HZ_GetMethodInfo(HZ_Engine* engine, uint32_t index, HZ_MethodInfo* outIn
     }
     return S_OK;
 }
+HZ_EXPORT_CATCH_INT32
 
 uint32_t HZ_GetLastErrorMessage(HZ_Engine* engine, wchar_t* buf, uint32_t maxChars)
+HZ_EXPORT_TRY
 {
     std::wstring message;
     if (engine) {
@@ -800,8 +860,10 @@ uint32_t HZ_GetLastErrorMessage(HZ_Engine* engine, wchar_t* buf, uint32_t maxCha
     }
     return static_cast<uint32_t>(message.size());
 }
+HZ_EXPORT_CATCH_UINT32
 
 uint32_t HZ_GetStartupError(wchar_t* buf, uint32_t maxChars)
+HZ_EXPORT_TRY
 {
     if (buf && maxChars > 0) {
         const size_t copied = (g_startupError.size() < maxChars - 1) ? g_startupError.size() : maxChars - 1;
@@ -811,5 +873,6 @@ uint32_t HZ_GetStartupError(wchar_t* buf, uint32_t maxChars)
     }
     return static_cast<uint32_t>(g_startupError.size());
 }
+HZ_EXPORT_CATCH_UINT32
 
 } // extern "C"

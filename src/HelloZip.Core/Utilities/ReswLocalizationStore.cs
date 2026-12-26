@@ -87,11 +87,26 @@ public sealed class ReswLocalizationStore
         }
     }
 
+    /// <summary>A locale code is a single safe path segment: letters, digits and '-' only.</summary>
+    private static bool IsSafeLocaleCode(string value)
+    {
+        if (value.Length == 0 || value.Length > 16)
+            return false;
+        foreach (var c in value)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c != '-')
+                return false;
+        }
+        return true;
+    }
+
     public string ResolveLocaleCode(string? requested)
     {
         var candidate = string.IsNullOrWhiteSpace(requested)
             ? CultureInfo.CurrentUICulture.Name
             : requested.Trim();
+        if (!IsSafeLocaleCode(candidate))
+            candidate = string.Empty;
         var available = DiscoverAvailableLocales();
         if (available.Count == 0)
             return string.IsNullOrWhiteSpace(candidate) ? "zh-Hans" : candidate;
@@ -153,8 +168,10 @@ public sealed class ReswLocalizationStore
             if (_cache.TryGetValue(locale, out var cached))
                 return cached;
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var dir = Path.Combine(_stringsRoot, locale);
-            if (Directory.Exists(dir))
+            // Never combine an arbitrary locale string into a path: only single-segment
+            // alphanumeric/hyphen codes under the strings root are allowed.
+            var dir = IsSafeLocaleCode(locale) ? Path.Combine(_stringsRoot, locale) : string.Empty;
+            if (dir.Length > 0 && Directory.Exists(dir))
             {
                 foreach (var file in Directory.EnumerateFiles(dir, "*.resw"))
                 {

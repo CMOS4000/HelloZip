@@ -11,11 +11,13 @@ internal sealed class WorkerArchiveSession : IArchiveSession
     private readonly string _backend;
     private readonly int _count;
     private readonly bool _headersEncrypted;
+    private readonly long _connectionGeneration;
     private bool? _singleTopLevel;
     private int _disposed;
 
     internal WorkerArchiveSession(
-        WorkerEngine engine, int archiveId, string format, string backend, int count, bool headersEncrypted)
+        WorkerEngine engine, int archiveId, string format, string backend, int count, bool headersEncrypted,
+        long connectionGeneration)
     {
         _engine = engine;
         _archiveId = archiveId;
@@ -23,6 +25,7 @@ internal sealed class WorkerArchiveSession : IArchiveSession
         _backend = backend;
         _count = count;
         _headersEncrypted = headersEncrypted;
+        _connectionGeneration = connectionGeneration;
     }
 
     public int Count => _count;
@@ -151,8 +154,11 @@ internal sealed class WorkerArchiveSession : IArchiveSession
     private WorkerEngine RequireEngine()
     {
         var engine = _engine;
-        if (Volatile.Read(ref _disposed) != 0 || engine is null)
-            throw new ObjectDisposedException(nameof(WorkerArchiveSession));
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0 || engine is null, nameof(WorkerArchiveSession));
+        if (!engine!.IsGenerationAlive(_connectionGeneration))
+            throw new HelloZipException(
+                "归档会话已失效：引擎工作进程已重启，请重新打开归档。",
+                unchecked((int)0x80070006));
         return engine;
     }
 
@@ -167,7 +173,7 @@ internal sealed class WorkerArchiveSession : IArchiveSession
         if (engine is null) return;
         try
         {
-            engine.CloseArchive(_archiveId);
+            engine.CloseArchive(_archiveId, _connectionGeneration);
         }
         catch (ObjectDisposedException)
         {

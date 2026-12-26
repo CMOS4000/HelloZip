@@ -109,7 +109,13 @@ public sealed record AppOptions(
                 }
                 else if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
                 {
-                    reportPath = args[++i];
+                    var value = args[++i];
+                    if (string.IsNullOrWhiteSpace(value))
+                        error ??= LocalizationService.StartupText(
+                            "选项 --self-test 缺少报告路径。",
+                            "Option --self-test is missing a report path.");
+                    else
+                        reportPath = value;
                 }
                 continue;
             }

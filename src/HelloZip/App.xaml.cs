@@ -9,11 +9,23 @@ using System.Windows.Media.Media3D;
 using HelloZip.Services;
 using HelloZip.Core.Storage;
 
+// Q4 (CA5392): all P/Invokes in the WPF app call Windows system DLLs; restrict the default
+// DLL search path to System32.
+[assembly: System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+
 namespace HelloZip;
 
-public partial class Program : Application
+public partial class Program : Application, IDisposable
 {
     private SingleInstance? _singleInstance;
+
+    /// <summary>Releases the single-instance mutex/pipe (also invoked from OnExit).</summary>
+    public void Dispose()
+    {
+        _singleInstance?.Dispose();
+        _singleInstance = null;
+        GC.SuppressFinalize(this);
+    }
 
     public static AppOptions Options { get; private set; } = AppOptions.Default;
     public static AppSession Session { get; private set; } = null!;
@@ -73,11 +85,31 @@ public partial class Program : Application
             }
             catch (Exception exception)
             {
-                MessageBox.Show(
-                    LocalizationService.StartupText(
-                        "数据目录路径无效：",
-                        "Invalid data directory path: ") + exception.Message,
-                    "HelloZip", MessageBoxButton.OK, MessageBoxImage.Error);
+                if (Options.SelfTest)
+                {
+                    // Automated self-tests must never block on a modal error box.
+                    try
+                    {
+                        var reportDirectory = Path.GetDirectoryName(Options.SelfTestReportPath);
+                        if (!string.IsNullOrEmpty(reportDirectory))
+                            Directory.CreateDirectory(reportDirectory);
+                        File.WriteAllText(Options.SelfTestReportPath,
+                            "status=FAIL\r\n" + "data_dir_error=" + exception.Message.Replace("\r", " ").Replace("\n", " ") + "\r\n",
+                            new System.Text.UTF8Encoding(false));
+                    }
+                    catch
+                    {
+                        // Invalid self-test arguments fail closed without touching the registry.
+                    }
+                }
+                else
+                {
+                    MessageBox.Show(
+                        LocalizationService.StartupText(
+                            "数据目录路径无效：",
+                            "Invalid data directory path: ") + exception.Message,
+                        "HelloZip", MessageBoxButton.OK, MessageBoxImage.Error);
+                }
                 Shutdown(2);
                 return;
             }
@@ -182,6 +214,23 @@ public partial class Program : Application
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
         }
+        if (!Options.SelfTest && Session.PasswordBook.ProtectedLoadFailed)
+        {
+            // The stored protected book exists but cannot be decrypted (for example a profile
+            // copied from another user/machine, or damaged data). Saves are refused for this
+            // session so the unreadable ciphertext is never overwritten by an empty book.
+            MessageBox.Show(
+                LocalizationService.StartupText(
+                    "无法解密已保存的密码本（可能来自其他用户/计算机，或配置已损坏）。\n\n" +
+                    "本次运行只显示旧版明文条目（如有），并拒绝保存对密码本的修改，以免覆盖受保护的原数据。\n" +
+                    "如需重新使用密码本，请修复或删除配置中的 PasswordBook 项后重新启动。",
+                    "The saved password book could not be decrypted (it may come from another user/machine, or the profile is damaged).\n\n" +
+                    "This session only shows legacy plaintext entries (if any) and refuses to save password book changes so the protected data is never overwritten.\n" +
+                    "Repair or remove the PasswordBook entry in the profile, then restart HelloZip to use the password book again."),
+                "HelloZip",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
         Session.ApplyResources();
         var mainWindow = new MainWindow(Session, Options);
         MainWindow = mainWindow;
@@ -258,7 +307,7 @@ public partial class Program : Application
     protected override void OnExit(ExitEventArgs e)
     {
         Session?.Dispose();
-        _singleInstance?.Dispose();
+        Dispose();
         base.OnExit(e);
     }
 }

@@ -1,7 +1,10 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using HelloZip.Core;
+using HelloZip.Core.Diagnostics;
 using HelloZip.Core.Utilities;
 
 namespace HelloZip.Cli;
@@ -14,6 +17,8 @@ internal static class CliApplication
     private const int ExitPassword = 3;
     private const int MaxPasswordLength = 4096;
 
+    private static string L(string zh, string en) => CliText.L(zh, en);
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -23,15 +28,18 @@ internal static class CliApplication
 
     private static readonly Dictionary<string, (string Canonical, bool TakesValue)> ListSpecs = Specs(
         ("-p", "password", true), ("--password", "password", true),
+        ("--password-stdin", "passwordStdin", false),
         ("--json", "json", false), ("-h", "help", false), ("--help", "help", false));
 
     private static readonly Dictionary<string, (string Canonical, bool TakesValue)> TestSpecs = Specs(
         ("-p", "password", true), ("--password", "password", true),
+        ("--password-stdin", "passwordStdin", false),
         ("-h", "help", false), ("--help", "help", false));
 
     private static readonly Dictionary<string, (string Canonical, bool TakesValue)> ExtractSpecs = Specs(
         ("-o", "output", true), ("--output", "output", true),
         ("-p", "password", true), ("--password", "password", true),
+        ("--password-stdin", "passwordStdin", false),
         ("--strip", "strip", false), ("--overwrite", "overwrite", false),
         ("--skip", "skip", false), ("--rename", "rename", false),
         ("-h", "help", false), ("--help", "help", false));
@@ -44,6 +52,7 @@ internal static class CliApplication
         ("-t", "threads", true), ("--threads", "threads", true),
         ("-v", "volume", true), ("--volume", "volume", true),
         ("-p", "password", true), ("--password", "password", true),
+        ("--password-stdin", "passwordStdin", false),
         ("--he", "he", false), ("--append", "append", false),
         ("--overwrite", "overwrite", false),
         ("-h", "help", false), ("--help", "help", false));
@@ -55,27 +64,31 @@ internal static class CliApplication
     private static readonly Dictionary<string, (string Canonical, bool TakesValue)> FormatsSpecs = Specs(
         ("--json", "json", false), ("-h", "help", false), ("--help", "help", false));
 
-    /// <summary>Compound output suffixes that promise a TAR layer inside a single-stream codec.</summary>
-    private static readonly string[] TarWrappedOutputSuffixes =
-    [
-        ".tar.zst", ".tar.zstd", ".tar.gz", ".tar.gzip", ".tar.bz2", ".tar.bzip2",
-        ".tar.xz", ".tar.br", ".tar.brotli", ".tar.lz4", ".tar.lz5", ".tar.liz",
-    ];
+    private static readonly Dictionary<string, (string Canonical, bool TakesValue)> DiagSpecs = Specs(
+        ("-h", "help", false), ("--help", "help", false));
+
+    /// <summary>Options that consume the following token as their value.</summary>
+    private static readonly HashSet<string> ValueTakingOptions = new(StringComparer.Ordinal)
+    {
+        "-p", "--password", "-o", "--output", "-f", "--format", "-m", "--method",
+        "-l", "--level", "-d", "--dict", "-t", "--threads", "-v", "--volume",
+        "-a", "--algo",
+    };
 
     /// <summary>
-    /// True when the output name explicitly asks for TAR wrapping (for example "bundle.tar.zst").
-    /// Such a name must contain a real TAR layer even for a single regular input file (HZ-15).
+    /// True when the output name explicitly asks for TAR wrapping (for example "bundle.tar.zst"
+    /// or "bundle.tzst"). Such a name must contain a real TAR layer even for a single regular
+    /// input file (HZ-15). The rule is shared with the splitter's suffix table so every alias
+    /// the engine recognizes (tzst/txz/tbz2/tgz/tbr/...) gets the same treatment.
     /// </summary>
     internal static bool OutputNameRequestsTar(string? outputPath)
-    {
-        var name = Path.GetFileName(outputPath ?? string.Empty);
-        return TarWrappedOutputSuffixes.Any(suffix => name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
-    }
+        => ArchivePathSplitter.RequestsTarLayer(outputPath);
 
     public static int Run(string[] args)
     {
         try
         {
+            args = ExtractLanguageOption(args);
             if (args.Length == 0)
             {
                 PrintHelp();
@@ -90,6 +103,8 @@ internal static class CliApplication
             if (command is "-v" or "--version" or "version")
             {
                 Console.WriteLine("hz " + VersionText());
+                if (args.Skip(1).Any(token => token.Equals("--verbose", StringComparison.OrdinalIgnoreCase)))
+                    PrintDiagnostics();
                 return ExitOk;
             }
             var rest = args.Skip(1).ToArray();
@@ -101,13 +116,14 @@ internal static class CliApplication
                 "a" => AddArchive(rest),
                 "h" => HashFile(rest),
                 "formats" => ShowFormats(rest),
-                _ => throw new UsageException($"未知子命令 '{args[0]}'。"),
+                "diag" => ShowDiagnostics(rest),
+                _ => throw new UsageException(L($"未知子命令 '{args[0]}'。", $"Unknown subcommand '{args[0]}'.")),
             };
         }
         catch (UsageException ex)
         {
             Console.Error.WriteLine("hz: " + ex.Message);
-            Console.Error.WriteLine("使用 'hz --help' 查看用法。");
+            Console.Error.WriteLine(L("使用 'hz --help' 查看用法。", "Run 'hz --help' for usage."));
             return ExitUsage;
         }
         catch (CliFailureException ex)
@@ -130,6 +146,65 @@ internal static class CliApplication
             Console.Error.WriteLine("hz: " + ex.Message);
             return ExitFailure;
         }
+    }
+
+    /// <summary>
+    /// Removes a global <c>--lang zh|en</c> (or <c>--lang=en</c>) option from the argument list
+    /// before subcommand parsing, honouring <c>--</c> and options that take a value so a password
+    /// or path that happens to spell "--lang" is never mistaken for the option.
+    /// </summary>
+    private static string[] ExtractLanguageOption(string[] args)
+    {
+        CliText.IsEnglish = false;
+        var result = new List<string>(args.Length);
+        var endOfOptions = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            var token = args[i];
+            if (endOfOptions)
+            {
+                result.Add(token);
+                continue;
+            }
+            if (token == "--")
+            {
+                endOfOptions = true;
+                result.Add(token);
+                continue;
+            }
+            string? language = null;
+            if (token == "--lang")
+            {
+                if (i + 1 >= args.Length)
+                    throw new UsageException(L("选项 '--lang' 缺少参数（可选：zh、en）。", "Option '--lang' is missing its value (allowed: zh, en)."));
+                language = args[++i];
+            }
+            else if (token.StartsWith("--lang=", StringComparison.Ordinal))
+            {
+                language = token["--lang=".Length..];
+            }
+            if (language is not null)
+            {
+                switch (language.Trim().ToLowerInvariant())
+                {
+                    case "en":
+                        CliText.IsEnglish = true;
+                        break;
+                    case "zh":
+                    case "zh-cn":
+                    case "zh-hans":
+                        CliText.IsEnglish = false;
+                        break;
+                    default:
+                        throw new UsageException(L($"不支持的语言 '{language}'（可选：zh、en）。", $"Unsupported language '{language}' (allowed: zh, en)."));
+                }
+                continue;
+            }
+            result.Add(token);
+            if (ValueTakingOptions.Contains(token) && i + 1 < args.Length)
+                result.Add(args[++i]);
+        }
+        return result.ToArray();
     }
 
     private static int ListArchive(string[] tokens)
@@ -168,13 +243,17 @@ internal static class CliApplication
             return ExitOk;
         }
 
-        Console.WriteLine($"格式: {archive.FormatName} | 后端: {archive.BackendName} | 条目: {archive.Count}");
-        Console.WriteLine($"{"类型",-4} {"大小",16} {"修改时间",16}  路径");
+        Console.WriteLine(L(
+            $"格式: {archive.FormatName} | 后端: {archive.BackendName} | 条目: {archive.Count}",
+            $"Format: {archive.FormatName} | Backend: {archive.BackendName} | Entries: {archive.Count}"));
+        Console.WriteLine(L(
+            $"{"类型",-4} {"大小",16} {"修改时间",16}  路径",
+            $"{"Type",-4} {"Size",16} {"Modified",16}  Path"));
         foreach (var entry in entries)
         {
             var flags = entry.IsDirectory ? "d" : "-";
             if (entry.IsEncrypted) flags += "e";
-            Console.WriteLine($"{flags,-4} {entry.Size,16} {FormatTimestamp(entry.MTimeUtcFileTime),16}  {entry.RelativePath}");
+            Console.WriteLine($"{flags,-4} {entry.Size,16} {FormatTimestamp(entry.MTimeUtcFileTime),16}  {EscapeControlCharacters(entry.RelativePath)}");
         }
         return ExitOk;
     }
@@ -191,14 +270,18 @@ internal static class CliApplication
         {
             archive.Test(new ExtractOptions
             {
-                Callbacks = new ArchiveCallbacks { PasswordProvider = PasswordProvider(password) },
+                Callbacks = new ArchiveCallbacks
+                {
+                    PasswordProvider = PasswordProvider(password),
+                    Progress = _ => { },
+                },
             });
         }
         catch (HelloZipException ex) when (IsCredentialFailureForArchive(ex, archive))
         {
             throw new CliCredentialException(ex.Message);
         }
-        Console.WriteLine("校验通过: " + args.Positionals[0]);
+        Console.WriteLine(L("校验通过: ", "Test passed: ") + args.Positionals[0]);
         return ExitOk;
     }
 
@@ -209,20 +292,31 @@ internal static class CliApplication
         RequirePositionals(args, 1, "x <archive> [-o <dir>]");
         var password = ReadPassword(args);
         var output = args.Value("output");
-        if (output is not null && string.IsNullOrWhiteSpace(output)) throw new UsageException("选项 '-o' 的目录不能为空。");
+        if (output is not null && string.IsNullOrWhiteSpace(output))
+            throw new UsageException(L("选项 '-o' 的目录不能为空。", "The directory for option '-o' must not be empty."));
         var policies = (args.Has("overwrite") ? 1 : 0) + (args.Has("skip") ? 1 : 0) + (args.Has("rename") ? 1 : 0);
         if (policies > 1)
-            throw new UsageException("--overwrite、--skip、--rename 只能选择其中一个。");
+            throw new UsageException(L("--overwrite、--skip、--rename 只能选择其中一个。", "Only one of --overwrite, --skip, or --rename may be specified."));
 
         var conflict = false;
         var renameFailed = false;
+        var zoneFailures = 0;
         var destination = output ?? ".";
         var overwrite = args.Has("overwrite");
         var skip = args.Has("skip");
         var rename = args.Has("rename");
+        var zonePropagator = new ZoneIdPropagator(args.Positionals[0], 1);
         var callbacks = new ArchiveCallbacks
         {
             PasswordProvider = PasswordProvider(password),
+            // Requesting progress keeps the worker's liveness deadline active for long
+            // extractions without adding any visible output to the CLI.
+            Progress = _ => { },
+            FileCommitted = path =>
+            {
+                if (zonePropagator.Propagate(path) != 0)
+                    Interlocked.Increment(ref zoneFailures);
+            },
             Overwrite = context =>
             {
                 if (overwrite)
@@ -264,32 +358,61 @@ internal static class CliApplication
         }
         if (conflict || renameFailed)
             throw new CliFailureException(ConflictMessage(renameFailed));
-        Console.WriteLine("解压完成: " + destination);
+        if (zoneFailures > 0)
+            Console.Error.WriteLine(L(
+                $"警告：{zoneFailures} 个文件的 Zone.Identifier 传播失败。",
+                $"Warning: Zone.Identifier propagation failed for {zoneFailures} file(s)."));
+        Console.WriteLine(L("解压完成: ", "Extracted: ") + destination);
         return ExitOk;
     }
 
     private static string ConflictMessage(bool renameFailed) => renameFailed
-        ? "已存在目标文件，且无法生成可用的重命名路径；请改用其他覆盖策略或手动清理目标目录。"
-        : "目标文件已存在；请使用 --overwrite、--skip 或 --rename 明确选择处理方式。";
+        ? L("已存在目标文件，且无法生成可用的重命名路径；请改用其他覆盖策略或手动清理目标目录。",
+            "The destination file already exists and no available renamed path could be generated; use another overwrite policy or clean the destination directory.")
+        : L("目标文件已存在；请使用 --overwrite、--skip 或 --rename 明确选择处理方式。",
+            "The destination file already exists; specify --overwrite, --skip, or --rename to choose how to handle it.");
 
     private static int AddArchive(string[] tokens)
     {
         var args = CliArguments.Parse(tokens, AddSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
         if (args.Positionals.Count < 2)
-            throw new UsageException("a 需要输出路径和至少一个输入路径：hz a <output> <inputs...>。");
+            throw new UsageException(L("a 需要输出路径和至少一个输入路径：hz a <output> <inputs...>。", "a requires an output path and at least one input path: hz a <output> <inputs...>."));
 
         var output = args.Positionals[0];
         var inputs = args.Positionals.Skip(1).ToArray();
         if (string.IsNullOrWhiteSpace(output))
-            throw new UsageException("输出路径不能为空。");
+            throw new UsageException(L("输出路径不能为空。", "The output path must not be empty."));
+        // Replacing the only source with its archive is never a useful in-place update:
+        // container formats would embed the old archive inside itself, while stream
+        // formats would discard the original file after compressing it. Reject the
+        // alias (junction/8.3/case) too rather than relying on the caller's spelling.
+        foreach (var input in inputs)
+        {
+            if (PathSafety.IsSamePath(output, input))
+                throw new UsageException(L(
+                    $"输出路径不能与输入路径相同：'{output}'。请指定另一个输出名称或位置。",
+                    $"The output path must differ from every input path: '{output}'. Choose another output name or location."));
+        }
         var rawFormat = args.Value("format");
         var format = rawFormat is null
             ? ArchiveWorkflowHelper.InferFormat(output)
             : ArchiveOptionBuilder.NormalizeFormatKey(rawFormat);
         var formatInfo = ArchiveOptionBuilder.GetFormatInfo(format)
-            ?? throw new UsageException(
-                $"不支持的输出格式 '{rawFormat}'。可写格式：{string.Join(", ", ArchiveOptionBuilder.WritableFormats.Select(f => f.Name))}。");
+            ?? throw new UsageException(L(
+                $"不支持的输出格式 '{rawFormat ?? format}'。可写格式：{string.Join(", ", ArchiveOptionBuilder.WritableFormats.Select(f => f.Name))}。",
+                $"Unsupported output format '{rawFormat ?? format}'. Writable formats: {string.Join(", ", ArchiveOptionBuilder.WritableFormats.Select(f => f.Name))}."));
+        // When the format is forced explicitly, an output name that promises a different
+        // archive format (mismatch.tar.gz -f zstd) would produce a file whose extension lies
+        // about its contents (and a .tar.gz name would additionally force a TAR layer that the
+        // chosen zstd format never asked for). Reject before anything is written.
+        if (rawFormat is not null && ArchiveWorkflowHelper.TryGetFormatFromOutputExtension(output) is { } impliedFormat &&
+            !string.Equals(impliedFormat, format, StringComparison.Ordinal))
+        {
+            throw new UsageException(L(
+                $"输出文件名 '{Path.GetFileName(output)}' 表示的格式是 '{impliedFormat}'，与显式指定的 -f '{format}' 不一致。请修改输出扩展名或省略 -f。",
+                $"Output file name '{Path.GetFileName(output)}' implies format '{impliedFormat}', which conflicts with the explicit -f '{format}'. Change the output extension or omit -f."));
+        }
 
         var rawMethod = args.Value("method");
         string method;
@@ -302,7 +425,9 @@ internal static class CliApplication
             var matched = ArchiveOptionBuilder.GetSupportedMethods(format)
                 .FirstOrDefault(candidate => string.Equals(candidate, rawMethod, StringComparison.OrdinalIgnoreCase));
             if (matched is null)
-                throw new UsageException($"格式 '{format}' 不支持方法 '{rawMethod}'。");
+                throw new UsageException(L(
+                    $"格式 '{format}' 不支持方法 '{rawMethod}'。",
+                    $"Format '{format}' does not support method '{rawMethod}'."));
             method = matched;
         }
 
@@ -318,19 +443,27 @@ internal static class CliApplication
         }
         else
         {
-            throw new UsageException($"无效的压缩等级 '{rawLevel}'（应为 0..22 的整数）。");
+            throw new UsageException(L(
+                $"无效的压缩等级 '{rawLevel}'（应为 0..22 的整数）。",
+                $"Invalid compression level '{rawLevel}' (expected an integer 0..22)."));
         }
 
         var dictionary = args.Value("dict");
-        if (dictionary is not null && string.IsNullOrWhiteSpace(dictionary)) throw new UsageException("选项 '-d' 的值不能为空。");
+        if (dictionary is not null && string.IsNullOrWhiteSpace(dictionary))
+            throw new UsageException(L("选项 '-d' 的值不能为空。", "Option '-d' must not be empty."));
         // The value is embedded into the ';'-delimited engine option string: reject separator /
         // newline injection (for example "16m;append=1") before any file is opened (HZ-13).
         if (dictionary is not null && !ArchiveOptionBuilder.IsValidDictionaryValue(dictionary))
-            throw new UsageException($"无效的字典大小 '{dictionary}'：应为正整数，可带 k/m/g/t 后缀（如 16m），且不能包含分号或换行。");
+            throw new UsageException(L(
+                $"无效的字典大小 '{dictionary}'：应为正整数，可带 k/m/g/t 后缀（如 16m），且不能包含分号或换行。",
+                $"Invalid dictionary size '{dictionary}': expected a positive integer with optional k/m/g/t suffix (for example 16m) and no semicolon or newline."));
         var volume = args.Value("volume");
-        if (volume is not null && string.IsNullOrWhiteSpace(volume)) throw new UsageException("选项 '-v' 的值不能为空。");
+        if (volume is not null && string.IsNullOrWhiteSpace(volume))
+            throw new UsageException(L("选项 '-v' 的值不能为空。", "Option '-v' must not be empty."));
         if (volume is not null && !ArchiveOptionBuilder.IsValidVolumeValue(volume))
-            throw new UsageException($"无效的分卷大小 '{volume}'：应为正整数，可带 k/m/g/t 后缀（如 16m）或 off/none/0，且不能包含分号或换行。");
+            throw new UsageException(L(
+                $"无效的分卷大小 '{volume}'：应为正整数，可带 k/m/g/t 后缀（如 16m）或 off/none/0，且不能包含分号或换行。",
+                $"Invalid volume size '{volume}': expected a positive integer with optional k/m/g/t suffix (for example 16m), or off/none/0, with no semicolon or newline."));
 
         string? threads = null;
         var rawThreads = args.Value("threads");
@@ -338,27 +471,39 @@ internal static class CliApplication
         {
             if (!int.TryParse(rawThreads, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedThreads) ||
                 parsedThreads is < 1 or > 256)
-                throw new UsageException($"无效的线程数 '{rawThreads}'（应为 1..256 的整数）。");
+                throw new UsageException(L(
+                    $"无效的线程数 '{rawThreads}'（应为 1..256 的整数）。",
+                    $"Invalid thread count '{rawThreads}' (expected an integer 1..256)."));
             threads = parsedThreads.ToString(CultureInfo.InvariantCulture);
         }
 
         var password = ReadPassword(args);
         if (password is not null && !formatInfo.SupportsPassword)
-            throw new UsageException($"格式 '{format}' 不支持密码加密。");
+            throw new UsageException(L(
+                $"格式 '{format}' 不支持密码加密。",
+                $"Format '{format}' does not support password encryption."));
         var encryptHeaders = args.Has("he");
         if (encryptHeaders)
         {
-            if (format != "7z") throw new UsageException("--he 仅支持 7z 归档。");
-            if (password is null) throw new UsageException("--he 需要同时用 -p 提供密码。");
+            if (format != "7z")
+                throw new UsageException(L("--he 仅支持 7z 归档。", "--he is only supported for 7z archives."));
+            if (password is null)
+                throw new UsageException(L(
+                    "--he 需要同时提供密码（-p、--password-stdin 或 HZ_PASSWORD）。",
+                    "--he requires a password via -p, --password-stdin, or HZ_PASSWORD."));
         }
         var append = args.Has("append");
         var overwrite = args.Has("overwrite");
         if (append && overwrite)
-            throw new UsageException("--append 与 --overwrite 不能同时使用。");
+            throw new UsageException(L("--append 与 --overwrite 不能同时使用。", "--append and --overwrite cannot be used together."));
         if (append && !formatInfo.SupportsAppend)
-            throw new UsageException($"格式 '{format}' 不支持追加，不能使用 --append。");
+            throw new UsageException(L(
+                $"格式 '{format}' 不支持追加，不能使用 --append。",
+                $"Format '{format}' does not support appending; --append cannot be used."));
         if (volume is not null && (append || overwrite))
-            throw new UsageException("-v 分卷不能与 --append 或 --overwrite 同时使用。");
+            throw new UsageException(L(
+                "-v 分卷不能与 --append 或 --overwrite 同时使用。",
+                "-v volumes cannot be combined with --append or --overwrite."));
 
         var options = ArchiveOptionBuilder.Build(
             format, levelText, method, dictionary, threads, solid: format == "7z",
@@ -371,8 +516,18 @@ internal static class CliApplication
         using var engine = OpenEngine();
         var needsTar = formatInfo.IsStream &&
             (inputs.Length > 1 || inputs.Any(path => Directory.Exists(path)) || OutputNameRequestsTar(output));
+        // Applies to every format, not only TAR-wrapped streams: overwriting or appending
+        // an existing archive located inside one of its own directory inputs would otherwise
+        // read the old archive back into the new one (7z/zip/tar all self-embed).
+        if ((File.Exists(output) || Directory.Exists(output)) &&
+            ArchiveWorkflowHelper.IsOutputInsideInputTree(output, inputs))
+            throw new UsageException(L(
+                $"输出路径 '{output}' 已存在且位于待压缩的输入目录内，覆盖或追加会把旧归档嵌入新归档。请将输出位置移到输入目录之外，或先移除旧文件。",
+                $"Output path '{output}' already exists inside an input directory; overwriting or appending would embed the old archive into the new one. Move the output outside the input tree or remove the old file first."));
         if (needsTar && !overwrite && !append && (File.Exists(output) || Directory.Exists(output)))
-            throw new CliFailureException($"输出文件 '{output}' 已存在；如需替换请指定 --overwrite。");
+            throw new CliFailureException(L(
+                $"输出文件 '{output}' 已存在；如需替换请指定 --overwrite。",
+                $"Output file '{output}' already exists; specify --overwrite to replace it."));
         var tempTarParent = Path.Combine(Path.GetTempPath(), "HelloZip", "Cli");
         ArchiveWorkflowHelper.RunWithOptionalTarWrap(
             engine,
@@ -385,8 +540,10 @@ internal static class CliApplication
                 Options = options,
                 Password = password,
                 EncryptHeaders = encryptHeaders,
-            }));
-        Console.WriteLine((append ? "追加完成: " : "已创建: ") + output);
+                Progress = _ => { },
+            }),
+            new CreateArchiveOptions { Progress = _ => { } });
+        Console.WriteLine((append ? L("追加完成: ", "Appended: ") : L("已创建: ", "Created: ")) + output);
         return ExitOk;
     }
 
@@ -404,8 +561,9 @@ internal static class CliApplication
             "sha256" => HashKind.Sha256,
             "blake3" => HashKind.Blake3,
             "xxhash64" or "xxh64" => HashKind.XxHash64,
-            _ => throw new UsageException(
-                $"未知哈希算法 '{algorithm}'（可选：crc32、crc64、sha1、sha256、blake3、xxhash64）。"),
+            _ => throw new UsageException(L(
+                $"未知哈希算法 '{algorithm}'（可选：crc32、crc64、sha1、sha256、blake3、xxhash64）。",
+                $"Unknown hash algorithm '{algorithm}' (available: crc32, crc64, sha1, sha256, blake3, xxhash64).")),
         };
         var result = FileHasher.ComputeFile(args.Positionals[0], kind);
         Console.WriteLine($"{result.Hex}  {args.Positionals[0]}");
@@ -446,20 +604,60 @@ internal static class CliApplication
             return ExitOk;
         }
 
-        Console.WriteLine($"双引擎能力: {formats.Count} 种格式 / {methods.Count} 种编解码器");
-        Console.WriteLine($"格式 ({formats.Count}):");
+        Console.WriteLine(L(
+            $"双引擎能力: {formats.Count} 种格式 / {methods.Count} 种编解码器",
+            $"Dual-engine capabilities: {formats.Count} formats / {methods.Count} codecs"));
+        Console.WriteLine(L($"格式 ({formats.Count}):", $"Formats ({formats.Count}):"));
         foreach (var format in formats)
         {
-            var writable = format.CanUpdate ? "  [可写]" : string.Empty;
+            var writable = format.CanUpdate ? L("  [可写]", "  [writable]") : string.Empty;
             Console.WriteLine($"  {format.Name,-12}{writable}  ({format.Extension})");
         }
-        Console.WriteLine($"编解码器 ({methods.Count}):");
+        Console.WriteLine(L($"编解码器 ({methods.Count}):", $"Codecs ({methods.Count}):"));
         foreach (var method in methods)
         {
-            var encoder = method.HasEncoder ? "  [可编码]" : string.Empty;
+            var encoder = method.HasEncoder ? L("  [可编码]", "  [encodable]") : string.Empty;
             Console.WriteLine($"  {method.Name,-12}{encoder}");
         }
         return ExitOk;
+    }
+
+    private static int ShowDiagnostics(string[] tokens)
+    {
+        var args = CliArguments.Parse(tokens, DiagSpecs);
+        if (args.Has("help")) { PrintHelp(); return ExitOk; }
+        RequirePositionals(args, 0, "diag");
+        PrintDiagnostics();
+        return ExitOk;
+    }
+
+    private static void PrintDiagnostics()
+    {
+        var engineDirectory = Path.Combine(AppContext.BaseDirectory, "engine");
+        var zsPath = Path.Combine(engineDirectory, "7z.dll");
+        var officialPath = Path.Combine(engineDirectory, "7z-official.dll");
+        var zsSha = DiagnosticsReport.ComputeSha256(zsPath);
+        var officialSha = DiagnosticsReport.ComputeSha256(officialPath);
+        var snapshot = new DiagnosticsSnapshot
+        {
+            Version = VersionText(),
+            AbiVersion = (int)Engine.SupportedAbiVersion,
+            Runtime = RuntimeInformation.FrameworkDescription,
+            OperatingSystem = RuntimeInformation.OSDescription,
+            ZsBackendPath = zsPath,
+            ZsBackendSha256 = zsSha ?? "(missing)",
+            ZsBackendMatchesPin = zsSha is null
+                ? null
+                : string.Equals(zsSha, DiagnosticsReport.PinnedZsBackendSha256, StringComparison.OrdinalIgnoreCase),
+            OfficialBackendPath = officialPath,
+            OfficialBackendSha256 = officialSha ?? "(missing)",
+            OfficialBackendMatchesPin = officialSha is null
+                ? null
+                : string.Equals(officialSha, DiagnosticsReport.PinnedOfficialBackendSha256, StringComparison.OrdinalIgnoreCase),
+            ConfigLocation = "(CLI does not read a settings profile)",
+            LogDirectory = "(CLI writes no log files)",
+        };
+        Console.Write(DiagnosticsReport.Build(snapshot));
     }
 
     private static IArchiveEngine OpenEngine()
@@ -474,13 +672,37 @@ internal static class CliApplication
         return () => captured;
     }
 
+    /// <summary>
+    /// Resolves the password for a command. Priority: explicit <c>-p/--password</c>, then
+    /// <c>--password-stdin</c> (one line from standard input), then the <c>HZ_PASSWORD</c>
+    /// environment variable. The value is never echoed to stdout/stderr.
+    /// </summary>
     private static string? ReadPassword(CliArguments args)
     {
-        var password = args.Value("password");
-        if (password is null) return null;
-        if (password.Length == 0) throw new UsageException("密码不能为空；无需密码时请省略 -p。");
+        string? password;
+        if (args.Has("password"))
+        {
+            password = args.Value("password");
+            if (string.IsNullOrEmpty(password))
+                throw new UsageException(L("密码不能为空；无需密码时请省略 -p。", "Password must not be empty; omit -p when no password is needed."));
+        }
+        else if (args.Has("passwordStdin"))
+        {
+            password = Console.In.ReadLine();
+            if (string.IsNullOrEmpty(password))
+                throw new UsageException(L(
+                    "未从标准输入读取到密码（--password-stdin 需要一行密码）。",
+                    "No password was read from standard input (--password-stdin expects one line)."));
+        }
+        else
+        {
+            password = Environment.GetEnvironmentVariable("HZ_PASSWORD");
+            if (string.IsNullOrEmpty(password)) return null;
+        }
         if (password.Length > MaxPasswordLength)
-            throw new UsageException($"密码过长（最多 {MaxPasswordLength} 个字符）。");
+            throw new UsageException(L(
+                $"密码过长（最多 {MaxPasswordLength} 个字符）。",
+                $"Password is too long (at most {MaxPasswordLength} characters)."));
         return password;
     }
 
@@ -489,6 +711,28 @@ internal static class CliApplication
 
     private static string AppendOption(string options, string extra) =>
         string.IsNullOrEmpty(options) ? extra : options + ";" + extra;
+
+    private static string EscapeControlCharacters(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return value;
+        StringBuilder? builder = null;
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            var escape = char.IsControl(c) ||
+                         (c >= '\u202A' && c <= '\u202E') ||
+                         (c >= '\u2066' && c <= '\u2069');
+            if (!escape)
+            {
+                builder?.Append(c);
+                continue;
+            }
+            builder ??= new StringBuilder(value.Length + 8).Append(value, 0, i);
+            builder.Append(c <= 0xFF ? $"\\x{(int)c:X2}" : $"\\u{(int)c:X4}");
+        }
+        return builder?.ToString() ?? value;
+    }
 
     private static string FormatTimestamp(long fileTime)
     {
@@ -505,31 +749,19 @@ internal static class CliApplication
     }
 
     private static bool IsPasswordFailure(HelloZipException exception)
-    {
-        // E_ABORT is used by the native engine when a required password callback is missing
-        // or cancelled; the CLI has no interactive cancel path, so this is a credential failure.
-        if (exception.HResultCode == unchecked((int)0x80004004))
-            return true;
-        if (exception.HResultCode != unchecked((int)0x80070005))
-            return false;
-        // E_ACCESSDENIED is also a normal filesystem error (ACL-denied destination, read-only
-        // target, etc.). Only errors that actually mention a password/encryption are mapped to
-        // exit code 3; ordinary file access failures stay operation failures (exit code 1).
-        return HasNativePasswordPhrase(exception.Message);
-    }
+        => exception.Category is HelloZipErrorCategory.Credential or HelloZipErrorCategory.Cancelled
+           || CredentialErrors.IsPasswordFailure(exception);
 
     private static bool IsCredentialFailureForArchive(HelloZipException exception, IArchiveSession archive)
     {
         if (IsPasswordFailure(exception))
             return true;
-        // 7-Zip reports a wrong password on data-only encrypted 7z archives as a generic
-        // data error (0x80070570) instead of E_ACCESSDENIED. Only apply this interpretation
-        // when the opened archive actually has encrypted items or headers.
-        if (exception.HResultCode != unchecked((int)0x80070570))
+        if (exception.HResultCode != ErrorSemantics.HResultFileCorrupt)
             return false;
         try
         {
-            return archive.HeadersEncrypted || archive.GetEntries().Any(entry => entry.IsEncrypted);
+            var hasEncrypted = archive.HeadersEncrypted || archive.GetEntries().Any(entry => entry.IsEncrypted);
+            return CredentialErrors.IsCredentialFailure(exception, hasEncrypted);
         }
         catch
         {
@@ -537,36 +769,12 @@ internal static class CliApplication
         }
     }
 
-    private static bool HasNativePasswordPhrase(string message)
-    {
-        // Strip single-quoted paths so directory/file names such as "wrong password"
-        // never masquerade as authentication failures.
-        var sanitized = System.Text.RegularExpressions.Regex.Replace(message, @"'[^']*'", "''");
-        if (sanitized.Contains("Could not safely create destination directory", StringComparison.OrdinalIgnoreCase) ||
-            sanitized.Contains("Could not safely access parent directory", StringComparison.OrdinalIgnoreCase) ||
-            sanitized.Contains("Could not replace destination file", StringComparison.OrdinalIgnoreCase))
-            return false;
-        foreach (var phrase in new[]
-                 {
-                     "wrong password",
-                     "needs a password",
-                     "password was rejected",
-                     "has encrypted items",
-                     "a password is required",
-                     "supplied password",
-                     "verifying the archive password",
-                 })
-        {
-            if (sanitized.Contains(phrase, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
-    }
-
     private static void RequirePositionals(CliArguments args, int count, string usage)
     {
         if (args.Positionals.Count != count)
-            throw new UsageException($"参数数量不正确。用法：hz {usage}");
+            throw new UsageException(L(
+                $"参数数量不正确。用法：hz {usage}",
+                $"Incorrect number of arguments. Usage: hz {usage}"));
     }
 
     private static string VersionText()
@@ -586,6 +794,51 @@ internal static class CliApplication
 
     private static void PrintHelp()
     {
+        if (CliText.IsEnglish)
+        {
+            Console.WriteLine(
+                """
+                HelloZip standalone command-line tool hz
+
+                Usage:
+                  hz l <archive> [-p <pwd>] [--json]
+                      List archive entries; --json prints machine-readable JSON.
+                  hz t <archive> [-p <pwd>]
+                      Test archive integrity.
+                  hz x <archive> [-o <dir>] [-p <pwd>] [--strip]
+                       [--overwrite|--skip|--rename]
+                      Extract (default output: current directory). If targets exist, choose one of --overwrite, --skip, or --rename.
+                  hz a <output> <inputs...> [-f <fmt>] [-m <method>] [-l <level>]
+                       [-d <dict>] [-t <threads>] [-v <vol>] [-p <pwd>]
+                       [--he] [--append] [--overwrite]
+                      Create or append an archive; without -f the format is inferred from the output extension (7z when unknown).
+                      Stream formats wrap directories or multiple inputs in .tar first, then compress to .tar.<ext>.
+                  hz h <file> [--algo crc32|crc64|sha1|sha256|blake3|xxhash64]
+                      Compute a file hash (default sha256) and print "<hex>  <path>".
+                  hz formats [--json]
+                      List merged capabilities of the dual 7-Zip engines (official + ZS).
+                  hz diag
+                      Print version, ABI, backend paths/SHA-256 pins, runtime and OS (same as --version --verbose).
+                  hz --version [--verbose]
+                      Show version (with --verbose also print diagnostics).
+
+                Conventions:
+                  --            End option parsing; all following tokens are paths.
+                  -p <pwd>      Password; prefer --password-stdin or HZ_PASSWORD to keep it out of command history.
+                  --password-stdin  Read one password line from standard input.
+                  HZ_PASSWORD   Password from the environment (used when neither -p nor --password-stdin is given).
+                  --lang zh|en  Select output language (default: zh).
+                  -h, --help    Show this help.
+                  Exit codes: 0 success; 1 operation/test failure; 2 usage error; 3 wrong password or cancelled.
+
+                Examples:
+                  hz a backup.7z "Project folder" -m LZMA2 -l 5
+                  hz a bundle.tar.zst .\folder -f zstd -l 5
+                  hz x backup.7z -o restored --strip
+                  hz a -- -dash.zip "-dash input.txt"
+                """);
+            return;
+        }
         Console.WriteLine(
             """
             HelloZip 独立命令行工具 hz
@@ -607,12 +860,17 @@ internal static class CliApplication
                   计算文件哈希（默认 sha256），输出 "<hex>  <path>"。
               hz formats [--json]
                   列出当前双 7-Zip 引擎（官方 + ZS）的合并格式/编解码器能力。
-              hz --version
-                  显示版本。
+              hz diag
+                  输出版本、ABI、后端路径/SHA-256 固定值与运行时/系统信息（等同 --version --verbose）。
+              hz --version [--verbose]
+                  显示版本；加 --verbose 同时输出诊断信息。
 
             约定:
               --            终止选项解析；之后的 - 开头参数一律视为路径。
-              -p <pwd>      密码；推荐从受保护脚本或环境提供，避免在命令行历史中暴露。
+              -p <pwd>      密码；推荐改用 --password-stdin 或 HZ_PASSWORD，避免在命令行历史中暴露。
+              --password-stdin  从标准输入读取一行密码（去除行尾换行）。
+              HZ_PASSWORD   环境变量密码（未指定 -p 与 --password-stdin 时使用）。
+              --lang zh|en  选择输出语言（默认 zh）。
               -h, --help    显示本帮助。
               退出码: 0 成功；1 操作/校验失败；2 参数错误；3 密码错误或取消。
 

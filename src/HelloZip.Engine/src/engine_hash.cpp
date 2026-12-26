@@ -12,11 +12,12 @@ const std::array<uint32_t, 256>& Crc32Table()
 {
     static const std::array<uint32_t, 256> table = [] {
         std::array<uint32_t, 256> result{};
-        for (uint32_t i = 0; i < 256; ++i) {
-            uint32_t value = i;
+        uint32_t seed = 0;
+        for (auto& entry : result) {
+            uint32_t value = seed++;
             for (int bit = 0; bit < 8; ++bit)
                 value = (value & 1u) ? ((value >> 1) ^ 0xEDB88320u) : (value >> 1);
-            result[i] = value;
+            entry = value;
         }
         return result;
     }();
@@ -27,11 +28,12 @@ const std::array<uint64_t, 256>& Crc64Table()
 {
     static const std::array<uint64_t, 256> table = [] {
         std::array<uint64_t, 256> result{};
-        for (uint64_t i = 0; i < 256; ++i) {
-            uint64_t value = i;
+        uint64_t seed = 0;
+        for (auto& entry : result) {
+            uint64_t value = seed++;
             for (int bit = 0; bit < 8; ++bit)
                 value = (value & 1ull) ? ((value >> 1) ^ 0xC96C5795D7870F42ull) : (value >> 1);
-            result[i] = value;
+            entry = value;
         }
         return result;
     }();
@@ -57,12 +59,49 @@ HRESULT WriteHex(
     return S_OK;
 }
 
+// RAII guards so allocation failures (bad_alloc from the digest/buffer vectors) never
+// leak OS or BCrypt handles on the way out to the export boundary.
+struct BcryptAlgorithmGuard
+{
+    BCRYPT_ALG_HANDLE* handle;
+    ~BcryptAlgorithmGuard()
+    {
+        if (handle && *handle)
+            BCryptCloseAlgorithmProvider(*handle, 0);
+    }
+};
+
+struct BcryptHashGuard
+{
+    BCRYPT_HASH_HANDLE* handle;
+    ~BcryptHashGuard()
+    {
+        if (handle && *handle)
+            BCryptDestroyHash(*handle);
+    }
+};
+
+struct FileHandleGuard
+{
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    explicit FileHandleGuard(HANDLE value) noexcept : handle(value) {}
+    ~FileHandleGuard()
+    {
+        if (handle != INVALID_HANDLE_VALUE && handle != nullptr)
+            ::CloseHandle(handle);
+    }
+    FileHandleGuard(const FileHandleGuard&) = delete;
+    FileHandleGuard& operator=(const FileHandleGuard&) = delete;
+};
+
 HRESULT ComputeBcryptHash(
     HZ_Engine* engine, HANDLE file, LPCWSTR algorithmId, bool sha256,
     std::vector<unsigned char>* digest)
 {
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     BCRYPT_HASH_HANDLE hash = nullptr;
+    BcryptAlgorithmGuard algorithmGuard{&algorithm};
+    BcryptHashGuard hashGuard{&hash};
     DWORD objectLength = 0;
     DWORD digestLength = 0;
     DWORD resultLength = 0;
@@ -89,10 +128,6 @@ HRESULT ComputeBcryptHash(
         DWORD read = 0;
         if (!::ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr)) {
             const DWORD error = ::GetLastError();
-            if (hash)
-                BCryptDestroyHash(hash);
-            if (algorithm)
-                BCryptCloseAlgorithmProvider(algorithm, 0);
             return FailEngine(
                 engine, HRESULT_FROM_WIN32(error),
                 L"Reading file for %s hash failed: %s",
@@ -104,10 +139,6 @@ HRESULT ComputeBcryptHash(
     }
     if (status >= 0)
         status = BCryptFinishHash(hash, digest->data(), digestLength, 0);
-    if (hash)
-        BCryptDestroyHash(hash);
-    if (algorithm)
-        BCryptCloseAlgorithmProvider(algorithm, 0);
     if (status < 0) {
         return FailEngine(
             engine, HRESULT_FROM_WIN32(ERROR_GEN_FAILURE),
@@ -124,6 +155,7 @@ extern "C" {
 int32_t HZ_ComputeFileHash(
     HZ_Engine* engine, const wchar_t* filePath, HZ_HashAlgorithm algorithm,
     wchar_t* outHex, uint32_t maxChars)
+HZ_EXPORT_TRY
 {
     if (!engine || !filePath || !filePath[0] || !outHex || maxChars == 0)
         return E_INVALIDARG;
@@ -145,6 +177,9 @@ int32_t HZ_ComputeFileHash(
             L"Could not open file for hashing '%s': %s", absolute.c_str(),
             FormatLastWin32Error(error).c_str());
     }
+    FileHandleGuard fileGuard{file};
+    BY_HANDLE_FILE_INFORMATION beforeInfo{};
+    const bool hasBeforeInfo = ::GetFileInformationByHandle(file, &beforeInfo) != FALSE;
 
     HRESULT hr = E_INVALIDARG;
     if (algorithm == HZ_HASH_CRC32 || algorithm == HZ_HASH_CRC64) {
@@ -199,8 +234,24 @@ int32_t HZ_ComputeFileHash(
     } else {
         hr = FailEngine(engine, E_INVALIDARG, L"Unknown hash algorithm id %d", static_cast<int>(algorithm));
     }
-    ::CloseHandle(file);
+    if (SUCCEEDED(hr) && hasBeforeInfo) {
+        BY_HANDLE_FILE_INFORMATION afterInfo{};
+        if (!::GetFileInformationByHandle(file, &afterInfo) ||
+            beforeInfo.nFileSizeHigh != afterInfo.nFileSizeHigh ||
+            beforeInfo.nFileSizeLow != afterInfo.nFileSizeLow ||
+            beforeInfo.ftLastWriteTime.dwHighDateTime != afterInfo.ftLastWriteTime.dwHighDateTime ||
+            beforeInfo.ftLastWriteTime.dwLowDateTime != afterInfo.ftLastWriteTime.dwLowDateTime ||
+            beforeInfo.ftCreationTime.dwHighDateTime != afterInfo.ftCreationTime.dwHighDateTime ||
+            beforeInfo.ftCreationTime.dwLowDateTime != afterInfo.ftCreationTime.dwLowDateTime) {
+            outHex[0] = L'\0';
+            hr = FailEngine(
+                engine, HRESULT_FROM_WIN32(ERROR_FILE_INVALID),
+                L"File '%s' changed while hashing; retry when the file is idle",
+                absolute.c_str());
+        }
+    }
     return hr;
 }
+HZ_EXPORT_CATCH_INT32
 
 } // extern "C"

@@ -189,7 +189,11 @@ internal static class WorkerEngineTests
         {
             Thread.Sleep(200);
             Assert.True(!task.IsCompleted, "paused extraction should still be waiting before Dispose");
+            var disposeElapsed = Stopwatch.StartNew();
             engine.Dispose();
+            disposeElapsed.Stop();
+            Assert.True(disposeElapsed.Elapsed < TimeSpan.FromSeconds(3),
+                $"engine.Dispose must be bounded even while the worker is busy (took {disposeElapsed.Elapsed.TotalSeconds:0.0}s)");
             var completed = Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(10))).GetAwaiter().GetResult();
             Assert.True(completed == task, "a pending worker operation must be released when its engine is disposed");
             var error = Assert.Throws<Hz.HelloZipException>(() => task.GetAwaiter().GetResult(),
@@ -202,6 +206,73 @@ internal static class WorkerEngineTests
             control.Resume();
             opened.Dispose();
             engine.Dispose();
+        }
+    }
+
+    public static void StartupHandshakeDeadline(TestContext ctx)
+    {
+        // A worker that accepts the pipe and reads the hello frame but never answers must not
+        // block WorkerEngine startup forever. The shared startup deadline has to fire, surface a
+        // clear error, and terminate the silent child process.
+        var originalTimeout = Hz.Worker.WorkerConnection.StartupTimeout;
+        var originalFlag = Environment.GetEnvironmentVariable("HELLOZIP_TEST_SILENT_HANDSHAKE");
+        var originalPidFile = Environment.GetEnvironmentVariable("HELLOZIP_TEST_SILENT_PIDFILE");
+        var pidFile = ctx.PathOf("worker-silent-handshake.pid");
+        var elapsed = Stopwatch.StartNew();
+        Exception? failure = null;
+        Hz.Worker.WorkerEngine? silent = null;
+        try
+        {
+            Environment.SetEnvironmentVariable("HELLOZIP_TEST_SILENT_HANDSHAKE", "1");
+            Environment.SetEnvironmentVariable("HELLOZIP_TEST_SILENT_PIDFILE", pidFile);
+            Hz.Worker.WorkerConnection.StartupTimeout = TimeSpan.FromSeconds(1.5);
+            silent = new Hz.Worker.WorkerEngine(
+                Environment.ProcessPath ?? throw new InvalidOperationException("test process path is unavailable"));
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+        }
+        finally
+        {
+            elapsed.Stop();
+            Environment.SetEnvironmentVariable("HELLOZIP_TEST_SILENT_HANDSHAKE", originalFlag);
+            Environment.SetEnvironmentVariable("HELLOZIP_TEST_SILENT_PIDFILE", originalPidFile);
+            Hz.Worker.WorkerConnection.StartupTimeout = originalTimeout;
+        }
+        try
+        {
+            Assert.True(failure is Hz.HelloZipException,
+                $"a silent handshake must fail as HelloZipException, got: {failure?.GetType().Name ?? "success"}");
+            Assert.Equal(unchecked((int)0x80004005), ((Hz.HelloZipException)failure!).HResultCode,
+                "silent handshake failure maps to the worker-start error code");
+            Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(9),
+                $"startup must respect the deadline instead of hanging (elapsed {elapsed.Elapsed.TotalSeconds:0.0}s)");
+            Assert.True(failure!.Message.Contains("startup", StringComparison.OrdinalIgnoreCase) ||
+                        failure.Message.Contains("握手", StringComparison.Ordinal),
+                $"startup failure should mention startup/handshake, got: {failure.Message}");
+            Assert.True(File.Exists(pidFile), "the silent fake worker should have recorded its pid");
+            var pid = int.Parse(File.ReadAllText(pidFile).Trim());
+            var gone = false;
+            for (var attempt = 0; attempt < 100; attempt++)
+            {
+                try
+                {
+                    using var proc = Process.GetProcessById(pid);
+                    if (proc.HasExited) { gone = true; break; }
+                }
+                catch (ArgumentException)
+                {
+                    gone = true;
+                    break;
+                }
+                Thread.Sleep(100);
+            }
+            Assert.True(gone, $"silent worker {pid} must be terminated after the startup deadline");
+        }
+        finally
+        {
+            silent?.Dispose();
         }
     }
 
@@ -393,7 +464,7 @@ internal static class WorkerEngineTests
         string? inProgress = null;
         while (DateTime.UtcNow < deadline && !createTask.IsCompleted)
         {
-            inProgress = Directory.EnumerateFiles(archiveDir, Path.GetFileName(archive) + "*", SearchOption.TopDirectoryOnly)
+            inProgress = Directory.EnumerateFiles(archiveDir, ".hz-tmp-*", SearchOption.TopDirectoryOnly)
                 .FirstOrDefault(path =>
                 {
                     try { return new FileInfo(path).Length > 0; }
@@ -426,7 +497,7 @@ internal static class WorkerEngineTests
         // The final archive name must never hold a half-written archive after the kill.
         Assert.True(!File.Exists(archive),
             "killed plain 7z creation must not leave a partial archive under the final output name");
-        Assert.True(inProgress!.StartsWith(archive, StringComparison.OrdinalIgnoreCase),
+        Assert.True(string.Equals(Path.GetDirectoryName(inProgress)!, archiveDir, StringComparison.OrdinalIgnoreCase),
             "the in-progress output should be a sibling of the final path: " + inProgress);
 
         // Recovery: the same host engine lazily starts a fresh worker and serves new operations.
@@ -679,5 +750,225 @@ internal static class WorkerEngineTests
         Assert.Equal("OLD-CONTENT", TestContext.ReadText(target), "valid RENAME leaves original target untouched");
         Assert.Equal("NEW-CONTENT", TestContext.ReadText(renamed), "valid RENAME writes the new content to the chosen path");
         Assert.True(worker.WorkerProcessId > 0, "worker stays alive after valid RENAME");
+    }
+
+    /// <summary>
+    /// Round 5: malformed frames (non-string type/method, invalid JSON value kinds) must be
+    /// ignored or rejected without terminating the worker's transport loop.
+    /// </summary>
+    public static void MalformedFramesDoNotKillWorker(TestContext ctx)
+    {
+        var workerExe = Program.FindWorkerExecutable();
+        var pipeName = "HelloZip.Test." + Guid.NewGuid().ToString("N");
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var psi = new ProcessStartInfo(workerExe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+        };
+        psi.ArgumentList.Add("--pipe");
+        psi.ArgumentList.Add(pipeName);
+        psi.Environment["HELLOZIP_WORKER_TOKEN"] = token;
+        using var proc = Process.Start(psi) ?? throw new Exception("could not start worker directly");
+        try
+        {
+            using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            pipe.Connect(5000);
+            using var frames = new Hz.Worker.JsonFrameStream(pipe);
+            frames.WriteAsync(new { type = "request", id = 1, method = "hello", @params = new { protocolVersion = 1, token } }).GetAwaiter().GetResult();
+            var hello = frames.ReadAsync().GetAwaiter().GetResult();
+            Assert.True(hello.HasValue && hello.Value.GetProperty("ok").ValueKind == JsonValueKind.True, "raw worker hello must succeed");
+
+            // Non-string "type" is ignored; the transport stays usable.
+            frames.WriteAsync(new { type = 123 }).GetAwaiter().GetResult();
+            // Non-string "method" is ignored as well.
+            frames.WriteAsync(new { type = "request", id = 2, method = true, @params = new { } }).GetAwaiter().GetResult();
+            frames.WriteAsync(new { type = "request", id = 3, method = "doesNotExistAfterMalformed", @params = new { } }).GetAwaiter().GetResult();
+            var reply = frames.ReadAsync().GetAwaiter().GetResult();
+            var response = reply ?? throw new Exception("worker must stay alive after malformed frames");
+            Assert.Equal(3L, response.GetProperty("id").GetInt64(), "the next valid request is answered normally");
+            Assert.True(response.GetProperty("ok").ValueKind == JsonValueKind.False, "unknown method still reports an error response");
+            Assert.True(!proc.HasExited, "worker process must remain alive");
+
+            frames.WriteAsync(new { type = "request", id = 4, method = "shutdown", @params = new { } }).GetAwaiter().GetResult();
+            var shutdown = frames.ReadAsync().GetAwaiter().GetResult();
+            Assert.True(shutdown.HasValue && shutdown.Value.GetProperty("ok").ValueKind == JsonValueKind.True,
+                "worker acknowledges shutdown after malformed frames");
+            Assert.True(proc.WaitForExit(5000), "worker exits cleanly");
+            Assert.Equal(0, proc.ExitCode, "worker exit code is 0");
+        }
+        finally
+        {
+            try { if (!proc.HasExited) proc.Kill(true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// The host inactivity deadline must not kill a worker that is legitimately silent because the
+    /// host is driving the wait: (1) a password prompt answered after longer than the timeout, and
+    /// (2) an extraction paused longer than the timeout. Both used to be misreported as an
+    /// unresponsive worker and terminated.
+    /// </summary>
+    /// <summary>
+    /// A request without progress notifications (computeFileHash) must still be bounded: a
+    /// worker wedged inside native code is killed and the caller receives a timeout error.
+    /// </summary>
+    public static void SilentRequestTimeoutKillsWedgedWorker(TestContext ctx)
+    {
+        var originalTimeout = Hz.Worker.WorkerConnection.SilentRequestTimeout;
+        var originalFlag = Environment.GetEnvironmentVariable("HELLOZIP_TEST_STALL_SILENT_REQUEST");
+        var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
+        var input = ctx.PathOf("stall-silent-input.bin");
+        TestContext.WriteFile(input, new byte[64 * 1024]);
+        Hz.Worker.WorkerEngine? stalled = null;
+        Hz.HelloZipException? error = null;
+        var elapsed = Stopwatch.StartNew();
+        try
+        {
+            Environment.SetEnvironmentVariable("HELLOZIP_TEST_STALL_SILENT_REQUEST", "1");
+            Hz.Worker.WorkerConnection.SilentRequestTimeout = TimeSpan.FromMilliseconds(700);
+            stalled = new Hz.Worker.WorkerEngine(
+                Environment.ProcessPath ?? throw new InvalidOperationException("test process path is unavailable"),
+                enginePath, officialPath);
+            try
+            {
+                stalled.ComputeFileHash(input, HashKind.Sha256);
+            }
+            catch (Hz.HelloZipException exception)
+            {
+                error = exception;
+            }
+        }
+        finally
+        {
+            elapsed.Stop();
+            Environment.SetEnvironmentVariable("HELLOZIP_TEST_STALL_SILENT_REQUEST", originalFlag);
+            Hz.Worker.WorkerConnection.SilentRequestTimeout = originalTimeout;
+            stalled?.Dispose();
+        }
+        Assert.True(error is not null, "a wedged silent request must fail with HelloZipException instead of hanging");
+        Assert.Equal(unchecked((int)0x800705B4), error!.HResultCode, "silent request timeout maps to the liveness timeout HRESULT");
+        Assert.True(error.Message.Contains("无响应", StringComparison.Ordinal),
+            "timeout error should explain that the worker stopped responding: " + error.Message);
+        Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(6),
+            $"silent request timeout must fire promptly (elapsed {elapsed.Elapsed.TotalSeconds:0.0}s)");
+    }
+
+    /// <summary>
+    /// A worker callback (overwrite decision) whose host handler never answers must not block
+    /// the single worker executor forever: the worker's callback wait times out and aborts.
+    /// </summary>
+    public static void HostCallbackWaitIsBounded(TestContext ctx)
+    {
+        var originalEnv = Environment.GetEnvironmentVariable("HELLOZIP_WORKER_CALLBACK_TIMEOUT_MS");
+        var input = ctx.PathOf("callback-timeout-input.txt");
+        TestContext.WriteText(input, "callback timeout payload");
+        var archive = ctx.PathOf("callback-timeout.zip");
+        ctx.Engine.CreateArchive([input], archive, "zip");
+        var destination = ctx.PathOf("callback-timeout-out");
+        TestContext.EnsureDirectory(destination);
+        TestContext.WriteText(Path.Combine(destination, "callback-timeout-input.txt"), "existing content");
+
+        using var gate = new ManualResetEventSlim(false);
+        Hz.Worker.WorkerEngine? engine = null;
+        Exception? failure = null;
+        var elapsed = Stopwatch.StartNew();
+        try
+        {
+            Environment.SetEnvironmentVariable("HELLOZIP_WORKER_CALLBACK_TIMEOUT_MS", "600");
+            engine = new Hz.Worker.WorkerEngine(Program.FindWorkerExecutable());
+            Environment.SetEnvironmentVariable("HELLOZIP_WORKER_CALLBACK_TIMEOUT_MS", originalEnv);
+            using var opened = engine.OpenArchive(archive);
+            var task = Task.Run(() => opened.Extract(destination, new Hz.ExtractOptions
+            {
+                Callbacks = new Hz.ArchiveCallbacks
+                {
+                    Overwrite = _ =>
+                    {
+                        gate.Wait(5000);
+                        return new Hz.OverwriteDecision(Hz.OverwriteAction.Skip);
+                    },
+                },
+            }));
+            var completed = Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(4))).GetAwaiter().GetResult();
+            elapsed.Stop();
+            Assert.True(completed == task, "extraction must not wait forever for an unanswered host overwrite callback");
+            try { task.GetAwaiter().GetResult(); }
+            catch (Exception exception) { failure = exception; }
+        }
+        finally
+        {
+            elapsed.Stop();
+            Environment.SetEnvironmentVariable("HELLOZIP_WORKER_CALLBACK_TIMEOUT_MS", originalEnv);
+            gate.Set();
+            engine?.Dispose();
+        }
+        Assert.True(failure is not null, "an overwrite callback that never answers must abort extraction instead of succeeding");
+        Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(3.5),
+            $"worker callback timeout must fire promptly (elapsed {elapsed.Elapsed.TotalSeconds:0.0}s)");
+    }
+
+    public static void InteractiveCallbackAndPauseSurviveInactivityTimeout(TestContext ctx)
+    {
+        var worker = ctx.Engine as Hz.Worker.WorkerEngine;
+        Assert.True(worker is not null, "inactivity timeout test must run against WorkerEngine");
+        if (worker is null) return;
+
+        var input = ctx.PathOf("inactivity-input.txt");
+        TestContext.WriteText(input, "interactive timeout payload");
+        var archive = ctx.PathOf("inactivity-secret.7z");
+        ctx.Engine.CreateArchive([input], archive, "7z", new Hz.CreateArchiveOptions
+        {
+            Password = "pw-inactivity",
+            EncryptHeaders = true,
+        });
+
+        var originalTimeout = Hz.Worker.WorkerConnection.RequestInactivityTimeout;
+        try
+        {
+            Hz.Worker.WorkerConnection.RequestInactivityTimeout = TimeSpan.FromMilliseconds(700);
+            var originalPid = worker.WorkerProcessId;
+            Assert.True(originalPid > 0, "worker process id should be available");
+
+            // (1) A header-encrypted archive asks for the password while opening; answering after
+            // more than one inactivity interval must still succeed.
+            using (var opened = ctx.Engine.OpenArchive(archive, () =>
+                   {
+                       Thread.Sleep(1600);
+                       return "pw-inactivity";
+                   }))
+            {
+                Assert.Equal(1, opened.Count, "slow password callback still opens the archive");
+            }
+
+            // (2) An extraction held paused longer than the inactivity interval must resume and finish.
+            using (var opened = ctx.Engine.OpenArchive(archive, () => "pw-inactivity"))
+            using (var control = new Hz.ArchiveControl())
+            {
+                control.Pause();
+                var dest = ctx.PathOf("inactivity-paused-out");
+                var task = Task.Run(() => opened.Extract(dest, new Hz.ExtractOptions
+                {
+                    Control = control,
+                    Callbacks = new Hz.ArchiveCallbacks { PasswordProvider = () => "pw-inactivity" },
+                }));
+                Thread.Sleep(1600);
+                Assert.True(!task.IsCompleted, "paused extraction should still be waiting after the inactivity interval");
+                control.Resume();
+                var completed = Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(15))).GetAwaiter().GetResult();
+                Assert.True(completed == task, "resumed extraction must finish instead of being killed as unresponsive");
+                task.GetAwaiter().GetResult();
+                Assert.Equal("interactive timeout payload", TestContext.ReadText(Path.Combine(dest, "inactivity-input.txt")),
+                    "paused-then-resumed extraction output");
+            }
+            Assert.Equal(originalPid, worker.WorkerProcessId, "worker must not be restarted by the inactivity deadline");
+        }
+        finally
+        {
+            Hz.Worker.WorkerConnection.RequestInactivityTimeout = originalTimeout;
+        }
     }
 }

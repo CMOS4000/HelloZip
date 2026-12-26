@@ -16,7 +16,7 @@ HelloZip is a desktop archive manager for Windows 10/11 (x64). It combines **7-Z
 </p>
 <p align="center"><sub>Main window · local files, archives, and common actions in one place</sub></p>
 
-> **Version note:** The current version number is `0.0.1`. The `main` branch includes two rounds of independent security audits and fixes (see [CHANGELOG.md](CHANGELOG.md)). **No binary Release is published on GitHub yet** — build the latest fixed version from source using the steps below. Download links will be added here when a Release is published.
+> **Version note:** The current version is `0.1.0` (see [CHANGELOG.md](CHANGELOG.md)). The `main` branch includes multiple rounds of independent security audits and follow-up reviews/fixes plus Phase 1–5 release engineering, architecture consolidation, test quality, and product-experience improvements (historical reports include [审计报告1.md](审计报告1.md) and the [third-round audit report](docs/SECURITY_AUDIT.md); the current state is defined by [CHANGELOG.md](CHANGELOG.md) and this README). The `0.1.0` Portable ZIP / MSI / Setup EXE can be built locally with the steps below (`artifacts\package` is not committed); GitHub Release binaries require the maintainer to commit and tag `v0.1.0` first. MSI / Setup binaries produced from source are **not Authenticode-signed by default**; sign them with a trusted certificate before release, or explicitly disclose that and publish SHA-256 checksums.
 
 ---
 
@@ -28,7 +28,7 @@ HelloZip is a desktop archive manager for Windows 10/11 (x64). It combines **7-Z
 - **Everyday tools**: Smart Extract policies, DPAPI-protected password book, SFX self-extracting archive creation, split volumes and merging, file hashing (CRC32 / CRC64 / SHA-1 / SHA-256 / BLAKE3 / xxHash64), Zone.Identifier propagation, and virtual drag-out extraction.
 - **Installed and portable**: the MSI / Setup EXE installs per-user to `%LOCALAPPDATA%\Programs\HelloZip` without administrator rights; the portable ZIP contains `portable.mode` and stores settings and the password book in `data\profile.json` beside the executable without touching the registry.
 - **`hz.exe` command line**: zero WPF dependencies, ideal for scripts, batch files, and automation. List, test, extract, create/append, hash, and query formats with consistent exit codes.
-- **Verifiable builds**: one command (`tools\Verify-HelloZip.ps1`) performs the full build, script checks, automated tests, and an isolated WPF self-test. The current tree has **212 automated tests** (Engine 114 / Core 39 / App 34 / CLI 16 / ShellExtension 9) and passed 504 mutated-archive fuzz cases.
+- **Verifiable builds**: one command (`tools\Verify-HelloZip.ps1`) performs the full build, script checks, automated tests, and an isolated WPF self-test. The current tree has **281 automated test executions (217 test cases)** (Engine 143 / Core 47 / App 61 / CLI 21 / ShellExtension 9) and passed 504 mutated-archive fuzz cases in each of three modes (`t`/`l`/`x`; default seeds; the 1,960 historical cumulative figure refers to `hz t` only).
 
 ---
 
@@ -70,14 +70,14 @@ HelloZip is a desktop archive manager for Windows 10/11 (x64). It combines **7-Z
 
 HelloZip treats untrusted archives and local concurrent operations as hostile until proven otherwise:
 
-- **Archive path allow-list**: extraction, rename, and test/verify share one rule set that rejects `..`, absolute paths/drive letters/UNC, trailing dots or spaces, Windows reserved device names (`CON`, `NUL`, `COM1`, ...), alternate data streams (ADS), wildcards, and control characters; file/subtree conflicts are checked as well.
+- **Archive path allow-list**: extraction, rename, and test/verify share one rule set that rejects `..`, absolute paths/drive letters/UNC, trailing dots or spaces, Windows reserved device names (`CON`, `NUL`, `COM1`, ...), alternate data streams (ADS), wildcards, and control characters; file/subtree conflicts are checked as well. NTFS 8.3 short-name aliases (for example `LONGFI~1.TXT` versus `LongFileNameForAlias.txt`) depend on the target directory; extraction resolves committed paths through real handles and rejects writing the same object twice instead of silently replacing it. `hz t` is destination-independent and cannot predict this alias class.
 - **Smart Extract containment**: the subfolder derived from an archive name is validated and checked against the extraction root (for example, `..` derived from `...zip` falls back to `Extracted`); an unsafe destination fails with an error instead of writing outside.
-- **Handle-relative native I/O**: directory creation, temp-file writes, final rename, and attribute/timestamp updates during extraction use verified directory handles (`NtCreateFile` / `NtSetInformationFile` + `RootDirectory`). A directory swapped for a junction or symbolic link fails before any write.
-- **No clobbering of later arrivals**: extraction replaces a destination only when it already existed at the pre-check and overwrite was explicitly chosen. The default, skip, and rename policies, as well as concurrent extractors, never overwrite a same-named file that appeared after that check. Explicit overwrite of a read-only regular file clears the read-only bit handle-relatively and never follows symbolic links.
-- **Atomic publish and serialized updates**: archives are written to a unique temporary file first and then published; SFX and split volumes are published only after complete generation, with volumes `.002...N` published first and `.001` last. Concurrent append / overwrite / rename / delete on the same archive are serialized by a cross-process update lock; a conflict returns `0x80070020`, and the OS releases the lock automatically if the process is killed.
+- **Handle-relative native I/O**: extraction and archive creation/overwrite/append, delete/rename rewrites, and split-volume publishing share one handle-relative model: the output directory is opened component by component from the volume/share root as verified directory handles (junctions/symbolic links are rejected), and temp-file creation, final renames (`NtCreateFile` / `NtSetInformationFile` + `RootDirectory`), failure cleanup, and attribute/timestamp updates all use those handles. A directory swapped for a junction or symbolic link fails before any write; the full ancestor-chain pin and reparse-point checks remain as defense in depth.
+- **No clobbering of later arrivals**: extraction replaces a destination only when it already existed at the pre-check and overwrite was explicitly chosen. Creation/update/split publishing likewise uses a replacing publish only when the caller explicitly authorized replacing an existing target (`overwrite=1`/`append=1` on an archive that existed when the update lock was taken); otherwise it publishes without replacing, so a same-named file that appeared after the check is never overwritten. Explicit overwrite of a read-only regular file clears the read-only bit handle-relatively and never follows symbolic links.
+- **Atomic publish and serialized updates**: archives are written to a unique temporary file first and then published; SFX and split volumes are published only after complete generation, with volumes `.002...N` published first and `.001` last. Concurrent append / overwrite / rename / delete on the same archive are serialized by a cross-process update lock; a conflict returns `0x80070020`, and the OS releases the lock automatically if the process is killed. SplitWindow's manual split also writes a `.hz-parts.json` completion manifest; Combine writes a staging file, verifies the manifest's part count, per-part lengths, and whole-stream SHA-256, and only then publishes, so a failed or incomplete merge never leaves a partial file under the final name.
 - **Source deletion recycles by default**: after compression, source files go to the Windows Recycle Bin by default. Permanent deletion requires turning that option off and confirming again; failed or skipped deletions are reported item by item instead of claiming success. Appending to an existing archive never deletes sources.
 - **Passwords and privacy**: the password book is protected with Windows DPAPI (CurrentUser); password fields stay masked; portable mode writes no registry values. Before forwarding a secondary launch, the single-instance client verifies that the pipe server process belongs to the current user SID, preventing parameter leaks to a squatted pipe.
-- **Integrity and reproducible builds**: the native loader pins SHA-256 hashes of both 7z backend DLLs; `Verify-HelloZip.ps1` also checks PE x64 headers, payload allow-lists, the WPF self-test, and MSI/Burn packaging consistency.
+- **Integrity and build verification**: the native loader pins SHA-256 hashes of both 7z backend DLLs; `Verify-HelloZip.ps1` also checks PE x64 headers, payload allow-lists, the WPF self-test, and MSI/Burn packaging consistency. Managed projects enable `Deterministic=true` and .NET analyzers, native Engine/ShellExtension use `/Brepro`, and the Portable ZIP uses fixed entry order and timestamps; `tools\Test-ReproducibleBuild.ps1` verifies that 12 key binaries have identical SHA-256 hashes across two consecutive clean builds (PASS locally). This does not claim bit-identical MSI/Burn installers, PDBs, or signed artifacts.
 
 See [Security notes](#security-notes) and [CHANGELOG.md](CHANGELOG.md) for boundary details and known limitations.
 
@@ -88,9 +88,10 @@ See [Security notes](#security-notes) and [CHANGELOG.md](CHANGELOG.md) for bound
 No Release binary is published on GitHub yet; build it locally:
 
 - Windows 10/11 x64 (Windows PowerShell 5.1 or PowerShell 7)
-- .NET 10 SDK
-- Visual Studio / Build Tools with MSVC v14.x and the C++20 x64 desktop toolchain
-- WiX Toolset v5 (only for MSI / Burn Setup)
+- .NET SDK `11.0.101` (pinned by `global.json`, `rollForward=latestFeature`; the project still targets `net10.0-windows` and needs the .NET 10 Desktop Runtime to run)
+- Visual Studio 18 / Build Tools with MSVC `PlatformToolset v145` and the C++20 x64 desktop toolchain, plus Windows SDK `10.0.26100.0`; on machines with only the VS 2022 toolset set `HZ_PLATFORM_TOOLSET=v143` to override
+- WiX Toolset `5.0.2` (only for MSI / Burn Setup; local tool under `tools\.tools\wix`; scripts verify `wix.exe --version` and the NuGet package hash)
+- Python 3 (only for `tools\fuzz_archives.py`)
 
 ```powershell
 # 1) Scripts, WiX XML, path safety, and extension/CLSID consistency checks
@@ -103,24 +104,31 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\Verify-HelloZip.ps1 -C
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\Package-HelloZip.ps1
 ```
 
+See [docs/RELEASING.md](docs/RELEASING.md) for the release process and version policy, and [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) for the pre-release manual acceptance checklist.
+
 After packaging, `artifacts\package\` contains:
 
 | Artifact | Purpose |
 |---|---|
-| `HelloZip-0.0.1-x64-portable.zip` | Extract and run; settings/password book live in `data\profile.json` beside the app |
-| `HelloZip-0.0.1-x64.msi` | Per-user installer; Start Menu shortcut, classic context menu, and file-association capabilities |
-| `HelloZip-0.0.1-x64-setup.exe` | WiX Burn bootstrapper embedding the same MSI |
-| `*.sha256` | SHA-256 checksums for each artifact |
+| `HelloZip-0.1.0-x64-portable.zip` | Extract and run; settings/password book live in `data\profile.json` beside the app |
+| `HelloZip-0.1.0-x64.msi` | Per-user installer; Start Menu shortcut, classic context menu, and file-association capabilities |
+| `HelloZip-0.1.0-x64-setup.exe` | WiX Burn bootstrapper embedding the same MSI |
+| `HelloZip-0.1.0-x64-manifest.txt` | Installer payload manifest (SHA-256 per file) |
+| `SHA256SUMS.txt` | Single SHA-256 summary covering ZIP / MSI / Setup EXE / payload manifest |
+| `SIGNING.txt` | Signing disclosure (signed certificate thumbprint or `UNSIGNED` note) |
+| `*.sha256` | Per-artifact SHA-256 checksums (regenerated from the final bytes together with `SHA256SUMS.txt`) |
 
 The installer defaults to `%LOCALAPPDATA%\Programs\HelloZip` and needs no administrator rights. Silent install or custom directory:
 
 ```powershell
-msiexec /i HelloZip-0.0.1-x64.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
+msiexec /i HelloZip-0.1.0-x64.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
 ```
 
 For portable use, extract the ZIP and run `HelloZip.exe`; `hz.exe` is included in the portable package.
 
 > Runtime requirement: **.NET 10 Desktop Runtime** (already present on a build machine with the .NET 10 SDK). `tools\Verify-HelloZip.ps1` supports both Windows PowerShell 5.1 and PowerShell 7 (`pwsh`); its x64 checks read the PE Machine header (`0x8664`) directly from EXE/DLL files.
+>
+> The MSI / Setup files built from source are **not Authenticode-signed by default** (`SIGNING.txt` records `UNSIGNED`). Maintainers can sign them with a trusted certificate: `tools\Package-HelloZip.ps1 -CertificateThumbprint <SHA-1> [-SignTool <signtool.exe>] [-TimestampServer <url>]` Authenticode-signs (SHA-256 + timestamp) the staged `HelloZip.exe`/`HelloZip.dll`/`HelloZip.Core.dll`/`hz.exe`/`HelloZip.Worker.exe`/`engine\HelloZip.Engine.dll`/`HelloZip.ShellExtension.dll` plus the MSI and Setup EXE, verifies the signatures, and regenerates `.sha256` and `SHA256SUMS.txt` from the final bytes. If you choose not to sign, disclose that clearly on the Release page and publish `SHA256SUMS.txt`. Users should download only from a trusted source and verify the hashes first (`SHA256SUMS.txt` is the single summary).
 
 ---
 
@@ -154,25 +162,52 @@ hz formats --json
 
 Exit codes: `0` success, `1` operation/check failure, `2` invalid arguments, `3` wrong password or cancelled.
 
+**Password input safety**: besides `-p <pwd>`, `hz` accepts `--password-stdin` (reads one password line from standard input and strips the trailing newline) and the `HZ_PASSWORD` environment variable; priority is `-p` > `--password-stdin` > `HZ_PASSWORD`. Passwords are never echoed to stdout/stderr, and `HZ_PASSWORD` is removed from the child environment when `HelloZip.Worker.exe` starts. Example: `Get-Content secret.txt | hz t archive.7z --password-stdin`.
+
+**Output language**: `--lang zh|en` (or `--lang=en`) selects the language of the CLI's own messages and help; Chinese stays the default for compatibility, and `--json` output shape plus exit-code semantics do not depend on the language.
+
+**Diagnostics**: `hz diag` (or `hz --version --verbose`) prints version, ABI, both backend paths with pinned SHA-256 match, runtime/OS; GUI error dialogs and Options → About provide "Copy diagnostics" (passwords/tokens redacted, including last error, worker restart count, and stderr tail).
+
+An explicit `-f` must agree with the format promised by the output name (for example `-f zstd` with `.zst` or `.tar.zst`). `mismatch.tar.gz -f zstd` is therefore rejected with exit code `2` before anything is written instead of producing a file whose contents contradict its extension. Unrecognised extensions (such as `.bin`) carry no promise, so an explicit `-f` still applies to them.
+
 > Note: for some 7z archives whose data is encrypted but names are not, the native engine reports the same kind of data error for a wrong password and for corrupted ciphertext. For those archives, exit code `3` means "password missing/wrong, cancelled, or data could not be decrypted", and cannot always be distinguished from corruption.
 
 ---
 
 ## Quality verification
 
-The current tree after two audit rounds has passed:
+The current tree after multiple audit and review rounds has passed (test counts are executions: the same native test runs once in-process and once under the worker):
 
 | Check | Result |
 |---|---|
 | Clean Release build | 0 warnings / 0 errors |
-| Automated tests | **212 passed / 0 failed**: Engine 114 (52 in-process + 62 worker) / Core 39 / App 34 / CLI 16 / ShellExtension 9 |
+| Automated tests | **281 passed / 0 failed**: Engine 143 (64 in-process + 79 worker) / Core 47 / App 61 / CLI 21 / ShellExtension 9 (217 test cases, counted per execution) |
 | Windows PowerShell 5.1 Verify | ALL PASS (including WPF `--self-test` `status=OK`) |
 | PowerShell 7 Verify | ALL PASS |
-| Concurrent-update regression | 32/32 concurrent append trials: exactly one success, one explicit `0x80070020`, complete archive, no leftovers |
-| Independent red-team re-verification | Core/Worker 247 PASS, all native probes pass, packaged binaries/engine/MSI File table/embedded Setup MSI match byte-for-byte |
-| Fuzz testing | 504 mutated archives, 0 anomalies |
+| Concurrent-update regression | 32/32 concurrent append trials: exactly one success, one explicit `0x80070020`, complete archive, no leftovers (round 2) |
+| Independent audit re-verification | New round-3 native 8.3-alias/tree-conflict/cancel regressions, Core split-transaction regressions, and CLI self-overwrite rejection all pass (see the round-3 report) |
+| Fuzz testing | 504 mutated archives in each of `--mode t`, `--mode l`, and `--mode x` (default 36/seed × 14 seeds), all 0 anomalies; 1,960 historical cumulative refers to `hz t` |
+| Static analysis | Shipped projects use .NET analyzers (`latest-recommended` + CA2000/CA2213/CA1001/CA5392) with 0 warnings; native MSVC `/analyze` reports 0 warnings (see `docs/STATIC_ANALYSIS.md`) |
+| Reproducible build | `tools\Test-ReproducibleBuild.ps1`: 12 key binaries have identical SHA-256 across two consecutive clean builds |
 
-Coverage includes native handle-relative I/O and junction attacks, reserved names/ADS/Unicode case handling, Smart Extract traversal, staged publishing and split-volume kills, concurrent append update locking, SFX overwrite races, Worker long-name responses and oversized-frame isolation, single-instance pipe SID verification, deletion confirmation/partial-failure refresh, stream-format TAR naming, and UNC/mapped/subst copying.
+Coverage includes native handle-relative I/O (extraction and create/update/split-volume publishing) and junction/parent-swap attacks, reserved names/ADS/Unicode case handling, NTFS 8.3 short-name alias collisions, TestOnly tree conflicts, Smart Extract traversal, staged publishing and split-volume kill/cancel, concurrent append update locking, SFX overwrite races, manual split manifests and truncation/corruption detection, Worker long-name responses and oversized-frame isolation, single-instance pipe SID verification, deletion confirmation/partial-failure refresh, stream-format TAR naming, UNC/mapped/subst copying, async directory enumeration/archive opening with stale-result discard, error-semantics classification with structured registry results, and real user-flow integration tests (open → extract conflicts/completion dialog/delete original archive, startup and forwarded `--open` including during a headless primary, overwriting the open archive with automatic reopen, case-only renames, deleting the open archive exiting archive mode), diagnostics redaction, and More-menu/accessibility contracts.
+
+Optional fuzz reproduction: after Verify has built `hz.exe`, run `python tools\fuzz_archives.py` (default `--mode t` fuzzes `hz t`; `--mode l` fuzzes `hz l --json` and validates JSON output; `--mode x` fuzzes `hz x --overwrite` with enforced extraction directory size, file-count, and timeout limits). `HZ_FUZZ_PER_SEED` sets mutants per seed (default 36), `HZ_FUZZ_SEED` fixes the random seed, `HZ_FUZZ_PASSWORD` overrides the encrypted-seed password, and `HZ_FUZZ_TIMEOUT`/`HZ_FUZZ_MAX_EXTRACT_BYTES`/`HZ_FUZZ_MAX_EXTRACT_FILES` adjust per-case timeout and extraction limits.
+
+### Static analysis and reproducible builds
+
+- **Managed analyzers**: non-test projects enable `EnableNETAnalyzers=true` and `AnalysisLevel=latest-recommended` while keeping `TreatWarningsAsErrors=true`; `.editorconfig` additionally enables the high-value rules `CA2000`/`CA2213`/`CA1001`/`CA5392`. Suppression rationale and fixes are recorded in [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md).
+- **Native analysis**: before a release, run MSVC `/analyze` (`NativeRecommendedRules.ruleset`) on Engine/ShellExtension using the commands in [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md); the current tree reports 0 warnings. It is not part of the default Verify gate.
+- **Reproducible build check**: run `powershell -NoProfile -ExecutionPolicy Bypass -File tools\Test-ReproducibleBuild.ps1`. It cleans generated outputs and rebuilds Engine/ShellExtension/Core/Worker/App/CLI twice, comparing SHA-256 of 12 key binaries (all `MATCH` locally), and writes `artifacts\verify\reproducible-build.log`. This script is not part of the default Verify gate.
+
+### Continuous integration (CI)
+
+`.github/workflows/verify.yml` runs on GitHub Actions (`windows-latest`):
+
+- **push / pull_request**: `tools\Verify-HelloZip.ps1 -Clean -SkipWpfSmoke` (build, static checks, and all 281 tests; the WPF self-test runs in the nightly job) and uploads `artifacts/verify` logs.
+- **schedule (daily 03:17 UTC) / manual**: full `tools\Verify-HelloZip.ps1 -Clean` (including the WPF `--self-test` and screenshot) plus `python tools\fuzz_archives.py --mode t` and `--mode l` (`HZ_FUZZ_PER_SEED=72`).
+- **Toolchain**: `global.json` pins the .NET SDK; the workflow selects `HZ_PLATFORM_TOOLSET=v145` when VS 18 is present on the runner, otherwise falls back to `v143`.
+- **Prerequisite**: all source and scripts in the working tree (including previously untracked files) must be committed first; otherwise CI cannot build HEAD.
 
 ---
 
@@ -196,7 +231,7 @@ HelloZip/
 │  └─ HelloZip/                      # WPF desktop client
 ├─ tests/                            # Engine / Core / App / CLI / ShellExtension suites
 ├─ tools/                            # Verification and packaging scripts
-├─ CHANGELOG.md                      # Changelog (including two audit fix rounds)
+├─ CHANGELOG.md                      # Changelog (including multiple audit and fix rounds)
 ├─ CONTRIBUTING.md                   # Contributing guide (English: CONTRIBUTING.en.md)
 ├─ PROVENANCE.md                     # Engineering provenance and disclosure
 └─ THIRD_PARTY_NOTICES.md            # Third-party notices
@@ -207,10 +242,44 @@ HelloZip/
 ## Security notes
 
 - **Engine integrity**: the native loader [`engine_loader.cpp`](src/HelloZip.Engine/src/engine_loader.cpp) pins SHA-256 hashes for `native/x64/7z-official.dll` (7-Zip 26.06) and `native/x64/7z.dll` (7-Zip ZS 26.05 · v1.5.7 R1). If you replace either DLL for testing, update the pinned hashes and rebuild `HelloZip.Engine`.
-- **No clobbering of later arrivals**: extraction replaces a destination only when it existed at the pre-check and overwrite was explicitly chosen. A same-named file that appears after that check is never replaced under the default, skip, or rename policies (that item fails safely). Explicit overwrite can replace a read-only regular file but never follows symbolic links. SFX output, ordinary new archives, and split volumes likewise replace existing targets only after explicit confirmation; split volumes are first written under temporary names and published only after every part is complete.
+- **No clobbering of later arrivals**: extraction replaces a destination only when it existed at the pre-check and overwrite was explicitly chosen. A same-named file that appears after that check is never replaced under the default, skip, or rename policies (that item fails safely). Explicit overwrite can replace a read-only regular file but never follows symbolic links. SFX output, ordinary new archives, and split volumes likewise replace existing targets only after explicit confirmation; split volumes are first written under temporary names and published only after every part is complete. Archive creation/overwrite/append, delete/rename rewrites, and split-volume publishing create temp files, publish final names, clean up failures, and open the update lock relative to the guarded parent/file handles (the full ancestor-chain pin and reparse-point checks remain as defense in depth).
 - **Deleting source files**: "Delete source files after compression" uses the Windows Recycle Bin by default. Permanent deletion happens only after the option is turned off and confirmed again; the UI labels the action accurately. Sources are not deleted when appending to an existing archive; deletion failures or skipped deletions are reported.
 - **TAR link entries**: TAR hard links and symbolic links do not currently create real filesystem links. A symbolic-link target is treated as ordinary file data and never followed outside the destination; a hard-link entry may produce an empty file. Use 7-Zip or another tool first when full link semantics are required.
-- **Known low-risk limitations**: a killed process or power loss may leave random `.hz-tmp-*` / `.hz-vol-*` / `.hz-sfx-*` / `.hz-tar-*` temporary files (never final names); a kill during the final split-volume publish window may leave complete-numbered `.002...N` without `.001`, which must be cleaned before retrying; pipe-name squatting can still cause a denial of service for single-instance forwarding (arguments no longer leak); `FileTreeCopier` uses many handles and time for very large trees; the archive update lock is a sidecar based on the absolute path, so aliases such as subst/8.3 names may not share it, and real remote SMB/DFS/ReFS lock semantics are untested.
+- **NTFS 8.3 aliases and manual split volumes**: extraction records the resolved final-handle path of every file committed in the current run; a later entry with a **different logical path** resolving to the same object through an 8.3 short name (including an aliased parent directory) fails with `ERROR_DUP_NAME` instead of being silently replaced under an overwrite policy. Repeated logical paths in one archive (for example `a.txt` twice) still follow the normal overwrite policy (`--overwrite`/`--skip`/`--rename`). `hz t` is destination-independent and cannot predict this alias class. SplitWindow volumes must be kept together with their `.hz-parts.json` manifest; legacy raw split sets without a manifest remain combinable, but a **multi-volume** set whose last observed volume is exactly the standard length fails closed because missing trailing volumes cannot be ruled out. CLI `hz a` rejects an output equal to any input (including aliases), preventing the only source from being overwritten or the old archive from being embedded in itself.
+### Known limitations
+
+The table mirrors section 1.1 of the roadmap and records each limitation, its impact, current mitigation, and decision (accept / mitigate / fixing, with the tracking task). Historical audit materials ([审计报告1.md](审计报告1.md), [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md), and the unshipped `AUDIT_REPORT.md`, `FIX_REPORT.md`, `ROUND2_REPORT.md`) reflect the baseline at the time and are not revised; the current state is defined by this README and [CHANGELOG.md](CHANGELOG.md).
+
+| ID | Limitation | Impact | Current mitigation | Decision |
+|---|---|---|---|---|
+| L1 | Create/update/split-volume publishing is now handle-relative (was path-resolved) | TOCTOU exposure if the output directory is concurrently swapped for a junction/symlink | Handle-relative temp/publish/cleanup + full ancestor-chain pin + reparse-point checks + update lock | Fixed (A3) |
+| L2 | Directory enumeration, archive opening, and entry listing run synchronously on the UI thread | Brief UI freezes on very large directories or slow shares | Background enumeration/opening (`FileSystemListService`, async `ArchiveSessionController`) with request-version cancellation, loading status, stale-result discard, and on-demand icons | Fixed (A4, A5) |
+| L3 | Hash consistency check compares size + creation/modification times before/after | Cannot detect a concurrent rewrite that preserves size and restores timestamps | Best-effort comparison; no forced exclusive open (avoids rejecting files in use) | Accept (S1) |
+| L4 | Native export exception boundary; password copy zeroing | C++ exceptions could cross the C ABI boundary under low memory; password residency | All `HZ_*` exports use the try/catch boundary macros; password copies are zeroed by RAII/destructors (the managed immutable `string` limitation is documented in code comments) | Fixed (A9) |
+| L5 | TAR symlink/hardlink entries do not create real links | Symlink targets are treated as plain data; hardlink entries may be empty files | Never escapes the destination; use 7-Zip and similar tools for full link semantics | Accept (S1) |
+| L6 | `EnsureDirectoryRecursive` is recursive (used only for user-supplied output directories) | Extremely deep paths are theoretically bounded by stack depth | Depth is bounded by path length | Accept (S1) |
+| L7 | CLI passwords used to be supported only via plaintext `-p` on the command line | Passwords may appear in process arguments/command history | Added `--password-stdin` and `HZ_PASSWORD` (priority `-p` > stdin > env); passwords are never echoed and `HZ_PASSWORD` is removed from the Worker child environment; `-p` remains for compatibility | Mitigated (U3) |
+| L8 | The single-instance named pipe can be squatted by a same-user process | Forwarding DoS/impersonation within the same-user trust domain; not a cross-user isolation boundary | The client verifies the pipe server process belongs to the current user SID before forwarding | Accept (S1) |
+| L9 | `TestOnly` / `hz t` does not simulate destination-dependent 8.3 short-name aliases | `hz t` cannot predict alias collisions | Extraction rejects duplicate objects via real handle paths at run time | Accept (S1) |
+| L10 | CLI exit code 3 still classifies `E_ACCESSDENIED` using English error phrases | Native wording changes could affect classification | Native credential failures return `HZ_E_CREDENTIAL_FAILURE` (`0x8007052E`); `ErrorSemantics`/`HelloZipException.Category` and `CredentialErrors` classify by HRESULT first, with English phrases only as a compatibility fallback | Fixed (A7) |
+| L11 | Third-party `7z.dll` / `7z-official.dll` are only SHA-256 pinned and routed, not source/memory audited; ZS stays at 26.05 R1 | Upstream defects depend on upstream fixes | SHA-256 pins + routing tests + documentation | Accept and track supply chain (S1) |
+| L12 | Build artifacts are unsigned by default; release packages must be rebuilt after the final commit | Users cannot verify publisher identity | Packaging writes `SHA256SUMS.txt`, the payload manifest, and `SIGNING.txt`; optional `-CertificateThumbprint` signing (Burn via detach/reattach); unsigned state is disclosed | Fix/disclose (R3 done; execute in P1 release) |
+| L13 | No CI, no `global.json`; no NuGet dependencies; `tools/.tools` WiX hash is not verified | Build environment drift | `global.json` pins the SDK, scripts verify WiX 5.0.2 version and package hash, and the CI workflow is in place (effective after commit) | Fixed (R1, R2) |
+| L14 | MSI/Burn install, upgrade, and uninstall have not been actually exercised; the Shell extension has not been registered and verified in Explorer | Installation chain lacks evidence | `tools\Test-InstallFlow.ps1` completes the local MSI install → reinstall → uninstall and Burn install → uninstall loop (131 checks PASS); Explorer menu visibility still needs manual confirmation at release | Fixing (R4 script done; manual acceptance in P1) |
+| L15 | Large files: native code split into `engine_extract.cpp` 1,415 lines, `engine_streams.cpp` 1,145 lines, `engine_compress.cpp` 1,007 lines, etc.; the four `MainWindow` partials total about 5,290 lines | High single-file complexity | A1/A2 split native units by responsibility; A6 extracted `ArchiveSessionController`/`FileOperationService`/`NavigationService` (MainWindow total about 5,554 → 5,290 lines) | Fixed (A1, A2, A6) |
+| L16 | The App suite focuses on options/reflection/construction and lacks real user-flow integration tests | Weaker regression coverage for key interactions | Added service/async unit tests (App 36 → 51) + WPF self-test; end-to-end flow tests remain for Q2 | Fixing (Q2) |
+| L17 | Fuzz used to cover only `hz t` | List/extract paths lacked fuzz coverage | `fuzz_archives.py --mode t|x|l` covers test/list/extract; `l` validates JSON output, `x` enforces directory size, file-count, and timeout limits; nightly CI runs t and l | Fixed (Q1) |
+| L18 | Discoverability and accessibility gaps: only 5 unlabeled toolbar icons; no keyboard focus style for `MenuItem`; 2 password-dropdown buttons lack accessible names; `Alt+Left` back is not supported | Keyboard/screen-reader users and new users struggle to find features | Common controls already have `IsKeyboardFocused` styles; main icon buttons already have `AutomationProperties.Name` | Fixing (U1, U2) |
+| L19 | CLI output used to be Chinese only | English users/scripts cannot read it | Added `--lang zh|en` (default zh) with bilingual CLI messages/help; `--json` and exit-code semantics are unchanged | Fixed (U4) |
+| L20 | Opening archive entries in an external editor/viewer works on a temporary copy and does not write back | Edits are not saved into the archive | Temporary read-only copy is disclosed | Accept (re-evaluate write-back in 0.2+) |
+| L21 | Archive creation stream `OutFileStream::Open` uses `FILE_SHARE_READ` | Concurrent writers are refused while temp/final files are open | Existing design | Accept (S1) |
+| L22 | A killed process or power loss may leave random `.hz-tmp-*` / `.hz-vol-*` / `.hz-sfx-*` / `.hz-tar-*` / `.hz-merge-*` / `.hz-manifest-*.tmp` files; a kill in the final split-volume publish window may leave `.002...N` without `.001` | Leftover temp/volume files must be cleaned before retrying | Never final names; volumes publish `.002...N` first and `.001` last | Accept (S1) |
+| L23 | `FileTreeCopier` uses many handles and time for very large trees | High handle count/time for huge directory copies | Iterative traversal, reparse-point skipping, cancellation support | Accept (S1) |
+| L24 | The archive update lock is an absolute-path sidecar | Aliases via subst/8.3 may not share the lock; real remote SMB/DFS/ReFS lock semantics are untested | Full ancestor-chain pin + update-lock serialization | Accept (S1) |
+| L25 | Worker outbound queue and host pending-request table are still unbounded (inbound request queue is bounded at 256) | Memory growth under extreme concurrency | Single-operation gate in the main window; single-user local processes | Accept (S1) |
+| L26 | The Worker startup handshake (connect + `hello` + `createEngine`) has a 30-second overall deadline | Very slow machines may time out on startup | `StartupTimeout` can be adjusted in tests | Accept (S1) |
+| L27 | Historical audit materials `审计报告1.md`, `docs/SECURITY_AUDIT.md` are currently untracked; `AUDIT_REPORT.md`, `FIX_REPORT.md`, `ROUND2_REPORT.md` are not shipped with the repository | External readers see only part of the audit history | This README marks historical reports and the current state source | Disclose (S1) |
+| L28 | Extraction has no hard compression-ratio or per-file size cap (only the 500,000-item cap, free-space disk budget, directory-handle LRU 1024, and Worker Job memory limit) | Extreme archive bombs can still exhaust disk/memory/time | Item cap, disk budget, handle LRU, and Job memory limit (75% RAM, 2–16 GiB) | Accept (S1) |
 
 ---
 

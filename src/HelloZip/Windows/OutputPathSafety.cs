@@ -28,7 +28,13 @@ public static class OutputPathSafety
             return (stem, false);
         var streamExtension = ArchiveOptionBuilder.GetExtension(format, wrapWithTar: false);
         var tarExtension = ArchiveOptionBuilder.GetExtension(format, wrapWithTar: true);
-        var wrap = tarRequired ||
+        var formatKey = ArchiveOptionBuilder.NormalizeFormatKey(format);
+        // Traditional aliases (.tgz/.tzst/.tbz2/.txz/...) imply a TAR layer for their own
+        // codec; reuse the single shared suffix table so the GUI and CLI never disagree.
+        var compoundFormat = ArchivePathSplitter.TryGetCompoundFormat(stem);
+        var aliasMatchesFormat = compoundFormat is not null &&
+            string.Equals(compoundFormat, formatKey, StringComparison.OrdinalIgnoreCase);
+        var wrap = tarRequired || aliasMatchesFormat ||
                    stem.EndsWith(".tar", StringComparison.OrdinalIgnoreCase) ||
                    stem.EndsWith(tarExtension, StringComparison.OrdinalIgnoreCase);
         if (!wrap)
@@ -37,7 +43,8 @@ public static class OutputPathSafety
                 ? (stem, false)
                 : (stem + streamExtension, false);
         }
-        if (stem.EndsWith(tarExtension, StringComparison.OrdinalIgnoreCase))
+        if (aliasMatchesFormat ||
+            stem.EndsWith(tarExtension, StringComparison.OrdinalIgnoreCase))
             return (stem, true);
         if (stem.EndsWith(".tar", StringComparison.OrdinalIgnoreCase))
             return (stem + streamExtension, true);

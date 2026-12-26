@@ -23,6 +23,11 @@ public partial class MainWindow
 
     private void RunSelfTestAndClose()
     {
+        // The initial directory load now runs on a background thread; let it settle so the
+        // regression checks start from the same populated view as before.
+        WaitForUiCondition(
+            () => _sessionController.Mode == ArchiveViewMode.Archive || !string.IsNullOrEmpty(_currentDirectory),
+            TimeSpan.FromSeconds(15));
         var formats = _engine?.GetFormats() ?? [];
         var methods = _engine?.GetMethods() ?? [];
         var dialogsOk = CheckDialogConstruction(out var dialogError);
@@ -87,10 +92,10 @@ public partial class MainWindow
         report.AppendLine($"method_count={methods.Count}");
         report.AppendLine("format_names=" + string.Join(",", formats.Select(f => f.Name)));
         report.AppendLine("method_names=" + string.Join(",", methods.Select(m => m.Name)));
-        report.AppendLine($"ui_mode={_mode}");
+        report.AppendLine($"ui_mode={_sessionController.Mode}");
         report.AppendLine($"file_count={_viewItems.Count}");
-        report.AppendLine($"archive_format={_archive?.FormatName ?? string.Empty}");
-        report.AppendLine($"archive_entry_count={_archiveEntries.Count}");
+        report.AppendLine($"archive_format={_sessionController.Archive?.FormatName ?? string.Empty}");
+        report.AppendLine($"archive_entry_count={_sessionController.ArchiveEntries.Count}");
         report.AppendLine($"settings_font={_session.Settings.FontFamily}");
         var resolvedReportFont = FontHelper.Resolve(_session.Settings.FontFamily, _session.Settings.FontSizeTenths * 96.0 / 720.0);
         report.AppendLine("font_fallback_chain=" + string.Join(" > ", resolvedReportFont.FallbackFamilies));
@@ -404,19 +409,31 @@ public partial class MainWindow
         try
         {
             var payload = Encoding.UTF8.GetBytes("virtual-drag-payload");
+            var directory = new VirtualFileItem("demo", 0UL, DateTime.UtcNow, static () => Stream.Null, IsDirectory: true);
             var item = new VirtualFileItem("demo\\说明.txt", (ulong)payload.Length, DateTime.UtcNow, () => new MemoryStream(payload));
-            var desc = VirtualFileDataObject.BuildFileGroupDescriptor([item]);
-            if (desc.Length != 4 + 592)
+            var desc = VirtualFileDataObject.BuildFileGroupDescriptor([directory, item]);
+            if (desc.Length != 4 + 592 * 2)
                 throw new Exception($"Unexpected FILEGROUPDESCRIPTORW size: {desc.Length}");
-            if (BitConverter.ToUInt32(desc, 0) != 1u)
-                throw new Exception("Expected cItems == 1");
-            if (BitConverter.ToUInt32(desc, 4 + 68) != (uint)payload.Length)
+            if (BitConverter.ToUInt32(desc, 0) != 2u)
+                throw new Exception("Expected cItems == 2");
+            var directoryFlags = BitConverter.ToUInt32(desc, 4);
+            if ((directoryFlags & 0x40u) != 0)
+                throw new Exception("Directory descriptor must not advertise FD_FILESIZE");
+            if (BitConverter.ToUInt32(desc, 4 + 36) != 0x10u)
+                throw new Exception("Directory descriptor must carry FILE_ATTRIBUTE_DIRECTORY");
+            var fileOffset = 4 + 592;
+            if (BitConverter.ToUInt32(desc, fileOffset + 36) != 0x80u)
+                throw new Exception("File descriptor must carry FILE_ATTRIBUTE_NORMAL");
+            if (BitConverter.ToUInt32(desc, fileOffset + 68) != (uint)payload.Length)
                 throw new Exception("Unexpected nFileSizeLow");
-            var name = Encoding.Unicode.GetString(desc, 4 + 72, "demo\\说明.txt".Length * 2);
+            var directoryName = Encoding.Unicode.GetString(desc, 4 + 72, "demo".Length * 2);
+            if (!string.Equals(directoryName, "demo", StringComparison.Ordinal))
+                throw new Exception($"Unexpected virtual directory name: '{directoryName}'");
+            var name = Encoding.Unicode.GetString(desc, fileOffset + 72, "demo\\说明.txt".Length * 2);
             if (!string.Equals(name, "demo\\说明.txt", StringComparison.Ordinal))
                 throw new Exception($"Unexpected virtual filename: '{name}'");
-            var vdo = new VirtualFileDataObject([item]);
-            if (vdo.ItemCount != 1)
+            var vdo = new VirtualFileDataObject([directory, item]);
+            if (vdo.ItemCount != 2)
                 throw new Exception("VirtualFileDataObject item count mismatch");
             error = null;
             return true;
@@ -468,24 +485,23 @@ public partial class MainWindow
                 var levelB = Path.Combine(levelA, "b");
                 var levelC = Path.Combine(levelB, "c");
                 Directory.CreateDirectory(levelC);
-                _navBackStack.Clear();
-                _navForwardStack.Clear();
-                LoadFileSystem(levelA);
-                LoadFileSystem(levelB);
-                LoadFileSystem(levelC);
+                _navigation.ClearBackForward();
+                WaitForUiTask(LoadFileSystemAsync(levelA));
+                WaitForUiTask(LoadFileSystemAsync(levelB));
+                WaitForUiTask(LoadFileSystemAsync(levelC));
                 var handled = false;
                 WndProcHook(IntPtr.Zero, WmXButtonDown, new IntPtr(0x00010000), IntPtr.Zero, ref handled);
                 WndProcHook(IntPtr.Zero, WmAppCommand, IntPtr.Zero, new IntPtr(0x80010000), ref handled);
                 WndProcHook(IntPtr.Zero, WmXButtonUp, new IntPtr(0x00010000), IntPtr.Zero, ref handled);
+                WaitForUiCondition(() => string.Equals(_currentDirectory, levelB, StringComparison.OrdinalIgnoreCase), TimeSpan.FromSeconds(10));
                 if (!string.Equals(_currentDirectory, levelB, StringComparison.OrdinalIgnoreCase))
                     throw new Exception($"Back gesture moved to '{_currentDirectory}' instead of one level up '{levelB}'.");
             }
             finally
             {
-                _navBackStack.Clear();
-                _navForwardStack.Clear();
+                _navigation.ClearBackForward();
                 if (!string.IsNullOrEmpty(original) && Directory.Exists(original))
-                    LoadFileSystem(original);
+                    WaitForUiTask(LoadFileSystemAsync(original));
                 try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); } catch { }
             }
             error = null;
@@ -495,6 +511,42 @@ public partial class MainWindow
         {
             error = exception.Message;
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Pumps the WPF dispatcher until an asynchronous UI operation completes. Used by the
+    /// synchronous self-test checks that navigate through the async directory loader.
+    /// </summary>
+    private static void WaitForUiTask(Task task)
+    {
+        if (!task.IsCompleted)
+        {
+            var frame = new DispatcherFrame();
+            task.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+            Dispatcher.PushFrame(frame);
+        }
+        task.GetAwaiter().GetResult();
+    }
+
+    /// <summary>Pumps the dispatcher until <paramref name="condition"/> is true or the timeout elapses.</summary>
+    private static void WaitForUiCondition(Func<bool> condition, TimeSpan timeout)
+    {
+        var deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
+        while (!condition() && Environment.TickCount64 < deadline)
+        {
+            var frame = new DispatcherFrame();
+            var timer = new DispatcherTimer(DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromMilliseconds(10),
+            };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                frame.Continue = false;
+            };
+            timer.Start();
+            Dispatcher.PushFrame(frame);
         }
     }
 
@@ -571,8 +623,8 @@ public partial class MainWindow
         }
         finally
         {
-            try { freshProbe?.Close(); } catch { }
-            try { headlessProbe?.Close(); } catch { }
+            try { freshProbe?.Close(); freshProbe?.Dispose(); } catch { }
+            try { headlessProbe?.Close(); headlessProbe?.Dispose(); } catch { }
         }
     }
 }

@@ -30,6 +30,7 @@
 
         <Border Grid.Row="1" Style="{StaticResource DialogFooterStyle}">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="CopyDiagnosticsButton" Content="{DynamicResource Loc.Common.CopyDiagnostics}" MinWidth="104" Margin="0,0,8,0" Click="CopyDiagnostics_Click" Visibility="Collapsed" />
                 <Button x:Name="PrimaryButton" Content="{DynamicResource Loc.Common.Ok}" Style="{StaticResource PrimaryButtonStyle}" MinWidth="92" Margin="0,0,8,0" Click="Primary_Click" />
                 <Button x:Name="SecondaryButton" Content="{DynamicResource Loc.Common.Fallback}" MinWidth="92" Margin="0,0,8,0" Click="Secondary_Click" Visibility="Collapsed" />
                 <Button x:Name="CancelButton" Content="{DynamicResource Loc.Common.Cancel}" IsCancel="True" MinWidth="92" Click="Cancel_Click" />

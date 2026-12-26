@@ -1,5 +1,6 @@
 artifacts/
 .wix/
+.trae/
 **/bin/
 **/obj/
 **/.vs/

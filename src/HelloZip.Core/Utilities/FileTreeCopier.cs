@@ -175,38 +175,51 @@ public static class FileTreeCopier
 
     private static void EnsureNoReparsePoints(string directory)
     {
-        if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
-            throw new IOException("源目录树包含重解析点（junction/symlink），拒绝复制：" + directory);
-        foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+        // Iterative walk: deep trees can exceed the call stack when long paths are enabled.
+        var pending = new Stack<string>();
+        pending.Push(directory);
+        while (pending.Count > 0)
         {
-            var attributes = File.GetAttributes(entry);
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("源目录树包含重解析点（junction/symlink），拒绝复制：" + entry);
-            if ((attributes & FileAttributes.Directory) != 0)
-                EnsureNoReparsePoints(entry);
+            var current = pending.Pop();
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("源目录树包含重解析点（junction/symlink），拒绝复制：" + current);
+            foreach (var entry in Directory.EnumerateFileSystemEntries(current))
+            {
+                var attributes = File.GetAttributes(entry);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("源目录树包含重解析点（junction/symlink），拒绝复制：" + entry);
+                if ((attributes & FileAttributes.Directory) != 0)
+                    pending.Push(entry);
+            }
         }
     }
 
     private static void CopyCore(GuardedDirectory sourceDirectory, GuardedDirectory destinationDirectory, DirectoryGuard guard)
     {
-        foreach (var entry in EnumerateDirectory(sourceDirectory.Handle, sourceDirectory.Path))
+        var pending = new Stack<(GuardedDirectory Source, GuardedDirectory Destination)>();
+        pending.Push((sourceDirectory, destinationDirectory));
+        while (pending.Count > 0)
         {
-            var name = entry.Name;
-            var sourcePath = Combine(sourceDirectory.Path, name);
-            var targetPath = Combine(destinationDirectory.Path, name);
-            if ((entry.Attributes & FileAttributeReparsePoint) != 0)
-                throw new IOException("源目录树包含重解析点（junction/symlink），拒绝复制：" + sourcePath);
-            if ((entry.Attributes & FileAttributeDirectory) != 0)
+            var (currentSource, currentDestination) = pending.Pop();
+            foreach (var entry in EnumerateDirectory(currentSource.Handle, currentSource.Path))
             {
-                // Source directory and destination directory are both opened/created relative to
-                // the already-pinned parent handles; the authoritative checks happen in there.
-                var sourceChild = guard.OpenSourceChild(sourceDirectory.Handle, name, sourcePath);
-                var destinationChild = guard.CreateDestinationChild(destinationDirectory.Handle, name, targetPath);
-                CopyCore(sourceChild, destinationChild, guard);
-            }
-            else
-            {
-                CopyFileGuarded(sourceDirectory.Handle, name, sourcePath, destinationDirectory.Handle, targetPath, guard);
+                var name = entry.Name;
+                var sourcePath = Combine(currentSource.Path, name);
+                var targetPath = Combine(currentDestination.Path, name);
+                if ((entry.Attributes & FileAttributeReparsePoint) != 0)
+                    throw new IOException("源目录树包含重解析点（junction/symlink），拒绝复制：" + sourcePath);
+                if ((entry.Attributes & FileAttributeDirectory) != 0)
+                {
+                    // Source directory and destination directory are both opened/created relative to
+                    // the already-pinned parent handles; the authoritative checks happen in there.
+                    var sourceChild = guard.OpenSourceChild(currentSource.Handle, name, sourcePath);
+                    var destinationChild = guard.CreateDestinationChild(currentDestination.Handle, name, targetPath);
+                    pending.Push((sourceChild, destinationChild));
+                }
+                else
+                {
+                    CopyFileGuarded(currentSource.Handle, name, sourcePath, currentDestination.Handle, targetPath, guard);
+                }
             }
         }
     }
@@ -240,6 +253,8 @@ public static class FileTreeCopier
         }
         if (!FlushFileBuffers(destination))
             throw new IOException("刷新目标文件失败：" + destinationPath, new Win32Exception(Marshal.GetLastWin32Error()));
+
+        CopyAlternateDataStreamsGuarded(source, destination, buffer);
 
         var basicSize = (uint)Marshal.SizeOf<FileBasicInfoData>();
         if (!GetBasicInfo(source, FileBasicInfo, out var basic, basicSize))
@@ -421,7 +436,11 @@ public static class FileTreeCopier
                 if (status < 0)
                     throw new IOException("无法安全访问源目录（重解析点或权限不足）：" + currentPath,
                         new Win32Exception(ToWin32Error(status)));
+                // AdoptDirectory takes ownership of the handle (tracks it for Commit/Cleanup and
+                // disposes it on validation failure).
+#pragma warning disable CA2000
                 current = AdoptDirectory(new SafeFileHandle(raw, ownsHandle: true), currentPath, createdByUs: false, "源目录");
+#pragma warning restore CA2000
             }
             return current;
         }
@@ -688,6 +707,23 @@ public static class FileTreeCopier
             createDisposition, createOptions, objectAttributes, fileAttributes, out rawHandle);
     }
 
+    private static int NtCreateFileStreamRelative(
+        SafeFileHandle fileHandle, string streamName, uint desiredAccess, uint shareAccess, uint createDisposition,
+        uint createOptions, uint objectAttributes, uint fileAttributes, out IntPtr rawHandle)
+    {
+        if (string.IsNullOrEmpty(streamName) ||
+            !streamName.StartsWith(':') ||
+            !streamName.EndsWith(":$DATA", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(streamName, "::$DATA", StringComparison.OrdinalIgnoreCase) ||
+            streamName.IndexOfAny(['\\', '/']) >= 0)
+        {
+            rawHandle = IntPtr.Zero;
+            return unchecked((int)0xC000000D);
+        }
+        return NtCreateFileCore(fileHandle.DangerousGetHandle(), streamName, desiredAccess, shareAccess,
+            createDisposition, createOptions, objectAttributes, fileAttributes, out rawHandle);
+    }
+
     private static int NtCreateFileCore(
         IntPtr rootDirectory, string name, uint desiredAccess, uint shareAccess, uint createDisposition,
         uint createOptions, uint objectAttributes, uint fileAttributes, out IntPtr rawHandle)
@@ -809,6 +845,135 @@ public static class FileTreeCopier
 
     [DllImport("ntdll.dll")]
     private static extern uint RtlNtStatusToDosError(uint status);
+
+    private const int FileStreamInfoClass = 7;
+    private const int ErrorMoreData = 234;
+    private const int ErrorInvalidParameter = 87;
+    private const int ErrorInvalidFunction = 1;
+    private const int ErrorNotSupported = 50;
+
+    private static readonly int FileStreamInfoNameOffset =
+        (int)Marshal.OffsetOf<FileStreamInfoHeader>(nameof(FileStreamInfoHeader.StreamAllocationSize)) + sizeof(long);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileStreamInfoHeader
+    {
+        public uint NextEntryOffset;
+        public uint StreamNameLength;
+        public long StreamSize;
+        public long StreamAllocationSize;
+    }
+
+    private static void CopyAlternateDataStreamsGuarded(
+        SafeFileHandle sourceFile, SafeFileHandle destinationFile, byte[] buffer)
+    {
+        var streamNames = EnumerateAlternateDataStreams(sourceFile);
+        if (streamNames.Count == 0)
+            return;
+        foreach (var streamName in streamNames)
+        {
+            // Alternate data streams are best-effort metadata: FAT32/exFAT and some network
+            // shares do not support named streams, and an unreadable stream must not abort
+            // copying the regular file data. Skip that stream and keep copying the rest.
+            var srcStatus = NtCreateFileStreamRelative(
+                sourceFile, streamName, SourceFileAccess, ShareRead | ShareWrite | ShareDelete,
+                FileOpen, FileNonDirectoryFile | FileSynchronousIoNonAlert | FileOpenReparsePoint,
+                ObjCaseInsensitive | ObjDontReparse, 0, out var srcRaw);
+            if (srcStatus < 0)
+                continue;
+            using var srcStream = new SafeFileHandle(srcRaw, ownsHandle: true);
+
+            var dstStatus = NtCreateFileStreamRelative(
+                destinationFile, streamName,
+                FileWriteData | FileAppendData | FileWriteAttributes | Synchronize,
+                ShareRead | ShareWrite | ShareDelete,
+                FileCreate, FileNonDirectoryFile | FileSynchronousIoNonAlert | FileOpenReparsePoint | FileWriteThrough,
+                ObjCaseInsensitive | ObjDontReparse, FileAttributeNormal, out var dstRaw);
+            if (dstStatus < 0)
+                continue;
+            using var dstStream = new SafeFileHandle(dstRaw, ownsHandle: true);
+
+            var copyFailed = false;
+            while (true)
+            {
+                if (!ReadFile(srcStream, buffer, (uint)buffer.Length, out var read, IntPtr.Zero))
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    if (error == ErrorHandleEof)
+                        break;
+                    copyFailed = true;
+                    break;
+                }
+                if (read == 0)
+                    break;
+                if (!WriteFile(dstStream, buffer, read, out var written, IntPtr.Zero) || written != read)
+                {
+                    copyFailed = true;
+                    break;
+                }
+            }
+            if (!copyFailed)
+                _ = FlushFileBuffers(dstStream);
+        }
+    }
+
+    private static List<string> EnumerateAlternateDataStreams(SafeFileHandle fileHandle)
+    {
+        var result = new List<string>();
+        var bufferSize = 16384;
+        const int maxBufferSize = 4 * 1024 * 1024;
+        while (bufferSize <= maxBufferSize)
+        {
+            var buffer = Marshal.AllocHGlobal(bufferSize);
+            try
+            {
+                if (!GetFileStreamInfo(fileHandle, FileStreamInfoClass, buffer, (uint)bufferSize))
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    if (error == ErrorMoreData)
+                    {
+                        bufferSize *= 2;
+                        continue;
+                    }
+                    if (error is ErrorInvalidParameter or ErrorInvalidFunction or ErrorNotSupported or ErrorHandleEof)
+                        return result; // filesystem without named streams
+                    return result;
+                }
+                var offset = 0;
+                while (true)
+                {
+                    var current = IntPtr.Add(buffer, offset);
+                    var info = Marshal.PtrToStructure<FileStreamInfoHeader>(current);
+                    if (info.StreamNameLength > 0 && (info.StreamNameLength % 2) == 0)
+                    {
+                        var chars = (int)(info.StreamNameLength / 2);
+                        var name = Marshal.PtrToStringUni(IntPtr.Add(current, FileStreamInfoNameOffset), chars);
+                        if (!string.IsNullOrEmpty(name) &&
+                            name.StartsWith(':') &&
+                            name.EndsWith(":$DATA", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(name, "::$DATA", StringComparison.OrdinalIgnoreCase))
+                        {
+                            result.Add(name);
+                        }
+                    }
+                    if (info.NextEntryOffset == 0)
+                        break;
+                    offset += checked((int)info.NextEntryOffset);
+                }
+                return result;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+        return result;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "GetFileInformationByHandleEx")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileStreamInfo(
+        SafeFileHandle hFile, int fileInformationClass, IntPtr lpFileInformation, uint dwBufferSize);
 
     [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "GetFileInformationByHandleEx")]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -11,6 +11,7 @@ using HelloZip.Windows;
 using HelloZip.Core;
 using HelloZip.Core.Settings;
 using HelloZip.Core.Utilities;
+using ViewMode = HelloZip.Services.ArchiveViewMode;
 
 namespace HelloZip;
 
@@ -18,16 +19,14 @@ public partial class MainWindow
 {
     private Point _dragStartPoint;
     private bool _dragArmed;
-    private bool _operationBusy;
+    private readonly OperationGate _operationGate = new();
+    private readonly CommandDispatcher _commands;
     private bool _applyingColumnOrder;
     private MenuItem? _splitMenuItem;
     private MenuItem? _combineMenuItem;
     private MenuItem? _externalEditMenuItem;
     private MenuItem? _externalDiffMenuItem;
     private Separator? _externalToolsSeparator;
-    private readonly Stack<string> _navBackStack = new();
-    private readonly Stack<string> _navForwardStack = new();
-    private bool _suppressNavStackPush;
     private const int WmKeyDown = 0x0100;
     private const int WmSysKeyDown = 0x0104;
     private const int WmXButtonDown = 0x020B;
@@ -168,71 +167,29 @@ public partial class MainWindow
         return IntPtr.Zero;
     }
 
-    private void RecordNavigationTarget(string newTarget)
-    {
-        if (_suppressNavStackPush || string.IsNullOrEmpty(newTarget))
-            return;
-        var current = _mode == ViewMode.Archive && _archive is not null
+    private string CurrentNavigationTarget()
+        => _sessionController.Mode == ViewMode.Archive && _sessionController.Archive is not null
             ? ArchiveAddressDisplay()
             : _currentDirectory;
-        if (!string.IsNullOrEmpty(current) && !string.Equals(current, newTarget, StringComparison.OrdinalIgnoreCase))
-        {
-            _navBackStack.Push(current);
-            if (_navBackStack.Count > 64)
-            {
-                var trimmed = _navBackStack.Take(64).Reverse().ToList();
-                _navBackStack.Clear();
-                foreach (var item in trimmed)
-                    _navBackStack.Push(item);
-            }
-            _navForwardStack.Clear();
-        }
-    }
+
+    private void RecordNavigationTarget(string newTarget)
+        => _navigation.RecordTarget(CurrentNavigationTarget(), newTarget);
 
     private void NavigateBack()
+        => ExecuteNavigation(NavigateBackCore);
+
+    private void NavigateBackCore()
     {
-        if (_navBackStack.Count > 0)
-        {
-            var current = _mode == ViewMode.Archive && _archive is not null
-                ? ArchiveAddressDisplay()
-                : _currentDirectory;
-            var target = _navBackStack.Pop();
-            if (!string.IsNullOrEmpty(current))
-                _navForwardStack.Push(current);
-            _suppressNavStackPush = true;
-            try
-            {
-                NavigateToAddress(target);
-            }
-            finally
-            {
-                _suppressNavStackPush = false;
-            }
+        if (_navigation.NavigateBack(CurrentNavigationTarget(), target => { _ = NavigateToAddressCoreAsync(target, suppressHistoryRecord: true); }))
             return;
-        }
-        NavigateUp();
+        _ = NavigateUpCoreAsync();
     }
 
     private void NavigateForward()
-    {
-        if (_navForwardStack.Count == 0)
-            return;
-        var current = _mode == ViewMode.Archive && _archive is not null
-            ? ArchiveAddressDisplay()
-            : _currentDirectory;
-        var target = _navForwardStack.Pop();
-        if (!string.IsNullOrEmpty(current))
-            _navBackStack.Push(current);
-        _suppressNavStackPush = true;
-        try
-        {
-            NavigateToAddress(target);
-        }
-        finally
-        {
-            _suppressNavStackPush = false;
-        }
-    }
+        => ExecuteNavigation(NavigateForwardCore);
+
+    private void NavigateForwardCore()
+        => _navigation.NavigateForward(CurrentNavigationTarget(), target => { _ = NavigateToAddressCoreAsync(target, suppressHistoryRecord: true); });
 
     private double MeasureMinColumnWidth(string sample, double extraPadding)
     {
@@ -271,26 +228,94 @@ public partial class MainWindow
         return 140.0;
     }
 
-    private async Task ExecuteSafeAsync(Func<Task> action, string errorTitle = "HelloZip")
+    /// <summary>
+    /// Runs one interactive operation exclusively. Every operation entry point goes through
+    /// either this method or <see cref="ExecuteExclusive"/>; the inner helpers must stay raw so
+    /// a command that legitimately calls another helper never sees its own lease as "busy".
+    /// The gate and error boundary live in <see cref="CommandDispatcher"/>.
+    /// </summary>
+    internal Task ExecuteSafeAsync(Func<Task> action, string errorTitle = "HelloZip")
+        => _commands.ExecuteSafeAsync(action, errorTitle);
+
+    /// <summary>
+    /// Runs after the current operation releases the gate instead of being rejected. Only for
+    /// forwarded requests the user cannot re-issue by hand (a secondary launch running a
+    /// one-shot CLI command): those must never be dropped just because the window is busy.
+    /// </summary>
+    internal Task ExecuteWhenIdleAsync(Func<Task> action, string errorTitle = "HelloZip")
+        => _commands.ExecuteWhenIdleAsync(action, errorTitle);
+
+    /// <summary>Synchronous twin of <see cref="ExecuteSafeAsync"/> for handlers that block in ShowDialog.</summary>
+    internal void ExecuteExclusive(Action action, string errorTitle = "HelloZip")
+        => _commands.ExecuteExclusive(action, errorTitle);
+
+    /// <summary>
+    /// View/navigation entry guard. Unlike commands, navigation is simply ignored while an
+    /// operation is underway: it has no side effects worth a dialog, and the window is already
+    /// visually disabled.
+    /// </summary>
+    private void ExecuteNavigation(Action action)
+        => _commands.ExecuteNavigation(action);
+
+    /// <summary>Test seam: lets the app-level tests observe the busy notice without a modal dialog.</summary>
+    internal Action? BusyNoticeSink { get; set; }
+
+    private void ShowBusy()
     {
-        if (_operationBusy)
+        if (BusyNoticeSink is { } sink)
         {
-            MessageDialog.Info(DialogOwner, LocalizationService.T("Common.BusyMessage", "当前已有任务正在执行，请等待其完成。"), errorTitle);
+            sink();
             return;
         }
-        _operationBusy = true;
-        try
+        MessageDialog.Info(
+            DialogOwner,
+            LocalizationService.T("Common.BusyMessage", "当前已有任务正在执行，请等待其完成。"),
+            "HelloZip");
+    }
+
+    private IInputElement? _focusBeforeBusy;
+    private UIElement? _focusAfterBusy;
+
+    /// <summary>
+    /// Queues keyboard focus for a control that is about to be shown inside a gated action
+    /// (for example the inline rename box). Disabling RootLayout removes keyboard focus, so
+    /// Focus() during the action has no effect; the element is focused when the layout is
+    /// enabled again.
+    /// </summary>
+    internal void FocusWhenIdle(UIElement element)
+    {
+        if (RootLayout is { IsEnabled: false })
+            _focusAfterBusy = element;
+        else
+            element.Focus();
+    }
+
+    private void SetOperationBusy(bool busy)
+    {
+        if (RootLayout is null)
+            return;
+        if (busy)
         {
-            await action();
+            // Disabling the whole content root is what blocks clicks arriving through a modal
+            // dialog's nested message loop. WPF drops keyboard focus when it is disabled, so
+            // remember where it was and restore it (or a queued target) once the gate releases.
+            if (IsVisible && !_windowClosed)
+                _focusBeforeBusy = Keyboard.FocusedElement;
+            RootLayout.IsEnabled = false;
+            return;
         }
-        catch (Exception exception)
+        RootLayout.IsEnabled = true;
+        if (IsVisible && !_windowClosed)
         {
-            MessageDialog.Error(DialogOwner, exception.Message, errorTitle);
+            if (_focusAfterBusy is { IsEnabled: true, IsVisible: true } requested)
+                requested.Focus();
+            else if (_focusBeforeBusy is UIElement { IsEnabled: true, IsVisible: true } previous)
+                previous.Focus();
+            else
+                FileList.Focus();
         }
-        finally
-        {
-            _operationBusy = false;
-        }
+        _focusAfterBusy = null;
+        _focusBeforeBusy = null;
     }
 
     private string ResolveWorkBaseDirectory()
@@ -302,7 +327,7 @@ public partial class MainWindow
             var isRemovable = false;
             try
             {
-                var root = Path.GetPathRoot(_archivePath);
+                var root = Path.GetPathRoot(_sessionController.ArchivePath);
                 if (!string.IsNullOrEmpty(root))
                     isRemovable = new DriveInfo(root).DriveType == DriveType.Removable;
             }
@@ -315,7 +340,7 @@ public partial class MainWindow
         }
         return mode switch
         {
-            1 => Path.GetDirectoryName(_archivePath) ?? Path.GetTempPath(),
+            1 => Path.GetDirectoryName(_sessionController.ArchivePath) ?? Path.GetTempPath(),
             2 when Directory.Exists(settings.WorkFolderPath) => settings.WorkFolderPath,
             _ => Path.GetTempPath(),
         };
@@ -323,24 +348,20 @@ public partial class MainWindow
 
     private string? EnsureArchivePasswordForMutation()
     {
-        var needsPassword = _archiveEntries.Any(e => e.IsEncrypted) || (_archive?.HeadersEncrypted == true);
+        var needsPassword = _sessionController.ArchiveEntries.Any(e => e.IsEncrypted) || (_sessionController.Archive?.HeadersEncrypted == true);
         if (!needsPassword)
-            return string.IsNullOrEmpty(_archivePassword) ? null : _archivePassword;
-        if (!string.IsNullOrEmpty(_archivePassword))
-            return _archivePassword;
+            return string.IsNullOrEmpty(_sessionController.ArchivePassword) ? null : _sessionController.ArchivePassword;
+        if (!string.IsNullOrEmpty(_sessionController.ArchivePassword))
+            return _sessionController.ArchivePassword;
         var entered = TextInputDialog.Prompt(
             DialogOwner, LocalizationService.T("Common.PasswordRequiredTitle", "需要密码"),
-            LocalizationService.F("Msg.ArchiveNeedsPasswordModify", "压缩包“{0}”包含加密内容，请输入密码以继续修改：", Path.GetFileName(_archivePath)),
+            LocalizationService.F("Msg.ArchiveNeedsPasswordModify", "压缩包“{0}”包含加密内容，请输入密码以继续修改：", Path.GetFileName(_sessionController.ArchivePath)),
             isPassword: true);
         if (entered is null)
             return string.Empty; // cancelled sentinel distinct from null (no password needed)
-        _archivePassword = entered;
+        _sessionController.ArchivePassword = entered;
         return entered;
     }
-
-    /// <summary>True when the currently open archive contains encrypted data or headers.</summary>
-    private bool ArchiveNeedsPassword()
-        => _archiveEntries.Any(e => e.IsEncrypted) || (_archive?.HeadersEncrypted == true);
 
     /// <summary>
     /// Returns the password to use for read operations on the currently open archive.
@@ -350,17 +371,17 @@ public partial class MainWindow
     /// </summary>
     private string? EnsureArchivePasswordForRead()
     {
-        if (!ArchiveNeedsPassword())
-            return string.IsNullOrEmpty(_archivePassword) ? null : _archivePassword;
-        if (!string.IsNullOrEmpty(_archivePassword))
-            return _archivePassword;
+        if (!_sessionController.NeedsPassword)
+            return string.IsNullOrEmpty(_sessionController.ArchivePassword) ? null : _sessionController.ArchivePassword;
+        if (!string.IsNullOrEmpty(_sessionController.ArchivePassword))
+            return _sessionController.ArchivePassword;
         var entered = TextInputDialog.Prompt(
             DialogOwner, LocalizationService.T("Common.PasswordRequiredTitle", "需要密码"),
-            LocalizationService.F("Msg.ArchiveNeedsPasswordRead", "压缩包“{0}”的内容已加密，请输入密码以继续：", Path.GetFileName(_archivePath)),
+            LocalizationService.F("Msg.ArchiveNeedsPasswordRead", "压缩包“{0}”的内容已加密，请输入密码以继续：", Path.GetFileName(_sessionController.ArchivePath)),
             isPassword: true);
         if (entered is null)
             return string.Empty; // cancelled sentinel distinct from null (no password needed)
-        _archivePassword = entered;
+        _sessionController.ArchivePassword = entered;
         return entered;
     }
 
@@ -403,12 +424,27 @@ public partial class MainWindow
 
     private void StartDragOut()
     {
+        // A drag session runs a nested OLE message loop whose callbacks extract on arbitrary
+        // threads. Hold the operation lease for its whole duration so navigation, the toolbar or
+        // another drop cannot mutate the shared archive/selection state mid-drag. Do NOT disable
+        // RootLayout here: disabling the drag source subtree can prevent DoDragDrop from starting
+        // and steals focus from the file list.
+#pragma warning disable CA2000 // The lease is consumed by the using block below.
+        using var lease = _operationGate.TryEnter();
+#pragma warning restore CA2000
+        if (lease is null)
+            return;
+        StartDragOutCore();
+    }
+
+    private void StartDragOutCore()
+    {
         var selected = SelectedItems();
         if (selected.Count == 0)
             return;
         try
         {
-            if (_mode == ViewMode.FileSystem)
+            if (_sessionController.Mode == ViewMode.FileSystem)
             {
                 var files = new StringCollection();
                 foreach (var item in selected)
@@ -423,7 +459,7 @@ public partial class MainWindow
                 DragDrop.DoDragDrop(FileList, data, DragDropEffects.Copy | DragDropEffects.Move);
                 return;
             }
-            if (_mode == ViewMode.Archive && _archive is not null && _engine is not null)
+            if (_sessionController.Mode == ViewMode.Archive && _sessionController.Archive is not null && _engine is not null)
             {
                 var virtualItems = BuildVirtualDragItems(selected);
                 if (virtualItems.Count == 0)
@@ -441,35 +477,55 @@ public partial class MainWindow
     private List<VirtualFileItem> BuildVirtualDragItems(IReadOnlyList<FileItemViewModel> selected)
     {
         var results = new List<VirtualFileItem>();
-        if (_engine is null || string.IsNullOrEmpty(_archivePath))
+        if (_engine is null || string.IsNullOrEmpty(_sessionController.ArchivePath))
             return results;
         // Data-only encrypted archives open for listing without a password. Ask for one before
         // the drag starts because the actual extraction happens later in the COM data callback.
         var readPassword = EnsureArchivePasswordForRead();
         if (readPassword is { Length: 0 })
             return results;
-        var needsPassword = ArchiveNeedsPassword();
-        var archivePath = _archivePath;
+        var needsPassword = _sessionController.NeedsPassword;
+        var archivePath = _sessionController.ArchivePath;
         var password = readPassword ?? string.Empty;
         var engine = _engine;
         var session = _session;
         var seen = new HashSet<uint>();
-        var basePrefix = _archivePrefix;
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var basePrefix = _sessionController.ArchivePrefix;
         // One thread-safe propagator per drag: reads the archive's zone stream once and is
         // invoked from FileCommitted while the engine still holds the extracted file's handle
         // (HZ-08: a later path-based pass could be redirected through a junction).
         var zonePropagator = new ZoneIdPropagator(archivePath, session.Settings.PropagateZoneId);
 
+        static DateTime NormalizeModified(long fileTime)
+        {
+            var modified = FormatFileTime(fileTime);
+            return modified == DateTime.MinValue ? DateTime.UtcNow : modified.ToUniversalTime();
+        }
+
+        void AddDirectory(string displayName, DateTime modifiedUtc)
+        {
+            // Never expose raw archive paths (.., drive/ADS colons, device names, control chars)
+            // as virtual drag-out names; Explorer may treat them as relative paths on drop.
+            if (!PathNameRules.TryNormalizeRelativePath(displayName, out var safeDisplay) ||
+                safeDisplay.Length > 259 || !seenNames.Add(safeDisplay))
+                return;
+            results.Add(new VirtualFileItem(
+                safeDisplay, 0UL, modifiedUtc, static () => Stream.Null, IsDirectory: true));
+        }
+
         void AddEntry(EntryInfo entry, string displayName)
         {
             if (entry.IsDirectory || !seen.Add(entry.Index))
                 return;
-            var modified = FormatFileTime(entry.MTimeUtcFileTime);
-            var modifiedUtc = modified == DateTime.MinValue ? DateTime.UtcNow : modified.ToUniversalTime();
+            if (!PathNameRules.TryNormalizeRelativePath(displayName, out var safeDisplay) ||
+                safeDisplay.Length > 259 || !seenNames.Add(safeDisplay))
+                return;
+            var modifiedUtc = NormalizeModified(entry.MTimeUtcFileTime);
             var idx = entry.Index;
-            var rel = entry.RelativePath.Replace('/', '\\');
+            var rel = safeDisplay;
             results.Add(new VirtualFileItem(
-                displayName.Replace('/', '\\'),
+                safeDisplay,
                 entry.Size,
                 modifiedUtc,
                 () =>
@@ -518,8 +574,8 @@ public partial class MainWindow
                             {
                                 Dispatcher.BeginInvoke(new Action(() =>
                                 {
-                                    if (string.Equals(_archivePassword, password, StringComparison.Ordinal))
-                                        _archivePassword = string.Empty;
+                                    if (string.Equals(_sessionController.ArchivePassword, password, StringComparison.Ordinal))
+                                        _sessionController.ArchivePassword = string.Empty;
                                 }));
                             }
                             catch
@@ -536,14 +592,23 @@ public partial class MainWindow
         {
             if (!item.IsDirectory && item.ArchiveIndex is { } idx)
             {
-                var entry = _archiveEntries.FirstOrDefault(e => e.Index == idx);
+                var entry = _sessionController.ArchiveEntries.FirstOrDefault(e => e.Index == idx);
                 if (entry is not null)
                     AddEntry(entry, item.Name);
             }
             else if (item.IsDirectory)
             {
                 var folderPrefix = item.RelativePath.Replace('\\', '/').Trim('/') + "/";
-                foreach (var entry in _archiveEntries)
+                // Explorer needs the directory descriptors themselves (root first, then nested
+                // folders) before the files that live inside them; otherwise a folder drag-out
+                // turns into flat file names containing backslashes and cannot be created.
+                var rootEntry = item.ArchiveIndex is { } rootIdx
+                    ? _sessionController.ArchiveEntries.FirstOrDefault(e => e.Index == rootIdx)
+                    : null;
+                AddDirectory(item.Name, rootEntry is null ? DateTime.UtcNow : NormalizeModified(rootEntry.MTimeUtcFileTime));
+                var folders = new List<(string Name, DateTime Modified)>();
+                var files = new List<(EntryInfo Entry, string Name)>();
+                foreach (var entry in _sessionController.ArchiveEntries)
                 {
                     var norm = entry.RelativePath.Replace('\\', '/').TrimStart('/');
                     if (!norm.StartsWith(folderPrefix, StringComparison.OrdinalIgnoreCase))
@@ -552,8 +617,15 @@ public partial class MainWindow
                                      norm.StartsWith(basePrefix, StringComparison.OrdinalIgnoreCase)
                         ? norm[basePrefix.Length..]
                         : norm;
-                    AddEntry(entry, displayRel);
+                    if (entry.IsDirectory)
+                        folders.Add((displayRel, NormalizeModified(entry.MTimeUtcFileTime)));
+                    else
+                        files.Add((entry, displayRel));
                 }
+                foreach (var folder in folders.OrderBy(f => f.Name.Count(c => c == '\\')))
+                    AddDirectory(folder.Name, folder.Modified);
+                foreach (var file in files)
+                    AddEntry(file.Entry, file.Name);
             }
         }
         return results;
@@ -582,7 +654,7 @@ public partial class MainWindow
     {
         if (_splitMenuItem is not null && _combineMenuItem is not null)
         {
-            var fs = _mode == ViewMode.FileSystem;
+            var fs = _sessionController.Mode == ViewMode.FileSystem;
             var singleFile = fs && selected.Count == 1 && !selected[0].IsDirectory;
             var isFirstVolume = singleFile && selected[0].Name.EndsWith(".001", StringComparison.OrdinalIgnoreCase);
             _splitMenuItem.Visibility = singleFile && !isFirstVolume ? Visibility.Visible : Visibility.Collapsed;
@@ -595,6 +667,9 @@ public partial class MainWindow
         var hasEditor = !string.IsNullOrWhiteSpace(_session.Settings.EditorPath) && File.Exists(_session.Settings.EditorPath);
         var hasDiff = !string.IsNullOrWhiteSpace(_session.Settings.DiffPath) && File.Exists(_session.Settings.DiffPath);
         var fileSelection = selected.Where(i => !i.IsDirectory).ToList();
+        _externalEditMenuItem.Header = _sessionController.Mode == ViewMode.Archive
+            ? LocalizationService.T("Main.CtxExternalEditReadOnly", "使用外部编辑器打开（临时只读，不写回）")
+            : LocalizationService.T("Main.CtxExternalEdit", "使用外部编辑器打开");
         _externalEditMenuItem.Visibility = hasEditor ? Visibility.Visible : Visibility.Collapsed;
         _externalEditMenuItem.IsEnabled = hasEditor && fileSelection.Count == 1;
         _externalDiffMenuItem.Visibility = hasDiff ? Visibility.Visible : Visibility.Collapsed;
@@ -604,12 +679,12 @@ public partial class MainWindow
 
     private string? MaterializeForTool(FileItemViewModel item)
     {
-        if (_mode == ViewMode.FileSystem)
+        if (_sessionController.Mode == ViewMode.FileSystem)
             return File.Exists(item.FullPath) ? item.FullPath : null;
-        if (_engine is null || item.ArchiveIndex is null || string.IsNullOrEmpty(_archivePath))
+        if (_engine is null || item.ArchiveIndex is null || string.IsNullOrEmpty(_sessionController.ArchivePath))
             return null;
         var engine = _engine;
-        var archivePath = _archivePath;
+        var archivePath = _sessionController.ArchivePath;
         var idx = item.ArchiveIndex.Value;
         var tempRoot = Path.Combine(ResolveWorkBaseDirectory(), "HelloZip", "Tool", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
@@ -661,9 +736,10 @@ public partial class MainWindow
                 return extracted;
             }
             // A failed read of an encrypted archive most likely means a wrong password.
-            if (ArchiveNeedsPassword())
-                _archivePassword = string.Empty;
-            if (progress.WasCancelled || !ArchiveNeedsPassword() || attempt == 2 || progress.ErrorMessage is null)
+            if (_sessionController.NeedsPassword)
+                _sessionController.ArchivePassword = string.Empty;
+            if (progress.WasCancelled || attempt == 2 || progress.ErrorMessage is null ||
+                !CredentialErrors.IsCredentialFailure(progress.ErrorHResult, progress.ErrorMessage, _sessionController.NeedsPassword))
             {
                 if (progress.ErrorMessage is not null)
                     MessageDialog.Error(this, progress.ErrorMessage, LocalizationService.T("Tool.ExternalToolTitle", "外部工具"));
@@ -678,12 +754,15 @@ public partial class MainWindow
                 MessageDialog.Error(this, progress.ErrorMessage, LocalizationService.T("Tool.ExternalToolTitle", "外部工具"));
                 return null;
             }
-            _archivePassword = retry;
+            _sessionController.ArchivePassword = retry;
         }
         return null;
     }
 
     private void EditSelectedWithExternalEditor()
+        => ExecuteExclusive(EditSelectedWithExternalEditorCore, LocalizationService.T("Tool.EditorTitle", "外部编辑器"));
+
+    private void EditSelectedWithExternalEditorCore()
     {
         var editor = _session.Settings.EditorPath;
         if (string.IsNullOrWhiteSpace(editor) || !File.Exists(editor))
@@ -694,16 +773,24 @@ public partial class MainWindow
         var file = SelectedItems().FirstOrDefault(i => !i.IsDirectory);
         if (file is null)
             return;
+        if (_sessionController.Mode == ViewMode.Archive)
+        {
+            var confirmed = MessageDialog.Confirm(
+                this,
+                LocalizationService.T(
+                    "Tool.EditorArchiveReadOnlyConfirm",
+                    "当前处于压缩包浏览模式：文件将被解压到临时目录供查看（临时副本，不是压缩包内文件）。\n\n在外部编辑器中做的修改不会写回压缩包，退出 HelloZip 后临时目录会被清理。\n\n是否仍要继续？"),
+                LocalizationService.T("Tool.EditorTitle", "外部编辑器"),
+                LocalizationService.T("Common.Ok", "确定"));
+            if (!confirmed)
+                return;
+        }
         var target = MaterializeForTool(file);
         if (target is null)
             return;
         try
         {
-            Process.Start(new ProcessStartInfo(editor)
-            {
-                Arguments = CommandLineHelper.QuoteArgument(target),
-                UseShellExecute = false,
-            });
+            ExternalToolLauncher.Start(editor, CommandLineHelper.QuoteArgument(target));
         }
         catch (Exception ex)
         {
@@ -712,6 +799,9 @@ public partial class MainWindow
     }
 
     private void CompareSelectedWithDiffTool()
+        => ExecuteExclusive(CompareSelectedWithDiffToolCore, LocalizationService.T("Tool.DiffTitle", "文件比较"));
+
+    private void CompareSelectedWithDiffToolCore()
     {
         var diff = _session.Settings.DiffPath;
         if (string.IsNullOrWhiteSpace(diff) || !File.Exists(diff))
@@ -731,11 +821,7 @@ public partial class MainWindow
             return;
         try
         {
-            Process.Start(new ProcessStartInfo(diff)
-            {
-                Arguments = CommandLineHelper.JoinArguments(left, right),
-                UseShellExecute = false,
-            });
+            ExternalToolLauncher.Start(diff, CommandLineHelper.JoinArguments(left, right));
         }
         catch (Exception ex)
         {
@@ -829,6 +915,7 @@ public partial class MainWindow
             if (_contextItems.TryGetValue(item.Key, out var menuItem))
                 menuItem.Header = isEn ? item.DefaultLabelEn : item.DefaultLabelZhHans;
         }
+        UpdateMoreMenuLabels();
         if (_splitMenuItem is not null)
             _splitMenuItem.Header = LocalizationService.T("Main.CtxSplit", "分卷文件...");
         if (_combineMenuItem is not null)
@@ -839,10 +926,34 @@ public partial class MainWindow
             _externalDiffMenuItem.Header = LocalizationService.T("Main.CtxExternalDiff", "比较选中文件");
         if (ModeBadgeText is not null)
         {
-            ModeBadgeText.Text = _mode == ViewMode.Archive && _archive is not null
-                ? LocalizationService.F("Main.ModeArchiveFmt", "压缩包 · {0}", _archive.FormatName)
+            ModeBadgeText.Text = _sessionController.Mode == ViewMode.Archive && _sessionController.Archive is not null
+                ? LocalizationService.F("Main.ModeArchiveFmt", "压缩包 · {0}", _sessionController.Archive.FormatName)
                 : LocalizationService.T("Main.ModeFileBrowse", "文件浏览");
         }
         UpdateSortHeaders();
+    }
+
+    private void UpdateMoreMenuLabels()
+    {
+        void Set(string key, string locKey, string fallback)
+        {
+            if (_moreItems.TryGetValue(key, out var item))
+                item.Header = LocalizationService.T(locKey, fallback);
+        }
+        Set("rename", "Main.MoreRename", "重命名");
+        Set("newfolder", "Main.MoreNewFolder", "新建文件夹");
+        Set("copy", "Main.MoreCopy", "复制");
+        Set("cut", "Main.MoreCut", "剪切");
+        Set("paste", "Main.MorePaste", "粘贴");
+        Set("hash", "Main.MoreHash", "哈希校验...");
+        Set("properties", "Main.MoreProperties", "属性");
+        if (_moreSplitMenuItem is not null)
+            _moreSplitMenuItem.Header = LocalizationService.T("Main.MoreSplit", "分卷文件...");
+        if (_moreCombineMenuItem is not null)
+            _moreCombineMenuItem.Header = LocalizationService.T("Main.MoreCombine", "合并分卷...");
+        if (_moreShortcutsMenuItem is not null)
+            _moreShortcutsMenuItem.Header = LocalizationService.T("Main.MoreShortcuts", "快捷键帮助");
+        if (_moreOptionsMenuItem is not null)
+            _moreOptionsMenuItem.Header = LocalizationService.T("Main.MoreOptions", "选项...");
     }
 }

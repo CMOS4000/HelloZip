@@ -50,11 +50,11 @@ internal sealed class CliArguments
                 continue;
             }
             if (!specs.TryGetValue(token, out var spec))
-                throw new UsageException($"未知选项 '{token}'。");
+                throw new UsageException(CliText.L($"未知选项 '{token}'。", $"Unknown option '{token}'."));
             if (spec.TakesValue)
             {
                 if (i + 1 >= tokens.Count)
-                    throw new UsageException($"选项 '{token}' 缺少参数。");
+                    throw new UsageException(CliText.L($"选项 '{token}' 缺少参数。", $"Option '{token}' is missing its value."));
                 result._values[spec.Canonical] = tokens[++i];
             }
             else

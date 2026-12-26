@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PlatformTarget>x64</PlatformTarget>
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
   </PropertyGroup>
   <ItemGroup>
     <None Include="..\..\artifacts\native\x64\$(Configuration)\HelloZip.ShellExtension.dll" Link="HelloZip.ShellExtension.dll" CopyToOutputDirectory="PreserveNewest" />

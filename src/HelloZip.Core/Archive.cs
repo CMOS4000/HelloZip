@@ -190,8 +190,7 @@ public sealed class Archive : IDisposable
     private IntPtr RequireHandle()
     {
         var handle = Volatile.Read(ref _handle);
-        if (handle == IntPtr.Zero)
-            throw new ObjectDisposedException(nameof(Archive));
+        ObjectDisposedException.ThrowIf(handle == IntPtr.Zero, nameof(Archive));
         return handle;
     }
 

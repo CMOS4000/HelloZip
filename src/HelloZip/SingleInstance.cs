@@ -12,6 +12,9 @@ using Microsoft.Win32.SafeHandles;
 namespace HelloZip;
 
 /// <summary>Keeps one interactive instance and forwards CLI arguments from secondary launches.</summary>
+// CA2213: Dispose cancels the CTS but intentionally does not dispose it; background pipe tasks
+// may still observe the captured token while they unwind (see Dispose).
+#pragma warning disable CA2213
 public sealed class SingleInstance : IDisposable
 {
     private const int MaxPayloadChars = 65536;
@@ -26,12 +29,14 @@ public sealed class SingleInstance : IDisposable
     private readonly string _mutexName;
     private readonly string _pipeName;
     private readonly CancellationTokenSource _cancellation = new();
+    private readonly CancellationToken _cancellationToken;
     private readonly object _queueLock = new();
     private readonly Queue<string[]> _pendingArgs = new();
     private Action<string[]>? _handler;
 
     public SingleInstance(bool enabled, string scopeKey = "registry")
     {
+        _cancellationToken = _cancellation.Token;
         (_mutexName, _pipeName) = BuildNames(scopeKey);
         if (!enabled)
         {
@@ -169,7 +174,7 @@ public sealed class SingleInstance : IDisposable
         try
         {
             var (_, pipeName) = BuildNames(scopeKey);
-            using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out);
+            using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut);
             client.Connect(1500);
             // The pipe name is predictable (SID hash + session id). A local process or another
             // user/session can bind the name before the real primary instance does; CurrentUserOnly
@@ -178,9 +183,14 @@ public sealed class SingleInstance : IDisposable
             // verification failure aborts the send and returns false (fail closed).
             if (!IsPipeServerOwnedBySid(client.SafePipeHandle, CurrentUserSid))
                 return false;
-            using var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
+            using var writer = new StreamWriter(client, new UTF8Encoding(false), 1024, leaveOpen: true) { AutoFlush = true };
             writer.WriteLine(JsonSerializer.Serialize(args));
-            return true;
+            // Wait for the primary's acknowledgement so dropped/overflowing/invalid payloads
+            // are reported as a failed forward instead of a silent success.
+            using var readTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
+            using var reader = new StreamReader(client, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, 256, leaveOpen: true);
+            var ack = reader.ReadLineAsync(readTimeout.Token).AsTask().GetAwaiter().GetResult();
+            return string.Equals(ack, "OK", StringComparison.Ordinal);
         }
         catch
         {
@@ -300,65 +310,37 @@ public sealed class SingleInstance : IDisposable
 
     private void StartPipeServer()
     {
+        var cancellationToken = _cancellationToken;
         _ = Task.Run(async () =>
         {
-            while (!_cancellation.IsCancellationRequested)
+            while (!cancellationToken.IsCancellationRequested)
             {
+                NamedPipeServerStream? server = null;
                 try
                 {
-                    await using var server = new NamedPipeServerStream(
-                        _pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte,
+                    // One listener per connection: after a client connects the loop immediately
+                    // creates the next listening instance, so a silent or slow client holding its
+                    // connection open can never block a second instance from connecting.
+                    server = new NamedPipeServerStream(
+                        _pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
+                        PipeTransmissionMode.Byte,
                         PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                    await server.WaitForConnectionAsync(_cancellation.Token).ConfigureAwait(false);
-                    using var reader = new StreamReader(server, Encoding.UTF8);
-                    var sb = new StringBuilder();
-                    var buf = new char[1024];
-                    var overflow = false;
-                    while (true)
-                    {
-                        var read = await reader.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false);
-                        if (read <= 0)
-                            break;
-                        var newline = Array.IndexOf(buf, '\n', 0, read);
-                        if (newline >= 0)
-                        {
-                            if (sb.Length + newline <= MaxPayloadChars)
-                                sb.Append(buf, 0, newline);
-                            else
-                                overflow = true;
-                            break;
-                        }
-                        if (sb.Length + read > MaxPayloadChars)
-                        {
-                            overflow = true;
-                            break;
-                        }
-                        sb.Append(buf, 0, read);
-                    }
-                    if (overflow)
-                        continue;
-                    var line = sb.ToString().TrimEnd('\r');
-                    var args = TryParseArguments(line);
-                    if (args is null)
-                        continue;
-                    Action<string[]>? handler;
-                    lock (_queueLock)
-                    {
-                        handler = _handler;
-                        if (handler is null)
-                            _pendingArgs.Enqueue(args);
-                    }
-                    handler?.Invoke(args);
+                    await server.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
+                    var connected = server;
+                    server = null;
+                    _ = Task.Run(() => HandleConnectionAsync(connected));
                 }
                 catch (OperationCanceledException)
                 {
+                    server?.Dispose();
                     break;
                 }
                 catch
                 {
+                    server?.Dispose();
                     try
                     {
-                        await Task.Delay(150, _cancellation.Token).ConfigureAwait(false);
+                        await Task.Delay(150, cancellationToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
                     {
@@ -369,8 +351,96 @@ public sealed class SingleInstance : IDisposable
         });
     }
 
+    private async Task HandleConnectionAsync(NamedPipeServerStream server)
+    {
+        await using (server)
+        {
+            try
+            {
+                using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(_cancellationToken);
+                readTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+                using var reader = new StreamReader(server, Encoding.UTF8);
+                var sb = new StringBuilder();
+                var buf = new char[1024];
+                var overflow = false;
+                while (true)
+                {
+                    var read = await reader.ReadAsync(buf.AsMemory(0, buf.Length), readTimeout.Token).ConfigureAwait(false);
+                    if (read <= 0)
+                        break;
+                    var newline = Array.IndexOf(buf, '\n', 0, read);
+                    if (newline >= 0)
+                    {
+                        if (sb.Length + newline <= MaxPayloadChars)
+                            sb.Append(buf, 0, newline);
+                        else
+                            overflow = true;
+                        break;
+                    }
+                    if (sb.Length + read > MaxPayloadChars)
+                    {
+                        overflow = true;
+                        break;
+                    }
+                    sb.Append(buf, 0, read);
+                }
+                using var writer = new StreamWriter(server, new UTF8Encoding(false), 1024, leaveOpen: true) { AutoFlush = true };
+                if (overflow)
+                {
+                    await WriteAckAsync(writer, "ERR").ConfigureAwait(false);
+                    return;
+                }
+                var line = sb.ToString().TrimEnd('\r');
+                var args = TryParseArguments(line);
+                if (args is null)
+                {
+                    await WriteAckAsync(writer, "ERR").ConfigureAwait(false);
+                    return;
+                }
+                Action<string[]>? handler;
+                lock (_queueLock)
+                {
+                    handler = _handler;
+                    if (handler is null && _pendingArgs.Count < 64)
+                        _pendingArgs.Enqueue(args);
+                }
+                try
+                {
+                    handler?.Invoke(args);
+                    await WriteAckAsync(writer, "OK").ConfigureAwait(false);
+                }
+                catch
+                {
+                    await WriteAckAsync(writer, "ERR").ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Per-connection read timeout or shutdown: drop this connection silently.
+            }
+            catch
+            {
+                // A broken client connection must never terminate the accept loop.
+            }
+        }
+    }
+
+    private static async Task WriteAckAsync(StreamWriter writer, string ack)
+    {
+        try
+        {
+            await writer.WriteLineAsync(ack).ConfigureAwait(false);
+        }
+        catch
+        {
+            // The client disconnected before reading the acknowledgement.
+        }
+    }
+
     public void Dispose()
     {
+        // Cancel only: background pipe tasks may still observe the captured token while they
+        // unwind, so the source itself is deliberately not disposed here (CA2213 suppressed above).
         _cancellation.Cancel();
         if (_mutex is not null)
         {
@@ -387,6 +457,5 @@ public sealed class SingleInstance : IDisposable
             }
             _mutex.Dispose();
         }
-        _cancellation.Dispose();
     }
 }

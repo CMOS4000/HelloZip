@@ -122,6 +122,10 @@
                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentPressedBrush}" />
                 <Setter TargetName="Bd" Property="BorderBrush" Value="Transparent" />
             </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Bd" Property="BorderBrush" Value="#000000" />
+                <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
+            </Trigger>
             <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="Bd" Property="Background" Value="#37000000" />
                 <Setter TargetName="Bd" Property="BorderBrush" Value="Transparent" />
@@ -151,6 +155,10 @@
                 <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource BorderBrushSoft}" />
                 <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
             </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
+                <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
+            </Trigger>
             <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource ControlFillDisabledBrush}" />
                 <Setter TargetName="Bd" Property="BorderBrush" Value="#14000000" />
@@ -177,6 +185,10 @@
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleFillTertiaryBrush}" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
+                <Setter TargetName="Bd" Property="BorderThickness" Value="1.5" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="Bd" Property="Opacity" Value="0.34" />
@@ -223,6 +235,10 @@
             <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource DangerPressedBrush}" />
                 <Setter TargetName="Bd" Property="BorderBrush" Value="Transparent" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Bd" Property="BorderBrush" Value="#000000" />
+                <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="Bd" Property="Background" Value="#37000000" />
@@ -331,6 +347,7 @@
                         Visibility="Collapsed"
                         Style="{StaticResource SubtleIconButtonStyle}"
                         svc:InputAssist.AttachClearAction="True"
+                        AutomationProperties.Name="{DynamicResource Loc.Common.Clear}"
                         ToolTip="{DynamicResource Loc.Common.Clear}">
                     <TextBlock Text="&#xE8BB;"
                                FontFamily="{DynamicResource AppIconFont}"
@@ -516,6 +533,10 @@
                         <Trigger Property="IsHighlighted" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleFillSecondaryBrush}" />
                         </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleFillSecondaryBrush}" />
+                            <Setter TargetName="Pill" Property="Visibility" Value="Visible" />
+                        </Trigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleFillSecondaryBrush}" />
                             <Setter TargetName="Pill" Property="Visibility" Value="Visible" />
@@ -615,6 +636,10 @@
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource ControlFillHoverBrush}" />
                         </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
+                            <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
+                        </Trigger>
                         <Trigger Property="IsDropDownOpen" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource ControlFillPressedBrush}" />
                             <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
@@ -677,6 +702,10 @@
                                           RecognizesAccessKey="True" />
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
+                            <Setter TargetName="Box" Property="BorderThickness" Value="2" />
+                        </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Box" Property="Background" Value="#EAEAEA" />
                             <Setter TargetName="Box" Property="BorderBrush" Value="#666666" />
@@ -733,6 +762,10 @@
                                           RecognizesAccessKey="True" />
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Outer" Property="Stroke" Value="{StaticResource HelloZipInputBorderFocus}" />
+                            <Setter TargetName="Outer" Property="StrokeThickness" Value="2" />
+                        </Trigger>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="Outer" Property="Fill" Value="{StaticResource AccentBrush}" />
                             <Setter TargetName="Outer" Property="Stroke" Value="{StaticResource AccentBrush}" />
@@ -956,6 +989,10 @@
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource ListItemHoverBrush}" />
                         </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
+                            <Setter TargetName="Bd" Property="BorderThickness" Value="1.5" />
+                        </Trigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource ListItemSelectedBrush}" />
                             <Setter TargetName="Indicator" Property="Visibility" Value="Visible" />
@@ -1005,6 +1042,10 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource ListItemHoverBrush}" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
+                            <Setter TargetName="Bd" Property="BorderThickness" Value="1" />
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource ListItemSelectedBrush}" />
@@ -1189,6 +1230,10 @@
                         </Trigger>
                         <Trigger Property="IsHighlighted" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleFillSecondaryBrush}" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleFillSecondaryBrush}" />
+                            <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Foreground" Value="{StaticResource TextDisabledBrush}" />

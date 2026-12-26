@@ -25,6 +25,9 @@ public sealed class WorkerEngine : IArchiveEngine
     private int _disposed;
     private int _nextControlId;
     private int _nextArchiveId = 100;
+    private int _workerStartCount;
+    private long _connectionGeneration;
+    private string _lastWorkerStderrTail = string.Empty;
 
     public WorkerEngine(
         string? workerExecutablePath = null, string? zsPath = null, string? officialPath = null,
@@ -72,6 +75,26 @@ public sealed class WorkerEngine : IArchiveEngine
         }
     }
 
+    /// <summary>Number of worker processes started by this engine instance (first start included).</summary>
+    public int WorkerStartCount => Volatile.Read(ref _workerStartCount);
+
+    /// <summary>How many times the worker had to be started again after a fault or exit.</summary>
+    public int WorkerRestartCount => Math.Max(0, WorkerStartCount - 1);
+
+    /// <summary>Last non-empty stderr tail captured from a worker that exited or was replaced.</summary>
+    public string LastWorkerStderrTail
+    {
+        get { lock (_sync) return _lastWorkerStderrTail; }
+    }
+
+    private void CaptureStderr(WorkerConnection connection)
+    {
+        var tail = connection.StderrTail;
+        if (string.IsNullOrWhiteSpace(tail))
+            return;
+        lock (_sync) _lastWorkerStderrTail = tail.Trim();
+    }
+
     public IReadOnlyList<FormatInfo> GetFormats()
     {
         var result = Run(SendRequestAsync("getFormats", null, null));
@@ -94,12 +117,24 @@ public sealed class WorkerEngine : IArchiveEngine
         var askPassword = passwordProvider is not null;
         // Archive ids are allocated by the host and remain unique across worker restarts.
         var archiveId = Interlocked.Increment(ref _nextArchiveId);
-        var result = Run(SendRequestAsync(
+        var connection = Run(GetConnectionAsync(CancellationToken.None));
+        long generation;
+        lock (_sync)
+            generation = ReferenceEquals(_connection, connection) ? _connectionGeneration : -1;
+        var result = Run(connection.SendRequestAsync(
             "openArchive", new { path = archivePath, askPassword, archiveId },
             askPassword ? context : null));
         var open = result.Deserialize<WorkerOpenResult>(WorkerProtocol.JsonOptions)
             ?? throw new HelloZipException("引擎工作进程返回了无效的归档信息。", unchecked((int)0x80004005));
-        return new WorkerArchiveSession(this, open.ArchiveId, open.Format, open.Backend, open.Count, open.HeadersEncrypted);
+        return new WorkerArchiveSession(
+            this, open.ArchiveId, open.Format, open.Backend, open.Count, open.HeadersEncrypted, generation);
+    }
+
+    /// <summary>True while the worker connection that opened a session is still the live one.</summary>
+    internal bool IsGenerationAlive(long generation)
+    {
+        lock (_sync)
+            return generation > 0 && generation == _connectionGeneration && _connection is { IsAlive: true };
     }
 
     public void CreateArchive(
@@ -247,12 +282,14 @@ public sealed class WorkerEngine : IArchiveEngine
 
     internal int NextControlId() => Interlocked.Increment(ref _nextControlId);
 
-    internal void CloseArchive(int archiveId)
+    internal void CloseArchive(int archiveId, long generation = 0)
     {
         WorkerConnection? connection;
         lock (_sync)
         {
             connection = _connection;
+            if (generation > 0 && generation != _connectionGeneration)
+                return; // the owning worker is gone; the new worker never had this handle
         }
         // Never consume a pending crash fault or spawn a brand-new worker just to release
         // a stale archive handle whose owning worker has already exited or been disposed.
@@ -260,7 +297,19 @@ public sealed class WorkerEngine : IArchiveEngine
             return;
         try
         {
-            Run(connection.SendRequestAsync("closeArchive", new { archiveId }, null));
+            // The single worker executor may be busy with a long operation; releasing a handle
+            // must never block the caller (often the UI thread) behind it. A short budget is
+            // enough for an idle worker; otherwise the handle dies with the worker.
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            var closeTask = connection.SendRequestAsync("closeArchive", new { archiveId }, null, cts.Token);
+            if (!closeTask.Wait(TimeSpan.FromMilliseconds(500)))
+            {
+                _ = closeTask.ContinueWith(
+                    static task => _ = task.Exception,
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
         }
         catch (ObjectDisposedException)
         {
@@ -268,6 +317,11 @@ public sealed class WorkerEngine : IArchiveEngine
         catch (HelloZipException)
         {
             // If the worker died concurrently, the handle is already gone.
+        }
+        catch (AggregateException)
+        {
+            // Cancellation/timeout of the bounded close: the worker still owns the handle until
+            // it exits or is restarted.
         }
     }
 
@@ -277,8 +331,7 @@ public sealed class WorkerEngine : IArchiveEngine
 
     private async Task<WorkerConnection> GetConnectionAsync(CancellationToken cancellationToken)
     {
-        if (Volatile.Read(ref _disposed) != 0)
-            throw new ObjectDisposedException(nameof(WorkerEngine));
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, nameof(WorkerEngine));
         lock (_sync)
         {
             if (_connection is { IsAlive: true }) return _connection;
@@ -292,14 +345,14 @@ public sealed class WorkerEngine : IArchiveEngine
         if (dead is not null)
         {
             var pendingFault = dead.TakePendingFault();
+            CaptureStderr(dead);
             dead.Dispose();
             if (pendingFault is not null) throw pendingFault;
         }
         await _startGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (Volatile.Read(ref _disposed) != 0)
-                throw new ObjectDisposedException(nameof(WorkerEngine));
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, nameof(WorkerEngine));
             WorkerConnection? old;
             lock (_sync)
             {
@@ -307,7 +360,11 @@ public sealed class WorkerEngine : IArchiveEngine
                 old = _connection;
                 _connection = null;
             }
-            old?.Dispose();
+            if (old is not null)
+            {
+                CaptureStderr(old);
+                old.Dispose();
+            }
             var created = await WorkerConnection.StartAsync(_workerPath, _zsPath, _officialPath, this).ConfigureAwait(false);
             lock (_sync)
             {
@@ -317,12 +374,14 @@ public sealed class WorkerEngine : IArchiveEngine
                     throw new ObjectDisposedException(nameof(WorkerEngine));
                 }
                 _connection = created;
+                _connectionGeneration++;
+                _workerStartCount++;
             }
             return created;
         }
         finally
         {
-            _startGate.Release();
+            try { _startGate.Release(); } catch (ObjectDisposedException) { }
         }
     }
 
@@ -445,7 +504,12 @@ public sealed class WorkerEngine : IArchiveEngine
             connection = _connection;
             _connection = null;
         }
-        connection?.Dispose();
+        if (connection is not null)
+        {
+            CaptureStderr(connection);
+            connection.Dispose();
+        }
         lock (_callbackContexts) _callbackContexts.Clear();
+        _startGate.Dispose();
     }
 }

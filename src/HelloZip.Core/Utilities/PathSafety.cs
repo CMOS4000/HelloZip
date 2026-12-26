@@ -10,8 +10,73 @@ public static class PathSafety
     {
         var a = Normalize(first);
         var b = Normalize(second);
-        return a is not null && b is not null &&
-               string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        if (a is null || b is null)
+            return false;
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
+            return true;
+        // Two different names can still denote the same NTFS file (hard link): the final-path
+        // comparison above only sees the name the handle was opened with. Compare the file
+        // identity for existing paths so output==input style guards cover hard links too.
+        return SameFileIdentity(a, b);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(IntPtr fileHandle, out ByHandleFileInformation info);
+
+    private static bool SameFileIdentity(string first, string second)
+    {
+        try
+        {
+            if ((!File.Exists(first) && !Directory.Exists(first)) ||
+                (!File.Exists(second) && !Directory.Exists(second)))
+                return false;
+            var one = CreateFileW(first, FileReadAttributes, FileShareAll, IntPtr.Zero, OpenExisting,
+                FileFlagBackupSemantics, IntPtr.Zero);
+            if (one == IntPtr.Zero || one == new IntPtr(-1))
+                return false;
+            try
+            {
+                var two = CreateFileW(second, FileReadAttributes, FileShareAll, IntPtr.Zero, OpenExisting,
+                    FileFlagBackupSemantics, IntPtr.Zero);
+                if (two == IntPtr.Zero || two == new IntPtr(-1))
+                    return false;
+                try
+                {
+                    return GetFileInformationByHandle(one, out var a) &&
+                           GetFileInformationByHandle(two, out var b) &&
+                           a.VolumeSerialNumber == b.VolumeSerialNumber &&
+                           a.FileIndexHigh == b.FileIndexHigh && a.FileIndexLow == b.FileIndexLow;
+                }
+                finally
+                {
+                    CloseHandle(two);
+                }
+            }
+            finally
+            {
+                CloseHandle(one);
+            }
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>

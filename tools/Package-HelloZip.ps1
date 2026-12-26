@@ -15,7 +15,10 @@ and HelloZip-<version>-x64-setup.zip are no longer produced or shipped.
 [CmdletBinding()]
 param(
     [string]$Version = '',
-    [switch]$Clean
+    [switch]$Clean,
+    [string]$SignTool = '',
+    [string]$CertificateThumbprint = '',
+    [string]$TimestampServer = 'http://timestamp.digicert.com'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -177,13 +180,24 @@ function New-HelloZipPackageArchive {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $stagingRoot = [System.IO.Path]::GetFullPath($StagingDirectory).TrimEnd('\')
+    # Q6: fixed entry order and timestamp so the same staged bytes always produce the same ZIP.
+    # Use local midnight: ZIP stores DOS local time, so this writes 2000-01-01 00:00 in every timezone.
+    $fixedTimestamp = [DateTimeOffset]::new([DateTime]::new(2000, 1, 1, 0, 0, 0, [DateTimeKind]::Local))
     $archive = [System.IO.Compression.ZipFile]::Open($ZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
     try {
-        $files = @(Get-ChildItem -LiteralPath $stagingRoot -Recurse -File -Force | Sort-Object FullName)
-        foreach ($file in $files) {
+        $items = New-Object System.Collections.ArrayList
+        foreach ($file in @(Get-ChildItem -LiteralPath $stagingRoot -Recurse -File -Force)) {
             $relative = $file.FullName.Substring($stagingRoot.Length + 1)
-            $entryName = $RootName + '/' + $relative.Replace('\', '/')
-            $entry = $archive.CreateEntry($entryName, [System.IO.Compression.CompressionLevel]::Optimal)
+            [void]$items.Add([pscustomobject]@{
+                File = $file
+                EntryName = $RootName + '/' + $relative.Replace('\', '/')
+            })
+        }
+        $sorted = @($items | Sort-Object -Property EntryName -CaseSensitive)
+        foreach ($item in $sorted) {
+            $file = $item.File
+            $entry = $archive.CreateEntry($item.EntryName, [System.IO.Compression.CompressionLevel]::Optimal)
+            $entry.LastWriteTime = $fixedTimestamp
             $entryStream = $entry.Open()
             try {
                 $inputStream = [System.IO.File]::OpenRead($file.FullName)
@@ -234,6 +248,135 @@ function Write-HelloZipPortablePackage {
             }
         }
     }
+}
+
+function Get-HelloZipSha256Lower {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Resolve-HelloZipSignTool {
+    param([string]$Requested)
+    if (-not [string]::IsNullOrWhiteSpace($Requested)) {
+        if (-not (Test-Path -LiteralPath $Requested -PathType Leaf)) {
+            throw "SignTool was not found at '$Requested'."
+        }
+        return (Resolve-Path -LiteralPath $Requested).Path
+    }
+    $command = Get-Command 'signtool.exe' -ErrorAction SilentlyContinue
+    if ($null -ne $command) { return $command.Source }
+    $kitsRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+    if (Test-Path -LiteralPath $kitsRoot -PathType Container) {
+        $candidates = @(Get-ChildItem -LiteralPath $kitsRoot -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\signtool.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+        if ($candidates.Count -gt 0) { return $candidates[0] }
+    }
+    throw 'signtool.exe was not found. Install the Windows SDK or pass -SignTool <path>.'
+}
+
+function Invoke-HelloZipSignFiles {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Files,
+        [Parameter(Mandatory = $true)][string]$SignToolPath,
+        [Parameter(Mandatory = $true)][string]$Thumbprint,
+        [Parameter(Mandatory = $true)][string]$Timestamp
+    )
+    foreach ($file in $Files) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+            throw "Signing target not found: $file"
+        }
+        & $SignToolPath sign /sha1 $Thumbprint /fd SHA256 /tr $Timestamp /td SHA256 $file
+        if ($LASTEXITCODE -ne 0) {
+            throw "signtool sign failed for '$file' (exit code $LASTEXITCODE)."
+        }
+        $signature = Get-AuthenticodeSignature -LiteralPath $file
+        if ($signature.Status -eq 'NotSigned' -or $null -eq $signature.SignerCertificate) {
+            throw "Signing did not produce an Authenticode signature for '$file'."
+        }
+        if ($signature.SignerCertificate.Thumbprint -ne $Thumbprint) {
+            throw "Signed certificate thumbprint mismatch for '$file': expected $Thumbprint, got $($signature.SignerCertificate.Thumbprint)."
+        }
+        if ($signature.Status -ne 'Valid') {
+            Write-Warning "Signature on '$file' is present but chain status is '$($signature.Status)' (expected for a self-signed test certificate)."
+        }
+    }
+}
+
+function Invoke-HelloZipSignBurnBundle {
+    param(
+        [Parameter(Mandatory = $true)][string]$BundlePath,
+        [Parameter(Mandatory = $true)][string]$WixPath,
+        [Parameter(Mandatory = $true)][string]$SignToolPath,
+        [Parameter(Mandatory = $true)][string]$Thumbprint,
+        [Parameter(Mandatory = $true)][string]$Timestamp
+    )
+    # WiX v5 Burn bundles carry an attached container after the engine; signing the final EXE
+    # directly would move the container and make the engine fail to acquire its payload
+    # (0x80070002). Detach the engine, sign it, reattach it, then sign the whole bundle.
+    $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ("hz-burn-sign-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+    $enginePath = Join-Path $workDir 'engine.exe'
+    $reattachedPath = Join-Path $workDir 'bundle-reattached.exe'
+    try {
+        & $WixPath burn detach $BundlePath -engine $enginePath
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $enginePath -PathType Leaf)) {
+            throw "wix burn detach failed for '$BundlePath' (exit code $LASTEXITCODE)."
+        }
+        Invoke-HelloZipSignFiles -Files @($enginePath) -SignToolPath $SignToolPath -Thumbprint $Thumbprint -Timestamp $Timestamp
+        & $WixPath burn reattach $BundlePath -engine $enginePath -o $reattachedPath
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $reattachedPath -PathType Leaf)) {
+            throw "wix burn reattach failed for '$BundlePath' (exit code $LASTEXITCODE)."
+        }
+        Copy-Item -LiteralPath $reattachedPath -Destination $BundlePath -Force
+        Invoke-HelloZipSignFiles -Files @($BundlePath) -SignToolPath $SignToolPath -Thumbprint $Thumbprint -Timestamp $Timestamp
+    } finally {
+        if (Test-Path -LiteralPath $workDir) {
+            Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Write-HelloZipPayloadManifest {
+    param(
+        [Parameter(Mandatory = $true)][string]$PayloadDirectory,
+        [Parameter(Mandatory = $true)][string]$ManifestPath,
+        [Parameter(Mandatory = $true)][string]$Version
+    )
+    $payloadRoot = [System.IO.Path]::GetFullPath($PayloadDirectory).TrimEnd('\')
+    $lines = New-Object System.Collections.ArrayList
+    [void]$lines.Add("# HelloZip $Version installer payload manifest")
+    [void]$lines.Add('# sha256  relative-path (forward slashes)')
+    $files = @(Get-ChildItem -LiteralPath $payloadRoot -Recurse -File -Force | Sort-Object FullName)
+    foreach ($file in $files) {
+        $relative = $file.FullName.Substring($payloadRoot.Length + 1).Replace('\', '/')
+        $hash = Get-HelloZipSha256Lower -Path $file.FullName
+        [void]$lines.Add("$hash  $relative")
+    }
+    $temp = "$ManifestPath.tmp-" + [guid]::NewGuid().ToString('N')
+    [System.IO.File]::WriteAllText($temp, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $temp -Destination $ManifestPath -Force
+}
+
+function Write-HelloZipSha256Sums {
+    param(
+        [Parameter(Mandatory = $true)][string]$PackageRoot,
+        [Parameter(Mandatory = $true)][string[]]$FileNames,
+        [Parameter(Mandatory = $true)][string]$OutputPath
+    )
+    $lines = New-Object System.Collections.ArrayList
+    foreach ($name in ($FileNames | Sort-Object -Unique)) {
+        $path = Join-Path $PackageRoot $name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "Checksum target not found: $path"
+        }
+        $hash = Get-HelloZipSha256Lower -Path $path
+        [void]$lines.Add("$hash  $name")
+    }
+    $temp = "$OutputPath.tmp-" + [guid]::NewGuid().ToString('N')
+    [System.IO.File]::WriteAllText($temp, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $temp -Destination $OutputPath -Force
 }
 
 # Version comes from Directory.Build.props so assembly, MSI, Burn EXE and portable ZIP stay aligned.
@@ -296,6 +439,17 @@ $installerStaging = Assert-UnderPackageRoot (Join-Path $stagingBase ($folderName
 $zipPath = Assert-UnderPackageRoot (Join-Path $packageRoot ($folderName + '-portable.zip')) 'portable zip'
 $hashPath = "$zipPath.sha256"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$signingEnabled = -not [string]::IsNullOrWhiteSpace($CertificateThumbprint)
+if (-not $signingEnabled -and -not [string]::IsNullOrWhiteSpace($SignTool)) {
+    throw '-SignTool requires -CertificateThumbprint.'
+}
+$signToolPath = ''
+if ($signingEnabled) {
+    if ([string]::IsNullOrWhiteSpace($TimestampServer)) {
+        throw 'TimestampServer must not be empty when signing is enabled.'
+    }
+    $signToolPath = Resolve-HelloZipSignTool -Requested $SignTool
+}
 
 try {
     New-Item -ItemType Directory -Path $portableStaging -Force | Out-Null
@@ -399,6 +553,18 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $portableStaging 'README-PORTABLE.txt'), (($readmeLines -join "`r`n") + "`r`n"), $utf8NoBom)
     [System.IO.File]::WriteAllText((Join-Path $portableStaging 'portable.mode'), "HelloZip portable profile mode`r`n", $utf8NoBom)
 
+    if ($signingEnabled) {
+        Write-Host '==> Signing staged application binaries' -ForegroundColor Cyan
+        Invoke-HelloZipSignFiles -Files @(
+            (Join-Path $portableStaging 'HelloZip.exe'),
+            (Join-Path $portableStaging 'HelloZip.dll'),
+            (Join-Path $portableStaging 'HelloZip.Core.dll'),
+            (Join-Path $portableStaging 'hz.exe'),
+            (Join-Path $portableStaging 'HelloZip.Worker.exe'),
+            (Join-Path $portableStaging 'engine\HelloZip.Engine.dll')
+        ) -SignToolPath $signToolPath -Thumbprint $CertificateThumbprint -Timestamp $TimestampServer
+    }
+
     Write-HelloZipPortablePackage -StagingDirectory $portableStaging -RootName $folderName -ZipPath $zipPath -HashPath $hashPath
 
     # --- 2. Installer payload -> MSI + Burn EXE bundle (no scripts, no portable.mode) ---
@@ -411,6 +577,9 @@ try {
     $shellVersionDir = Join-Path $installerStaging ("shell\$Version")
     New-Item -ItemType Directory -Path $shellVersionDir -Force | Out-Null
     Copy-Item -LiteralPath $shellExtDll -Destination (Join-Path $shellVersionDir 'HelloZip.ShellExtension.dll') -Force
+    if ($signingEnabled) {
+        Invoke-HelloZipSignFiles -Files @((Join-Path $shellVersionDir 'HelloZip.ShellExtension.dll')) -SignToolPath $signToolPath -Thumbprint $CertificateThumbprint -Timestamp $TimestampServer
+    }
     Assert-HelloZipPinnedEngineFiles -Directory $installerStaging
 
     # Ship per-format .ico files under icons\ for Explorer DefaultIcon ProgIDs (MSI only; portable ZIP stays minimal).
@@ -480,10 +649,75 @@ try {
         (($installReadmeLines -join "`r`n") + "`r`n"),
         $utf8NoBom)
 
+    $manifestPath = Assert-UnderPackageRoot (Join-Path $packageRoot ("HelloZip-$Version-x64-manifest.txt")) 'payload manifest'
+    Write-HelloZipPayloadManifest -PayloadDirectory $installerStaging -ManifestPath $manifestPath -Version $Version
+
     Write-Host ''
     Write-Host '==> Building MSI and Burn EXE installers (WiX v5)' -ForegroundColor Cyan
     & $buildInstallersScript -Version $Version -PayloadDir $installerStaging -OutputDirectory $packageRoot
     Write-Host ''
+
+    $msiPath = Assert-UnderPackageRoot (Join-Path $packageRoot ("HelloZip-$Version-x64.msi")) 'msi package'
+    $setupPath = Assert-UnderPackageRoot (Join-Path $packageRoot ("HelloZip-$Version-x64-setup.exe")) 'setup package'
+    foreach ($artifact in @($zipPath, $msiPath, $setupPath, $manifestPath)) {
+        if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) {
+            throw "Expected package artifact was not produced: $artifact"
+        }
+    }
+    if ($signingEnabled) {
+        Write-Host '==> Signing MSI and Burn Setup EXE' -ForegroundColor Cyan
+        Invoke-HelloZipSignFiles -Files @($msiPath) -SignToolPath $signToolPath -Thumbprint $CertificateThumbprint -Timestamp $TimestampServer
+        $wixToolPath = Join-Path $PSScriptRoot '.tools\wix\wix.exe'
+        if (-not (Test-Path -LiteralPath $wixToolPath -PathType Leaf)) {
+            throw "WiX tool was not found at '$wixToolPath'; it is required to sign the Burn bundle."
+        }
+        Invoke-HelloZipSignBurnBundle -BundlePath $setupPath -WixPath $wixToolPath -SignToolPath $signToolPath -Thumbprint $CertificateThumbprint -Timestamp $TimestampServer
+    }
+
+    # Recompute every per-artifact .sha256 from final bytes (after optional signing) and write the
+    # single summary SHA256SUMS.txt covering ZIP, MSI, Setup EXE and the installer payload manifest.
+    foreach ($pair in @(
+        @{ Path = $zipPath; Hash = "$zipPath.sha256" },
+        @{ Path = $msiPath; Hash = "$msiPath.sha256" },
+        @{ Path = $setupPath; Hash = "$setupPath.sha256" }
+    )) {
+        $hash = Get-HelloZipSha256Lower -Path $pair.Path
+        $hashLine = "$hash  $([System.IO.Path]::GetFileName($pair.Path))`r`n"
+        [System.IO.File]::WriteAllText($pair.Hash, $hashLine, [System.Text.Encoding]::ASCII)
+    }
+    $sumsPath = Assert-UnderPackageRoot (Join-Path $packageRoot 'SHA256SUMS.txt') 'checksum summary'
+    Write-HelloZipSha256Sums -PackageRoot $packageRoot -FileNames @(
+        [System.IO.Path]::GetFileName($zipPath),
+        [System.IO.Path]::GetFileName($msiPath),
+        [System.IO.Path]::GetFileName($setupPath),
+        [System.IO.Path]::GetFileName($manifestPath)
+    ) -OutputPath $sumsPath
+
+    $signingNotePath = Assert-UnderPackageRoot (Join-Path $packageRoot 'SIGNING.txt') 'signing note'
+    if ($signingEnabled) {
+        $signingNote = @(
+            "HelloZip $Version Authenticode signing status: SIGNED",
+            "Certificate thumbprint (SHA-1): $CertificateThumbprint",
+            "Digest: SHA256; timestamp server: $TimestampServer",
+            "Signed files: staged HelloZip.exe/HelloZip.dll/HelloZip.Core.dll/hz.exe/HelloZip.Worker.exe/engine\HelloZip.Engine.dll/shell\$Version\HelloZip.ShellExtension.dll, plus $([System.IO.Path]::GetFileName($msiPath)) and $([System.IO.Path]::GetFileName($setupPath)).",
+            'Verify with: Get-AuthenticodeSignature <file> (Status must be Valid on a machine trusting the certificate).'
+        )
+    } else {
+        $signingNote = @(
+            "HelloZip $Version Authenticode signing status: UNSIGNED",
+            'These artifacts were built from source without Authenticode code signing.',
+            'Verify integrity with SHA256SUMS.txt (and the per-artifact .sha256 files) before running.',
+            'Maintainers: re-run tools\Package-HelloZip.ps1 with -CertificateThumbprint <sha1> (and optional -SignTool/-TimestampServer) to produce signed artifacts.'
+        )
+    }
+    [System.IO.File]::WriteAllText($signingNotePath, (($signingNote -join "`r`n") + "`r`n"), $utf8NoBom)
+    if ($signingEnabled) {
+        Write-Host "Signing: signed with certificate $CertificateThumbprint (SHA256 + timestamp)" -ForegroundColor Green
+    } else {
+        Write-Host 'Signing: UNSIGNED (disclosed in SIGNING.txt; SHA-256 published in SHA256SUMS.txt)' -ForegroundColor Yellow
+    }
+    Write-Host "Checksum summary: $sumsPath"
+    Write-Host "Payload manifest: $manifestPath"
 } finally {
     if (Test-Path -LiteralPath $stagingBase) {
         $resolvedStaging = (Resolve-Path -LiteralPath $stagingBase).Path

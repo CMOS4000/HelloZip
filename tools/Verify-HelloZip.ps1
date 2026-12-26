@@ -17,6 +17,11 @@ if (-not (Test-Path -LiteralPath $commonModule -PathType Leaf)) {
 }
 . $commonModule
 $script:FullRebuild = [bool]$Clean -or [bool]$NoIncremental
+$script:PlatformToolsetOverride = [string]$env:HZ_PLATFORM_TOOLSET
+if (-not [string]::IsNullOrWhiteSpace($script:PlatformToolsetOverride) -and $script:PlatformToolsetOverride -notmatch '^v\d+$') {
+    throw "Invalid HZ_PLATFORM_TOOLSET '$script:PlatformToolsetOverride' (expected e.g. v143 or v145)."
+}
+$script:PlatformToolsetArg = if ([string]::IsNullOrWhiteSpace($script:PlatformToolsetOverride)) { '' } else { ' /p:PlatformToolset=' + $script:PlatformToolsetOverride }
 if ([bool]$Clean) {
     $script:BuildModeText = 'clean full rebuild requested (-Clean: generated directories removed first)'
     $script:BuildModeShort = 'clean full rebuild'
@@ -82,22 +87,57 @@ function Invoke-TestSuite {
         [string]$ExePath,
         [string]$LogName,
         [string]$Label,
-        [int]$MinimumPassed
+        [int]$MinimumPassed,
+        [int]$TimeoutSeconds = 600
     )
     $logPath = Join-Path $script:VerifyLogDir $LogName
     # A failed test must never leave the previous run-*.log looking current:
     # remove it, capture this run's output, write it to the log, and only then
     # judge exit code / the Result line. The log is written even on failure.
     if (Test-Path -LiteralPath $logPath) { Remove-Item -LiteralPath $logPath -Force }
-    $output = & $ExePath 2>&1
-    $exitCode = $LASTEXITCODE
-    $text = (@($output | ForEach-Object { $_.ToString() }) -join "`r`n")
+    # Run through System.Diagnostics.Process so a hung suite cannot block the gate
+    # forever: WaitForExit(timeout) is enforced, the process is killed, and the
+    # partial output is still written to the log before failing.
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $ExePath
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $startInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    [void]$process.Start()
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $timedOut = -not $process.WaitForExit($TimeoutSeconds * 1000)
+    if ($timedOut) {
+        try { $process.Kill() } catch { }
+        try { [void]$process.WaitForExit(5000) } catch { }
+    }
+    # Bound the output drain: a leaked child process that inherited the redirected pipe could
+    # otherwise keep ReadToEndAsync pending forever even after the test process was killed.
+    $null = $stdoutTask.Wait(10000)
+    $null = $stderrTask.Wait(10000)
+    $stdout = if ($stdoutTask.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) { $stdoutTask.Result } else { '' }
+    $stderr = if ($stderrTask.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) { $stderrTask.Result } else { '' }
+    $exitCode = if ($timedOut) { -1 } else { $process.ExitCode }
+    $process.Dispose()
+    $text = $stdout
+    if (-not [string]::IsNullOrEmpty($stderr)) {
+        $text = $text.TrimEnd("`r", "`n") + "`r`n" + $stderr
+    }
     [System.IO.File]::WriteAllText($logPath, $text, (New-Object System.Text.UTF8Encoding($false)))
+    if ($timedOut) {
+        throw "$Label timed out after $TimeoutSeconds seconds and was killed. See $logPath"
+    }
     if ($exitCode -ne 0) {
         throw "$Label reported failures (exit code $exitCode). See $logPath"
     }
-    $result = [regex]::Match($text, '(?m)^Result:\s+(\d+)\s+passed,\s+(\d+)\s+failed')
-    if (-not $result.Success -or [int]$result.Groups[2].Value -ne 0 -or [int]$result.Groups[1].Value -lt $MinimumPassed) {
+    $resultMatches = [regex]::Matches($text, '(?m)^Result:\s+(\d+)\s+passed,\s+(\d+)\s+failed')
+    $result = if ($resultMatches.Count -gt 0) { $resultMatches[$resultMatches.Count - 1] } else { $null }
+    if ($null -eq $result -or [int]$result.Groups[2].Value -ne 0 -or [int]$result.Groups[1].Value -lt $MinimumPassed) {
         throw "$Label did not report the expected passing suite. See $logPath"
     }
     Write-Pass "$Label`: $($result.Groups[1].Value) passed, 0 failed"
@@ -246,11 +286,14 @@ if ($Clean) {
 Write-Step "Building native engine (x64, $Configuration, $script:BuildModeShort)"
 $msbuild = Find-MSBuild
 $msbuildTarget = if ($script:FullRebuild) { 'Rebuild' } else { 'Build' }
+if (-not [string]::IsNullOrWhiteSpace($script:PlatformToolsetOverride)) {
+    Write-Host "  MSVC PlatformToolset override: $script:PlatformToolsetOverride (HZ_PLATFORM_TOOLSET)"
+}
 $nativeCommand = 'set "HTTP_PROXY=" & set "HTTPS_PROXY=" & set "ALL_PROXY=" & set "NO_PROXY=" & ' +
     'set "http_proxy=" & set "https_proxy=" & set "all_proxy=" & set "no_proxy=" & ' +
     'set "VSLANG=1033" & ' +
     '"' + $msbuild + '" "' + $nativeProj + '" /m /t:' + $msbuildTarget + ' /p:Configuration=' + $Configuration +
-    ' /p:Platform=x64 /nologo /v:minimal'
+    ' /p:Platform=x64' + $script:PlatformToolsetArg + ' /nologo /v:minimal'
 # Clearing proxy aliases only for this child cmd.exe avoids a case-insensitive
 # duplicate-key failure inside MSBuild's CL task when both HTTP_PROXY/http_proxy exist.
 Invoke-LoggedBuild -FilePath 'cmd.exe' -Arguments @('/d', '/s', '/c', $nativeCommand) -LogName 'build-engine.log' -Label "HelloZip.Engine.dll ($Configuration x64 build)" -BuildMode $script:BuildModeText
@@ -268,7 +311,7 @@ $shellExtCommand = 'set "HTTP_PROXY=" & set "HTTPS_PROXY=" & set "ALL_PROXY=" & 
     'set "http_proxy=" & set "https_proxy=" & set "all_proxy=" & set "no_proxy=" & ' +
     'set "VSLANG=1033" & ' +
     '"' + $msbuild + '" "' + $shellExtProj + '" /m /t:' + $msbuildTarget + ' /p:Configuration=' + $Configuration +
-    ' /p:Platform=x64 /nologo /v:minimal'
+    ' /p:Platform=x64' + $script:PlatformToolsetArg + ' /nologo /v:minimal'
 Invoke-LoggedBuild -FilePath 'cmd.exe' -Arguments @('/d', '/s', '/c', $shellExtCommand) -LogName 'build-shellext.log' -Label "HelloZip.ShellExtension.dll ($Configuration x64 build)" -BuildMode $script:BuildModeText
 $shellExtDll = Join-Path $root "artifacts\native\x64\$Configuration\HelloZip.ShellExtension.dll"
 if (-not (Test-Path -LiteralPath $shellExtDll)) {
@@ -453,28 +496,28 @@ Invoke-LoggedBuild -FilePath 'dotnet' -Arguments $engineTestsBuildArgs -LogName 
 
 Write-Step 'Running HelloZip.Engine.Tests (end-to-end native engine tests)'
 $testsExe = Join-Path $root "tests\HelloZip.Engine.Tests\bin\$Configuration\net10.0-windows\HelloZip.Engine.Tests.exe"
-    Invoke-TestSuite -ExePath $testsExe -LogName 'run-engine-tests.log' -Label 'HelloZip.Engine.Tests' -MinimumPassed 114
+    Invoke-TestSuite -ExePath $testsExe -LogName 'run-engine-tests.log' -Label 'HelloZip.Engine.Tests' -MinimumPassed 143
 
 Write-Step "Building and running HelloZip.Core.Tests ($Configuration, $script:BuildModeShort)"
 $coreTestsBuildArgs = @('build', $coreTestsProj, '-c', $Configuration, '-p:PlatformTarget=x64', '--nologo', '-v:minimal')
 if ($script:FullRebuild) { $coreTestsBuildArgs += '--no-incremental' }
 Invoke-LoggedBuild -FilePath 'dotnet' -Arguments $coreTestsBuildArgs -LogName 'build-core-tests.log' -Label "HelloZip.Core.Tests build ($Configuration)" -BuildMode $script:BuildModeText
 $coreTestsExe = Join-Path $root "tests\HelloZip.Core.Tests\bin\$Configuration\net10.0-windows\HelloZip.Core.Tests.exe"
-    Invoke-TestSuite -ExePath $coreTestsExe -LogName 'run-core-tests.log' -Label 'HelloZip.Core.Tests' -MinimumPassed 39
+    Invoke-TestSuite -ExePath $coreTestsExe -LogName 'run-core-tests.log' -Label 'HelloZip.Core.Tests' -MinimumPassed 47
 
 Write-Step "Building and running HelloZip.Tests (options, fonts, cursor, instance isolation; $Configuration, $script:BuildModeShort)"
 $appTestsBuildArgs = @('build', $appTestsProj, '-c', $Configuration, '-p:PlatformTarget=x64', '--nologo', '-v:minimal')
 if ($script:FullRebuild) { $appTestsBuildArgs += '--no-incremental' }
 Invoke-LoggedBuild -FilePath 'dotnet' -Arguments $appTestsBuildArgs -LogName 'build-app-tests.log' -Label "HelloZip.Tests build ($Configuration)" -BuildMode $script:BuildModeText
 $appTestsExe = Join-Path $root "tests\HelloZip.Tests\bin\$Configuration\net10.0-windows\HelloZip.Tests.exe"
-    Invoke-TestSuite -ExePath $appTestsExe -LogName 'run-app-tests.log' -Label 'HelloZip.Tests' -MinimumPassed 34
+    Invoke-TestSuite -ExePath $appTestsExe -LogName 'run-app-tests.log' -Label 'HelloZip.Tests' -MinimumPassed 61
 
 Write-Step "Building and running HelloZip.Cli.Tests (hz.exe black-box integration; $Configuration, $script:BuildModeShort)"
 $cliTestsBuildArgs = @('build', $cliTestsProj, '-c', $Configuration, '-p:PlatformTarget=x64', '--nologo', '-v:minimal')
 if ($script:FullRebuild) { $cliTestsBuildArgs += '--no-incremental' }
 Invoke-LoggedBuild -FilePath 'dotnet' -Arguments $cliTestsBuildArgs -LogName 'build-cli-tests.log' -Label "HelloZip.Cli.Tests build ($Configuration)" -BuildMode $script:BuildModeText
 $cliTestsExe = Join-Path $root "tests\HelloZip.Cli.Tests\bin\$Configuration\net10.0-windows\HelloZip.Cli.Tests.exe"
-Invoke-TestSuite -ExePath $cliTestsExe -LogName 'run-cli-tests.log' -Label 'HelloZip.Cli.Tests' -MinimumPassed 16
+Invoke-TestSuite -ExePath $cliTestsExe -LogName 'run-cli-tests.log' -Label 'HelloZip.Cli.Tests' -MinimumPassed 21
 
 Write-Step "Running in-process COM smoke test for the built shell extension (not registered; $Configuration, $script:BuildModeShort)"
 $shellExtTestsBuildArgs = @('build', $shellExtTestsProj, '-c', $Configuration, '-p:PlatformTarget=x64', '--nologo', '-v:minimal')

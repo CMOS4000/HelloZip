@@ -82,6 +82,10 @@ public partial class AdvancedOptionsWindow : Window
         SfxModuleBox.Text = !string.IsNullOrWhiteSpace(_result.SfxModulePath)
             ? _result.SfxModulePath
             : (SfxBuilder.FindDefaultModule(AppContext.BaseDirectory) ?? string.Empty);
+        var sfxVisibility = is7z ? Visibility.Visible : Visibility.Collapsed;
+        CreateSfxCheck.Visibility = sfxVisibility;
+        SfxModuleRow.Visibility = sfxVisibility;
+        CreateSfxCheck.IsChecked = is7z && _result.CreateSfx;
         SfxModuleRow.IsEnabled = is7z && _result.CreateSfx;
 
         StoreMTimeCheck.IsEnabled = ArchiveOptionBuilder.SupportsMTime(_format);
@@ -109,6 +113,13 @@ public partial class AdvancedOptionsWindow : Window
         var append = UpdateModeCombo.IsEnabled && (UpdateModeCombo.SelectedItem as Choice)?.Value == "append";
         if (append)
             _result.DeleteAfterToRecycleBin = false;
+    }
+
+    private void CreateSfxCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (SfxModuleRow is null)
+            return;
+        SfxModuleRow.IsEnabled = _format == "7z" && CreateSfxCheck.IsChecked == true;
     }
 
     private void BrowseSfxModule_Click(object sender, RoutedEventArgs e)
@@ -145,7 +156,7 @@ public partial class AdvancedOptionsWindow : Window
         _result.CustomParameters = customParameters;
         if (append)
             _result.DeleteAfterToRecycleBin = false;
-        _result.CreateSfx = _format == "7z" && _result.CreateSfx;
+        _result.CreateSfx = _format == "7z" && CreateSfxCheck.IsChecked == true;
         _result.SfxModulePath = SfxModuleBox.Text.Trim();
         if (_result.CreateSfx && !SfxBuilder.IsValidSfxStub(_result.SfxModulePath, out var reason))
         {

@@ -19,6 +19,16 @@ internal static class Program
             Environment.Exit(0);
         }
 
+        if (args.Length >= 2 && args[0] == "--pipe" &&
+            Environment.GetEnvironmentVariable("HELLOZIP_WORKER_TOKEN") is { Length: 64 } &&
+            Environment.GetEnvironmentVariable("HELLOZIP_TEST_SILENT_HANDSHAKE") == "1")
+            return SilentHandshakeWorker(args[1]);
+
+        if (args.Length >= 2 && args[0] == "--pipe" &&
+            Environment.GetEnvironmentVariable("HELLOZIP_WORKER_TOKEN") is { Length: 64 } &&
+            Environment.GetEnvironmentVariable("HELLOZIP_TEST_STALL_SILENT_REQUEST") == "1")
+            return StallSilentRequestWorker(args[1]);
+
         var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
         var officialEnginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         if (!File.Exists(enginePath) || !File.Exists(officialEnginePath))
@@ -39,7 +49,7 @@ internal static class Program
                 foreach (var entry in archive.GetEntries())
                     Console.WriteLine($"[{entry.Index}] dir={entry.IsDirectory} enc={entry.IsEncrypted} size={entry.Size} packed={entry.PackedSize} path='{entry.RelativePath}'");
             }
-            catch (Exception exception)
+        catch (Exception exception)
             {
                 Console.WriteLine("INSPECT ERROR: " + exception);
                 return 3;
@@ -116,16 +126,33 @@ internal static class Program
             ("engine audit round 3: concurrent archive updates are serialized across processes", EngineTests.ConcurrentArchiveUpdatesSerialized),
             ("engine audit round 3: killed worker releases the archive update lock", EngineTests.WorkerKilledDuringUpdateReleasesLock),
             ("engine audit round 2 follow-up: astral (non-BMP) names are not case-folded", EngineTests.AstralCaseIsNotFoldedRegression),
+            ("third audit follow-up: Unicode-case duplicate inputs are rejected at creation", EngineTests.UnicodeCaseDuplicateInputsRejectedAtCreation),
+            ("third audit follow-up: NTFS 8.3 alias collisions and TestOnly tree conflicts", EngineTests.NtfsAliasAndTestTreeValidation),
+            ("third audit follow-up: repeated logical entry paths keep the overwrite policy", EngineTests.DuplicateEntryPathsFollowOverwritePolicy),
+            ("fourth audit: RENAME targets are not 8.3 aliases and skipped targets stay protected", EngineTests.RenameTargetsAndSkipAliasesStayCorrect),
+            ("fifth audit: encrypted append verifies data without extraction path rules", EngineTests.EncryptedAppendIgnoresExtractionPathRules),
+            ("fifth audit: TAR '.' entry is skipped and never rewrites destination root metadata", EngineTests.TarDotEntryIsSkipped),
+            ("fifth audit: strip accepts an illegal top folder name while unstripped extraction rejects it", EngineTests.StripAllowsIllegalTopFolderName),
+            ("A3 handle-relative: concurrent target appearance is never overwritten", EngineTests.ConcurrentTargetAppearanceNotOverwrittenHandleRelative),
+            ("A3 handle-relative: read-only target explicit overwrite/update", EngineTests.ReadOnlyTargetOverwriteHandleRelative),
+            ("A3 handle-relative: volume publish order and failure rollback", EngineTests.VolumePublishOrderAndRollbackHandleRelative),
+            ("A3 handle-relative: long leaves (251/255) create/overwrite/append/split", EngineTests.LongLeafCreateUpdateSplitHandleRelative),
+            ("A3 handle-relative: parent rename/junction swap rejected", EngineTests.ParentSwapRejectedHandleRelative),
             ("worker callbacks, Zone.Identifier and batched entries", WorkerEngineTests.CallbacksZoneAndBatches),
             ("worker crash during operation and recovery", WorkerEngineTests.CrashAndRecover),
             ("worker host abrupt exit leaves no worker process", WorkerEngineTests.HostExitLeavesNoOrphan),
             ("worker dispose releases pending operation", WorkerEngineTests.DisposeUnblocksPendingOperation),
+            ("worker hello/createEngine startup has an overall deadline and kills a silent worker", WorkerEngineTests.StartupHandshakeDeadline),
             ("worker audit round 1 hardening (fault preservation, rename CWD, no handle leak)", WorkerEngineTests.AuditRound1WorkerHardening),
             ("worker oversized request frame keeps the worker alive (HZ-17)", WorkerEngineTests.OversizedFrameKeepsWorkerAlive),
             ("worker killed during plain 7z creation leaves no final-name partial (HZ-10)", WorkerEngineTests.KillDuringPlainCreateLeavesNoFinalPartial),
             ("worker long-name archive entries are chunked under the frame budget (R2-CORE-02)", WorkerEngineTests.LongNameEntriesAreChunked),
             ("worker oversized response frame is isolated to its request (R2-CORE-02)", WorkerEngineTests.OversizedResponseIsolated),
             ("worker overwrite RENAME validates raw leaf before host path normalization (R2-N4)", WorkerEngineTests.OverwriteRenameRawLeafValidation),
+            ("worker interactive callbacks and pause do not trigger the inactivity timeout", WorkerEngineTests.InteractiveCallbackAndPauseSurviveInactivityTimeout),
+            ("worker silent request timeout kills a wedged worker", WorkerEngineTests.SilentRequestTimeoutKillsWedgedWorker),
+            ("worker host callback wait is bounded", WorkerEngineTests.HostCallbackWaitIsBounded),
+            ("worker ignores malformed frames without terminating the transport", WorkerEngineTests.MalformedFramesDoNotKillWorker),
         };
 
         var modes = modeOption == "both" ? new[] { "in-process", "worker" } : new[] { modeOption };
@@ -169,6 +196,77 @@ internal static class Program
         total.Stop();
         Console.WriteLine($"Result: {passed} passed, {failed} failed, {total.ElapsedMilliseconds} ms total");
         return failed == 0 && passed > 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// Emulates a worker that accepts the private pipe and reads the host's first frame, then
+    /// never answers the handshake. Invoked as "--pipe &lt;name&gt;" with an environment flag so
+    /// a test can pass this same executable to WorkerEngine as its worker path.
+    /// </summary>
+    private static int SilentHandshakeWorker(string pipeName)
+    {
+        var pidFile = Environment.GetEnvironmentVariable("HELLOZIP_TEST_SILENT_PIDFILE");
+        if (!string.IsNullOrEmpty(pidFile))
+        {
+            try { File.WriteAllText(pidFile, Environment.ProcessId.ToString()); } catch { }
+        }
+        using var client = new System.IO.Pipes.NamedPipeClientStream(
+            ".", pipeName, System.IO.Pipes.PipeDirection.InOut,
+            System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly);
+        client.Connect(15000);
+        var header = new byte[4];
+        if (client.Read(header, 0, 4) != 4) return 4;
+        var length = BitConverter.ToInt32(header, 0);
+        var payload = new byte[length];
+        var got = 0;
+        while (got < length)
+        {
+            var read = client.Read(payload, got, length - got);
+            if (read <= 0) break;
+            got += read;
+        }
+        // Keep the pipe open and stay silent for far longer than the startup deadline.
+        Thread.Sleep(TimeSpan.FromSeconds(60));
+        return 0;
+    }
+
+    /// <summary>
+    /// Emulates a worker whose handshake succeeds but which wedges inside a silent request
+    /// (computeFileHash never receives a response). Used to prove the host's silent-request
+    /// liveness deadline kills the worker instead of hanging the caller forever.
+    /// </summary>
+    private static int StallSilentRequestWorker(string pipeName)
+    {
+        using var server = new System.IO.Pipes.NamedPipeServerStream(
+            pipeName, System.IO.Pipes.PipeDirection.InOut, 1, System.IO.Pipes.PipeTransmissionMode.Byte,
+            System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly);
+        server.WaitForConnection();
+        using var frames = new Hz.Worker.JsonFrameStream(server);
+        while (true)
+        {
+            var frame = frames.ReadAsync().GetAwaiter().GetResult();
+            if (frame is null) return 0;
+            if (!frame.Value.TryGetProperty("type", out var typeElement) ||
+                typeElement.ValueKind != System.Text.Json.JsonValueKind.String ||
+                typeElement.GetString() != "request")
+                continue;
+            if (!frame.Value.TryGetProperty("id", out var idElement) || !idElement.TryGetInt64(out var id))
+                continue;
+            var method = frame.Value.TryGetProperty("method", out var methodElement) &&
+                         methodElement.ValueKind == System.Text.Json.JsonValueKind.String
+                ? methodElement.GetString() : null;
+            if (method == "computeFileHash")
+                continue; // Wedged native call: never answer, keep the pipe open until killed.
+            frames.WriteAsync(new
+            {
+                type = "response",
+                id,
+                ok = true,
+                result = new { protocolVersion = Hz.Worker.WorkerProtocol.Version },
+            }).GetAwaiter().GetResult();
+            if (method == "shutdown")
+                return 0;
+        }
     }
 
     internal static string FindWorkerExecutable()

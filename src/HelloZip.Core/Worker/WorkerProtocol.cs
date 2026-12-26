@@ -48,6 +48,11 @@ public static class WorkerProtocol
         return Encoding.UTF8.GetBytes(secret);
     }
 
+    /// <summary>
+    /// Decodes a base64 UTF-8 secret. The intermediate byte[] is zeroed after decoding, but the
+    /// returned string is immutable and cannot be wiped by managed code; callers should keep its
+    /// lifetime short and never persist or log it.
+    /// </summary>
     public static string? DecodeSecretBase64(string? encoded)
     {
         if (string.IsNullOrEmpty(encoded)) return null;
@@ -111,7 +116,7 @@ public sealed class JsonFrameStream : IDisposable
         }
         finally
         {
-            _writeGate.Release();
+            try { _writeGate.Release(); } catch (ObjectDisposedException) { }
         }
     }
 
@@ -147,6 +152,10 @@ public sealed class JsonFrameStream : IDisposable
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0) _stream.Dispose();
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            _stream.Dispose();
+            _writeGate.Dispose();
+        }
     }
 }
