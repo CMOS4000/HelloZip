@@ -49,6 +49,12 @@ internal sealed class WorkerConnection : IDisposable
     private readonly StringBuilder _stderr = new();
     private Task _readerTask = Task.CompletedTask;
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _pending = new();
+    // Per-request chain of progress callbacks. Progress frames arrive before the matching
+    // response; the response waiter completes only after those callbacks have run, so a
+    // caller that inspects progress state right after the operation returns sees every
+    // notification the worker sent (the previous fire-and-forget Task.Run raced the response).
+    private readonly object _progressSync = new();
+    private readonly Dictionary<long, Task> _progressChains = new();
     private readonly SemaphoreSlim _workerCallbackGate = new(32, 32);
     // Process-wide rather than per connection: WorkerEngine keys callback contexts by request
     // id across its connection lifetime. Reusing id 1 on a replacement connection while an old
@@ -394,6 +400,25 @@ internal sealed class WorkerConnection : IDisposable
     {
         if (!frame.TryGetProperty("id", out var idElement) || !idElement.TryGetInt64(out var id)) return;
         if (!_pending.TryRemove(id, out var waiter)) return;
+        Task progressDrain;
+        lock (_progressSync)
+        {
+            progressDrain = _progressChains.TryGetValue(id, out var chain) ? chain : Task.CompletedTask;
+            _progressChains.Remove(id);
+        }
+        if (progressDrain.IsCompleted)
+        {
+            CompleteResponse(waiter, frame);
+            return;
+        }
+        // Never block the protocol reader on a caller progress handler; complete this waiter
+        // as soon as the progress callbacks queued before its response have finished.
+        _ = progressDrain.ContinueWith(
+            _ => CompleteResponse(waiter, frame), TaskScheduler.Default);
+    }
+
+    private static void CompleteResponse(TaskCompletionSource<JsonElement> waiter, JsonElement frame)
+    {
         try
         {
             var ok = frame.TryGetProperty("ok", out var okElement) && okElement.ValueKind == JsonValueKind.True;
@@ -437,8 +462,16 @@ internal sealed class WorkerConnection : IDisposable
             if (progress is null) return;
             // Never invoke caller progress handlers on the protocol reader thread: a blocking
             // handler would stall every response, callback request and cancellation signal.
+            // Chain per request so the matching response waiter observes them in order.
             var owner = _owner;
-            _ = Task.Run(() => owner.HandleProgress(contextId, progress));
+            lock (_progressSync)
+            {
+                var previous = _progressChains.TryGetValue(contextId, out var existing)
+                    ? existing : Task.CompletedTask;
+                _progressChains[contextId] = previous.ContinueWith(
+                    _ => owner.HandleProgress(contextId, progress),
+                    CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            }
         }
         catch
         {
@@ -637,6 +670,7 @@ internal sealed class WorkerConnection : IDisposable
         {
             if (_pending.TryRemove(pair.Key, out var waiter)) waiter.TrySetException(disposedFailure);
         }
+        lock (_progressSync) _progressChains.Clear();
         try { _lifetimeCts.Cancel(); } catch { }
         try { _pipe.Dispose(); } catch { }
         try
@@ -718,6 +752,7 @@ internal sealed class WorkerConnection : IDisposable
                 waiter.TrySetException(failure);
             }
         }
+        lock (_progressSync) _progressChains.Clear();
         if (Volatile.Read(ref _gracefulClose) == 0 && !hadPending)
             Interlocked.Exchange(ref _unexpectedFault, 1);
     }
