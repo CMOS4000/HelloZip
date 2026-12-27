@@ -16,7 +16,7 @@ HelloZip is a desktop archive manager for Windows 10/11 (x64). It combines **7-Z
 </p>
 <p align="center"><sub>Main window · local files, archives, and common actions in one place</sub></p>
 
-> **Version note:** The current version is `0.1.4`. Prebuilt packages are published on [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest); the current release is **unsigned with `SHA256SUMS.txt` hash disclosure** (see [Verifying release artifacts (SHA-256)](#verifying-release-artifacts-sha-256)). Full changes are in [CHANGELOG.md](CHANGELOG.md); release steps and the roadmap are in [docs/RELEASING.md](docs/RELEASING.md) and [docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md).
+> **Version note:** The current version is `0.1.4`. Prebuilt packages are published on [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest); the current release is **unsigned with `SHA256SUMS.txt` hash disclosure** (see [Verifying release artifacts (SHA-256)](#verifying-release-artifacts-sha-256)). Full changes are in [CHANGELOG.md](CHANGELOG.md); release steps and the roadmap are in [docs/RELEASING.md](docs/RELEASING.md) and [docs/archive/ARCHITECTURE_ROADMAP.md](docs/archive/ARCHITECTURE_ROADMAP.md).
 
 ---
 
@@ -192,7 +192,7 @@ Exit codes: `0` success, `1` operation/check failure, `2` invalid arguments, `3`
 - **Static analysis and reproducibility**: shipped projects enable .NET analyzers (`latest-recommended` + CA2000/CA2213/CA1001/CA5392) with 0 warnings; native Engine/ShellExtension MSVC `/analyze` reports 0 warnings — see [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md); performance baselines are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 - **CI**: `.github/workflows/verify.yml` runs `verify` (`Verify -Clean -SkipWpfSmoke`), `package` (real packaging plus `Payload.wxi` re-check), and daily `nightly` (WPF self-test plus extended fuzz) on `windows-latest`; Actions are pinned to commit SHAs and `.github/dependabot.yml` checks weekly. `verify` and `package` have passed on a hosted runner (2026-12-27, run `52082836048`).
 
-Historical audit, remediation, and itemized verification records live in [CHANGELOG.md](CHANGELOG.md) and the reports under `docs/`.
+Historical audit, remediation, and itemized verification records live in [CHANGELOG.md](CHANGELOG.md) and the reports under `docs/archive/`.
 
 ---
 
@@ -203,7 +203,7 @@ HelloZip/
 ├─ Directory.Build.props             # Shared version and compiler settings
 ├─ HelloZip.slnx                     # Solution file
 ├─ build/                            # Shared MSBuild assets and targets
-├─ docs/                             # Release process, acceptance/audit records, roadmap, performance and UI design
+├─ docs/                             # Release process, acceptance, performance and UI design; archive/ holds historical audits and the old roadmap
 ├─ installer/                        # WiX v5 installer definitions
 ├─ native/x64/                       # Dual 7-Zip native backends and upstream notices
 ├─ third_party/                      # Third-party license texts
@@ -242,7 +242,7 @@ HelloZip/
 - **External editing**: external editors/viewers work on a temporary copy and do not write back into the archive.
 - **Desktop matrix**: context-menu visibility across more Windows versions/high DPI/multi-monitor setups and the installed GUI still need manual per-environment checks; App/Engine tests cover services, flow integration, and static contracts, not automated mouse/keyboard interaction.
 - **Third-party engines**: `7z.dll`/`7z-official.dll` are SHA-256 pinned and routed, not source/memory audited; ZS stays at 26.05 R1.
-- **Historical docs**: `docs/` keeps multiple audit/remediation snapshots whose figures and hashes correspond to those points in time; the current state is defined by this README and [CHANGELOG.md](CHANGELOG.md).
+- **Historical docs**: `docs/archive/` keeps multiple audit/remediation snapshots whose figures and hashes correspond to those points in time; the current state is defined by this README and [CHANGELOG.md](CHANGELOG.md).
 
 ---
 

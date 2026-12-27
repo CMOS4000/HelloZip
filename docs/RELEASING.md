@@ -73,4 +73,4 @@
 
 - 验证门禁：`tools\Verify-HelloZip.ps1`、`tools\Test-InstallerScripts.ps1`、`.github/workflows/verify.yml`
 - 打包与安装器：`tools\Package-HelloZip.ps1`（参数 `-Version`、`-Clean`、可选 `-CertificateThumbprint`/`-SignTool`/`-TimestampServer`）、`tools\Build-HelloZipInstallers.ps1`（参数 `-Version`、`-PayloadDir`、`-OutputDirectory`、可选 `-WixPath`/`-IconFile`/`-SelfContained` 及签名参数 `-CertificateThumbprint`/`-SignTool`/`-TimestampServer`）、`installer\HelloZip.wxs`、`installer\Bundle.wxs`、`installer\Registry.wxi`（`Payload.wxi` 由构建生成到 `artifacts\obj\installer\`，不在 `installer\` 中）
-- 验收与限制：`docs\PUBLISH_GUIDE.md`（照着做的发布步骤）、`docs\ROUND3_FINAL_REVIEW_2026-12-27.md`（当前第三轮复审与最终验证记录）、`docs\RELEASE_CHECKLIST.md`、`docs\RELEASE_RECORD_0.1.3.md` / `0.1.2.md` / `0.1.1.md` / `0.1.0.md`（历史验收记录）、`docs\PRE_RELEASE_REVIEW.md`（早期发布前审阅与整改记录）、`README.md` 的“已知限制”、`CHANGELOG.md`
+- 验收与限制：`docs\PUBLISH_GUIDE.md`（照着做的发布步骤）、`docs\archive\ROUND3_FINAL_REVIEW_2026-12-27.md`（第三轮复审与最终验证记录）、`docs\RELEASE_CHECKLIST.md`、`docs\RELEASE_RECORD_0.1.3.md` / `0.1.2.md` / `0.1.1.md` / `0.1.0.md`（历史验收记录）、`docs\archive\PRE_RELEASE_REVIEW.md`（早期发布前审阅与整改记录）、`README.md` 的“已知限制”、`CHANGELOG.md`

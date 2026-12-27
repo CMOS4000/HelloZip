@@ -1,6 +1,6 @@
 # HelloZip 0.1.3 发布验收记录（Release Record）
 
-> **状态：历史记录 — 上架前审计整改之前，不是当前最终验收。** 本文第 2、3、4 节的 **297/231、Core 51 / App 68、`0.1.3+fae574f` 与旧产物哈希**均为整改前的历史快照，仅作追溯，不代表当前工作树或最终发布包。当前第三轮复审、最终 317/251 验证与最新验证包见 [ROUND3_FINAL_REVIEW_2026-12-27.md](ROUND3_FINAL_REVIEW_2026-12-27.md)；更早的整改与复核见 [PRE_RELEASE_AUDIT_2026-12-27.md](PRE_RELEASE_AUDIT_2026-12-27.md)、[POST_FIX_REVIEW_2026-12-27.md](POST_FIX_REVIEW_2026-12-27.md)。
+> **状态：历史记录 — 上架前审计整改之前，不是当前最终验收。** 本文第 2、3、4 节的 **297/231、Core 51 / App 68、`0.1.3+fae574f` 与旧产物哈希**均为整改前的历史快照，仅作追溯，不代表当前工作树或最终发布包。当前第三轮复审、最终 317/251 验证与最新验证包见 [ROUND3_FINAL_REVIEW_2026-12-27.md](archive/ROUND3_FINAL_REVIEW_2026-12-27.md)；更早的整改与复核见 [PRE_RELEASE_AUDIT_2026-12-27.md](archive/PRE_RELEASE_AUDIT_2026-12-27.md)、[POST_FIX_REVIEW_2026-12-27.md](archive/POST_FIX_REVIEW_2026-12-27.md)。
 
 - **适用版本**：`0.1.3`（补丁版本，上一版本 `0.1.2`；完整基线记录见 [RELEASE_RECORD_0.1.2.md](RELEASE_RECORD_0.1.2.md)、[RELEASE_RECORD_0.1.1.md](RELEASE_RECORD_0.1.1.md) 与 [RELEASE_RECORD_0.1.0.md](RELEASE_RECORD_0.1.0.md)）
 - **验收日期**：2026-12-27
@@ -49,4 +49,4 @@
 - ☑ 有条件通过：自动化门禁、打包与校验和、双变体安装/卸载闭环、0.1.2→0.1.3 原地升级与桌面右键菜单图标/新建压缩包实测全部 PASS。
 - 当前产物基于未提交工作树（`HEAD fae574f` + 未提交改动），`ProductVersion` 为 `0.1.3+fae574f...`；最终提交后需按 `docs\RELEASING.md` 重建产物并重新计算校验和。签名、慢盘/UNC 共享等人工项沿用 0.1.1/0.1.2 记录的待确认说明。
 
-> **上架前审计整改补记（发布工程/文档/CLI 范围，非重新验收）**：本记录第 3 节的清单与哈希对应审计整改**之前**的旧工作树产物，仅作历史证据，不得作为最终发布包复用。整改后 `Directory.Build.props` 设置 `IncludeSourceRevisionInInformationalVersion=false`，应用/CLI 的 `ProductVersion` 固定为 `0.1.3`（不再附加旧提交或脏工作树的 `+<sha>`）；`Package-HelloZip.ps1` 对脏工作树只警告并在 `SIGNING.txt` 记录 `working tree dirty`，发布仍必须在最终干净提交与 `v0.1.3` 标签上重建。当前整改与复验结果见 [PRE_RELEASE_AUDIT_2026-12-27.md](PRE_RELEASE_AUDIT_2026-12-27.md)、[POST_FIX_REVIEW_2026-12-27.md](POST_FIX_REVIEW_2026-12-27.md) 及后续主审报告；本文件不预判。
+> **上架前审计整改补记（发布工程/文档/CLI 范围，非重新验收）**：本记录第 3 节的清单与哈希对应审计整改**之前**的旧工作树产物，仅作历史证据，不得作为最终发布包复用。整改后 `Directory.Build.props` 设置 `IncludeSourceRevisionInInformationalVersion=false`，应用/CLI 的 `ProductVersion` 固定为 `0.1.3`（不再附加旧提交或脏工作树的 `+<sha>`）；`Package-HelloZip.ps1` 对脏工作树只警告并在 `SIGNING.txt` 记录 `working tree dirty`，发布仍必须在最终干净提交与 `v0.1.3` 标签上重建。当前整改与复验结果见 [PRE_RELEASE_AUDIT_2026-12-27.md](archive/PRE_RELEASE_AUDIT_2026-12-27.md)、[POST_FIX_REVIEW_2026-12-27.md](archive/POST_FIX_REVIEW_2026-12-27.md) 及后续主审报告；本文件不预判。

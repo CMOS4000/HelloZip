@@ -44,7 +44,7 @@
 - `MainWindow` 四个 partial 约 5300 行、命令流程偏长、测试 seam 属性较多（后续可做 B2 收敛）。
 - 测试为自研 console runner，单文件 3000–5000 行，无过滤/并行；UI 交互自动化以自检与 seam 为主。
 - `SfxBuilder` / `FileSplitter` 的托管侧发布为路径式 `File.Move`，与 native 句柄相对模型不完全对称（本地窄窗口，已披露）。
-- 仓库过程文档已清理，后续不再在根目录堆放历史审计/计划文档；长期架构路线图保留于 `docs/ARCHITECTURE_ROADMAP.md`。
+- 仓库过程文档已清理，后续不再在根目录堆放历史审计/计划文档；长期架构路线图保留于 `docs/archive/ARCHITECTURE_ROADMAP.md`。
 - README L1–L28 已披露的已接受限制保持原状态（如强杀残留随机临时文件、压缩比/单文件硬上限、Worker 出站队列无界等）。
 
 ---
@@ -89,7 +89,7 @@
 - `tools\Test-InstallFlow.ps1`：**310 项检查 PASS**（两变体 MSI/Burn 安装→重装→卸载 + 安装后 `--self-test`）。
 - Portable ZIP：`portable.mode=True`，`hz 0.1.0`，自带 `--self-test` `status=OK`。
 - 未完成/需维护者执行：`git commit` / `v0.1.0` 标签 / 最终提交后的产物重建；签名、Explorer 菜单视觉与安装版 GUI 人工走查（用户明确暂缓/人工项）。
-- 详细产物大小与哈希见 [RELEASE_RECORD_0.1.0.md](RELEASE_RECORD_0.1.0.md)。
+- 详细产物大小与哈希见 [RELEASE_RECORD_0.1.0.md](../RELEASE_RECORD_0.1.0.md)。
 
 ---
 
@@ -117,18 +117,18 @@
 - `tools\Package-HelloZip.ps1 -Clean`：PASS，生成 0.1.1 Portable ZIP、框架依赖版/自包含版 MSI 与 Burn Setup、两个安装清单及校验和（`SHA256SUMS.txt` 7/7 一致）。
 - `tools\Test-InstallFlow.ps1`：**460 项检查 PASS**（两变体 MSI/Burn 安装→重装→卸载 + 安装后 `--self-test` + 新 `ContextMenuHandlers` 注册与旧注册项清除）。
 - 额外实测：Explorer 已加载旧版 `shell\0.1.0\HelloZip.ShellExtension.dll` 时直接安装 `0.1.1` MSI，退出码 0，新文件/新 `shell\0.1.1\` 生效、旧 CLSID/顶层动词清除、用户 `Options` 保留；桌面右键 `sample.zip` 在层叠/平铺两种设置下菜单均正确且无多余项/闪烁；512 MB 文件哈希窗口计算中显示确定进度条与“正在计算哈希：3%（16 MB / 512 MB）”，完成后 6 行哈希完整显示（截图见 `artifacts\verify\manual-fix-2026-12-27\`）。
-- 详细记录与产物哈希见 [RELEASE_RECORD_0.1.1.md](RELEASE_RECORD_0.1.1.md)。
+- 详细记录与产物哈希见 [RELEASE_RECORD_0.1.1.md](../RELEASE_RECORD_0.1.1.md)。
 
 ### 7.4 送交反馈修复：移除压缩参数界面的“再次输入密码”（2026-12-27，0.1.2）
 
 - **需求**：彻底移除压缩参数界面中的“再次输入密码/确认密码”字段及相关校验；密码默认掩码不可见，需要核对时由用户主动勾选“显示密码”，密码本加载密码不需要二次确认；以后不得重新加入。
 - **改动**：`CreateArchiveWindow.xaml` 删除 `ConfirmPasswordRow`/`ConfirmPasswordInput`；`CreateArchiveWindow.xaml.cs` 删除密码同步、`Create.PasswordMismatch` 不一致校验与焦点跳转，不再随输入动态插入/移除该行；zh-Hans/en `HelloZip.resw` 移除 `Create.ConfirmPassword`、`Create.PasswordMismatch`；`tests\HelloZip.Tests` 的 `Theme and XAML accessibility contracts` 增加静态回归断言，禁止重新引入确认密码字段、代码或资源。
 - **版本**：以 `0.1.2` 补丁发布（文件版本 `0.1.2.0`、扩展目录 `shell\0.1.2\`），确保已安装 0.1.0/0.1.1 的机器可原地升级生效。
-- **验证**：`tools\Verify-HelloZip.ps1 -Clean` ALL PASS（297 通过 / 0 失败，68 个 App 测试含新回归断言）；`tools\Test-InstallerScripts.ps1` PASS；`tools\Package-HelloZip.ps1 -Clean` 生成 0.1.2 全部产物；`tools\Test-InstallFlow.ps1` 460 项检查 PASS；产物哈希与复测记录见 [RELEASE_RECORD_0.1.2.md](RELEASE_RECORD_0.1.2.md)。
+- **验证**：`tools\Verify-HelloZip.ps1 -Clean` ALL PASS（297 通过 / 0 失败，68 个 App 测试含新回归断言）；`tools\Test-InstallerScripts.ps1` PASS；`tools\Package-HelloZip.ps1 -Clean` 生成 0.1.2 全部产物；`tools\Test-InstallFlow.ps1` 460 项检查 PASS；产物哈希与复测记录见 [RELEASE_RECORD_0.1.2.md](../RELEASE_RECORD_0.1.2.md)。
 
 ### 7.5 0.1.2 反馈修复：右键菜单图标黑框与“新建压缩包”无响应（2026-12-27，0.1.3）
 
 - **图标黑框根因**：`CreateMenuIconBitmap` 用 `BITMAPV5HEADER` + `BI_BITFIELDS` 创建 32bpp DIB 后 `DrawIconEx` 未得到有效 alpha，经典菜单将透明像素按黑色绘制。改为 `BITMAPINFOHEADER` + `BI_RGB` 32bpp DIB；实测图标像素 alpha 正确（36×36 中 1075 个非零 alpha，四角透明），桌面菜单根项/子项均无黑框。
 - **新建压缩包无响应根因**：`InvokeCommand` 将 `lpVerb == nullptr` 判为非法参数，但偏移 0 的菜单命令正是以 `MAKEINTRESOURCEA(0)`（空指针）传递；层叠菜单下“新建压缩包”是单文件/文件夹的首个且唯一项，因此被静默拒绝，而第二项“哈希校验”正常。现允许空 `lpVerb` 并按偏移 0 映射，仅拒绝空 `lpCMINVOKECOMMANDINFO`；ShellExtension 测试新增偏移 0 断言（`InvokeValidation`）。
 - **版本**：以 `0.1.3` 发布（文件版本 `0.1.3.0`，扩展目录 `shell\0.1.3\`），保证 0.1.0–0.1.2 原地升级生效。
-- **验证**：桌面实测右键 `plain.txt` → HelloZip 子菜单图标透明无黑框 → 点击“新建压缩包”成功启动并弹出“新建压缩文件”对话框；完整门禁/安装复测与产物哈希见 [RELEASE_RECORD_0.1.3.md](RELEASE_RECORD_0.1.3.md)。
+- **验证**：桌面实测右键 `plain.txt` → HelloZip 子菜单图标透明无黑框 → 点击“新建压缩包”成功启动并弹出“新建压缩文件”对话框；完整门禁/安装复测与产物哈希见 [RELEASE_RECORD_0.1.3.md](../RELEASE_RECORD_0.1.3.md)。

@@ -50,7 +50,7 @@ python tools\fuzz_archives.py --mode l
 python tools\fuzz_archives.py --mode x
 ```
 
-验收线：Verify 退出码 0、0 warning / 0 error；自动化测试 **317 passed / 0 failed（251 个用例）**（Engine 148 / Core 61 / App 78 / CLI 22 / ShellExtension 8）；WPF 自检 `status=OK`；三个 fuzz 模式各 `mutants=504`、`anomalies=0`。当前第三轮的实测证据见 [ROUND3_FINAL_REVIEW_2026-12-27.md](ROUND3_FINAL_REVIEW_2026-12-27.md)。
+验收线：Verify 退出码 0、0 warning / 0 error；自动化测试 **317 passed / 0 failed（251 个用例）**（Engine 148 / Core 61 / App 78 / CLI 22 / ShellExtension 8）；WPF 自检 `status=OK`；三个 fuzz 模式各 `mutants=504`、`anomalies=0`。当前第三轮的实测证据见 [ROUND3_FINAL_REVIEW_2026-12-27.md](archive/ROUND3_FINAL_REVIEW_2026-12-27.md)。
 
 ## 4. 从干净提交重建发布包
 

@@ -3,7 +3,7 @@
 - 日期：2026-12-27
 - 基线：`HEAD fae574f056fd3a3cb84f6b7280cfc7832f474f26` + 未提交工作树（第二轮整改之后）
 - 性质：第三轮从源码/测试/发布脚本重新完整通读，对发现项修复后再次 Clean Verify、定向安全 PoC、fuzz、Clean Package、真实安装/卸载闭环与独立复核
-- 当前状态：**源码层面可本地修复的问题已关闭，自动化验证全部通过；未做真实受信任证书签名，发布采用未签名 + `SHA256SUMS.txt` 哈希披露路线（见 [PUBLISH_GUIDE.md](PUBLISH_GUIDE.md) 第 5A 节）。** 本报告为第三轮快照；后续定稿补充复核（同版本重装、跨版本升级、最终重建包）见第 3、4 节补充说明。最终 Release 包在干净的 `v0.1.3` 提交上重建，哈希以 Release 附件 `SHA256SUMS.txt` 为准。发布步骤见 [PUBLISH_GUIDE.md](PUBLISH_GUIDE.md)；前两轮报告见 [PRE_RELEASE_AUDIT_2026-12-27.md](PRE_RELEASE_AUDIT_2026-12-27.md) 与 [POST_FIX_REVIEW_2026-12-27.md](POST_FIX_REVIEW_2026-12-27.md)（均保留为历史）。
+- 当前状态：**源码层面可本地修复的问题已关闭，自动化验证全部通过；未做真实受信任证书签名，发布采用未签名 + `SHA256SUMS.txt` 哈希披露路线（见 [PUBLISH_GUIDE.md](../PUBLISH_GUIDE.md) 第 5A 节）。** 本报告为第三轮快照；后续定稿补充复核（同版本重装、跨版本升级、最终重建包）见第 3、4 节补充说明。最终 Release 包在干净的 `v0.1.3` 提交上重建，哈希以 Release 附件 `SHA256SUMS.txt` 为准。发布步骤见 [PUBLISH_GUIDE.md](../PUBLISH_GUIDE.md)；前两轮报告见 [PRE_RELEASE_AUDIT_2026-12-27.md](PRE_RELEASE_AUDIT_2026-12-27.md) 与 [POST_FIX_REVIEW_2026-12-27.md](POST_FIX_REVIEW_2026-12-27.md)（均保留为历史）。
 
 ---
 
@@ -78,7 +78,7 @@ App 测试由 77 增至 78；新增 `Round3NavigationAndForwardingContracts` 覆
 | R4 | Package 中途失败可能留下新产物与旧 checksum/manifest/SIGNING 混合 | 外层 try/catch 维护当前版本产物列表，失败时只删除该版本的 ZIP/MSI/Setup、对应 `.sha256`、两个 manifest、`SHA256SUMS.txt`、`SIGNING.txt`；删除失败会警告列出，原异常重抛；`-Clean` 先移除当前版本两个旧 manifest 再重建 |
 | R5 | ShellExtension 的 `lpVerb == null`（偏移 0）回归依赖测试输出目录中是否恰有 `HelloZip.exe`，可能跳过或误启动应用 | 测试在独立临时目录复制 DLL（无任何父/兄弟 `HelloZip.exe`），加载隔离副本，断言命令被接受并到达 `CreateProcess` 后返回 `HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)`；不再条件跳过。测试进程对真实 `HKCU\Software\HelloZip\Options` 做前后快照，使用临时根重定向并在 finally 清理 |
 | R6 | 签名校验仅警告，可能发布非 `Valid` 产物 | `Assert-HelloZipSignedFile` 默认要求 `Status=Valid`（受信任链、哈希匹配、证书有效），否则终止打包；仅显式 `-AllowUntrustedTestCertificate` 时接受自签测试证书的 `NotTrusted`/`UnknownError`，并贯穿 Package/Build/Common；`SIGNING.txt` 标记 `SIGNED WITH UNTRUSTED TEST CERTIFICATE - NOT FOR RELEASE`。正常发布不得使用该开关。**第三轮实跑测试**：用临时自签 CodeSigning 证书（`CurrentUser\My`，SHA-1 `699425DB3EDC6B786C86B6385DD1AB45B3445243`，测试后已删除）运行 `Package-HelloZip.ps1 -Clean -CertificateThumbprint <sha1> -AllowUntrustedTestCertificate` 成功；4 个容器和便携 ZIP 内 8 个项目二进制经 `Get-AuthenticodeSignature` 均为 `UnknownError`、证书指纹一致且带时间戳；Build-HelloZipInstallers 在签名前后两次 Burn 提取均确认 Setup 内嵌 MSI 与独立签名 MSI SHA-256 相同；`SIGNING.txt` 首行为 `SIGNED WITH UNTRUSTED TEST CERTIFICATE - NOT FOR RELEASE`。测试后已恢复未签名验证包并删除测试证书。**真实受信任证书与受信任链 `Valid` 仍需维护者用自己的证书实跑** |
-| R7 | 文档中旧报告数字/哈希无历史限定；README 未链接最新报告；缺少简单发布指南 | 第二轮报告、第一轮审阅、0.1.3 旧 Release Record 顶部加历史说明并链接本报告；README/EN、CHANGELOG、RELEASING、RELEASE_CHECKLIST 统一第三轮数字与链接；新增 [PUBLISH_GUIDE.md](PUBLISH_GUIDE.md) |
+| R7 | 文档中旧报告数字/哈希无历史限定；README 未链接最新报告；缺少简单发布指南 | 第二轮报告、第一轮审阅、0.1.3 旧 Release Record 顶部加历史说明并链接本报告；README/EN、CHANGELOG、RELEASING、RELEASE_CHECKLIST 统一第三轮数字与链接；新增 [PUBLISH_GUIDE.md](../PUBLISH_GUIDE.md) |
 
 ### 2.5 最终验证过程中新发现的问题
 
@@ -138,10 +138,10 @@ App 测试由 77 增至 78；新增 `Round3NavigationAndForwardingContracts` 覆
 
 以下事项**无法在本机由源码修复或替代**，发布前必须由维护者/法务处理：
 
-1. **提交、标签与发布**：全部改动仍在工作树；需要维护者审阅后提交、在干净提交上重建并打 `v0.1.3` 附注标签、推送、创建 GitHub Release（见 [PUBLISH_GUIDE.md](PUBLISH_GUIDE.md)）。
+1. **提交、标签与发布**：全部改动仍在工作树；需要维护者审阅后提交、在干净提交上重建并打 `v0.1.3` 附注标签、推送、创建 GitHub Release（见 [PUBLISH_GUIDE.md](../PUBLISH_GUIDE.md)）。
 2. **真实受信任证书签名与时间戳**：需要发布者自己的受信任代码签名证书。未签名发布必须明确披露并公布校验和；不能用 `-AllowUntrustedTestCertificate` 的产物发布。
 3. **法律/许可 gate（LGPL 2.1 §6 等）**：`7z*.dll` 固定哈希与用户替换机制是否满足 LGPL、随包第三方许可材料是否完整，需要法务/维护者书面结论；本轮只做技术披露与文档，不构成法律意见。
-4. **真实桌面/Explorer 与系统矩阵**：右键菜单在更多 Windows 版本/高 DPI/多显示器下的可见性、安装版 GUI 人工走查、旧版本跨版本升级、慢盘/UNC/SMB、50,000+ 文件目录、非中英文区域设置，按 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) 人工确认。
+4. **真实桌面/Explorer 与系统矩阵**：右键菜单在更多 Windows 版本/高 DPI/多显示器下的可见性、安装版 GUI 人工走查、旧版本跨版本升级、慢盘/UNC/SMB、50,000+ 文件目录、非中英文区域设置，按 [RELEASE_CHECKLIST.md](../RELEASE_CHECKLIST.md) 人工确认。
 5. **GitHub 托管 runner（已关闭）**：`.github/workflows/verify.yml` 的 verify 与 package 已于 2026-12-27 在 GitHub 托管 runner 上实跑成功（verify 与 package 均 `success`，run `52078251348`）；首次运行暴露的两处测试时序问题（Worker 心跳/回调人工超时被误杀、提取提交竞态观察器启动过晚）已修复。nightly 已有成功运行记录，后续按每日定时任务继续观察。
 6. **最终干净提交后的重建**：本报告的包哈希只对应本机未提交工作树，**不是发布包哈希**；干净提交/标签后必须重新执行 Clean Verify 与 Package，并重新生成 `SIGNING.txt`、`SHA256SUMS.txt`。
 
@@ -154,6 +154,6 @@ App 测试由 77 增至 78；新增 `Round3NavigationAndForwardingContracts` 覆
 - 安装流程日志：`artifacts\round3-installflow.log`（最终）
 - 第三轮定向证据：`artifacts\round3-evidence\`（fuzz 三模式、hash-check、link-escape、hardlink-existing、budget、CLI hardlink 自嵌入前后、MSVC `/analyze`、Markdown 链接检查）
 - 静态检查：`artifacts\round3-installer-scripts.log`
-- 第一轮/第二轮历史报告与证据：`docs\PRE_RELEASE_AUDIT_2026-12-27.md`、`docs\POST_FIX_REVIEW_2026-12-27.md` 及其中引用的旧日志（旧包哈希已失效，不得复用）
+- 第一轮/第二轮历史报告与证据：`docs\archive\PRE_RELEASE_AUDIT_2026-12-27.md`、`docs\archive\POST_FIX_REVIEW_2026-12-27.md` 及其中引用的旧日志（旧包哈希已失效，不得复用）
 
 **最终意见**：第三轮发现的可本地修复项已关闭并通过当前工作树的全量自动化验证；在完成提交/干净重建/真实受信任签名/法务与人工桌面确认之前，不宣称已发布或可直接上传现有 `artifacts\package`。

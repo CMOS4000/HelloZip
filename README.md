@@ -16,7 +16,7 @@ HelloZip 是一款面向 Windows 10/11（x64）的桌面压缩与解压工具。
 </p>
 <p align="center"><sub>主界面 · 本地文件、压缩包与常用操作一屏完成</sub></p>
 
-> **版本说明**：当前版本号为 `0.1.4`，预构建安装包发布在 [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest)，当前采用**未签名 + `SHA256SUMS.txt` 哈希披露**路线（见“[校验发布产物（SHA-256）](#校验发布产物sha-256)”）。完整变更见 [CHANGELOG.md](CHANGELOG.md)，发布流程与后续路线见 [docs/RELEASING.md](docs/RELEASING.md) 与 [docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md)。
+> **版本说明**：当前版本号为 `0.1.4`，预构建安装包发布在 [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest)，当前采用**未签名 + `SHA256SUMS.txt` 哈希披露**路线（见“[校验发布产物（SHA-256）](#校验发布产物sha-256)”）。完整变更见 [CHANGELOG.md](CHANGELOG.md)，发布流程与后续路线见 [docs/RELEASING.md](docs/RELEASING.md) 与 [docs/archive/ARCHITECTURE_ROADMAP.md](docs/archive/ARCHITECTURE_ROADMAP.md)。
 
 ---
 
@@ -192,7 +192,7 @@ hz formats --json                      # 格式/编解码器查询
 - **静态分析与可复现性**：交付项目启用 .NET 分析器（`latest-recommended` + CA2000/CA2213/CA1001/CA5392）0 警告，原生 Engine/ShellExtension MSVC `/analyze` 0 警告，详见 [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md)；性能基线见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)。
 - **持续集成**：`.github/workflows/verify.yml` 在 `windows-latest` 上运行 `verify`（`Verify -Clean -SkipWpfSmoke`）、`package`（真实打包并复核 `Payload.wxi`）与每日 `nightly`（含 WPF 自检与扩展 fuzz）；Actions 全部固定 commit SHA，`.github/dependabot.yml` 每周检查更新。`verify` 与 `package` 已在托管 runner 实跑通过（2026-12-27，run `52082836048`）。
 
-历史审计、整改与逐项验证记录见 [CHANGELOG.md](CHANGELOG.md) 与 `docs/` 下的各轮报告。
+历史审计、整改与逐项验证记录见 [CHANGELOG.md](CHANGELOG.md) 与 `docs/archive/` 下的各轮报告。
 
 ---
 
@@ -203,7 +203,7 @@ HelloZip/
 ├─ Directory.Build.props             # 统一版本号与编译选项
 ├─ HelloZip.slnx                     # 解决方案
 ├─ build/                            # 共享 MSBuild 资产与目标
-├─ docs/                             # 发布流程、验收与审计记录、架构路线图、性能与 UI 设计
+├─ docs/                             # 发布流程、验收、性能与 UI 设计；archive/ 归档历史审计与旧路线图
 ├─ installer/                        # WiX v5 安装包定义
 ├─ native/x64/                       # 双 7-Zip 原生内核与上游许可文本
 ├─ third_party/                      # 第三方组件许可文本
@@ -242,7 +242,7 @@ HelloZip/
 - **外部编辑**：外部编辑器/查看器仅操作临时副本，不回写归档。
 - **桌面矩阵**：右键菜单在更多 Windows 版本/高 DPI/多显示器下的可见性与安装版 GUI 仍需人工按系统环境确认；App/Engine 测试覆盖服务、流程集成与静态契约，未覆盖真实鼠标键盘自动化。
 - **第三方引擎**：`7z.dll`/`7z-official.dll` 仅做 SHA-256 固定与路由，未做源码/内存级审计；ZS 停留在 26.05 R1。
-- **历史文档**：仓库 `docs/` 保留多轮审计/整改过程记录，其中数字与哈希对应当时快照；当前状态以本文件与 [CHANGELOG.md](CHANGELOG.md) 为准。
+- **历史文档**：仓库 `docs/archive/` 保留多轮审计/整改过程记录，其中数字与哈希对应当时快照；当前状态以本文件与 [CHANGELOG.md](CHANGELOG.md) 为准。
 
 ---
 
