@@ -387,7 +387,11 @@ public partial class MainWindow : Window, IDisposable
         WindowAppearanceHelper.ApplyModernChrome(this);
         _session = session;
         _options = options;
-        _engine = engineOverride ?? session.GetEngine();
+        // --hash reads files directly in-process; skip session.GetEngine()'s worker warm-up so
+        // the hash command does not start HelloZip.Worker.exe and load both 7z DLLs needlessly.
+        _engine = engineOverride ?? (options.Command == CliCommand.Hash
+            ? ArchiveEngineFactory.CreateDefaultLazy()
+            : session.GetEngine());
         MessageDialog.DiagnosticsProvider = () => DiagnosticsService.BuildReport(_session);
         if (!options.IsHeadlessCommand)
             EnsureInteractiveUiInitialized();
