@@ -4436,6 +4436,23 @@ internal static class Program
         Check(settingsXaml.Contains("x:Name=\"ContentScrollViewer\"", StringComparison.Ordinal) &&
               settingsXaml.Contains("VerticalScrollBarVisibility=\"Auto\"", StringComparison.Ordinal),
             "SettingsWindow already keeps its content in a vertical scroll viewer");
+        Check(settingsXaml.Contains("<ColumnDefinition Width=\"Auto\" MinWidth=\"220\" MaxWidth=\"280\" />", StringComparison.Ordinal) &&
+              !settingsXaml.Contains("<ColumnDefinition Width=\"220\" />", StringComparison.Ordinal),
+            "the Settings navigation column adapts to larger English labels at 13pt while keeping the 220px default width");
+        var extractOnOpenStart = settingsXaml.IndexOf("x:Name=\"ExtractOnOpenCheck\"", StringComparison.Ordinal);
+        var extractOnOpenEnd = extractOnOpenStart >= 0
+            ? settingsXaml.IndexOf("</CheckBox>", extractOnOpenStart, StringComparison.Ordinal)
+            : -1;
+        Check(extractOnOpenStart > 0 && extractOnOpenEnd > extractOnOpenStart,
+            "SettingsWindow must contain the ExtractOnOpenCheck block");
+        var extractOnOpenBlock = settingsXaml[extractOnOpenStart..(extractOnOpenEnd + "</CheckBox>".Length)];
+        Check(!extractOnOpenBlock.Contains("Content=\"{DynamicResource Loc.Settings.ExtractOnOpen}\"", StringComparison.Ordinal) &&
+              extractOnOpenBlock.Contains("<TextBlock Text=\"{DynamicResource Loc.Settings.ExtractOnOpen}\" TextWrapping=\"Wrap\" />", StringComparison.Ordinal) &&
+              extractOnOpenBlock.Contains("AutomationProperties.Name=\"{DynamicResource Loc.Settings.ExtractOnOpen}\"", StringComparison.Ordinal),
+            "the long English ExtractOnOpen checkbox wraps inside the card at 13pt/740px and keeps its accessible name");
+        Check(extractOnOpenBlock.Contains("Checked=\"ImmediateSetting_Changed\"", StringComparison.Ordinal) &&
+              extractOnOpenBlock.Contains("Unchecked=\"ImmediateSetting_Changed\"", StringComparison.Ordinal),
+            "the wrapped ExtractOnOpen checkbox keeps its immediate-save handlers");
 
         // UI-06 round 2: every remaining top-level dialog that is SizeToContent=Height or has a
         // fixed tall height scrolls its body in the star row (or has a star content area) and
