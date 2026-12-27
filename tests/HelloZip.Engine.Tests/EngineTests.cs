@@ -2827,6 +2827,260 @@ internal static class EngineTests
         }
     }
 
+    public static void SfxCreationValidationAndBoundaries(TestContext ctx)
+    {
+        var hostExe = Path.Combine(AppContext.BaseDirectory, "HelloZip.Engine.Tests.exe");
+        if (!File.Exists(hostExe))
+            hostExe = Environment.ProcessPath ?? string.Empty;
+        Assert.True(File.Exists(hostExe), "test host executable should exist");
+        var stub = ctx.PathOf("7z.sfx");
+        File.Copy(hostExe, stub);
+        Assert.True(Hz.Utilities.SfxBuilder.IsValidSfxStub(stub, out var validReason),
+            "copied apphost should be a valid whitelisted stub: " + validReason);
+
+        string CopyStub(string relative)
+        {
+            var target = ctx.PathOf(relative);
+            TestContext.EnsureDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(hostExe, target);
+            return target;
+        }
+
+        // Module validation boundaries: name whitelist (case-insensitive) and PE structure.
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub(null, out var nullReason) && !string.IsNullOrWhiteSpace(nullReason),
+            "null module must be rejected with a reason");
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub("", out var emptyReason) && !string.IsNullOrWhiteSpace(emptyReason),
+            "empty module path must be rejected with a reason");
+        var missingModule = ctx.PathOf("missing-module", "7z.sfx");
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub(missingModule, out var missingReason) && !string.IsNullOrWhiteSpace(missingReason),
+            "missing module must be rejected with a reason");
+        var tinyStub = ctx.PathOf("tiny-stub", "7z.sfx");
+        TestContext.WriteFile(tinyStub, new byte[512]);
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub(tinyStub, out var tinyReason) && !string.IsNullOrWhiteSpace(tinyReason),
+            "stub smaller than 4096 bytes must be rejected");
+        var nonPeStub = ctx.PathOf("non-pe-stub", "7z.sfx");
+        TestContext.WriteFile(nonPeStub, new byte[5000]);
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidPeStub(nonPeStub, out var nonPeReason) && !string.IsNullOrWhiteSpace(nonPeReason),
+            "file without MZ header must be rejected");
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub(CopyStub(Path.Combine("installer-stub", "7zSD.sfx")), out var installerReason) &&
+                    !string.IsNullOrWhiteSpace(installerReason), "installer stub 7zSD.sfx must stay rejected");
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub(CopyStub(Path.Combine("setup-stub", "7zS2.sfx")), out _),
+            "installer stub 7zS2.sfx must stay rejected");
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub(CopyStub(Path.Combine("backup-stub", "7z.sfx.bak")), out _),
+            "non-SFX extension must be rejected even with a valid PE body");
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub(CopyStub(Path.Combine("ordinary-app", "HelloZip.exe")), out _),
+            "ordinary application EXE name must be rejected");
+        var upperStub = CopyStub(Path.Combine("upper-stub", "7Z.SFX"));
+        Assert.True(Hz.Utilities.SfxBuilder.IsValidSfxStub(upperStub, out var upperReason),
+            "uppercase 7Z.SFX alias should be accepted: " + upperReason);
+        var conAlias = CopyStub(Path.Combine("con-alias", "7zCon.EXE"));
+        Assert.True(Hz.Utilities.SfxBuilder.IsValidSfxStub(conAlias, out var conReason),
+            "7zCon.EXE alias should be accepted: " + conReason);
+
+        // Default module discovery: missing engine dir -> null, 7zCon fallback, 7z.sfx preference.
+        var appBase = ctx.PathOf("sfx-appbase");
+        TestContext.EnsureDirectory(appBase);
+        Assert.True(Hz.Utilities.SfxBuilder.FindDefaultModule(appBase) is null, "empty app base must not discover a stub");
+        Assert.True(Hz.Utilities.SfxBuilder.FindDefaultModule("") is null, "blank app base must not discover a stub");
+        var engineDir = Path.Combine(appBase, "engine");
+        TestContext.EnsureDirectory(engineDir);
+        var conOnly = Path.Combine(engineDir, "7zCon.sfx");
+        File.Copy(hostExe, conOnly);
+        Assert.Equal(Path.GetFullPath(conOnly),
+            Path.GetFullPath(Hz.Utilities.SfxBuilder.FindDefaultModule(appBase) ?? string.Empty),
+            "7zCon.sfx should be the fallback default module");
+        var guiDefault = Path.Combine(engineDir, "7z.sfx");
+        File.Copy(hostExe, guiDefault);
+        Assert.Equal(Path.GetFullPath(guiDefault),
+            Path.GetFullPath(Hz.Utilities.SfxBuilder.FindDefaultModule(appBase) ?? string.Empty),
+            "7z.sfx should be preferred over 7zCon.sfx");
+
+        var payloadDir = ctx.PathOf("sfx-boundary-payload");
+        TestContext.WriteText(Path.Combine(payloadDir, "hello.txt"), "sfx boundary payload");
+        var archive = ctx.PathOf("sfx-boundary-source.7z");
+        ctx.Engine.CreateArchive(new[] { payloadDir }, archive, "7z", new Hz.CreateArchiveOptions { Options = "level=1" });
+        var archiveSha = TestContext.Sha256(archive);
+        var stubSha = TestContext.Sha256(stub);
+        string StagingLeftovers() => string.Join(", ", Directory.EnumerateFiles(ctx.Root, "*", SearchOption.AllDirectories)
+            .Select(Path.GetFileName)
+            .Where(n => n is not null && n.StartsWith(".hz-sfx-", StringComparison.Ordinal))!);
+
+        // Build input/validation failures must not create outputs or staging files.
+        var missingArchive = ctx.PathOf("missing-source.7z");
+        Assert.Throws<FileNotFoundException>(() => Hz.Utilities.SfxBuilder.Build(missingArchive, ctx.PathOf("missing-out.exe"), stub),
+            "missing source archive must throw FileNotFoundException");
+        Assert.True(!TestContext.FileExists(ctx.PathOf("missing-out.exe")), "missing source archive must not create output");
+        var nullStubOut = ctx.PathOf("null-stub-out.exe");
+        Assert.Throws<InvalidOperationException>(() => Hz.Utilities.SfxBuilder.Build(archive, nullStubOut, null),
+            "null SFX module must throw InvalidOperationException");
+        Assert.True(!TestContext.FileExists(nullStubOut), "null SFX module must not create output");
+        var installerStubPath = ctx.PathOf("installer-stub", "7zSD.sfx");
+        var badStubOut = ctx.PathOf("bad-stub-out.exe");
+        Assert.Throws<InvalidOperationException>(() => Hz.Utilities.SfxBuilder.Build(archive, badStubOut, installerStubPath),
+            "installer stub must be rejected by Build");
+        Assert.True(!TestContext.FileExists(badStubOut), "rejected stub must not create output");
+
+        // Same-file guards (output==archive, output==module, archive==module).
+        Assert.Throws<InvalidOperationException>(() => Hz.Utilities.SfxBuilder.Build(archive, archive, stub),
+            "output SFX must not equal source archive");
+        Assert.Equal(archiveSha, TestContext.Sha256(archive), "same-source rejection must leave archive unchanged");
+        Assert.Throws<InvalidOperationException>(() => Hz.Utilities.SfxBuilder.Build(archive, stub, stub),
+            "output SFX must not overwrite the module itself");
+        Assert.Equal(stubSha, TestContext.Sha256(stub), "same-module rejection must leave stub unchanged");
+        var sameModuleOut = ctx.PathOf("same-module-out.exe");
+        Assert.Throws<InvalidOperationException>(() => Hz.Utilities.SfxBuilder.Build(stub, sameModuleOut, stub),
+            "SFX module must not be the same file as source archive");
+        Assert.True(!TestContext.FileExists(sameModuleOut), "archive==module rejection must not create output");
+
+        // Existing output is preserved unless overwriteExisting is explicitly requested, even on failure.
+        var existing = ctx.PathOf("existing-output.exe");
+        var sentinel = Encoding.UTF8.GetBytes("sentinel-existing-sfx-output");
+        TestContext.WriteFile(existing, sentinel);
+        Assert.Throws<IOException>(() => Hz.Utilities.SfxBuilder.Build(archive, existing, stub),
+            "existing output must be refused without overwriteExisting");
+        TestContext.SequenceEqual(sentinel, TestContext.ReadFile(existing), "refused build must preserve existing output bytes");
+        Assert.True(TestContext.FileExists(archive), "failed build without deleteSourceArchive must keep source archive");
+        Assert.Throws<IOException>(() => Hz.Utilities.SfxBuilder.Build(archive, existing, stub, deleteSourceArchive: true),
+            "existing output must still be refused when deleteSourceArchive is set");
+        Assert.True(TestContext.FileExists(archive), "failed deleteSourceArchive build must keep source archive");
+        TestContext.SequenceEqual(sentinel, TestContext.ReadFile(existing), "second refused build must preserve existing output bytes");
+        Assert.True(StagingLeftovers().Length == 0, "failed builds must clean staging files: " + StagingLeftovers());
+
+        // Explicit overwrite replaces the existing file; nested output directory is created.
+        Hz.Utilities.SfxBuilder.Build(archive, existing, stub, overwriteExisting: true);
+        var existingBytes = TestContext.ReadFile(existing);
+        Assert.True(existingBytes.Length > new FileInfo(archive).Length, "overwritten SFX must contain stub + archive");
+        Assert.True(existingBytes[0] == (byte)'M' && existingBytes[1] == (byte)'Z', "overwritten SFX must start with the PE stub");
+        var nestedOut = ctx.PathOf("nested", "output", "sfx-nested.exe");
+        Hz.Utilities.SfxBuilder.Build(archive, nestedOut, stub);
+        Assert.True(TestContext.FileExists(nestedOut), "Build must create missing output directories");
+        var outDir = ctx.PathOf("sfx-boundary-out");
+        using (var opened = ctx.Engine.OpenArchive(nestedOut))
+        {
+            Assert.Equal("7z", opened.FormatName, "nested SFX should open as 7z");
+            opened.Test();
+            opened.Extract(outDir);
+        }
+        Assert.Equal("sfx boundary payload", TestContext.ReadText(Path.Combine(outDir, "sfx-boundary-payload", "hello.txt")),
+            "nested SFX should extract its payload");
+
+        // deleteSourceArchive only removes the source after a successful publish.
+        var deleteSource = ctx.PathOf("sfx-delete-source.7z");
+        File.Copy(archive, deleteSource);
+        var deleteOut = ctx.PathOf("sfx-delete-source.exe");
+        Hz.Utilities.SfxBuilder.Build(deleteSource, deleteOut, stub, deleteSourceArchive: true);
+        Assert.True(!TestContext.FileExists(deleteSource), "deleteSourceArchive must remove the source archive after success");
+        Assert.True(TestContext.FileExists(deleteOut), "deleteSourceArchive run must still publish the SFX");
+        using (var opened = ctx.Engine.OpenArchive(deleteOut))
+        {
+            Assert.Equal("7z", opened.FormatName, "deleteSourceArchive SFX should open as 7z");
+            opened.Test();
+        }
+
+        // Output path occupied by a directory: move fails and staging temp files are cleaned up.
+        var directoryOutput = ctx.PathOf("output-is-directory");
+        TestContext.EnsureDirectory(directoryOutput);
+        var directoryPublishError = Assert.Throws<Exception>(
+            () => Hz.Utilities.SfxBuilder.Build(archive, directoryOutput, stub, overwriteExisting: true),
+            "directory output must fail during atomic publish");
+        Assert.True(directoryPublishError is IOException or UnauthorizedAccessException,
+            $"directory output should fail as an IO/access error, got {directoryPublishError.GetType().Name}");
+        Assert.True(TestContext.DirectoryExists(directoryOutput), "directory output path must remain a directory");
+        Assert.True(StagingLeftovers().Length == 0, "failed publish must clean staging files: " + StagingLeftovers());
+        Assert.Equal(archiveSha, TestContext.Sha256(archive), "all boundary failures must leave the source archive unchanged");
+    }
+
+    public static void EncryptedSfxRoundtripAndBoundaries(TestContext ctx)
+    {
+        const string right = "encrypted-sfx-password-2026";
+        const string wrong = "encrypted-sfx-wrong-2026";
+        var hostExe = Path.Combine(AppContext.BaseDirectory, "HelloZip.Engine.Tests.exe");
+        if (!File.Exists(hostExe))
+            hostExe = Environment.ProcessPath ?? string.Empty;
+        Assert.True(File.Exists(hostExe), "test host executable should exist");
+        var stub = ctx.PathOf("7z.sfx");
+        File.Copy(hostExe, stub);
+
+        var payloadDir = ctx.PathOf("encrypted-sfx-payload");
+        TestContext.EnsureDirectory(Path.Combine(payloadDir, "empty-subdir"));
+        TestContext.WriteText(Path.Combine(payloadDir, "secret.txt"), "encrypted sfx secret");
+        TestContext.WriteText(Path.Combine(payloadDir, "zero-byte.bin"), "");
+        TestContext.WriteText(Path.Combine(payloadDir, "中文-密码.txt"), "unicode sfx content");
+        var archive = ctx.PathOf("encrypted-sfx-source.7z");
+        ctx.Engine.CreateArchive(new[] { payloadDir }, archive, "7z",
+            new Hz.CreateArchiveOptions { Options = "level=1", Password = right, EncryptHeaders = true });
+        using (var verified = ctx.Engine.OpenArchive(archive, () => right))
+            Assert.True(verified.HeadersEncrypted, "source archive must have encrypted headers");
+
+        var sfx = ctx.PathOf("encrypted-sfx.exe");
+        Hz.Utilities.SfxBuilder.Build(archive, sfx, stub);
+        var sha = TestContext.Sha256(sfx);
+
+        // Password boundaries on the composed PE+7z image.
+        Assert.Throws<Hz.HelloZipException>(() => ctx.Engine.OpenArchive(sfx),
+            "encrypted SFX must require a password");
+        Assert.Throws<Hz.HelloZipException>(() => ctx.Engine.OpenArchive(sfx, () => wrong),
+            "encrypted SFX must reject a wrong password");
+
+        uint secretIndex;
+        using (var opened = ctx.Engine.OpenArchive(sfx, () => right))
+        {
+            Assert.Equal("7z", opened.FormatName, "encrypted SFX should open through the 7z handler");
+            Assert.True(opened.HeadersEncrypted, "encrypted SFX should preserve header encryption");
+            var entries = opened.GetEntries();
+            Assert.True(entries.Any(e => !e.IsDirectory &&
+                    e.RelativePath.Replace('\\', '/').EndsWith("encrypted-sfx-payload/中文-密码.txt", StringComparison.OrdinalIgnoreCase)),
+                "encrypted SFX should list Unicode payload names");
+            secretIndex = entries.Single(e => !e.IsDirectory &&
+                e.RelativePath.Replace('\\', '/').EndsWith("encrypted-sfx-payload/secret.txt", StringComparison.OrdinalIgnoreCase)).Index;
+            opened.Test(new Hz.ExtractOptions
+            {
+                Callbacks = new Hz.ArchiveCallbacks { PasswordProvider = () => right },
+            });
+
+            // Extraction boundaries: Unicode name, zero-byte file and empty directory.
+            var outDir = ctx.PathOf("encrypted-sfx-out");
+            opened.Extract(outDir, new Hz.ExtractOptions
+            {
+                Callbacks = new Hz.ArchiveCallbacks { PasswordProvider = () => right },
+            });
+            var extractedRoot = Path.Combine(outDir, "encrypted-sfx-payload");
+            Assert.Equal("encrypted sfx secret", TestContext.ReadText(Path.Combine(extractedRoot, "secret.txt")),
+                "encrypted SFX text payload should decrypt and extract");
+            Assert.Equal("unicode sfx content", TestContext.ReadText(Path.Combine(extractedRoot, "中文-密码.txt")),
+                "encrypted SFX Unicode payload should extract");
+            var zeroByte = Path.Combine(extractedRoot, "zero-byte.bin");
+            Assert.True(TestContext.FileExists(zeroByte) && new FileInfo(zeroByte).Length == 0,
+                "encrypted SFX zero-byte file should extract as an empty file");
+            Assert.True(TestContext.DirectoryExists(Path.Combine(extractedRoot, "empty-subdir")),
+                "encrypted SFX empty directory should extract");
+        }
+
+        // Even with the correct password, an SFX container stays read-only.
+        var extra = ctx.PathOf("encrypted-sfx-extra.txt");
+        TestContext.WriteText(extra, "must not be appended");
+        var rejected = new (string Description, Action Action)[]
+        {
+            ("append", () => ctx.Engine.CreateArchive(new[] { extra }, sfx, "7z",
+                new Hz.CreateArchiveOptions { Options = "append=1;level=1", Password = right, EncryptHeaders = true })),
+            ("delete", () => ctx.Engine.DeleteArchiveItems(sfx, new[] { secretIndex }, password: right)),
+            ("rename", () => ctx.Engine.RenameArchiveItem(sfx, secretIndex, "encrypted-sfx-renamed.txt", password: right)),
+        };
+        foreach (var (description, action) in rejected)
+        {
+            var error = Assert.Throws<Hz.HelloZipException>(action, $"encrypted SFX {description} must be rejected");
+            Assert.Equal(unchecked((int)0x80004001), error.HResultCode, $"encrypted SFX {description} maps to E_NOTIMPL");
+            Assert.True(error.Message.Contains("PE/SFX container", StringComparison.OrdinalIgnoreCase),
+                $"encrypted SFX {description} error should explain the PE/SFX restriction: {error.Message}");
+            Assert.Equal(sha, TestContext.Sha256(sfx), $"encrypted SFX {description} must leave the .exe bytes unchanged");
+        }
+        Assert.True(!Directory.EnumerateFiles(ctx.Root).Any(p => Path.GetFileName(p).StartsWith(".hz-sfx-", StringComparison.Ordinal)),
+            "rejected encrypted SFX mutations must not leave staging files");
+        var sfxBytes = TestContext.ReadFile(sfx);
+        Assert.True(sfxBytes.Length > 2 && sfxBytes[0] == (byte)'M' && sfxBytes[1] == (byte)'Z',
+            "encrypted SFX must retain its PE stub after rejected mutations");
+    }
+
     private static byte[] CreateMinimalPeBytes()
     {
         var bytes = new byte[4096];
