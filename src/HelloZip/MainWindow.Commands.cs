@@ -1207,6 +1207,17 @@ public partial class MainWindow
         return false;
     }
 
+    private bool TryRememberSmartExtractFolder(string folder)
+    {
+        if (!HelloZip.Core.Settings.SettingsStore.SaveSmartExtractLastFolder(_session.Backend, folder))
+        {
+            ShowSettingsSaveFailed();
+            return false;
+        }
+        _session.Settings.SmartExtractLastFolder = folder;
+        return true;
+    }
+
     private async Task ExecuteSmartExtractAsync(IReadOnlyList<string> archivePaths, bool promptFolder = false)
     {
         if (_engine is null)
@@ -1238,8 +1249,7 @@ public partial class MainWindow
             if (picker.ShowDialog(DialogOwner) != true)
                 return;
             baseOut = picker.FolderName;
-            settings.SmartExtractLastFolder = baseOut;
-            HelloZip.Core.Settings.SettingsStore.SaveSmartExtractLastFolder(_session.Backend, baseOut);
+            TryRememberSmartExtractFolder(baseOut);
         }
         string? groupRoot = null;
         var success = 0;

@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using HelloZip.Services;
 using HelloZip.Windows;
 using HelloZip.Core;
@@ -21,6 +22,8 @@ public partial class MainWindow
     private bool _dragArmed;
     private readonly OperationGate _operationGate = new();
     private bool _applyingColumnOrder;
+    private string? _pendingColumnOrder;
+    private bool _columnOrderCommitPending;
     private MenuItem? _splitMenuItem;
     private MenuItem? _combineMenuItem;
     private MenuItem? _externalEditMenuItem;
@@ -975,10 +978,29 @@ public partial class MainWindow
             if (ids.Count is 3 or 4)
             {
                 var serialized = string.Join(",", ids);
-                _session.Settings.ColumnOrder = serialized;
-                SettingsStore.SaveColumnOrder(_session.Backend, serialized);
+                if (string.Equals(serialized, _session.Settings.ColumnOrder, StringComparison.Ordinal))
+                    return;
+                _pendingColumnOrder = serialized;
+                if (_columnOrderCommitPending)
+                    return;
+                _columnOrderCommitPending = true;
+                Dispatcher.BeginInvoke(new Action(CommitPendingColumnOrder), DispatcherPriority.Background);
             }
         };
+    }
+
+    private void CommitPendingColumnOrder()
+    {
+        _columnOrderCommitPending = false;
+        var serialized = _pendingColumnOrder;
+        _pendingColumnOrder = null;
+        if (_windowClosed || Dispatcher.HasShutdownStarted || string.IsNullOrEmpty(serialized) ||
+            string.Equals(serialized, _session.Settings.ColumnOrder, StringComparison.Ordinal))
+            return;
+        var updated = _session.Settings.Clone();
+        updated.ColumnOrder = serialized;
+        if (!_session.PersistSettings(updated))
+            ShowSettingsSaveFailed();
     }
 
     private void ApplyColumnOrder()

@@ -77,7 +77,6 @@ public partial class SettingsWindow : Window
     private uint _smartMulti;
     private bool _smartGroup;
     private bool _initializing = true;
-    private bool _saveErrorShown;
     private readonly List<CheckBox> _menuBoxes = [];
     private readonly MutableChoice[] _languageChoices;
     private readonly MutableChoice[] _zoneIdChoices;
@@ -332,7 +331,11 @@ public partial class SettingsWindow : Window
             Close();
     }
 
-    private void Window_Closing(object? sender, CancelEventArgs e) => FlushDebouncedCommit();
+    private void Window_Closing(object? sender, CancelEventArgs e)
+    {
+        if (!FlushDebouncedCommit())
+            e.Cancel = true;
+    }
 
     private void ScheduleDebouncedCommit()
     {
@@ -342,12 +345,12 @@ public partial class SettingsWindow : Window
         _debouncedCommitTimer.Start();
     }
 
-    private void FlushDebouncedCommit()
+    private bool FlushDebouncedCommit()
     {
         if (!_debouncedCommitTimer.IsEnabled)
-            return;
+            return true;
         _debouncedCommitTimer.Stop();
-        CommitSettings();
+        return CommitSettings();
     }
 
     private void ImmediateSetting_Changed(object sender, RoutedEventArgs e)
@@ -651,7 +654,6 @@ public partial class SettingsWindow : Window
                 LocalizationService.T("Settings.ResetAllTitle", "恢复默认设置"));
             return;
         }
-        _saveErrorShown = false;
         LoadSettingsIntoUi(_session.Settings);
         ApplyLocalizedDynamicText(_session.Settings.Language, _session.Settings.PropagateZoneId);
     }
@@ -710,24 +712,22 @@ public partial class SettingsWindow : Window
         LanguageCombo.SelectedItem = match;
     }
 
-    private void CommitSettings()
+    private bool CommitSettings()
     {
         if (_initializing)
-            return;
+            return true;
         var updated = BuildSettingsSnapshot();
         if (!_session.PersistSettings(updated))
         {
-            if (!_saveErrorShown)
-            {
-                _saveErrorShown = true;
-                MessageDialog.Error(
-                    this,
-                    LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"),
-                    LocalizationService.T("Settings.Title", "选项"));
-            }
-            return;
+            _debouncedCommitTimer.Stop();
+            LoadSettingsIntoUi(_session.Settings);
+            MessageDialog.Error(
+                this,
+                LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"),
+                LocalizationService.T("Settings.Title", "选项"));
+            return false;
         }
         _working = _session.Settings.Clone();
-        _saveErrorShown = false;
+        return true;
     }
 }
