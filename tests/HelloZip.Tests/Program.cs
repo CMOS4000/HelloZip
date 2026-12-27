@@ -13,6 +13,7 @@ using HelloZip.Services;
 using HelloZip.Windows;
 using HelloZip.Core;
 using HelloZip.Core.Diagnostics;
+using HelloZip.Core.Settings;
 using HelloZip.Core.Storage;
 using HelloZip.Core.Utilities;
 
@@ -93,6 +94,9 @@ internal static class Program
         Run("UI-02 single-item commands reject multi-selection in rules, menus and handlers", SingleItemCommandRulesAndMainWindowAvailability);
         Run("UI-04 inline rename is cancelled when the selection changes", InlineRenameIsCancelledWhenSelectionChanges);
         Run("UI-05/06 dialogs stay inside the work area and scroll long bodies", DialogWorkAreaAndScrollContracts);
+        Run("UI-05/06 main window stays inside 1366x768@150% work area without clipping", MainWindowWorkAreaConstraintBoundary);
+        Run("Portable read-only folder falls back to temp profile and saves settings", PortableReadOnlyFallbackTempProfileAndSave);
+        Run("Portable read-only fallback degrades to memory read-only and shows localized notice", PortableReadOnlyFallbackMemoryAndNotice);
         Run("UI-07 virtual archive folders fail fast before an inline rename", VirtualFolderRenameFailsFastAndArchiveAddressValidation);
         Run("UI-08 sort and refresh restore the selected rows", SortAndRefreshPreserveSelection);
         Run("UI-09 accessible names and keyboard help are wired into XAML", AccessibilityLabelContracts);
@@ -4551,6 +4555,267 @@ internal static class Program
         finally
         {
             probe.Close();
+        }
+    }
+
+    private static void MainWindowWorkAreaConstraintBoundary()
+    {
+        var repo = FindRepoRoot();
+        var mainCode = File.ReadAllText(Path.Combine(repo, "src", "HelloZip", "MainWindow.xaml.cs"));
+        var ctorStart = mainCode.IndexOf(
+            "internal MainWindow(AppSession session, AppOptions options, IArchiveEngine? engineOverride)",
+            StringComparison.Ordinal);
+        Check(ctorStart >= 0, "MainWindow constructor must exist");
+        var ctorInit = mainCode.IndexOf("InitializeComponent();", ctorStart, StringComparison.Ordinal);
+        var ctorConstrain = mainCode.IndexOf(
+            "WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);", ctorInit, StringComparison.Ordinal);
+        var ctorSession = ctorInit >= 0
+            ? mainCode.IndexOf("_session = session;", ctorInit, StringComparison.Ordinal)
+            : -1;
+        Check(ctorInit > ctorStart && ctorConstrain > ctorInit && ctorSession > ctorConstrain,
+            "MainWindow must call ConstrainToWorkArea(capHeight: true) after InitializeComponent and before session field setup");
+
+        const double margin = WindowAppearanceHelper.DialogWorkAreaMargin;
+        Check(Math.Abs(margin - 16.0) < 0.001, "work-area safety margin stays 16 DIP");
+        var mainXaml = File.ReadAllText(Path.Combine(repo, "src", "HelloZip", "MainWindow.xaml"));
+        Check(mainXaml.Contains("Width=\"900\"", StringComparison.Ordinal) &&
+              mainXaml.Contains("Height=\"570\"", StringComparison.Ordinal) &&
+              mainXaml.Contains("MinWidth=\"760\"", StringComparison.Ordinal) &&
+              mainXaml.Contains("MinHeight=\"500\"", StringComparison.Ordinal),
+            "MainWindow declared preferred/minimum size stays unchanged");
+
+        // 1366x768 at 150% scaling with a 40 px taskbar:
+        // physical work area 1366x728 -> logical 910.67x485.33 DIP; allowed 878.67x453.33 DIP.
+        const double workWidth1366 = 1366 / 1.5;
+        const double workHeight768 = (768 - 40) / 1.5;
+        var allowedWidth1366 = WindowAppearanceHelper.LimitToWorkArea(double.PositiveInfinity, workWidth1366);
+        var allowedHeight768 = WindowAppearanceHelper.LimitToWorkArea(double.PositiveInfinity, workHeight768);
+        Check(Math.Abs(allowedWidth1366 - (workWidth1366 - 2 * margin)) < 0.001, "1366@150% allowed width excludes both margins");
+        Check(Math.Abs(allowedHeight768 - (workHeight768 - 2 * margin)) < 0.001, "768@150% allowed height excludes taskbar and both margins");
+
+        var tight = WindowAppearanceHelper.ComputeEffectiveLimits(
+            760, 500, double.PositiveInfinity, double.PositiveInfinity,
+            allowedWidth1366, allowedHeight768, capHeight: true);
+        Check(Math.Abs(tight.MinWidth - 760) < 0.001, "1366@150% keeps MinWidth 760 because it fits in 878.67 DIP");
+        Check(Math.Abs(tight.MaxWidth - allowedWidth1366) < 0.001, "1366@150% caps MaxWidth to the allowed width");
+        Check(Math.Abs(tight.MinHeight - allowedHeight768) < 0.001, "768@150% lowers MinHeight from 500 to the 453.33 DIP allowed height");
+        Check(Math.Abs(tight.MaxHeight - allowedHeight768) < 0.001, "768@150% caps MaxHeight to the allowed height");
+        Check(tight.MinHeight <= tight.MaxHeight + 0.001, "MinHeight must never exceed the capped MaxHeight");
+        var effectiveWidth1366 = Math.Min(900, tight.MaxWidth);
+        var effectiveHeight768 = Math.Min(570, tight.MaxHeight);
+        Check(effectiveWidth1366 <= workWidth1366 - 2 * margin + 0.001 &&
+              effectiveHeight768 <= workHeight768 - 2 * margin + 0.001,
+            "main window 900x570 is coerced inside the 1366x768@150% work area");
+        Check(effectiveHeight768 + 2 * margin <= workHeight768 + 0.001 &&
+              effectiveWidth1366 + 2 * margin <= workWidth1366 + 0.001,
+            "bottom/right edges plus margin stay inside the 1366x768@150% work area");
+
+        // Narrower 1024x768@150% (682.67 DIP wide) must also lower MinWidth instead of overflowing.
+        var narrowWorkWidth = 1024 / 1.5;
+        var narrowAllowed = WindowAppearanceHelper.LimitToWorkArea(double.PositiveInfinity, narrowWorkWidth);
+        var narrow = WindowAppearanceHelper.ComputeEffectiveLimits(
+            760, 500, double.PositiveInfinity, double.PositiveInfinity,
+            narrowAllowed, allowedHeight768, capHeight: true);
+        Check(Math.Abs(narrow.MinWidth - narrowAllowed) < 0.001, "1024@150% lowers MinWidth below 760 to the 650.67 DIP allowed width");
+        Check(Math.Abs(narrow.MaxWidth - narrowAllowed) < 0.001, "1024@150% caps MaxWidth to the allowed width");
+        Check(Math.Min(900, narrow.MaxWidth) + 2 * margin <= narrowWorkWidth + 0.001,
+            "1024x768@150% effective width stays inside the work area with margin");
+
+        // Normal 1920x1080@150% work area (1280x693.33 DIP): declared main size 900x570 is untouched.
+        var normalWorkWidth = 1920 / 1.5;
+        var normalWorkHeight = (1080 - 40) / 1.5;
+        var normal = WindowAppearanceHelper.ComputeEffectiveLimits(
+            760, 500, double.PositiveInfinity, double.PositiveInfinity,
+            WindowAppearanceHelper.LimitToWorkArea(double.PositiveInfinity, normalWorkWidth),
+            WindowAppearanceHelper.LimitToWorkArea(double.PositiveInfinity, normalWorkHeight),
+            capHeight: true);
+        Check(Math.Abs(normal.MinWidth - 760) < 0.001 && Math.Abs(normal.MinHeight - 500) < 0.001,
+            "normal work area restores declared MinWidth/MinHeight");
+        Check(Math.Min(900, normal.MaxWidth) == 900 && Math.Min(570, normal.MaxHeight) == 570,
+            "normal work area keeps the 900x570 preferred main-window size unchanged");
+
+        // Moving back from a small monitor to a large one restores the original minimums.
+        var restored = WindowAppearanceHelper.ComputeEffectiveLimits(
+            760, 500, double.PositiveInfinity, double.PositiveInfinity,
+            allowedWidth1366 + 400, allowedHeight768 + 300, capHeight: true);
+        Check(Math.Abs(restored.MinWidth - 760) < 0.001 && Math.Abs(restored.MinHeight - 500) < 0.001,
+            "declared minimums are restored when the work area grows again");
+    }
+
+    private static void PortableReadOnlyFallbackTempProfileAndSave()
+    {
+        var root = CreateTestRoot("portable-ro-temp");
+        try
+        {
+            var appBase = Path.Combine(root, "portable-app");
+            Directory.CreateDirectory(appBase);
+            File.WriteAllText(Path.Combine(appBase, "portable.mode"), "1");
+            var tempRoot = Path.Combine(root, "temp-root");
+            var portablePrefix = Path.GetFullPath(appBase) + Path.DirectorySeparatorChar;
+            RegistryWriteResult Probe(string directory)
+            {
+                var full = Path.GetFullPath(directory);
+                if (full.StartsWith(portablePrefix, StringComparison.OrdinalIgnoreCase))
+                    return RegistryWriteResult.Fail(RegistryOperationStatus.PermissionDenied, "simulated read-only portable folder");
+                return PortableStorageResolver.ProbeWritableDirectory(directory);
+            }
+
+            var resolution = PortableStorageResolver.Resolve(appBase, tempRoot, Probe);
+            Check(resolution.Mode == PortableStorageMode.TempFallback, "read-only portable folder must fall back to a temp profile");
+            Check(resolution.Backend is FileRegistryBackend, "temp fallback uses the JSON file backend");
+            Check(!string.IsNullOrEmpty(resolution.FallbackProfilePath) &&
+                  resolution.FallbackProfilePath!.StartsWith(Path.GetFullPath(tempRoot) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase),
+                "fallback profile must live under the temp root");
+            Check(resolution.FallbackProfilePath!.Contains(PortableStorageResolver.TempFallbackFolderName, StringComparison.Ordinal),
+                "fallback profile uses the dedicated PortableFallback folder");
+            Check(resolution.Reason is not null && resolution.Reason.Contains("simulated", StringComparison.Ordinal),
+                "fallback reason is preserved for the notice");
+            Check(!Directory.Exists(Path.Combine(appBase, "data")), "the read-only portable folder must not be created or written");
+
+            bool savedValue;
+            using (var session = new AppSession(resolution.Backend))
+            {
+                var changed = session.Settings.Clone();
+                changed.ShowTypeColumn = !changed.ShowTypeColumn;
+                savedValue = changed.ShowTypeColumn;
+                Check(session.PersistSettings(changed), "saving settings through the temp fallback must succeed");
+                Check(session.LastPersistResult.Succeeded, "persist result reports success for the temp fallback");
+            }
+            var reloaded = new SettingsStore(new FileRegistryBackend(resolution.FallbackProfilePath!)).Load();
+            Check(reloaded.ShowTypeColumn == savedValue, "saved setting must persist in the temp profile");
+            Check(!Directory.Exists(Path.Combine(appBase, "data")), "saving must never write into the portable folder");
+
+            var again = PortableStorageResolver.Resolve(appBase, tempRoot, Probe);
+            Check(again.Mode == PortableStorageMode.TempFallback && again.FallbackProfilePath == resolution.FallbackProfilePath,
+                "temp fallback path must be stable for the same portable folder");
+            using (var session2 = new AppSession(again.Backend))
+                Check(session2.Settings.ShowTypeColumn == savedValue, "temp fallback profile is reloaded on the next launch");
+
+            // Real filesystem probe: a regular file occupying the data path makes the portable
+            // directory unusable without relying on ACLs or administrator permissions.
+            var blockedBase = Path.Combine(root, "portable-blocked");
+            Directory.CreateDirectory(blockedBase);
+            File.WriteAllText(Path.Combine(blockedBase, "portable.mode"), "1");
+            File.WriteAllText(Path.Combine(blockedBase, "data"), "blocker");
+            var blockedResolution = PortableStorageResolver.Resolve(blockedBase, tempRoot, PortableStorageResolver.ProbeWritableDirectory);
+            Check(blockedResolution.Mode == PortableStorageMode.TempFallback,
+                "a non-directory data path must trigger temp fallback through the real writability probe");
+            Check(!File.Exists(Path.Combine(blockedBase, "data", "profile.json")), "the blocker file must stay untouched");
+
+            // Writable portable folder keeps the normal portable profile and no fallback.
+            var writableBase = Path.Combine(root, "portable-writable");
+            Directory.CreateDirectory(writableBase);
+            File.WriteAllText(Path.Combine(writableBase, "portable.mode"), "1");
+            var writable = PortableStorageResolver.Resolve(writableBase, tempRoot, PortableStorageResolver.ProbeWritableDirectory);
+            Check(writable.Mode == PortableStorageMode.Portable && writable.FallbackProfilePath is null,
+                "writable portable folder keeps the normal portable profile");
+            Check(writable.Backend is FileRegistryBackend fileBackend &&
+                  string.Equals(fileBackend.FilePath, Path.Combine(writableBase, "data", "profile.json"), StringComparison.OrdinalIgnoreCase),
+                "writable portable backend points at <app>/data/profile.json");
+            Check(!Directory.EnumerateFiles(Path.Combine(writableBase, "data"), ".hz-write-probe-*").Any(),
+                "writability probe must clean up its temporary probe file");
+        }
+        finally
+        {
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void PortableReadOnlyFallbackMemoryAndNotice()
+    {
+        EnsureWpfApplication();
+        var root = CreateTestRoot("portable-ro-memory");
+        var previousDiagnosticsProvider = MessageDialog.DiagnosticsProvider;
+        try
+        {
+            var appBase = Path.Combine(root, "portable-app");
+            var dataDir = Path.Combine(appBase, "data");
+            Directory.CreateDirectory(dataDir);
+            File.WriteAllText(Path.Combine(appBase, "portable.mode"), "1");
+            var profile = Path.Combine(dataDir, "profile.json");
+            var seed = new HelloZipSettings { ShowTypeColumn = true };
+            Check(new SettingsStore(new FileRegistryBackend(profile)).Save(seed), "seed portable profile");
+            var originalBytes = File.ReadAllBytes(profile);
+            var tempRoot = Path.Combine(root, "temp-root");
+
+            var resolution = PortableStorageResolver.Resolve(
+                appBase, tempRoot, _ => RegistryWriteResult.Fail(RegistryOperationStatus.PermissionDenied, "simulated read-only filesystem"));
+            Check(resolution.Mode == PortableStorageMode.ReadOnlyMemory,
+                "fallback must use memory read-only when neither portable nor temp storage is writable");
+            Check(resolution.Backend is ReadOnlyRegistryBackend, "read-only memory fallback uses the read-only backend wrapper");
+            Check(!Directory.Exists(Path.Combine(tempRoot, "HelloZip")), "no temp directory should be created when the temp probe fails");
+            using (var session = new AppSession(resolution.Backend))
+            {
+                Check(session.Settings.ShowTypeColumn, "readable existing portable settings are shown in read-only memory mode");
+                var changed = session.Settings.Clone();
+                changed.ShowTypeColumn = false;
+                Check(!session.PersistSettings(changed), "settings save must be refused in read-only memory mode");
+                Check(session.LastPersistResult.Status == RegistryOperationStatus.ReadOnly,
+                    "read-only refusal reports RegistryOperationStatus.ReadOnly");
+                Check(session.Settings.ShowTypeColumn, "in-memory settings stay unchanged after a refused save");
+            }
+            Check(File.ReadAllBytes(profile).SequenceEqual(originalBytes), "the original portable profile must stay byte-identical");
+
+            // The resw keys exist in both languages and keep the required placeholders.
+            var localization = new LocalizationService();
+            localization.Apply("zh-Hans");
+            Check(localization.Get("HelloZip/Portable.FallbackTitle", "__missing__") == "便携模式提示", "zh-Hans notice title");
+            Check(localization.Get("HelloZip/Portable.FallbackTempMessage", "__missing__").Contains("临时配置", StringComparison.Ordinal) &&
+                  localization.Get("HelloZip/Portable.FallbackTempMessage", "__missing__").Contains("{0}", StringComparison.Ordinal) &&
+                  localization.Get("HelloZip/Portable.FallbackTempMessage", "__missing__").Contains("{1}", StringComparison.Ordinal),
+                "zh-Hans temp fallback notice has path and reason placeholders");
+            Check(localization.Get("HelloZip/Portable.FallbackReadOnlyMessage", "__missing__").Contains("只读模式", StringComparison.Ordinal),
+                "zh-Hans read-only fallback notice");
+            localization.Apply("en");
+            Check(localization.Get("HelloZip/Portable.FallbackTitle", "__missing__") == "Portable mode notice", "en notice title");
+            Check(localization.Get("HelloZip/Portable.FallbackTempMessage", "__missing__").Contains("temporary profile", StringComparison.Ordinal) &&
+                  localization.Get("HelloZip/Portable.FallbackTempMessage", "__missing__").Contains("{0}", StringComparison.Ordinal) &&
+                  localization.Get("HelloZip/Portable.FallbackTempMessage", "__missing__").Contains("{1}", StringComparison.Ordinal),
+                "en temp fallback notice has path and reason placeholders");
+            Check(localization.Get("HelloZip/Portable.FallbackReadOnlyMessage", "__missing__").Contains("read-only mode", StringComparison.Ordinal),
+                "en read-only fallback notice");
+
+            // MainWindow shows a non-blocking, dismissible banner and re-localizes it on language change.
+            using var uiSession = new AppSession(new InMemoryRegistryBackend());
+            Check(uiSession.PersistSettings(new HelloZipSettings { Language = "zh-Hans" }), "set UI language to zh-Hans");
+            uiSession.ApplyResources();
+            var window = new MainWindow(uiSession, AppOptions.Parse([]), new FakeArchiveEngine());
+            try
+            {
+                window.ShowPortableFallbackNotice(resolution);
+                Check(window.PortableFallbackBanner.Visibility == Visibility.Visible, "fallback notice banner is visible");
+                var zhNotice = window.PortableFallbackNoticeText.Text;
+                Check(zhNotice.Contains("只读模式", StringComparison.Ordinal) &&
+                      zhNotice.Contains("simulated read-only filesystem", StringComparison.Ordinal),
+                    "Chinese banner shows the read-only message and reason: " + zhNotice);
+
+                var english = uiSession.Settings.Clone();
+                english.Language = "en";
+                Check(uiSession.PersistSettings(english), "switch UI language to en");
+                var enNotice = window.PortableFallbackNoticeText.Text;
+                Check(enNotice.Contains("read-only mode", StringComparison.Ordinal) &&
+                      enNotice.Contains("simulated read-only filesystem", StringComparison.Ordinal),
+                    "English banner re-localizes with the stored fallback state: " + enNotice);
+                Check(!enNotice.Any(c => c >= '\u4e00' && c <= '\u9fff'), "English fallback banner must not contain CJK text");
+
+                window.PortableFallbackDismissButton.RaiseEvent(
+                    new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Check(window.PortableFallbackBanner.Visibility == Visibility.Collapsed,
+                    "dismissing the notice hides the non-blocking banner");
+                window.ShowPortableFallbackNotice(resolution);
+                Check(window.PortableFallbackBanner.Visibility == Visibility.Visible,
+                    "a new fallback notice re-shows the banner");
+            }
+            finally
+            {
+                window.Close();
+                MessageDialog.DiagnosticsProvider = null;
+            }
+        }
+        finally
+        {
+            MessageDialog.DiagnosticsProvider = previousDiagnosticsProvider;
+            DeleteTestRoot(root);
         }
     }
 

@@ -1079,6 +1079,44 @@ public partial class MainWindow
         // The properties action is labelled "Archive info" while browsing an archive; re-apply
         // that context-sensitive header after a language/theme refresh.
         UpdateMenuStates();
+        ApplyPortableFallbackNotice();
+    }
+
+    internal void ShowPortableFallbackNotice(PortableStorageResolution resolution)
+    {
+        _portableFallback = resolution;
+        _portableFallbackDismissed = false;
+        ApplyPortableFallbackNotice();
+    }
+
+    private void ApplyPortableFallbackNotice()
+    {
+        if (PortableFallbackBanner is null)
+            return;
+        if (_portableFallback is { Mode: not PortableStorageMode.Portable } notice && !_portableFallbackDismissed)
+        {
+            PortableFallbackNoticeText.Text = notice.Mode == PortableStorageMode.TempFallback
+                ? LocalizationService.F(
+                    "Portable.FallbackTempMessage",
+                    "当前便携程序目录不可写，已自动改用临时配置保存设置：\n{0}\n应用可继续正常使用；如需便携保存，请将程序移动到可写目录。\n原始便携目录未被写入（原因：{1}）。",
+                    notice.FallbackProfilePath ?? string.Empty,
+                    notice.Reason ?? string.Empty)
+                : LocalizationService.F(
+                    "Portable.FallbackReadOnlyMessage",
+                    "当前便携程序目录不可写，且无法创建临时配置，已以只读模式启动：设置修改不会被保存，应用其余功能仍可正常使用。\n原始便携目录未被写入（原因：{0}）。",
+                    notice.Reason ?? string.Empty);
+            PortableFallbackBanner.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            PortableFallbackBanner.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void PortableFallbackDismiss_Click(object sender, RoutedEventArgs e)
+    {
+        _portableFallbackDismissed = true;
+        ApplyPortableFallbackNotice();
     }
 
     private void UpdateMoreMenuLabels()

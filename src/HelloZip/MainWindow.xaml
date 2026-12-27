@@ -223,6 +223,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <!-- Row 0: Compact icon-only command bar -->
@@ -435,8 +436,37 @@
             </Border>
         </Grid>
 
-        <!-- Row 4: Full-bleed status bar -->
-        <Border Grid.Row="4"
+        <!-- Row 4: Non-blocking portable-mode fallback notice -->
+        <Border x:Name="PortableFallbackBanner"
+                Grid.Row="4"
+                Visibility="Collapsed"
+                Background="#FFF4CE"
+                BorderBrush="#E5C365"
+                BorderThickness="0,1,0,0"
+                Padding="12,6"
+                AutomationProperties.Name="{DynamicResource Loc.Portable.FallbackTitle}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="PortableFallbackNoticeText"
+                           Grid.Column="0"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center"
+                           Foreground="{StaticResource TextPrimaryBrush}" />
+                <Button x:Name="PortableFallbackDismissButton"
+                        Grid.Column="1"
+                        Content="{DynamicResource Loc.Common.Ok}"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        MinWidth="68"
+                        Margin="12,0,0,0"
+                        Click="PortableFallbackDismiss_Click" />
+            </Grid>
+        </Border>
+
+        <!-- Row 5: Full-bleed status bar -->
+        <Border Grid.Row="5"
                 Background="{StaticResource StatusBarBackgroundBrush}"
                 BorderBrush="#E0E0E0"
                 BorderThickness="0,1,0,0"
