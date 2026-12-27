@@ -304,8 +304,10 @@ public partial class SettingsWindow : Window
 
     private void UpdateAssetSummaries()
     {
-        var pwdCount = _session.PasswordBook.Load().Count;
-        PasswordBookSummaryText.Text = LocalizationService.F("Settings.PasswordCountFmt", "已保存 {0} 条密码", pwdCount);
+        var entries = _session.PasswordBook.Load();
+        PasswordBookSummaryText.Text = _session.PasswordBook.ProtectedLoadFailed
+            ? LocalizationService.T("Settings.PasswordBookUnreadable", "密码本无法解密（只读）")
+            : LocalizationService.F("Settings.PasswordCountFmt", "已保存 {0} 条密码", entries.Count);
     }
 
     private void NavList_SelectionChanged(object sender, SelectionChangedEventArgs e)

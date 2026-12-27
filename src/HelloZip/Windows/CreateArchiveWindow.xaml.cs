@@ -103,7 +103,15 @@ public partial class CreateArchiveWindow : Window
             NameBox.SelectAll();
             UpdatePreviewListHeightLimit();
         };
-        Closed += (_, _) => _closed = true;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _updatingPassword = true;
+            PasswordInput.Clear();
+            PasswordPlain.Clear();
+            _passwordEntries.Clear();
+            _updatingPassword = false;
+        };
     }
 
     public CreateArchiveRequest? Request { get; private set; }
@@ -690,7 +698,7 @@ public partial class CreateArchiveWindow : Window
     {
         _updatingPassword = true;
         PasswordInput.Password = value;
-        PasswordPlain.Text = value;
+        PasswordPlain.Text = ShowPasswordCheck?.IsChecked == true ? value : string.Empty;
         _updatingPassword = false;
         UpdateOptionsUi();
     }
@@ -699,9 +707,13 @@ public partial class CreateArchiveWindow : Window
     {
         if (_updatingPassword)
             return;
-        _updatingPassword = true;
-        PasswordPlain.Text = PasswordInput.Password;
-        _updatingPassword = false;
+        // Never mirror the hidden PasswordPlain text box unless explicitly showing the password.
+        if (ShowPasswordCheck?.IsChecked == true)
+        {
+            _updatingPassword = true;
+            PasswordPlain.Text = PasswordInput.Password;
+            _updatingPassword = false;
+        }
         if (!_initializing)
             UpdateOptionsUi();
     }
@@ -710,9 +722,12 @@ public partial class CreateArchiveWindow : Window
     {
         if (_updatingPassword)
             return;
-        _updatingPassword = true;
-        PasswordInput.Password = PasswordPlain.Text;
-        _updatingPassword = false;
+        if (ShowPasswordCheck?.IsChecked == true)
+        {
+            _updatingPassword = true;
+            PasswordInput.Password = PasswordPlain.Text;
+            _updatingPassword = false;
+        }
         if (!_initializing)
             UpdateOptionsUi();
     }
@@ -722,22 +737,21 @@ public partial class CreateArchiveWindow : Window
         if (PasswordPlain is null || PasswordInput is null)
             return;
         var show = ShowPasswordCheck.IsChecked == true;
+        _updatingPassword = true;
         if (show)
         {
-            _updatingPassword = true;
             PasswordPlain.Text = PasswordInput.Password;
-            _updatingPassword = false;
             PasswordInput.Visibility = Visibility.Collapsed;
             PasswordPlain.Visibility = Visibility.Visible;
         }
         else
         {
-            _updatingPassword = true;
             PasswordInput.Password = PasswordPlain.Text;
-            _updatingPassword = false;
+            PasswordPlain.Text = string.Empty;
             PasswordPlain.Visibility = Visibility.Collapsed;
             PasswordInput.Visibility = Visibility.Visible;
         }
+        _updatingPassword = false;
         if (!_initializing)
             UpdateOptionsUi();
     }

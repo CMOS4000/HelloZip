@@ -998,12 +998,15 @@ internal sealed class WorkerServer : IDisposable
                     // The local frame-size check rejects this frame before a single byte is written.
                     // Only this response fails (with a small error frame); the worker and transport
                     // stay alive for later requests. Notifications/callback requests are dropped.
+                    var oversizedLength = bytes.Length;
+                    if (bytes.Length > 0)
+                        CryptographicOperations.ZeroMemory(bytes);
                     await FailOversizedItemAsync(
                         item,
                         CoreText.F(
                             "序列化后的帧为 {0} 字节，超过单帧 {1} 字节的协议上限。",
                             "The serialized frame is {0} bytes, exceeding the {1}-byte single-frame protocol limit.",
-                            bytes.Length, WorkerProtocol.MaxFrameBytes)).ConfigureAwait(false);
+                            oversizedLength, WorkerProtocol.MaxFrameBytes)).ConfigureAwait(false);
                     continue;
                 }
                 await _frames!.WriteSerializedAsync(bytes).ConfigureAwait(false);
@@ -1081,9 +1084,17 @@ internal sealed class WorkerServer : IDisposable
     private async Task WriteFallbackFrameAsync(object payload)
     {
         var bytes = WorkerProtocol.Serialize(payload);
-        if (bytes.Length <= 0 || bytes.Length > WorkerProtocol.MaxFrameBytes)
-            throw new InvalidDataException("Oversized-response fallback frame unexpectedly exceeds the protocol limit.");
-        await _frames!.WriteSerializedAsync(bytes).ConfigureAwait(false);
+        try
+        {
+            if (bytes.Length <= 0 || bytes.Length > WorkerProtocol.MaxFrameBytes)
+                throw new InvalidDataException("Oversized-response fallback frame unexpectedly exceeds the protocol limit.");
+            await _frames!.WriteSerializedAsync(bytes).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (bytes.Length > 0)
+                CryptographicOperations.ZeroMemory(bytes);
+        }
     }
 
     private void EnqueueResponse(long id, object? result)

@@ -21,12 +21,19 @@ public partial class PasswordEntryDialog : Window
         _updating = true;
         NameBox.Text = initialName;
         PasswordInput.Password = initialPassword;
-        PasswordPlain.Text = initialPassword;
+        PasswordPlain.Text = string.Empty;
         _updating = false;
         Loaded += (_, _) =>
         {
             NameBox.Focus();
             NameBox.SelectAll();
+        };
+        Closed += (_, _) =>
+        {
+            _updating = true;
+            PasswordInput.Clear();
+            PasswordPlain.Clear();
+            _updating = false;
         };
     }
 
@@ -37,6 +44,8 @@ public partial class PasswordEntryDialog : Window
     private void PasswordInput_PasswordChanged(object sender, RoutedEventArgs e)
     {
         if (_updating) return;
+        // Never mirror the hidden plain-text control unless the user explicitly chose to show it.
+        if (ShowPasswordCheck.IsChecked != true) return;
         _updating = true;
         PasswordPlain.Text = PasswordInput.Password;
         _updating = false;
@@ -45,6 +54,7 @@ public partial class PasswordEntryDialog : Window
     private void PasswordPlain_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_updating) return;
+        if (ShowPasswordCheck.IsChecked != true) return;
         _updating = true;
         PasswordInput.Password = PasswordPlain.Text;
         _updating = false;
@@ -53,6 +63,7 @@ public partial class PasswordEntryDialog : Window
     private void ShowPassword_Changed(object sender, RoutedEventArgs e)
     {
         if (PasswordPlain is null || PasswordInput is null) return;
+        _updating = true;
         if (ShowPasswordCheck.IsChecked == true)
         {
             PasswordPlain.Text = PasswordInput.Password;
@@ -62,9 +73,11 @@ public partial class PasswordEntryDialog : Window
         else
         {
             PasswordInput.Password = PasswordPlain.Text;
+            PasswordPlain.Text = string.Empty;
             PasswordInput.Visibility = Visibility.Visible;
             PasswordPlain.Visibility = Visibility.Collapsed;
         }
+        _updating = false;
     }
 
     private void Save_Click(object sender, RoutedEventArgs e)

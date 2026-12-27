@@ -97,6 +97,9 @@ internal static class Program
         Run("UI-05/06 main window stays inside 1366x768@150% work area without clipping", MainWindowWorkAreaConstraintBoundary);
         Run("Portable read-only folder falls back to temp profile and saves settings", PortableReadOnlyFallbackTempProfileAndSave);
         Run("Portable read-only fallback degrades to memory read-only and shows localized notice", PortableReadOnlyFallbackMemoryAndNotice);
+        Run("Password book unreadable state, rebuild confirmation and settings summary", PasswordBookReadOnlyUiAndRebuild);
+        Run("Password dialogs clear inputs on close and do not mirror hidden plaintext", PasswordDialogsClearInputsOnClose);
+        Run("Credential lifecycle static contracts (HZ_PASSWORD, protocol frame zeroing)", CredentialLifecycleStaticContracts);
         Run("UI-07 virtual archive folders fail fast before an inline rename", VirtualFolderRenameFailsFastAndArchiveAddressValidation);
         Run("UI-08 sort and refresh restore the selected rows", SortAndRefreshPreserveSelection);
         Run("UI-09 accessible names and keyboard help are wired into XAML", AccessibilityLabelContracts);
@@ -4817,6 +4820,200 @@ internal static class Program
             MessageDialog.DiagnosticsProvider = previousDiagnosticsProvider;
             DeleteTestRoot(root);
         }
+    }
+
+    private static void PasswordBookReadOnlyUiAndRebuild()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var errors = new List<(string Message, string Title)>();
+        var confirms = new List<(string Message, string Title)>();
+        var confirmResult = false;
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (_, _) => { };
+        MessageDialog.ConfirmSink = (message, title) =>
+        {
+            confirms.Add((message, title));
+            return confirmResult;
+        };
+        try
+        {
+            var backend = new InMemoryRegistryBackend();
+            const string oldCipher = "!!!not-base64!!!";
+            backend.SetString("Software\\HelloZip\\PasswordBook", "EntriesProtected", oldCipher);
+            using var session = new AppSession(backend);
+            Check(session.PasswordBook.ProtectedLoadFailed, "unreadable protected ciphertext enters read-only state");
+
+            // Settings summary must not misreport an unreadable book as "0 passwords".
+            var settings = new SettingsWindow(null!, session);
+            try
+            {
+                Equal(LocalizationService.T("Settings.PasswordBookUnreadable", "密码本无法解密（只读）"),
+                    settings.PasswordBookSummaryText.Text,
+                    "settings page shows the read-only/undecryptable summary instead of a misleading count");
+            }
+            finally
+            {
+                settings.Close();
+            }
+
+            var window = new PasswordBookWindow(null!, session);
+            try
+            {
+                Check(window.ReadOnlyBanner.Visibility == Visibility.Visible,
+                    "read-only banner is visible for an unreadable protected password book");
+                Check((window.ReadOnlyBannerText.Text.Contains("只读", StringComparison.Ordinal) ||
+                       window.ReadOnlyBannerText.Text.Contains("read-only", StringComparison.OrdinalIgnoreCase)) &&
+                      window.ReadOnlyBannerText.Text.Contains(session.PasswordBook.ProtectedLoadError ?? "\0", StringComparison.Ordinal),
+                    "read-only banner explains the state and includes the load error: " + window.ReadOnlyBannerText.Text);
+                Check(!window.AddButton.IsEnabled && !window.EditButton.IsEnabled &&
+                      !window.DeleteButton.IsEnabled && !window.MoveUpButton.IsEnabled &&
+                      !window.MoveDownButton.IsEnabled,
+                    "edit controls are disabled in read-only mode");
+
+                // OK still surfaces the real reason instead of the generic save failure text.
+                window.OkButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Equal(1, errors.Count, "saving a read-only book reports the save failure");
+                Check(errors[0].Message.Contains(session.PasswordBook.ProtectedLoadError ?? "\0", StringComparison.Ordinal),
+                    "save failure includes the real read-only reason: " + errors[0].Message);
+                Equal(oldCipher, backend.GetString("Software\\HelloZip\\PasswordBook", "EntriesProtected"),
+                    "failed read-only save leaves the original ciphertext untouched");
+                errors.Clear();
+
+                // Rebuild requires explicit confirmation: declining changes nothing.
+                confirmResult = false;
+                window.RebuildButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Equal(1, confirms.Count, "rebuild asks for confirmation first");
+                Equal(oldCipher, backend.GetString("Software\\HelloZip\\PasswordBook", "EntriesProtected"),
+                    "declining confirmation leaves the old ciphertext untouched");
+                Check(window.ReadOnlyBanner.Visibility == Visibility.Visible, "declined rebuild keeps the read-only state");
+
+                // Confirming rebuild replaces the unreadable ciphertext and clears read-only mode.
+                confirmResult = true;
+                window.RebuildButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Equal(2, confirms.Count, "rebuild asks for confirmation again on retry");
+                Check(!session.PasswordBook.ProtectedLoadFailed, "confirmed rebuild clears the read-only state");
+                var newCipher = backend.GetString("Software\\HelloZip\\PasswordBook", "EntriesProtected");
+                Check(!string.IsNullOrEmpty(newCipher) && newCipher != oldCipher,
+                    "confirmed rebuild writes a fresh protected value");
+                Equal(string.Empty, backend.GetString("Software\\HelloZip\\PasswordBook", "Entries") ?? string.Empty,
+                    "rebuild leaves no legacy plaintext value");
+                Check(window.ReadOnlyBanner.Visibility == Visibility.Collapsed, "rebuild hides the read-only banner");
+                Check(window.AddButton.IsEnabled && window.EditButton.IsEnabled && window.DeleteButton.IsEnabled,
+                    "rebuild re-enables editing controls");
+                Equal(0, errors.Count, "successful rebuild reports no error");
+            }
+            finally
+            {
+                window.Close();
+                ResetFlowTestHooks();
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            ResetFlowTestHooks();
+        }
+    }
+
+    private static void PasswordDialogsClearInputsOnClose()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        MessageDialog.ErrorSink = (_, _) => { };
+        MessageDialog.InfoSink = (_, _) => { };
+        var root = CreateTestRoot("password-dialog-clear");
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            const string secret = "dialog-secret-2026";
+
+            var entryDialog = new PasswordEntryDialog(null!, "title", "name", secret);
+            try
+            {
+                Equal(secret, entryDialog.PasswordInput.Password, "entry dialog keeps the masked password");
+                Equal(string.Empty, entryDialog.PasswordPlain.Text, "hidden plain-text box is not mirrored");
+                entryDialog.ShowPasswordCheck.IsChecked = true;
+                Equal(secret, entryDialog.PasswordPlain.Text, "showing the password copies it once to the visible box");
+                entryDialog.ShowPasswordCheck.IsChecked = false;
+                Check(entryDialog.PasswordPlain.Text.Length == 0, "hiding the password clears the plain-text box");
+            }
+            finally
+            {
+                entryDialog.Close();
+            }
+            Check(entryDialog.PasswordInput.Password.Length == 0 && entryDialog.PasswordPlain.Text.Length == 0,
+                "closing PasswordEntryDialog clears both password controls");
+
+            var archivePath = Path.Combine(root, "sample.zip");
+            File.WriteAllText(archivePath, "placeholder");
+            var extractWindow = new ExtractWindow(null, session, archivePath, null, false, secret);
+            try
+            {
+                Equal(secret, extractWindow.PasswordInput.Password, "extract window receives the initial password in the masked box");
+                Equal(string.Empty, extractWindow.PasswordPlain.Text, "extract window hidden plain-text box is not mirrored");
+            }
+            finally
+            {
+                extractWindow.Close();
+            }
+            Check(extractWindow.PasswordInput.Password.Length == 0 && extractWindow.PasswordPlain.Text.Length == 0,
+                "closing ExtractWindow clears both password controls");
+
+            var input = Path.Combine(root, "input.txt");
+            File.WriteAllText(input, "payload");
+            var createWindow = new CreateArchiveWindow(null, session, [input]);
+            try
+            {
+                createWindow.PasswordInput.Password = secret;
+                Check(createWindow.PasswordInput.Password == secret, "create window masked input holds the password");
+                Equal(string.Empty, createWindow.PasswordPlain.Text, "create window hidden plain-text box is not mirrored");
+                createWindow.ShowPasswordCheck.IsChecked = true;
+                Equal(secret, createWindow.PasswordPlain.Text, "showing the password mirrors the visible box");
+                createWindow.ShowPasswordCheck.IsChecked = false;
+                Check(createWindow.PasswordPlain.Text.Length == 0, "hiding the password clears the plain-text box");
+            }
+            finally
+            {
+                createWindow.Close();
+            }
+            Check(createWindow.PasswordInput.Password.Length == 0 && createWindow.PasswordPlain.Text.Length == 0,
+                "closing CreateArchiveWindow clears both password controls");
+        }
+        finally
+        {
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void CredentialLifecycleStaticContracts()
+    {
+        var root = FindRepoRoot();
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine(new[] { root }.Concat(parts).ToArray()));
+
+        // CRED-04: CLI clears HZ_PASSWORD from the current process after reading it.
+        var cli = Read("src", "HelloZip.Cli", "CliApplication.cs");
+        var readEnv = cli.IndexOf("Environment.GetEnvironmentVariable(\"HZ_PASSWORD\")", StringComparison.Ordinal);
+        var clearEnv = cli.IndexOf("Environment.SetEnvironmentVariable(\"HZ_PASSWORD\", null)", StringComparison.Ordinal);
+        Check(readEnv >= 0 && clearEnv > readEnv,
+            "CLI must clear HZ_PASSWORD from the process environment right after reading it");
+
+        // CRED-04: protocol frame byte[] buffers are zeroed on write and after parsing a read frame.
+        var protocol = Read("src", "HelloZip.Core", "Worker", "WorkerProtocol.cs");
+        var writeStart = protocol.IndexOf("public async Task WriteAsync", StringComparison.Ordinal);
+        var readStart = protocol.IndexOf("public async Task<JsonElement?> ReadAsync", StringComparison.Ordinal);
+        Check(writeStart >= 0 && readStart > writeStart, "WorkerProtocol must define WriteAsync before ReadAsync");
+        Check(protocol[writeStart..readStart].Contains("CryptographicOperations.ZeroMemory(bytes)", StringComparison.Ordinal),
+            "protocol write path must zero serialized frame buffers");
+        Check(protocol[readStart..].Contains("CryptographicOperations.ZeroMemory(bytes)", StringComparison.Ordinal),
+            "protocol read path must zero the received frame buffer after parsing");
+        var connection = Read("src", "HelloZip.Core", "Worker", "WorkerConnection.cs");
+        Check(connection.Contains("CryptographicOperations.ZeroMemory(frame)", StringComparison.Ordinal),
+            "host request frames must be zeroed after sending");
     }
 
     private static void VirtualFolderRenameFailsFastAndArchiveAddressValidation()

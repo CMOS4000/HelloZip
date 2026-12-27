@@ -940,6 +940,11 @@ internal static class CliApplication
     /// </summary>
     private static string? ReadPassword(CliArguments args)
     {
+        // Read and immediately remove HZ_PASSWORD from this process environment so a crash dump
+        // or environment snapshot cannot retain the credential (CRED-04).
+        var envPassword = Environment.GetEnvironmentVariable("HZ_PASSWORD");
+        if (envPassword is not null)
+            Environment.SetEnvironmentVariable("HZ_PASSWORD", null);
         string? password;
         if (args.Has("password"))
         {
@@ -957,7 +962,7 @@ internal static class CliApplication
         }
         else
         {
-            password = Environment.GetEnvironmentVariable("HZ_PASSWORD");
+            password = envPassword;
             if (string.IsNullOrEmpty(password)) return null;
         }
         if (password.Length > MaxPasswordLength)

@@ -11,6 +11,7 @@ public partial class PasswordBookWindow : Window
 {
     private readonly AppSession _session;
     private readonly List<PasswordEntry> _entries;
+    private bool _readOnly;
 
     public PasswordBookWindow(Window owner, AppSession session)
     {
@@ -21,7 +22,26 @@ public partial class PasswordBookWindow : Window
         Owner = owner;
         _session = session;
         _entries = session.PasswordBook.Load().ToList();
+        _readOnly = session.PasswordBook.ProtectedLoadFailed;
+        if (_readOnly)
+        {
+            ReadOnlyBanner.Visibility = Visibility.Visible;
+            ReadOnlyBannerText.Text = LocalizationService.F(
+                "PwdBook.ReadOnlyBannerFmt",
+                "已保存的受保护密码本无法解密，本次为只读模式：{0}\n修改不会被保存，原密文不会被覆盖。",
+                session.PasswordBook.ProtectedLoadError ?? string.Empty);
+            AddButton.IsEnabled = false;
+            EditButton.IsEnabled = false;
+            DeleteButton.IsEnabled = false;
+            MoveUpButton.IsEnabled = false;
+            MoveDownButton.IsEnabled = false;
+        }
         RefreshRows();
+        Closed += (_, _) =>
+        {
+            _entries.Clear();
+            EntriesList.ItemsSource = null;
+        };
     }
 
     private void RefreshRows(int selectIndex = -1)
@@ -36,6 +56,8 @@ public partial class PasswordBookWindow : Window
 
     private void Add_Click(object sender, RoutedEventArgs e)
     {
+        if (_readOnly)
+            return;
         var dialog = new PasswordEntryDialog(this, LocalizationService.T("PwdBook.AddTitle", "添加密码")) { Owner = this };
         if (dialog.ShowDialog() != true || dialog.Result is not { } entry)
             return;
@@ -66,6 +88,8 @@ public partial class PasswordBookWindow : Window
 
     private void EditSelected()
     {
+        if (_readOnly)
+            return;
         var index = EntriesList.SelectedIndex;
         if (index < 0 || index >= _entries.Count)
             return;
@@ -90,6 +114,8 @@ public partial class PasswordBookWindow : Window
 
     private void Delete_Click(object sender, RoutedEventArgs e)
     {
+        if (_readOnly)
+            return;
         var index = EntriesList.SelectedIndex;
         if (index < 0 || index >= _entries.Count)
             return;
@@ -105,6 +131,8 @@ public partial class PasswordBookWindow : Window
 
     private void MoveUp_Click(object sender, RoutedEventArgs e)
     {
+        if (_readOnly)
+            return;
         var index = EntriesList.SelectedIndex;
         if (index <= 0 || index >= _entries.Count)
             return;
@@ -114,6 +142,8 @@ public partial class PasswordBookWindow : Window
 
     private void MoveDown_Click(object sender, RoutedEventArgs e)
     {
+        if (_readOnly)
+            return;
         var index = EntriesList.SelectedIndex;
         if (index < 0 || index + 1 >= _entries.Count)
             return;
@@ -125,12 +155,46 @@ public partial class PasswordBookWindow : Window
     {
         if (!_session.PasswordBook.Save(_entries))
         {
-            MessageDialog.Error(
-                this,
-                LocalizationService.T("PwdBook.SaveFailed", "无法写入密码本配置。"),
-                LocalizationService.T("PwdBook.Title", "密码本"));
+            var reason = _session.PasswordBook.LastWriteResult.ErrorMessage
+                         ?? _session.PasswordBook.ProtectedLoadError;
+            var message = string.IsNullOrWhiteSpace(reason)
+                ? LocalizationService.T("PwdBook.SaveFailed", "无法写入密码本配置。")
+                : LocalizationService.F("PwdBook.SaveFailedFmt", "无法写入密码本配置：{0}", reason);
+            MessageDialog.Error(this, message, LocalizationService.T("PwdBook.Title", "密码本"));
             return;
         }
         DialogResult = true;
+    }
+
+    private void Rebuild_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_readOnly)
+            return;
+        if (!MessageDialog.Confirm(
+                this,
+                LocalizationService.T(
+                    "PwdBook.RebuildConfirmMsg",
+                    "重新建立密码本会清除当前无法解密的受保护数据（原密码本无法恢复），并保存当前列表。是否继续？"),
+                LocalizationService.T("PwdBook.Title", "密码本"),
+                LocalizationService.T("PwdBook.Rebuild", "重新建立密码本")))
+            return;
+        if (!_session.PasswordBook.Rebuild(_entries))
+        {
+            var reason = _session.PasswordBook.LastWriteResult.ErrorMessage
+                         ?? _session.PasswordBook.ProtectedLoadError;
+            var message = string.IsNullOrWhiteSpace(reason)
+                ? LocalizationService.T("PwdBook.SaveFailed", "无法写入密码本配置。")
+                : LocalizationService.F("PwdBook.SaveFailedFmt", "无法写入密码本配置：{0}", reason);
+            MessageDialog.Error(this, message, LocalizationService.T("PwdBook.Title", "密码本"));
+            return;
+        }
+        _readOnly = false;
+        ReadOnlyBanner.Visibility = Visibility.Collapsed;
+        AddButton.IsEnabled = true;
+        EditButton.IsEnabled = true;
+        DeleteButton.IsEnabled = true;
+        MoveUpButton.IsEnabled = true;
+        MoveDownButton.IsEnabled = true;
+        RefreshRows();
     }
 }

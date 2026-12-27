@@ -342,12 +342,14 @@ internal sealed class WorkerConnection : IDisposable
         }
         if (frame.Length <= 0 || frame.Length > WorkerProtocol.MaxFrameBytes)
         {
+            var frameLength = frame.Length;
+            CryptographicOperations.ZeroMemory(frame);
             throw new HelloZipException(
                 CoreText.L(
                     "发送给引擎工作进程的请求过大，超过单帧 16 MiB 的协议上限。",
                     "The request sent to the engine worker is too large and exceeds the 16 MiB single-frame protocol limit."),
                 unchecked((int)0x80070057),
-                $"Request frame is {frame.Length} bytes; limit is {WorkerProtocol.MaxFrameBytes} bytes.");
+                $"Request frame is {frameLength} bytes; limit is {WorkerProtocol.MaxFrameBytes} bytes.");
         }
         var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         // Operations that receive activity frames use the inactivity interval: caller progress,
@@ -413,6 +415,9 @@ internal sealed class WorkerConnection : IDisposable
         }
         finally
         {
+            // The request frame can carry a Base64-encoded password; never leave it in memory.
+            if (frame.Length > 0)
+                CryptographicOperations.ZeroMemory(frame);
             // Fallback cleanup: the response path normally removes these after the notification
             // drain (or immediately when there is nothing to drain); cancellation/dispose can get
             // here earlier, and the deferred completion must then be a harmless no-op.
