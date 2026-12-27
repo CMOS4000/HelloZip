@@ -22,6 +22,108 @@ internal sealed record ArchiveViewEntry(
 
 internal sealed record ArchiveOpenResult(bool Success, bool RestoreAddress);
 
+/// <summary>
+/// Immutable per-prefix projection of an archive entry list. Built once per opened archive so
+/// switching directories only reads the bucket for the requested prefix instead of rescanning
+/// every entry (previously O(N) per navigation). Bucket contents and ordering are identical to
+/// the original full-scan projection, including virtual directories and duplicate handling.
+/// </summary>
+internal sealed class ArchiveEntryIndex
+{
+    private readonly Dictionary<string, List<ArchiveViewEntry>> _buckets;
+
+    public ArchiveEntryIndex(IReadOnlyList<EntryInfo> entries)
+    {
+        Source = entries;
+        _buckets = new Dictionary<string, List<ArchiveViewEntry>>(StringComparer.OrdinalIgnoreCase);
+        var seenDirectories = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var seenFiles = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries)
+        {
+            var raw = entry.RelativePath.Replace('\\', '/').TrimStart('/').Trim('/');
+            if (raw.Length == 0)
+                continue;
+            var segments = raw.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == 0)
+                continue;
+            var prefix = string.Empty;
+            for (var index = 0; index < segments.Length; index++)
+            {
+                var name = segments[index];
+                var direct = index == segments.Length - 1;
+                var bucket = GetBucket(prefix);
+                if (direct && !entry.IsDirectory)
+                {
+                    if (GetSeenSet(seenFiles, prefix).Add(name))
+                    {
+                        bucket.Add(new ArchiveViewEntry(
+                            name,
+                            entry.RelativePath,
+                            IsDirectory: false,
+                            IsArchive: ArchiveTypes.IsArchiveFileName(name),
+                            entry.Index,
+                            entry.Size,
+                            entry.MTimeUtcFileTime));
+                    }
+                }
+                else
+                {
+                    if (GetSeenSet(seenDirectories, prefix).Add(name))
+                    {
+                        bucket.Add(new ArchiveViewEntry(
+                            name,
+                            prefix + name,
+                            IsDirectory: true,
+                            IsArchive: false,
+                            ArchiveIndex: null,
+                            Size: null,
+                            entry.MTimeUtcFileTime));
+                    }
+                }
+                prefix += name + "/";
+            }
+        }
+    }
+
+    public IReadOnlyList<EntryInfo> Source { get; }
+
+    public IReadOnlyList<ArchiveViewEntry> GetVisibleEntries(string? prefix)
+    {
+        var key = NormalizePrefix(prefix);
+        return _buckets.TryGetValue(key, out var bucket) ? bucket : [];
+    }
+
+    private List<ArchiveViewEntry> GetBucket(string prefix)
+    {
+        if (!_buckets.TryGetValue(prefix, out var bucket))
+        {
+            bucket = [];
+            _buckets[prefix] = bucket;
+        }
+        return bucket;
+    }
+
+    private static HashSet<string> GetSeenSet(Dictionary<string, HashSet<string>> map, string prefix)
+    {
+        if (!map.TryGetValue(prefix, out var set))
+        {
+            set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            map[prefix] = set;
+        }
+        return set;
+    }
+
+    internal static string NormalizePrefix(string? prefix)
+    {
+        if (string.IsNullOrEmpty(prefix))
+            return string.Empty;
+        var normalized = prefix.Replace('\\', '/').TrimStart('/');
+        if (normalized.Length == 0)
+            return string.Empty;
+        return normalized.EndsWith('/') ? normalized : normalized + "/";
+    }
+}
+
 internal sealed class ArchiveOpenCallbacks
 {
     public required Action<string, string> ShowError { get; init; }
@@ -37,11 +139,17 @@ internal sealed class ArchiveOpenCallbacks
 internal sealed class ArchiveSessionController
 {
     public ArchiveViewMode Mode { get; private set; } = ArchiveViewMode.FileSystem;
+    private readonly object _indexLock = new();
+    private ArchiveEntryIndex? _entryIndex;
+
     public IArchiveSession? Archive { get; private set; }
     public string ArchivePath { get; private set; } = string.Empty;
     public string ArchivePassword { get; set; } = string.Empty;
     public string ArchivePrefix { get; set; } = string.Empty;
     public IReadOnlyList<EntryInfo> ArchiveEntries { get; private set; } = [];
+
+    /// <summary>Number of times the per-prefix entry index was built (lazily, at most once per opened entry list).</summary>
+    internal int EntryIndexBuildCount { get; private set; }
 
     /// <summary>True when the currently open archive contains encrypted data or headers.</summary>
     public bool NeedsPassword => ArchiveEntries.Any(entry => entry.IsEncrypted) || (Archive?.HeadersEncrypted == true);
@@ -80,6 +188,7 @@ internal sealed class ArchiveSessionController
         ArchivePassword = string.Empty;
         ArchivePrefix = string.Empty;
         ArchiveEntries = [];
+        lock (_indexLock) _entryIndex = null;
         Mode = ArchiveViewMode.FileSystem;
     }
 
@@ -105,6 +214,15 @@ internal sealed class ArchiveSessionController
     public string EnterDirectoryPrefix(string directoryName)
         => ArchivePrefix + directoryName + "/";
 
+    /// <summary>Builds a folder prefix from a clicked row's own archive-relative path.</summary>
+    public static string DirectoryPrefixForRelativePath(string? relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath))
+            return string.Empty;
+        var normalized = relativePath.Replace('\\', '/').Trim('/');
+        return normalized.Length == 0 ? string.Empty : normalized + "/";
+    }
+
     /// <summary>
     /// Keeps the previous subdirectory prefix across an F5 reopen when the same archive still
     /// contains that directory; otherwise falls back to the archive root.
@@ -125,6 +243,30 @@ internal sealed class ArchiveSessionController
                    norm.StartsWith(prefixSlash, StringComparison.OrdinalIgnoreCase);
         });
         return stillExists ? prefixSlash : string.Empty;
+    }
+
+    /// <summary>
+    /// True when <paramref name="prefix"/> names a folder that actually exists in the archive:
+    /// either an explicit directory entry or a parent segment of at least one child entry. The
+    /// archive root (empty prefix) always exists. Used by address-bar navigation so a missing
+    /// sub-path is reported as an error instead of showing a convincing but fake empty folder.
+    /// </summary>
+    public static bool ArchivePrefixExists(IReadOnlyList<EntryInfo> entries, string prefix)
+    {
+        var normalized = ArchiveEntryIndex.NormalizePrefix(prefix);
+        if (normalized.Length == 0)
+            return true;
+        var withoutSlash = normalized.TrimEnd('/');
+        return entries.Any(entry =>
+        {
+            var norm = entry.RelativePath.Replace('\\', '/').Trim('/');
+            // An explicit entry with exactly this path only makes a folder when the entry itself
+            // is a directory. A file such as "dir/file.txt" must not make the address
+            // "dir/file.txt/" look like an existing folder (only real child paths do that).
+            if (string.Equals(norm, withoutSlash, StringComparison.OrdinalIgnoreCase))
+                return entry.IsDirectory;
+            return norm.StartsWith(normalized, StringComparison.OrdinalIgnoreCase);
+        });
     }
 
     public ArchiveOpenResult OpenArchive(
@@ -224,6 +366,29 @@ internal sealed class ArchiveSessionController
             }
         }
         return new ArchiveOpenResult(false, true);
+    }
+
+    /// <summary>
+    /// Chooses the password passed to the reopen after a delete/rename/append mutation. A newly
+    /// prompted password is only carried over when the mutation succeeded (the engine then
+    /// verified it, and the successful reopen caches it). After a failure the untrusted input is
+    /// never written back: the reopen uses null to clear the cache, unless a password that was
+    /// already cached before the mutation is known and the failure was not a credential failure.
+    /// Passing null makes a data-only encrypted archive reopen without a password (so the next
+    /// mutation prompts again) and makes a header-encrypted archive report that it needs a
+    /// password instead of silently caching a wrong value.
+    /// </summary>
+    public static string? SelectPasswordForReopenAfterMutation(
+        bool succeeded,
+        string? attemptedPassword,
+        string? previouslyCachedPassword,
+        bool credentialFailure)
+    {
+        if (succeeded)
+            return attemptedPassword;
+        if (credentialFailure)
+            return null;
+        return string.IsNullOrEmpty(previouslyCachedPassword) ? null : previouslyCachedPassword;
     }
 
     /// <summary>
@@ -358,63 +523,35 @@ internal sealed class ArchiveSessionController
     }
 
     /// <summary>
-    /// Projects the cached archive entries into the top-level items of the current prefix,
-    /// deduplicating repeated virtual directories and direct files exactly like the list view.
+    /// Projects the cached archive entries into the top-level items of the current prefix.
+    /// Uses a lazily built per-prefix index so directory navigation is O(directory entries)
+    /// instead of rescanning the whole archive on every step.
     /// </summary>
     public IReadOnlyList<ArchiveViewEntry> GetVisibleEntries()
-        => ProjectVisibleEntries(ArchiveEntries, ArchivePrefix);
+        => GetVisibleEntries(ArchiveEntries, ArchivePrefix);
+
+    /// <summary>
+    /// Projects one captured entry list snapshot for a prefix, reusing the cached index when the
+    /// snapshot is the current ArchiveEntries instance (used by the background view refresh).
+    /// </summary>
+    internal IReadOnlyList<ArchiveViewEntry> GetVisibleEntries(IReadOnlyList<EntryInfo> entries, string? prefix)
+        => GetOrBuildEntryIndex(entries).GetVisibleEntries(prefix);
+
+    internal ArchiveEntryIndex GetOrBuildEntryIndex(IReadOnlyList<EntryInfo> entries)
+    {
+        lock (_indexLock)
+        {
+            if (_entryIndex is not null && ReferenceEquals(_entryIndex.Source, entries))
+                return _entryIndex;
+            var built = new ArchiveEntryIndex(entries);
+            _entryIndex = built;
+            EntryIndexBuildCount++;
+            return built;
+        }
+    }
 
     public static IReadOnlyList<ArchiveViewEntry> ProjectVisibleEntries(
         IReadOnlyList<EntryInfo> entries,
         string prefix)
-    {
-        var items = new List<ArchiveViewEntry>();
-        var seenDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in entries)
-        {
-            var raw = entry.RelativePath.Replace('\\', '/').TrimStart('/');
-            if (raw.Length == 0)
-                continue;
-            if (prefix.Length > 0)
-            {
-                if (!raw.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                raw = raw[prefix.Length..];
-            }
-            raw = raw.Trim('/');
-            if (raw.Length == 0)
-                continue;
-            var slash = raw.IndexOf('/');
-            var first = slash < 0 ? raw : raw[..slash];
-            if (first.Length == 0)
-                continue;
-            var direct = slash < 0;
-            if (direct && !entry.IsDirectory)
-            {
-                if (!seenFiles.Add(first))
-                    continue;
-                items.Add(new ArchiveViewEntry(
-                    first,
-                    entry.RelativePath,
-                    IsDirectory: false,
-                    IsArchive: ArchiveTypes.IsArchiveFileName(first),
-                    entry.Index,
-                    entry.Size,
-                    entry.MTimeUtcFileTime));
-            }
-            else if (seenDirectories.Add(first))
-            {
-                items.Add(new ArchiveViewEntry(
-                    first,
-                    prefix + first,
-                    IsDirectory: true,
-                    IsArchive: false,
-                    ArchiveIndex: null,
-                    Size: null,
-                    entry.MTimeUtcFileTime));
-            }
-        }
-        return items;
-    }
+        => new ArchiveEntryIndex(entries).GetVisibleEntries(prefix);
 }

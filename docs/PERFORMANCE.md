@@ -63,7 +63,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\Measure-Baseline.ps1 -
 
 - **大文件路径**：1 GiB 可压缩数据在 LZMA2 `-l 1` 下创建/校验/解压约 0.8–1.5 s，Zip（官方后端）约 0.9–2.2 s；Worker 峰值工作集 30–58 MB，处于受控范围（Worker Job 内存上限 2–16 GiB，本场景远未触及）。
 - **归档打开与列表**：`hz l --json` 打开 1 GiB 归档 0.31 s、50000 条目归档 1.13 s，条目列表读取本身不是瓶颈；WPF 端在 A4/A5 后已把目录枚举/归档打开移出 UI 线程，超时/取消语义由 `FileSystemListService`/`ArchiveSessionController` 覆盖。
-- **50000 小文件解压是主要热点**：`small-7z-extract` 约 108 s（平均约 2.2 ms/文件），明显高于压缩（2.62 s）、校验（0.51 s）与列表（1.13 s）。该开销来自逐文件的句柄相对创建/提交、属性/时间戳写回、Zone.Identifier 检查与覆盖策略判定；属于当前正确性设计下的已知成本，记录为后续优化基线（例如在不削弱句柄相对安全边界的前提下合并元数据查询/减少冗余校验），本次不改行为。
+- **50000 小文件解压是主要热点**：`small-7z-extract` 约 108 s（平均约 2.2 ms/文件），明显高于压缩（2.62 s）、校验（0.51 s）与列表（1.13 s）。该开销来自逐文件的句柄相对创建/提交、属性/时间戳写回、Zone.Identifier 检查与覆盖策略判定；根因拆解与优化后的复测见第 6 节。
 - **深目录**：1000 层（约 2064 字符）目录的创建/校验/解压均成功；解压峰值句柄 1271（包含目录句柄缓存 LRU 1024 与文件句柄），未出现句柄泄漏或失败。
 - **内存**：所有用例 Worker 峰值工作集 ≤ 102.3 MB（小文件压缩时最高），大文件与深目录场景 ≤ 58.2 MB；托管侧由 `hz`/Worker 隔离，主进程内存未计入本表（脚本关注 Worker 资源）。
 
@@ -71,3 +71,45 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\Measure-Baseline.ps1 -
 
 - 改动涉及解压/压缩热路径、Worker 协议或目录枚举时，在同一机器上用相同参数重跑 `tools\Measure-Baseline.ps1`，重点对比 `small-7z-extract`、`large-*-create/extract` 与 `deep-7z-extract` 的耗时和峰值句柄。
 - 若需要对比 WPF 目录枚举/打开归档的 UI 延迟，可在 `tools\Verify-HelloZip.ps1` 的 WPF `--self-test` 基础上扩展计时项；当前基线先以 CLI/Core 路径为准（Q3 允许）。
+
+## 6. 解压热路径优化与复测（2026-12-26）
+
+### 6.1 成本拆解（12,000 × 约 4 KiB 小文件 7z，Windows 11 / NTFS）
+
+对 `ExtractCallback` 各阶段用 QPC 计时（临时插桩，测量后已移除），优化前合计 22,679 ms：
+
+| 阶段 | 耗时 (ms) | 说明 |
+|---|---:|---|
+| 提交改名 `RenameOutFileStreamHandle` | 17,606 | 其中逐文件 `FlushFileBuffers` 约 16 s（约 1.3–1.5 ms/文件） |
+| 创建临时文件 | 1,589 | 随机名 + 句柄相对 `NtCreateFile` |
+| 已提交路径记录（8.3 别名防护） | 694 | `GetFinalPathNameByHandleW` + 折叠表 |
+| 磁盘空间检查 | 486 | 逐文件 `GetDiskFreeSpaceExW` |
+| 元数据写回 | 432 | 属性/时间戳 |
+| 存在性检查 | 332 | |
+| 关闭流 | 288 | |
+| 父目录链校验（缓存命中） | 188 | |
+| 读取归档属性 | 68 | |
+| `FileCommitted` 回调 | 0（CLI 跳过）/ 约 1.3 s（逐文件同步往返） | 见 6.2 |
+
+### 6.2 已实施优化
+
+1. **解压提交不再逐文件 `FlushFileBuffers`**：`RenameOutFileStreamHandle` 增加 `flushData` 参数，解压传 `false`；归档创建/更新与分卷发布仍保持落盘刷新（`flushData = true`），句柄相对改名、防覆盖与清理语义不变。
+2. **可用空间查询缓存 250 ms**：保留启动时初始预算与逐文件累计投影预算的精确计费，仅合并实时的 `GetDiskFreeSpaceExW` 查询。
+3. **CLI 跳过 no-op 的逐文件回调**：`ZoneIdPropagator.IsActive` 为假（模式 0、归档无 Zone.Identifier）时不再设置 `FileCommitted`，省去每个文件的 Worker→宿主同步往返。
+4. **GUI 批量上报已提交路径**：`ExtractOptions.FileCommittedSynchronous` 在 Zone 传播为 no-op 时置 `false`，Worker 将提交路径按批（≤256 条或 512K 字符）通过 `fileCommitted` 通知发送，并在对应响应前经同一请求通知链全部送达；Zone 传播有效时仍保持逐文件同步回调（句柄固定的安全语义）。
+
+### 6.3 复测结果
+
+- 12,000 文件本地基准：**23.18 s → 5.30 s（约 4.4×）**。
+- `tools\Measure-Baseline.ps1` 复测（同一台机器、同一版本号）：
+
+| 用例 | 优化前 (s) | 优化后 (s) | 变化 |
+|---|---:|---:|---|
+| small-7z-extract | 108.43 | 19.40 | -82.1%（约 5.6×） |
+| large-7z-extract | 1.46 | 0.90 | -38% |
+| large-zip-extract | 2.18 | 1.34 | -39% |
+| deep-7z-extract | 4.48 | 4.46 | 持平（1000 层目录、峰值句柄 1264） |
+| small-7z-create | 2.62 | 2.69 | 持平（归档发布仍保留落盘刷新） |
+| 其余用例 | 0.27–1.94 | 0.27–2.10 | 正常波动 |
+
+结论：小文件解压不再是数量级热点；剩余成本主要是句柄相对临时文件创建/改名、别名防护与元数据写回（约 0.4–0.5 ms/文件）。后续若继续优化，优先评估 `GuardDirectory` 的路径规范化/分配开销与 `RememberCommittedFile` 的句柄路径查询，并始终用同一基准与全量 Verify 验证。

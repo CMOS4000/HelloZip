@@ -16,6 +16,10 @@
   - Version metadata: `26.06`
 - Signature status: the downloaded MSI and extracted DLL carried no Authenticode signature observable by `Get-AuthenticodeSignature` (`NotSigned`) on the build machine. The binary is trusted only through the official 7-zip.org download link and the pinned SHA-256; the installer was extracted administratively (`msiexec /a`) and never executed.
 - Coverage: mandatory official backend for CAB/LZX and standard formats; it is never used for the ZS-only codecs. HelloZip loads it dynamically and does not statically link 7-Zip.
+- Bundled bare SFX stubs (official `7z2606-x64.exe`, GitHub Release `26.06` asset, SHA-256 `9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec`, matches the GitHub release asset digest; installer never executed):
+  - [`native/x64/7z.sfx`](native/x64/7z.sfx) — 214,016 bytes, SHA-256 `73af2700392aa92bc9342ae63844dfeed157d8d68bd356326a9bddb5e9e312d7`
+  - [`native/x64/7zCon.sfx`](native/x64/7zCon.sfx) — 193,024 bytes, SHA-256 `0aee2fc9478ca520068fc758d6b21854fd9993034a045364a8991e068080706c`
+  - The same installer contains the exact pinned official `7z.dll` (SHA-256 `500db9eb...`) and the identical official `License.txt`; the stubs are unmodified and covered by the official 7-Zip license above. They are shipped under `engine/` in release packages so self-extracting `.exe` archives work out of the box.
 
 Upstream license and documentation are preserved verbatim under [`third_party/7zip-official/`](third_party/7zip-official/) and `native/x64/`:
 
@@ -38,7 +42,7 @@ Release packages include the corresponding copies under `licenses/7z-LICENSE-off
   - Version metadata: `26.05 ZS v1.5.7 R1`
 - The installer was never executed. `7z.dll` and the upstream notices were extracted from it with a file-archiving tool into the new project only.
 
-> **Security note:** `7z.dll` 26.05 R1 仍按原校验值保留。上游 7-Zip 在 26.06 修复了 [CVE-2026-125742](https://www.cve.org/CVERecord?id=CVE-2026-125742)（影响 7-Zip 26.06 之前的 CAB/LZX 解码器，属堆越界写高危漏洞；更新记录见 <https://www.7-zip.org/history.txt>）。HelloZip 1.6.0 起将 `.cab` 扩展名或 `MSCF` 魔数识别的归档**只交给官方 26.06 后端**，且禁止降级到 ZS；两份 DLL 均为必需，缺少或校验失败的官方后端会直接拒绝启动。ZS 二进制本身未升级，仍只用于其额外格式/编解码器及官方未覆盖的内容。
+> **Security note:** `7z.dll` 26.05 R1 仍按原校验值保留。上游 7-Zip 在 26.06 修复了 [CVE-2026-125742](https://www.cve.org/CVERecord?id=CVE-2026-125742)（影响 7-Zip 26.06 之前的 CAB/LZX 解码器，属堆越界写高危漏洞；更新记录见 <https://www.7-zip.org/history.txt>）。HelloZip 当前 0.1.x 起将 `.cab` 扩展名或 `MSCF` 魔数识别的归档**只交给官方 26.06 后端**，且禁止降级到 ZS；两份 DLL 均为必需，缺少或校验失败的官方后端会直接拒绝启动。ZS 二进制本身未升级，仍只用于其额外格式/编解码器及官方未覆盖的内容。
 
 上游许可和文档按原样保存在 [`third_party/7zip-zstd/`](third_party/7zip-zstd/)：
 
@@ -49,6 +53,8 @@ Release packages include the corresponding copies under `licenses/7z-LICENSE-off
 发布 ZIP 的 `licenses/` 目录包含上述三份文本的随包副本：`licenses/7z-LICENSE.txt`、`licenses/7z-README.txt`、`licenses/7z-History.txt`（与上游/本项目 `native/x64/` 及 `third_party/7zip-zstd/` 对应文件逐字节相同）。其中 `License.txt` 是 7-Zip 二进制发行包随附的合并通知，包含 LGPL 提示但不是 GNU LGPL 全文，也没有逐一列出所有第三方库（例如 zstd/Brotli 等）的独立许可文本；完整许可正文、源代码对应方式及逐组件义务应以 7-Zip/7-Zip ZS 官方发布物为准。
 
 `HelloZip.Engine.dll` 在运行时动态加载 `7z.dll` 与 `7z-official.dll`，不静态链接这两个库。固定 ZS 二进制对应上面的 release tag；该 tag 的源码归档见 <https://github.com/mcmilk/7-Zip-zstd/archive/refs/tags/v26.05-v1.5.7-R1.tar.gz>。发布打包时将本通知、`licenses/` 下的两套上游文本、MoreModern7Zip 许可，以及 NanaZip/BLAKE3/xxHash 许可文本与 `PROVENANCE.md` 一并纳入 ZIP。
+
+> **LGPL 用户替换权与完整性固定（风险披露，待法务确认，不构成法律结论）：** 官方 7-Zip 与 ZS 的引擎主体按 LGPL 2.1-or-later 分发。`HelloZip.Engine` 当前对 `7z.dll` 与 `7z-official.dll` 均做强制 SHA-256 固定，用户或开发者替换库必须同步修改哈希常量并重新编译 Engine；这种“仅能经重编译替换库”的设计与 LGPL 2.1 §6 允许用户替换可工作修改版库/重链接的要求是否相容，**尚未取得法务结论**，**开发者/用户替换机制待定**。本轮未修改加载器安全 pin，也不声称许可义务已完全履行。此外，随包 `licenses/7z-LICENSE*.txt` 仅为上游合并通知，不是 GNU LGPL 2.1 全文；zstd、Brotli、LZ4、LZ5、Lizard 等实际编入上游二进制的分组件独立许可与版权声明也未随包逐项提供（LGPL 全文与各组件许可可从 7-Zip / 7-Zip ZS 官方源码与发布物取得）。在法务书面确认并补齐随包许可/源码对应材料前，不应把这个披露当作合规完成或分发无风险的意见。相关来源边界见 [PROVENANCE.md](PROVENANCE.md)。
 
 ## MoreModern7Zip (File Format Icons)
 
@@ -81,4 +87,4 @@ Release packages include the corresponding copies under `licenses/7z-LICENSE-off
 - 官方 7-Zip 26.06 与 7-Zip ZS 的 `License.txt`、`readme.txt`、`History.txt` 已在上面列出，并在发布 ZIP 的 `licenses/` 中随包；它们属于 7-Zip/7-Zip ZS 上游文本，不倒推为 HelloZip 自有内容的许可。
 - 新项目自己的来源说明见 [PROVENANCE.md](PROVENANCE.md)，旧工作树完整许可见 [third_party/NanaZip/LICENSE.md](third_party/NanaZip/LICENSE.md)，BLAKE3 与 xxHash 见上。项目根目前不另设 `licenses/` 工作目录；`licenses/` 是发布包内由构建脚本生成的目录名。
 
-本文件与 [PROVENANCE.md](PROVENANCE.md) 不是法律意见，不表示任何上游作者对 HelloZip 的认可或背书；如权利人对归属、许可适用或文本完整性有补充，请联系维护者更正并保留历史披露。
+本文件与 [PROVENANCE.md](PROVENANCE.md) 不是法律意见，不表示任何上游作者对 HelloZip 的认可或背书，也不表示 LGPL 替换义务已经解决；如权利人对归属、许可适用或文本完整性有补充，请联系维护者更正并保留历史披露。

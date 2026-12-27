@@ -24,6 +24,7 @@ param(
     [string]$InstallDir = '',
     [string]$OldMsiPath = '',
     [switch]$SkipBurn,
+    [switch]$SkipSelfContained,
     [switch]$KeepInstalled
 )
 
@@ -55,6 +56,9 @@ $startMenuShortcut = Join-Path $startMenuDir 'HelloZip.lnk'
 $msiPath = Join-Path $PackageDir ("HelloZip-$Version-x64.msi")
 $setupPath = Join-Path $PackageDir ("HelloZip-$Version-x64-setup.exe")
 $manifestPath = Join-Path $PackageDir ("HelloZip-$Version-x64-manifest.txt")
+$selfMsiPath = Join-Path $PackageDir ("HelloZip-$Version-x64-selfcontained.msi")
+$selfSetupPath = Join-Path $PackageDir ("HelloZip-$Version-x64-selfcontained-setup.exe")
+$selfManifestPath = Join-Path $PackageDir ("HelloZip-$Version-x64-selfcontained-manifest.txt")
 $sumsPath = Join-Path $PackageDir 'SHA256SUMS.txt'
 $shellDll = Join-Path $InstallDir ("shell\$Version\HelloZip.ShellExtension.dll")
 
@@ -125,13 +129,44 @@ function Invoke-MsiUninstall {
     }
 }
 
+function Invoke-BurnUninstall {
+    # A Burn uninstall is verified by its OWN exit code (must be 0) and by the product
+    # actually being gone. If either check fails we may use msiexec /x as CLEANUP only:
+    # the test records a failure unconditionally, so a successful fallback can never turn
+    # a broken Burn uninstall into PASS.
+    param([string]$SetupPath, [string]$MsiPath, [string]$Label)
+    $code = Invoke-WaitProcess -FilePath $SetupPath -Arguments @('/uninstall', '/quiet', '/norestart') -Label $Label
+    $installedAfterBurn = Test-IsInstalled
+    if ($code -eq 0 -and -not $installedAfterBurn) {
+        Write-Host "  $Label verified: exit code 0 and product removed." -ForegroundColor Green
+        return
+    }
+    $problem = if ($code -ne 0) {
+        "$Label returned non-zero exit code $code"
+    } else {
+        "$Label returned exit code 0 but the product is still installed"
+    }
+    Write-Warning "$problem; attempting msiexec /x cleanup (cleanup cannot turn this failure into a pass)."
+    $cleanupError = ''
+    try {
+        Invoke-MsiUninstall -MsiPath $MsiPath
+    } catch {
+        $cleanupError = $_.Exception.Message
+        Write-Warning "msiexec /x cleanup after failed Burn uninstall also failed: $cleanupError"
+    }
+    $finalState = if (Test-IsInstalled) { 'product is still installed after msiexec /x cleanup' } else { 'msiexec /x cleanup removed the product' }
+    $extra = if ([string]::IsNullOrWhiteSpace($cleanupError)) { '' } else { "; cleanup error: $cleanupError" }
+    # Record the Burn failure regardless of whether msiexec /x cleaned up afterwards.
+    Assert-True $false "$Label FAILED: $problem; $finalState$extra"
+}
+
 function Test-IsInstalled {
     return ((Test-Path -LiteralPath (Join-Path $InstallDir 'HelloZip.exe') -PathType Leaf) -or
             ($null -ne (Get-RegistryValue 'HKCU:\Software\HelloZip\InstallerState' 'InstallDir')))
 }
 
 function Assert-InstalledState {
-    param([string]$Label)
+    param([string]$Label, [switch]$SelfContained)
     Write-Step "Verifying installed state: $Label"
     Assert-True (Test-Path -LiteralPath (Join-Path $InstallDir 'HelloZip.exe') -PathType Leaf) "$Label`: HelloZip.exe installed"
     Assert-True (Test-Path -LiteralPath (Join-Path $InstallDir 'hz.exe') -PathType Leaf) "$Label`: hz.exe installed"
@@ -140,14 +175,47 @@ function Assert-InstalledState {
     Assert-True (Test-Path -LiteralPath (Join-Path $InstallDir 'engine\HelloZip.Engine.dll') -PathType Leaf) "$Label`: native engine DLL installed"
     Assert-True (Test-Path -LiteralPath (Join-Path $InstallDir 'engine\7z.dll') -PathType Leaf) "$Label`: ZS 7z.dll installed"
     Assert-True (Test-Path -LiteralPath (Join-Path $InstallDir 'engine\7z-official.dll') -PathType Leaf) "$Label`: official 7z.dll installed"
+    Assert-True (Test-Path -LiteralPath (Join-Path $InstallDir 'engine\7z.sfx') -PathType Leaf) "$Label`: bundled 7z.sfx installed"
+    Assert-True (Test-Path -LiteralPath (Join-Path $InstallDir 'engine\7zCon.sfx') -PathType Leaf) "$Label`: bundled 7zCon.sfx installed"
     Assert-True (Test-Path -LiteralPath $shellDll -PathType Leaf) "$Label`: versioned Shell extension DLL installed"
     Assert-True (Test-Path -LiteralPath (Join-Path $InstallDir 'icons\7z.ico') -PathType Leaf) "$Label`: format icons installed"
     Assert-True (Test-Path -LiteralPath (Join-Path $InstallDir 'README-INSTALL.txt') -PathType Leaf) "$Label`: README-INSTALL.txt installed"
     Assert-True (Test-Path -LiteralPath (Join-Path $InstallDir 'THIRD_PARTY_NOTICES.md') -PathType Leaf) "$Label`: THIRD_PARTY_NOTICES.md installed"
+    if ($SelfContained) {
+        foreach ($runtimeFile in @('coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'System.Private.CoreLib.dll', 'PresentationFramework.dll', 'WindowsBase.dll')) {
+            Assert-True (Test-Path -LiteralPath (Join-Path $InstallDir $runtimeFile) -PathType Leaf) "$Label`: bundled runtime file $runtimeFile installed"
+        }
+        foreach ($configName in @('HelloZip.runtimeconfig.json', 'hz.runtimeconfig.json', 'HelloZip.Worker.runtimeconfig.json')) {
+            $configPath = Join-Path $InstallDir $configName
+            $configText = if (Test-Path -LiteralPath $configPath -PathType Leaf) { Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 } else { '' }
+            Assert-True ($configText -match '"includedFrameworks"' -and $configText -notmatch '"framework"\s*:') "$Label`: $configName is self-contained (includedFrameworks, no shared framework)"
+        }
+    } else {
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $InstallDir 'coreclr.dll') -PathType Leaf)) "$Label`: framework-dependent payload does not bundle coreclr.dll"
+    }
 
     $hzExe = Join-Path $InstallDir 'hz.exe'
     $versionOutput = (& $hzExe --version 2>&1 | Out-String).Trim()
     Assert-True ($LASTEXITCODE -eq 0 -and $versionOutput -match ('hz ' + [regex]::Escape($Version))) "$Label`: hz.exe --version reports $Version (got '$versionOutput')"
+    if ($SelfContained) {
+        $selfTestDir = Join-Path ([System.IO.Path]::GetTempPath()) ('hz-installflow-selftest-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $selfTestDir -Force | Out-Null
+        try {
+            $reportPath = Join-Path $selfTestDir 'report.txt'
+            $dataDir = Join-Path $selfTestDir 'profile'
+            $selfTestProcess = Start-Process -FilePath (Join-Path $InstallDir 'HelloZip.exe') -ArgumentList @('--self-test', ('"' + $reportPath + '"'), '--data-dir', ('"' + $dataDir + '"')) -PassThru
+            if (-not $selfTestProcess.WaitForExit(60000)) {
+                try { $selfTestProcess.Kill() } catch { }
+                Assert-True $false "$Label`: installed HelloZip.exe --self-test timed out"
+            } else {
+                Assert-True ($selfTestProcess.ExitCode -eq 0) "$Label`: installed HelloZip.exe --self-test exit code 0 (got $($selfTestProcess.ExitCode))"
+                $reportText = if (Test-Path -LiteralPath $reportPath -PathType Leaf) { Get-Content -LiteralPath $reportPath -Raw -Encoding UTF8 } else { '' }
+                Assert-True ($reportText -match '(?m)^status=OK\s*$') "$Label`: installed HelloZip.exe --self-test reports status=OK"
+            }
+        } finally {
+            try { Remove-Item -LiteralPath $selfTestDir -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+        }
+    }
 
     $savedDir = [string](Get-RegistryValue 'HKCU:\Software\HelloZip\InstallerState' 'InstallDir')
     Assert-True (-not [string]::IsNullOrWhiteSpace($savedDir) -and
@@ -155,7 +223,15 @@ function Assert-InstalledState {
     Assert-True ($null -ne (Get-RegistryValue 'HKCU:\Software\HelloZip\InstallerState' 'StartMenuShortcut')) "$Label`: InstallerState\StartMenuShortcut registered"
     Assert-True (Test-RegistryKey 'HKCU:\Software\HelloZip\InstallerState\Files') "$Label`: InstallerState\Files component key present"
 
-    foreach ($clsid in @(
+    $shellClsid = '{6f2d8c10-3a41-4b9e-9c11-417209551008}'
+    $inproc = Get-RegistryValue "HKCU:\Software\Classes\CLSID\$shellClsid\InprocServer32" '(default)'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$inproc) -and
+        ([System.IO.Path]::GetFullPath([string]$inproc).TrimEnd('\') -ieq $shellDll)) "$Label`: CLSID $shellClsid InprocServer32 points to versioned Shell extension DLL (got '$inproc')"
+    foreach ($scope in @('*', 'Directory')) {
+        $handler = Get-RegistryValue "HKCU:\Software\Classes\$scope\shellex\ContextMenuHandlers\HelloZip" '(default)'
+        Assert-True ([string]$handler -ieq $shellClsid) "$Label`: $scope\shellex\ContextMenuHandlers\HelloZip points to the Shell extension CLSID (got '$handler')"
+    }
+    foreach ($legacyClsid in @(
         '{6f2d8c10-3a41-4b9e-9c11-417209551001}',
         '{6f2d8c10-3a41-4b9e-9c11-417209551002}',
         '{6f2d8c10-3a41-4b9e-9c11-417209551003}',
@@ -164,13 +240,12 @@ function Assert-InstalledState {
         '{6f2d8c10-3a41-4b9e-9c11-417209551006}',
         '{6f2d8c10-3a41-4b9e-9c11-417209551007}'
     )) {
-        $inproc = Get-RegistryValue "HKCU:\Software\Classes\CLSID\$clsid\InprocServer32" '(default)'
-        Assert-True (-not [string]::IsNullOrWhiteSpace([string]$inproc) -and
-            ([System.IO.Path]::GetFullPath([string]$inproc).TrimEnd('\') -ieq $shellDll)) "$Label`: CLSID $clsid InprocServer32 points to versioned Shell extension DLL (got '$inproc')"
+        Assert-True (-not (Test-RegistryKey "HKCU:\Software\Classes\CLSID\$legacyClsid")) "$Label`: legacy CLSID $legacyClsid removed"
     }
     foreach ($scope in @('*', 'Directory')) {
-        $handler = Get-RegistryValue "HKCU:\Software\Classes\$scope\shell\HelloZip" 'ExplorerCommandHandler'
-        Assert-True ([string]$handler -ieq '{6f2d8c10-3a41-4b9e-9c11-417209551001}') "$Label`: $scope\shell\HelloZip ExplorerCommandHandler registered"
+        foreach ($legacyVerb in @('HelloZip', 'HelloZip.01.Open', 'HelloZip.02.Test', 'HelloZip.03.SmartExtract', 'HelloZip.04.SmartExtractToFolder', 'HelloZip.05.Compress', 'HelloZip.06.Hash')) {
+            Assert-True (-not (Test-RegistryKey "HKCU:\Software\Classes\$scope\shell\$legacyVerb")) "$Label`: legacy $scope\shell\$legacyVerb removed"
+        }
     }
     Assert-True (Test-RegistryKey 'HKCU:\Software\Classes\HelloZip.Archive') "$Label`: HelloZip.Archive ProgID registered"
     Assert-True ((Get-RegistryValue 'HKCU:\Software\Classes\HelloZip.Archive.zip' '(default)') -eq 'HelloZip ZIP Archive') "$Label`: HelloZip.Archive.zip ProgID registered"
@@ -189,7 +264,12 @@ function Assert-UninstalledState {
     Assert-True ($null -eq (Get-RegistryValue 'HKCU:\Software\HelloZip\InstallerState' 'InstallDir')) "$Label`: InstallerState\InstallDir value removed"
     Assert-True ($null -eq (Get-RegistryValue 'HKCU:\Software\HelloZip\InstallerState' 'StartMenuShortcut')) "$Label`: InstallerState\StartMenuShortcut value removed"
     Assert-True (-not (Test-RegistryKey 'HKCU:\Software\HelloZip\InstallerState\Files')) "$Label`: InstallerState\Files key removed"
-    foreach ($clsid in @(
+    $shellClsid = '{6f2d8c10-3a41-4b9e-9c11-417209551008}'
+    Assert-True (-not (Test-RegistryKey "HKCU:\Software\Classes\CLSID\$shellClsid")) "$Label`: context menu CLSID $shellClsid removed"
+    foreach ($scope in @('*', 'Directory')) {
+        Assert-True (-not (Test-RegistryKey "HKCU:\Software\Classes\$scope\shellex\ContextMenuHandlers\HelloZip")) "$Label`: $scope\shellex\ContextMenuHandlers\HelloZip removed"
+    }
+    foreach ($legacyClsid in @(
         '{6f2d8c10-3a41-4b9e-9c11-417209551001}',
         '{6f2d8c10-3a41-4b9e-9c11-417209551002}',
         '{6f2d8c10-3a41-4b9e-9c11-417209551003}',
@@ -198,10 +278,12 @@ function Assert-UninstalledState {
         '{6f2d8c10-3a41-4b9e-9c11-417209551006}',
         '{6f2d8c10-3a41-4b9e-9c11-417209551007}'
     )) {
-        Assert-True (-not (Test-RegistryKey "HKCU:\Software\Classes\CLSID\$clsid")) "$Label`: CLSID $clsid removed"
+        Assert-True (-not (Test-RegistryKey "HKCU:\Software\Classes\CLSID\$legacyClsid")) "$Label`: legacy CLSID $legacyClsid removed"
     }
     foreach ($scope in @('*', 'Directory')) {
-        Assert-True (-not (Test-RegistryKey "HKCU:\Software\Classes\$scope\shell\HelloZip")) "$Label`: $scope\shell\HelloZip verb removed"
+        foreach ($legacyVerb in @('HelloZip', 'HelloZip.01.Open', 'HelloZip.02.Test', 'HelloZip.03.SmartExtract', 'HelloZip.04.SmartExtractToFolder', 'HelloZip.05.Compress', 'HelloZip.06.Hash')) {
+            Assert-True (-not (Test-RegistryKey "HKCU:\Software\Classes\$scope\shell\$legacyVerb")) "$Label`: legacy $scope\shell\$legacyVerb removed"
+        }
     }
     Assert-True (-not (Test-RegistryKey 'HKCU:\Software\Classes\HelloZip.Archive')) "$Label`: HelloZip.Archive ProgID removed"
     Assert-True (-not (Test-RegistryKey 'HKCU:\Software\HelloZip\Capabilities')) "$Label`: HelloZip\Capabilities removed"
@@ -223,6 +305,13 @@ function Assert-ChecksumSummary {
         [System.IO.Path]::GetFileName($setupPath),
         [System.IO.Path]::GetFileName($manifestPath)
     )
+    if (-not $SkipSelfContained) {
+        $expected += @(
+            [System.IO.Path]::GetFileName($selfMsiPath),
+            [System.IO.Path]::GetFileName($selfSetupPath),
+            [System.IO.Path]::GetFileName($selfManifestPath)
+        )
+    }
     foreach ($name in $expected) {
         $line = @($lines | Where-Object { $_ -match ('\s' + [regex]::Escape($name) + '$') })
         Assert-True ($line.Count -eq 1) "$Label`: SHA256SUMS.txt lists $name"
@@ -237,16 +326,28 @@ function Assert-ChecksumSummary {
 function Invoke-CleanupIfNeeded {
     if ($KeepInstalled) { return }
     if (-not (Test-IsInstalled)) { return }
-    Write-Host '  cleanup: attempting MSI uninstall to leave the machine clean' -ForegroundColor Yellow
-    try { Invoke-MsiUninstall -MsiPath $msiPath } catch { Write-Warning $_.Exception.Message }
-    if ((Test-IsInstalled) -and (Test-Path -LiteralPath $setupPath -PathType Leaf)) {
-        try { [void](Invoke-WaitProcess -FilePath $setupPath -Arguments @('/uninstall', '/quiet', '/norestart') -Label 'Burn uninstall (cleanup)') } catch { Write-Warning $_.Exception.Message }
+    Write-Host '  cleanup: attempting MSI/Burn uninstall to leave the machine clean' -ForegroundColor Yellow
+    foreach ($candidateMsi in @($msiPath, $selfMsiPath)) {
+        if (-not (Test-IsInstalled)) { break }
+        if (Test-Path -LiteralPath $candidateMsi -PathType Leaf) {
+            try { Invoke-MsiUninstall -MsiPath $candidateMsi } catch { Write-Warning $_.Exception.Message }
+        }
+    }
+    foreach ($candidateSetup in @($setupPath, $selfSetupPath)) {
+        if (-not (Test-IsInstalled)) { break }
+        if (Test-Path -LiteralPath $candidateSetup -PathType Leaf) {
+            try { [void](Invoke-WaitProcess -FilePath $candidateSetup -Arguments @('/uninstall', '/quiet', '/norestart') -Label 'Burn uninstall (cleanup)') } catch { Write-Warning $_.Exception.Message }
+        }
     }
 }
 
 $exitCode = 0
 try {
-    foreach ($required in @($msiPath, $setupPath, $manifestPath, $sumsPath)) {
+    $requiredArtifacts = @($msiPath, $setupPath, $manifestPath, $sumsPath)
+    if (-not $SkipSelfContained) {
+        $requiredArtifacts += @($selfMsiPath, $selfSetupPath, $selfManifestPath)
+    }
+    foreach ($required in $requiredArtifacts) {
         if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
             throw "Required package artifact was not found: $required"
         }
@@ -319,19 +420,46 @@ try {
         Assert-InstalledState -Label 'Burn install'
 
         Write-Step 'Burn Setup EXE silent uninstall'
-        $burnUninstallCode = Invoke-WaitProcess -FilePath $setupPath -Arguments @('/uninstall', '/quiet', '/norestart') -Label 'Burn uninstall'
-        if ($burnUninstallCode -ne 0 -and $burnUninstallCode -ne 3010 -and $burnUninstallCode -ne 1641) {
-            Write-Warning "Burn uninstall returned exit code $burnUninstallCode; falling back to msiexec /x."
-            Invoke-MsiUninstall -MsiPath $msiPath
-        }
-        if (Test-IsInstalled) {
-            Write-Warning 'Burn uninstall left the product installed; falling back to msiexec /x.'
-            Invoke-MsiUninstall -MsiPath $msiPath
-        }
+        Invoke-BurnUninstall -SetupPath $setupPath -MsiPath $msiPath -Label 'Burn uninstall'
         $script:Installed = $false
         Assert-UninstalledState -Label 'Burn uninstall'
     } else {
         Write-Host '  Burn install/uninstall skipped (-SkipBurn).'
+    }
+
+    if (-not $SkipSelfContained) {
+        Write-Step "Self-contained MSI silent install (per-user, bundled .NET 10 runtime): $selfMsiPath"
+        Invoke-MsiInstall -MsiPath $selfMsiPath
+        $script:Installed = $true
+        Assert-InstalledState -Label 'self-contained MSI install' -SelfContained
+
+        Write-Step 'Self-contained same-version reinstall (MajorUpgrade AllowSameVersionUpgrades)'
+        Invoke-MsiInstall -MsiPath $selfMsiPath
+        Assert-InstalledState -Label 'self-contained same-version reinstall' -SelfContained
+
+        Write-Step 'Self-contained MSI silent uninstall'
+        Invoke-MsiUninstall -MsiPath $selfMsiPath
+        $script:Installed = $false
+        Assert-UninstalledState -Label 'self-contained MSI uninstall'
+
+        if (-not $SkipBurn) {
+            Write-Step "Self-contained Burn Setup EXE silent install: $selfSetupPath"
+            $selfBurnCode = Invoke-WaitProcess -FilePath $selfSetupPath -Arguments @('/quiet', '/norestart') -Label 'self-contained Burn install'
+            if ($selfBurnCode -ne 0 -and $selfBurnCode -ne 3010 -and $selfBurnCode -ne 1641) {
+                throw "Self-contained Burn install failed with exit code $selfBurnCode"
+            }
+            $script:Installed = $true
+            Assert-InstalledState -Label 'self-contained Burn install' -SelfContained
+
+            Write-Step 'Self-contained Burn Setup EXE silent uninstall'
+            Invoke-BurnUninstall -SetupPath $selfSetupPath -MsiPath $selfMsiPath -Label 'self-contained Burn uninstall'
+            $script:Installed = $false
+            Assert-UninstalledState -Label 'self-contained Burn uninstall'
+        } else {
+            Write-Host '  Self-contained Burn install/uninstall skipped (-SkipBurn).'
+        }
+    } else {
+        Write-Host '  Self-contained variant install/uninstall skipped (-SkipSelfContained).'
     }
 } catch {
     [void]$script:Failures.Add($_.Exception.Message)

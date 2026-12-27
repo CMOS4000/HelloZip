@@ -284,8 +284,13 @@ std::wstring SynthesizeFallbackEntryName(const HZ_Archive* archive)
     }
     while (!candidate.empty() && (candidate.back() == L'.' || candidate.back() == L' '))
         candidate.pop_back();
-    if (candidate.empty() || candidate == L"." || candidate == L".." ||
-        candidate.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos) {
+    // The derived name becomes a real output leaf for Test()/Extract(), so it must obey the
+    // same segment rules as archive entries. In particular a reserved Windows device name
+    // (CON.gz -> "CON", aux.zst -> "aux") is not a usable output name and falls back to the
+    // generic "data" name too. LeafName cannot contain separators, but the explicit
+    // separator/invalid-character check is kept as defence in depth.
+    if (candidate.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos ||
+        !hz::ValidateArchivePathSegment(candidate, nullptr)) {
         return L"data";
     }
     return candidate;

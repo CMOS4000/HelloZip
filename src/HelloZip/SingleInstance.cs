@@ -17,7 +17,12 @@ namespace HelloZip;
 #pragma warning disable CA2213
 public sealed class SingleInstance : IDisposable
 {
-    private const int MaxPayloadChars = 65536;
+    // The shell allows up to 32,767 UTF-16 code units on a command line. Default JSON encoding
+    // expands each non-ASCII/control unit to a six-character escape (and doubles backslashes),
+    // so the old 65,536-character payload limit rejected a few dozen long CJK paths before the
+    // primary ever saw the forwarded request. Keep room for the worst-case escaped command line
+    // plus JSON syntax; the pipe reader still bounds memory to this fixed limit.
+    private const int MaxPayloadChars = 262144;
     private const int MaxArgumentCount = 2048;
     private const int MaxArgumentChars = 32767;
     private const uint ProcessQueryLimitedInformation = 0x1000;

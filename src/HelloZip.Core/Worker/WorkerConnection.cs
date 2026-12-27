@@ -38,6 +38,9 @@ internal sealed class WorkerConnection : IDisposable
     /// </summary>
     internal static TimeSpan SilentRequestTimeout { get; set; } = TimeSpan.FromMinutes(10);
 
+    /// <summary>How often a waiting request re-evaluates its liveness deadline. Settable for tests.</summary>
+    internal static TimeSpan RequestPollInterval { get; set; } = TimeSpan.FromSeconds(1);
+
     private readonly WorkerEngine _owner;
     private readonly Process _process;
     private readonly WorkerJob _job;
@@ -49,10 +52,17 @@ internal sealed class WorkerConnection : IDisposable
     private readonly StringBuilder _stderr = new();
     private Task _readerTask = Task.CompletedTask;
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _pending = new();
-    // Per-request chain of progress callbacks. Progress frames arrive before the matching
-    // response; the response waiter completes only after those callbacks have run, so a
-    // caller that inspects progress state right after the operation returns sees every
-    // notification the worker sent (the previous fire-and-forget Task.Run raced the response).
+    // Ids whose valid response has been read but whose queued notification callbacks (Progress /
+    // async FileCommitted) have not finished draining yet. The waiter stays in _pending until the
+    // drain completes, so Dispose/cancellation can still release it; a responded request is never
+    // blamed on the worker by the liveness timeout (time is spent in a local handler, not in the
+    // worker). Entries are removed together with _pending.
+    private readonly ConcurrentDictionary<long, byte> _respondedRequestIds = new();
+    // Per-request chain of notification callbacks (progress and batched fileCommitted).
+    // Notification frames arrive before the matching response; the response waiter completes
+    // only after those callbacks have run, so a caller that inspects progress state or the
+    // collected committed paths right after the operation returns sees every notification
+    // the worker sent (the previous fire-and-forget Task.Run raced the response).
     private readonly object _progressSync = new();
     private readonly Dictionary<long, Task> _progressChains = new();
     private readonly SemaphoreSlim _workerCallbackGate = new(32, 32);
@@ -66,14 +76,50 @@ internal sealed class WorkerConnection : IDisposable
     private int _gracefulClose;
     private int _unexpectedFault;
     private long _lastActivityTicks = Environment.TickCount64;
-    // The worker legitimately stays silent while it waits for a host callback (password or
-    // overwrite dialog) or while a host-requested pause is in effect; neither is "unresponsive".
+    // Worker-originated callback requests currently tracked by the host, keyed by the worker's
+    // callback request id. Each entry belongs to exactly one in-flight host request (its
+    // ContextId) and owns at most one slot of _workerCallbackGate. A callback stops being
+    // "pending" exactly once: when its handler finishes, or (if the host handler is still stuck
+    // after the worker gave up on it) when its owning request completes, fails or is disposed.
+    private readonly ConcurrentDictionary<long, ActiveHostCallback> _activeHostCallbacks = new();
+    // Number of host callbacks the worker is STILL waiting for (not merely handlers still
+    // running). Silence while this is non-zero is host-driven (for example an open password
+    // dialog), so liveness deadlines are suspended. The count is released exactly once per
+    // callback: by the handler finishing, by the worker explicitly reporting that it stopped
+    // waiting (callbackAbandoned after its own timeout), or by the owning request ending.
     private int _pendingHostCallbacks;
     private int _pausedControls;
     private string? _faultMessage;
     private int _faultHresult = unchecked((int)0x80004005);
+    private ProcessPriorityClass? _initialPriority;
 
     public int ProcessId => _process.Id;
+
+    /// <summary>Language last applied inside this worker process (kept in sync with CoreText).</summary>
+    internal bool LanguageEnglish { get; set; }
+
+    /// <summary>
+    /// Lowers this worker process to BelowNormal for background mode, or restores the priority
+    /// class captured before the first change. Returns false when the process is gone or the OS
+    /// rejects the change.
+    /// </summary>
+    public bool TrySetBackgroundPriority(bool background)
+    {
+        try
+        {
+            if (_process.HasExited)
+                return false;
+            _initialPriority ??= _process.PriorityClass;
+            var target = background ? ProcessPriorityClass.BelowNormal : _initialPriority.Value;
+            if (_process.PriorityClass != target)
+                _process.PriorityClass = target;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
     public bool IsAlive => Volatile.Read(ref _closed) == 0 && Volatile.Read(ref _disposed) == 0 && !HasProcessExited();
     public string StderrTail
     {
@@ -116,7 +162,10 @@ internal sealed class WorkerConnection : IDisposable
         workerPath = Path.GetFullPath(workerPath);
         if (!File.Exists(workerPath))
             throw new HelloZipException(
-                $"找不到隔离引擎工作进程：'{workerPath}'。请确认 HelloZip.Worker.exe 与主程序位于同一目录。",
+                CoreText.F(
+                    "找不到隔离引擎工作进程：'{0}'。请确认 HelloZip.Worker.exe 与主程序位于同一目录。",
+                    "Isolated engine worker not found: '{0}'. Make sure HelloZip.Worker.exe sits next to the main program.",
+                    workerPath),
                 unchecked((int)0x80070002));
         var pipeName = "HelloZip.Worker." + Guid.NewGuid().ToString("N");
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
@@ -146,8 +195,9 @@ internal sealed class WorkerConnection : IDisposable
             startInfo.Environment.Remove("HZ_PASSWORD");
             startInfo.Environment["HELLOZIP_WORKER_TOKEN"] = token;
             startInfo.Environment["HELLOZIP_WORKER_PARENT_PID"] = Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            startInfo.Environment["HELLOZIP_LANG"] = CoreText.IsEnglish ? "en" : "zh";
             process = Process.Start(startInfo)
-                ?? throw new HelloZipException("无法启动隔离引擎工作进程。", unchecked((int)0x80004005));
+                ?? throw new HelloZipException(CoreText.L("无法启动隔离引擎工作进程。", "Could not start the isolated engine worker."), unchecked((int)0x80004005));
             var exitedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
             process.EnableRaisingEvents = true;
             process.Exited += (_, _) =>
@@ -183,11 +233,14 @@ internal sealed class WorkerConnection : IDisposable
                 serverProcessId != (uint)process.Id)
             {
                 throw new HelloZipException(
-                    "隔离引擎工作进程的命名管道服务端身份校验失败。",
+                    CoreText.L(
+                        "隔离引擎工作进程的命名管道服务端身份校验失败。",
+                        "The isolated engine worker's named-pipe server identity verification failed."),
                     unchecked((int)0x8007052E));
             }
             frames = new JsonFrameStream(pipe);
             connection = new WorkerConnection(owner, process, job, pipe, frames);
+            connection.LanguageEnglish = CoreText.IsEnglish;
             // Ownership moved into the connection. Clear local cleanup handles before handshake.
             job = null;
             process = null;
@@ -195,7 +248,13 @@ internal sealed class WorkerConnection : IDisposable
             frames = null;
             connection._readerTask = Task.Run(connection.ReadLoopAsync);
             await connection.SendRequestAsync(
-                "hello", new { protocolVersion = WorkerProtocol.Version, token },
+                "hello",
+                new
+                {
+                    protocolVersion = WorkerProtocol.Version,
+                    token,
+                    language = CoreText.IsEnglish ? "en" : "zh",
+                },
                 null, startupCts.Token).ConfigureAwait(false);
             await connection.SendRequestAsync(
                 "createEngine", new { zsPath, officialPath },
@@ -235,7 +294,7 @@ internal sealed class WorkerConnection : IDisposable
                 connection.Dispose();
                 if (!string.IsNullOrWhiteSpace(stderr)) detail += " | worker stderr: " + stderr.Trim();
                 throw new HelloZipException(
-                    "隔离引擎工作进程启动或握手失败。", unchecked((int)0x80004005), detail);
+                    CoreText.L("隔离引擎工作进程启动或握手失败。", "The isolated engine worker failed to start or complete its handshake."), unchecked((int)0x80004005), detail);
             }
             try { frames?.Dispose(); } catch { }
             try { pipe?.Dispose(); } catch { }
@@ -246,7 +305,7 @@ internal sealed class WorkerConnection : IDisposable
             catch { }
             try { job?.Dispose(); } catch { }
             try { process?.Dispose(); } catch { }
-            throw new HelloZipException("隔离引擎工作进程启动或握手失败。", unchecked((int)0x80004005), detail);
+            throw new HelloZipException(CoreText.L("隔离引擎工作进程启动或握手失败。", "The isolated engine worker failed to start or complete its handshake."), unchecked((int)0x80004005), detail);
         }
     }
 #pragma warning restore CA2000
@@ -278,20 +337,31 @@ internal sealed class WorkerConnection : IDisposable
         catch (Exception exception) when (exception is NotSupportedException or JsonException or InvalidOperationException)
         {
             throw new HelloZipException(
-                "无法序列化发送给引擎工作进程的请求。", unchecked((int)0x80070057), exception.Message);
+                CoreText.L("无法序列化发送给引擎工作进程的请求。", "Could not serialize the request sent to the engine worker."),
+                unchecked((int)0x80070057), exception.Message);
         }
         if (frame.Length <= 0 || frame.Length > WorkerProtocol.MaxFrameBytes)
         {
             throw new HelloZipException(
-                "发送给引擎工作进程的请求过大，超过单帧 16 MiB 的协议上限。",
+                CoreText.L(
+                    "发送给引擎工作进程的请求过大，超过单帧 16 MiB 的协议上限。",
+                    "The request sent to the engine worker is too large and exceeds the 16 MiB single-frame protocol limit."),
                 unchecked((int)0x80070057),
                 $"Request frame is {frame.Length} bytes; limit is {WorkerProtocol.MaxFrameBytes} bytes.");
         }
         var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
-        // Progress-reporting operations use the inactivity interval between frames; silent
-        // requests (hash, metadata, open) get their own deadline so a wedged native call can
-        // never hang the caller forever.
-        var requestTimeout = callbacks?.Progress is not null ? RequestInactivityTimeout : SilentRequestTimeout;
+        // Operations that receive activity frames use the inactivity interval: caller progress,
+        // committed-file callbacks and the long engine operations whose host requests opt in to
+        // the worker's internal progress heartbeat (extract/test/createArchive/deleteItems/
+        // renameItem). Those frames keep _lastActivityTicks fresh and are already dropped by
+        // HandleNotification when the caller registered no handler. Truly silent requests (hash,
+        // metadata, open) keep their own deadline so a wedged native call can never hang the
+        // caller forever.
+        var acceptsActivity = callbacks is { Progress: not null } or { FileCommitted: not null } ||
+            method is "extract" or "test" or "createArchive" or "deleteItems" or "renameItem";
+        var requestTimeout = acceptsActivity
+            ? RequestInactivityTimeout
+            : SilentRequestTimeout;
         _pending[id] = tcs;
         if (callbacks is not null) _owner.RegisterCallbackContext(id, callbacks);
         try
@@ -307,20 +377,25 @@ internal sealed class WorkerConnection : IDisposable
             var started = Environment.TickCount64;
             while (true)
             {
-                var completed = await Task.WhenAny(tcs.Task, Task.Delay(1000, cancellationToken)).ConfigureAwait(false);
+                var completed = await Task.WhenAny(tcs.Task, Task.Delay(RequestPollInterval, cancellationToken)).ConfigureAwait(false);
                 if (completed == tcs.Task)
                     break;
                 cancellationToken.ThrowIfCancellationRequested();
                 var lastActivity = Math.Max(started, Interlocked.Read(ref _lastActivityTicks));
-                // A pending host callback (password/overwrite dialog) or a paused operation is
-                // driven by the host, not by the worker; silence during those states is expected.
-                if (Volatile.Read(ref _pendingHostCallbacks) == 0 &&
+                // A host callback the worker is still waiting for (password/overwrite dialog)
+                // or a paused operation is driven by the host, not by the worker; silence during
+                // those states is expected. "Still waiting" is precise: the handler finishing,
+                // the worker reporting its own callback timeout (callbackAbandoned) or the
+                // owning request ending all drop the callback from this count, so an orphaned
+                // UI handler left behind by a timed-out callback never disables this deadline.
+                if (!_respondedRequestIds.ContainsKey(id) &&
+                    Volatile.Read(ref _pendingHostCallbacks) == 0 &&
                     Volatile.Read(ref _pausedControls) == 0 &&
                     Environment.TickCount64 - lastActivity >= (long)requestTimeout.TotalMilliseconds)
                 {
                     FaultUnresponsiveWorker();
                     throw new HelloZipException(
-                        "引擎工作进程长时间无响应，已终止该进程。",
+                        CoreText.L("引擎工作进程长时间无响应，已终止该进程。", "The engine worker stopped responding and was terminated."),
                         unchecked((int)0x800705B4));
                 }
             }
@@ -338,7 +413,15 @@ internal sealed class WorkerConnection : IDisposable
         }
         finally
         {
-            _pending.TryRemove(id, out _);
+            // Fallback cleanup: the response path normally removes these after the notification
+            // drain (or immediately when there is nothing to drain); cancellation/dispose can get
+            // here earlier, and the deferred completion must then be a harmless no-op.
+            RemovePendingRequest(id);
+            lock (_progressSync) _progressChains.Remove(id);
+            // The worker has answered / failed / been abandoned for this request, so it is no
+            // longer waiting for any callback of this request. Handlers still stuck in user code
+            // are orphans: stop counting them as pending and give their gate slots back.
+            AbandonPendingCallbacks(id);
             if (callbacks is not null) _owner.UnregisterCallbackContext(id);
         }
     }
@@ -366,22 +449,7 @@ internal sealed class WorkerConnection : IDisposable
                 }
                 else if (type == "request")
                 {
-                    var request = frame.Value.Clone();
-                    await _workerCallbackGate.WaitAsync(_lifetimeCts.Token).ConfigureAwait(false);
-                    Interlocked.Increment(ref _pendingHostCallbacks);
-                    _ = Task.Run(async () =>
-                    {
-                        try
-                        {
-                            await HandleWorkerRequestAsync(request).ConfigureAwait(false);
-                        }
-                        finally
-                        {
-                            Interlocked.Decrement(ref _pendingHostCallbacks);
-                            Interlocked.Exchange(ref _lastActivityTicks, Environment.TickCount64);
-                            _workerCallbackGate.Release();
-                        }
-                    });
+                    OnWorkerCallbackRequest(frame.Value);
                 }
                 else if (type == "notification")
                 {
@@ -401,7 +469,13 @@ internal sealed class WorkerConnection : IDisposable
     private void HandleResponse(JsonElement frame)
     {
         if (!frame.TryGetProperty("id", out var idElement) || !idElement.TryGetInt64(out var id)) return;
-        if (!_pending.TryRemove(id, out var waiter)) return;
+        if (!_pending.TryGetValue(id, out var waiter)) return;
+        // A valid response for this id has arrived. Keep the waiter in _pending until its queued
+        // notification callbacks have drained: Dispose/cancellation can still find and release the
+        // deferred waiter, and the timeout monitor must not kill the (healthy) worker for time
+        // spent inside a local Progress/FileCommitted handler.
+        // TryAdd also ignores a duplicate response for an id that was already answered.
+        if (!_respondedRequestIds.TryAdd(id, 0)) return;
         Task progressDrain;
         lock (_progressSync)
         {
@@ -411,12 +485,165 @@ internal sealed class WorkerConnection : IDisposable
         if (progressDrain.IsCompleted)
         {
             CompleteResponse(waiter, frame);
+            RemovePendingRequest(id);
             return;
         }
         // Never block the protocol reader on a caller progress handler; complete this waiter
         // as soon as the progress callbacks queued before its response have finished.
         _ = progressDrain.ContinueWith(
-            _ => CompleteResponse(waiter, frame), TaskScheduler.Default);
+            _ =>
+            {
+                try { CompleteResponse(waiter, frame); }
+                finally { RemovePendingRequest(id); }
+            },
+            CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+    }
+
+    /// <summary>Drops the waiter and the responded marker together (idempotent).</summary>
+    private void RemovePendingRequest(long id)
+    {
+        _pending.TryRemove(id, out _);
+        _respondedRequestIds.TryRemove(id, out _);
+    }
+
+    // ---- Worker-originated host callback lifecycle ----------------------------------------
+
+    /// <summary>One worker callback request and the pending/gate bookkeeping that belongs to it.</summary>
+    private sealed class ActiveHostCallback
+    {
+        private readonly WorkerConnection _connection;
+        private int _pendingReleased;
+        private int _gateHeld;
+
+        public ActiveHostCallback(WorkerConnection connection, long callbackId, long contextId)
+        {
+            _connection = connection;
+            CallbackId = callbackId;
+            ContextId = contextId;
+        }
+
+        public long CallbackId { get; }
+        public long ContextId { get; }
+
+        /// <summary>True once the callback no longer counts as pending (finished or orphaned).</summary>
+        public bool IsReleased => Volatile.Read(ref _pendingReleased) != 0;
+
+        public void MarkGateHeld() => Volatile.Write(ref _gateHeld, 1);
+
+        /// <summary>Gives back the callback gate slot if this callback currently owns one (at most once).</summary>
+        public void ReleaseGate()
+        {
+            if (Interlocked.Exchange(ref _gateHeld, 0) != 0)
+                _connection.ReleaseCallbackGate();
+        }
+
+        /// <summary>Drops the pending count and index entry exactly once; true for the caller that did it.</summary>
+        public bool ReleasePending()
+        {
+            if (Interlocked.Exchange(ref _pendingReleased, 1) != 0)
+                return false;
+            _connection.ReleasePendingCallback(this);
+            return true;
+        }
+    }
+
+    private static long GetContextId(JsonElement frame) =>
+        frame.TryGetProperty("contextId", out var contextElement) &&
+        contextElement.ValueKind == JsonValueKind.Number && contextElement.TryGetInt64(out var contextId)
+            ? contextId
+            : 0;
+
+    private void OnWorkerCallbackRequest(JsonElement frame)
+    {
+        // Without a request id the frame cannot be answered; drop it without tracking it.
+        if (!frame.TryGetProperty("id", out var idElement) || !idElement.TryGetInt64(out var callbackId))
+            return;
+        var callback = new ActiveHostCallback(this, callbackId, GetContextId(frame));
+        if (!_activeHostCallbacks.TryAdd(callbackId, callback))
+            return; // duplicate callback id: only the first one owns the pending lifecycle
+        Interlocked.Increment(ref _pendingHostCallbacks);
+        var request = frame.Clone();
+        _ = Task.Run(() => RunHostCallbackAsync(callback, request));
+    }
+
+    /// <summary>
+    /// Runs one host callback handler. Handlers may block in UI code for an arbitrarily long
+    /// time after the worker has already given up waiting for them; such orphans must not keep a
+    /// gate slot or the request's pending count forever.
+    /// </summary>
+    private async Task RunHostCallbackAsync(ActiveHostCallback callback, JsonElement frame)
+    {
+        var gateHeld = false;
+        try
+        {
+            try
+            {
+                await _workerCallbackGate.WaitAsync(_lifetimeCts.Token).ConfigureAwait(false);
+                gateHeld = true;
+                callback.MarkGateHeld();
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+            // The owning request may have completed/timed out while this task waited for a slot.
+            if (callback.IsReleased)
+                return;
+            await HandleWorkerRequestAsync(frame).ConfigureAwait(false);
+        }
+        catch
+        {
+            // HandleWorkerRequestAsync reports handler failures itself. A late/orphan task must
+            // never escape as an unobserved exception (for example a write to a closed pipe).
+        }
+        finally
+        {
+            // Release the slot on every path, including an acquisition that raced with abandonment
+            // (AbandonPendingCallbacks may have run before MarkGateHeld was recorded).
+            if (gateHeld)
+                callback.ReleaseGate();
+            callback.ReleasePending();
+            Interlocked.Exchange(ref _lastActivityTicks, Environment.TickCount64);
+        }
+    }
+
+    private void ReleaseCallbackGate()
+    {
+        try { _workerCallbackGate.Release(); }
+        catch (ObjectDisposedException) { }
+        catch (SemaphoreFullException) { }
+    }
+
+    private void ReleasePendingCallback(ActiveHostCallback callback)
+    {
+        _activeHostCallbacks.TryRemove(callback.CallbackId, out _);
+        Interlocked.Decrement(ref _pendingHostCallbacks);
+    }
+
+    /// <summary>
+    /// The host request <paramref name="contextId"/> is over (answered, failed, timed out or the
+    /// connection was disposed). Stop treating its still-running callbacks as things the worker
+    /// waits for and give back their gate slots. Late responses from those orphan handlers are
+    /// ignored by the worker (it already removed the callback waiter) or fail harmlessly if the
+    /// pipe is gone.
+    /// </summary>
+    private void AbandonPendingCallbacks(long contextId)
+    {
+        if (!_activeHostCallbacks.IsEmpty)
+        {
+            foreach (var pair in _activeHostCallbacks)
+            {
+                var callback = pair.Value;
+                if (callback.ContextId != contextId)
+                    continue;
+                if (callback.ReleasePending())
+                    callback.ReleaseGate();
+            }
+        }
     }
 
     private static void CompleteResponse(TaskCompletionSource<JsonElement> waiter, JsonElement frame)
@@ -438,7 +665,7 @@ internal sealed class WorkerConnection : IDisposable
             }
             var hr = error?.Hresult ?? unchecked((int)0x80004005);
             waiter.TrySetException(string.IsNullOrWhiteSpace(error?.Message)
-                ? new HelloZipException("引擎工作进程报告操作失败。", hr, error?.NativeDetail)
+                ? new HelloZipException(CoreText.L("引擎工作进程报告操作失败。", "The engine worker reported that the operation failed."), hr, error?.NativeDetail)
                 : HelloZipException.FromComposed(error!.Message, hr, error.NativeDetail));
         }
         catch (Exception exception)
@@ -446,38 +673,106 @@ internal sealed class WorkerConnection : IDisposable
             // A malformed response must fail only this request instead of escaping the read loop
             // (which used to fault the connection while the already-removed waiter hung).
             waiter.TrySetException(new HelloZipException(
-                "引擎工作进程返回了无法解析的响应。", unchecked((int)0x80004005), exception.Message));
+                CoreText.L("引擎工作进程返回了无法解析的响应。", "The engine worker returned an unreadable response."),
+                unchecked((int)0x80004005), exception.Message));
         }
     }
 
     private void HandleNotification(JsonElement frame)
     {
         if (!frame.TryGetProperty("method", out var methodElement) ||
-            methodElement.ValueKind != JsonValueKind.String ||
-            methodElement.GetString() != "progress")
+            methodElement.ValueKind != JsonValueKind.String)
             return;
+        var method = methodElement.GetString();
         var contextId = frame.TryGetProperty("contextId", out var contextElement) && contextElement.TryGetInt64(out var cid) ? cid : 0;
         if (!frame.TryGetProperty("params", out var paramsElement)) return;
-        try
+        // The worker explicitly stopped waiting for one of its callback requests (its own
+        // callback timeout fired). The host handler may still be blocked in UI code, but the
+        // worker no longer waits for it: drop it from the pending count and hand its callback
+        // slot back right now. This notification is about a callback, not the operation's
+        // result, so it must be handled even if the main request already ended.
+        if (method == "callbackAbandoned")
         {
-            var progress = paramsElement.Deserialize<WorkerProgressParams>(WorkerProtocol.JsonOptions);
-            if (progress is null) return;
-            // Never invoke caller progress handlers on the protocol reader thread: a blocking
-            // handler would stall every response, callback request and cancellation signal.
-            // Chain per request so the matching response waiter observes them in order.
+            if (paramsElement.ValueKind == JsonValueKind.Object &&
+                paramsElement.TryGetProperty("callbackId", out var callbackIdElement) &&
+                callbackIdElement.TryGetInt64(out var abandonedId) &&
+                _activeHostCallbacks.TryGetValue(abandonedId, out var abandoned))
+            {
+                if (abandoned.ReleasePending())
+                    abandoned.ReleaseGate();
+            }
+            return;
+        }
+        // A notification's contextId is the id of the in-flight host request it belongs to. The
+        // worker queues notifications before the matching response, so a frame for an unknown or
+        // already-finished request is stale: dropping it avoids invoking a finished operation's
+        // callbacks and leaking an entry in _progressChains that no response will drain.
+        // Notifications for an unknown/finished request are stale; notifications for a request
+        // whose response was already read are stale too (the worker queues notifications before
+        // its response, so nothing legitimate may arrive after the responded marker is set).
+        if (!_pending.ContainsKey(contextId) || _respondedRequestIds.ContainsKey(contextId)) return;
+        if (method == "progress")
+        {
+            try
+            {
+                var progress = paramsElement.Deserialize<WorkerProgressParams>(WorkerProtocol.JsonOptions);
+                if (progress is null) return;
+                // Background keep-alive frames only refresh _lastActivityTicks (already done by
+                // the reader when the frame arrived). They must never invoke a user Progress
+                // handler, which would see a synthetic empty snapshot.
+                if (progress.Heartbeat) return;
+                // Never invoke caller progress handlers on the protocol reader thread: a blocking
+                // handler would stall every response, callback request and cancellation signal.
+                // Chain per request so the matching response waiter observes them in order.
+                var owner = _owner;
+                lock (_progressSync)
+                {
+                    var previous = _progressChains.TryGetValue(contextId, out var existing)
+                        ? existing : Task.CompletedTask;
+                    _progressChains[contextId] = previous.ContinueWith(
+                        _ => owner.HandleProgress(contextId, progress),
+                        CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+                }
+            }
+            catch
+            {
+                // Progress is best-effort and must never break the protocol reader.
+            }
+            return;
+        }
+        if (method == "fileCommitted")
+        {
+            if (paramsElement.ValueKind != JsonValueKind.Object ||
+                !paramsElement.TryGetProperty("paths", out var pathsElement) ||
+                pathsElement.ValueKind != JsonValueKind.Array)
+                return;
+            List<string> paths;
+            try
+            {
+                paths = new List<string>(pathsElement.GetArrayLength());
+                foreach (var item in pathsElement.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String) continue;
+                    var path = item.GetString();
+                    if (!string.IsNullOrEmpty(path)) paths.Add(path);
+                }
+            }
+            catch
+            {
+                return;
+            }
+            if (paths.Count == 0) return;
+            // Batched committed paths share the per-request chain with progress so the response
+            // waiter only completes after every notified path has reached the caller callback.
             var owner = _owner;
             lock (_progressSync)
             {
                 var previous = _progressChains.TryGetValue(contextId, out var existing)
                     ? existing : Task.CompletedTask;
                 _progressChains[contextId] = previous.ContinueWith(
-                    _ => owner.HandleProgress(contextId, progress),
+                    _ => owner.HandleCommittedFiles(contextId, paths),
                     CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
             }
-        }
-        catch
-        {
-            // Progress is best-effort and must never break the protocol reader.
         }
     }
 
@@ -500,7 +795,7 @@ internal sealed class WorkerConnection : IDisposable
                 return;
             }
             if (method.Length == 0)
-                throw new HelloZipException("工作进程回调缺少方法名。", unchecked((int)0x80004001));
+                throw new HelloZipException(CoreText.L("工作进程回调缺少方法名。", "Worker callback is missing its method name."), unchecked((int)0x80004001));
             var result = await _owner.HandleWorkerCallbackAsync(method, parameters, contextId).ConfigureAwait(false);
             await _frames.WriteAsync(new { type = "response", id, ok = true, result }).ConfigureAwait(false);
         }
@@ -667,12 +962,13 @@ internal sealed class WorkerConnection : IDisposable
         // clear error before marking the connection closed, so a request that registered just
         // before Dispose observes "closed" rather than the generic unavailable error. Otherwise
         // a paused/blocked operation would wait forever after engine.Dispose() returns.
-        var disposedFailure = new HelloZipException("引擎工作进程已关闭。", unchecked((int)0x80004005));
+        var disposedFailure = new HelloZipException(CoreText.L("引擎工作进程已关闭。", "The engine worker has been closed."), unchecked((int)0x80004005));
         foreach (var pair in _pending)
         {
             if (_pending.TryRemove(pair.Key, out var waiter)) waiter.TrySetException(disposedFailure);
         }
         Interlocked.Exchange(ref _closed, 1);
+        _respondedRequestIds.Clear();
         lock (_progressSync) _progressChains.Clear();
         try { _lifetimeCts.Cancel(); } catch { }
         try { _pipe.Dispose(); } catch { }
@@ -721,7 +1017,7 @@ internal sealed class WorkerConnection : IDisposable
         if (Interlocked.Exchange(ref _closed, 1) != 0) return;
         if (Volatile.Read(ref _gracefulClose) != 0)
         {
-            _faultMessage = "引擎工作进程已关闭。";
+            _faultMessage = CoreText.L("引擎工作进程已关闭。", "The engine worker has been closed.");
         }
         else
         {
@@ -738,11 +1034,16 @@ internal sealed class WorkerConnection : IDisposable
             catch { }
             if (exitCode.HasValue)
             {
-                _faultMessage = $"引擎工作进程异常退出（0x{unchecked((uint)exitCode.Value):X8}）。主界面未受影响，请检查压缩包是否损坏或恶意构造。";
+                _faultMessage = CoreText.F(
+                    "引擎工作进程异常退出（0x{0:X8}）。主界面未受影响，请检查压缩包是否损坏或恶意构造。",
+                    "The engine worker exited unexpectedly (0x{0:X8}). The main window is unaffected; check whether the archive is damaged or maliciously crafted.",
+                    unchecked((uint)exitCode.Value));
             }
             else
             {
-                _faultMessage = "引擎工作进程连接异常中断，主界面未受影响；可以重试或检查压缩包是否损坏或恶意构造。";
+                _faultMessage = CoreText.L(
+                    "引擎工作进程连接异常中断，主界面未受影响；可以重试或检查压缩包是否损坏或恶意构造。",
+                    "The engine worker connection was interrupted unexpectedly; the main window is unaffected. Retry or check whether the archive is damaged or maliciously crafted.");
             }
         }
         var failure = CreateUnavailableException();
@@ -755,6 +1056,7 @@ internal sealed class WorkerConnection : IDisposable
                 waiter.TrySetException(failure);
             }
         }
+        _respondedRequestIds.Clear();
         lock (_progressSync) _progressChains.Clear();
         if (Volatile.Read(ref _gracefulClose) == 0 && !hadPending)
             Interlocked.Exchange(ref _unexpectedFault, 1);
@@ -765,7 +1067,7 @@ internal sealed class WorkerConnection : IDisposable
         if (Interlocked.Exchange(ref _closed, 1) != 0)
             return;
         _faultHresult = unchecked((int)0x800705B4);
-        Volatile.Write(ref _faultMessage, "引擎工作进程长时间无响应，已终止该进程。");
+        Volatile.Write(ref _faultMessage, CoreText.L("引擎工作进程长时间无响应，已终止该进程。", "The engine worker stopped responding and was terminated."));
         try
         {
             if (!_process.HasExited)
@@ -780,13 +1082,14 @@ internal sealed class WorkerConnection : IDisposable
             if (_pending.TryRemove(pair.Key, out var waiter))
                 waiter.TrySetException(failure);
         }
+        _respondedRequestIds.Clear();
         try { _lifetimeCts.Cancel(); } catch { }
         try { _pipe.Dispose(); } catch { }
     }
 
     private HelloZipException CreateUnavailableException()
     {
-        var message = Volatile.Read(ref _faultMessage) ?? "引擎工作进程不可用。";
+        var message = Volatile.Read(ref _faultMessage) ?? CoreText.L("引擎工作进程不可用。", "The engine worker is unavailable.");
         // Q5: attach a redacted tail of the worker's stderr so crash/timeout reports are
         // actionable without leaking passwords or tokens.
         var stderr = HelloZip.Core.Diagnostics.DiagnosticsReport.Redact(StderrTail);

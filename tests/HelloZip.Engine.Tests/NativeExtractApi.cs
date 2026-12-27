@@ -107,6 +107,7 @@ internal static class NativeExtractApi
     private const uint BackupSemantics = 0x02000000;
     private const uint OpenReparsePoint = 0x00200000;
     private const uint FsctlSetReparsePoint = 0x000900A4;
+    private const uint FsctlSetSparse = 0x000900C4;
     private const uint IoReparseTagMountPoint = 0xA0000003;
     private const uint ObjCaseInsensitive = 0x40;
     private const uint ObjDontReparse = 0x1000;
@@ -190,6 +191,27 @@ internal static class NativeExtractApi
         @"\\?\" + path,
         FileListDirectory | FileTraverse | FileReadAttributes | Synchronize,
         ShareReadWrite, IntPtr.Zero, OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero);
+
+    /// <summary>
+    /// Creates (or truncates) a file, marks it sparse with FSCTL_SET_SPARSE and extends its
+    /// logical length to <paramref name="logicalLength"/> bytes without allocating data
+    /// clusters. Used to pre-seed a destination file whose logical size is far above the
+    /// space it really occupies, so SEC-01 budget credit can be exercised.
+    /// </summary>
+    internal static void CreateSparseFile(string path, long logicalLength)
+    {
+        using var handle = CreateFileW(
+            TestContext.Extended(path),
+            0x40000000 /* GENERIC_WRITE */ | FileReadAttributes,
+            ShareReadWrite, IntPtr.Zero, 2 /* CREATE_ALWAYS */, 0x80 /* FILE_ATTRIBUTE_NORMAL */, IntPtr.Zero);
+        if (handle.IsInvalid)
+            throw new IOException("CreateFileW failed for the sparse fixture: " + Marshal.GetLastWin32Error());
+        if (!DeviceIoControl(handle, FsctlSetSparse, Array.Empty<byte>(), 0, IntPtr.Zero, 0, out _, IntPtr.Zero))
+            throw new IOException("FSCTL_SET_SPARSE failed: " + Marshal.GetLastWin32Error());
+        using var stream = new FileStream(handle, FileAccess.Write, bufferSize: 1, isAsync: false);
+        stream.SetLength(logicalLength);
+        stream.Flush();
+    }
 
     /// <summary>
     /// Calls NtCreateFile with RootDirectory = an already-open directory handle and a leaf-only name.

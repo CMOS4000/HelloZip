@@ -5,15 +5,9 @@
 # Package-HelloZip.ps1 and Test-InstallerScripts.ps1. Keep this file
 # PowerShell 5.1 compatible.
 
-$script:HelloZipRootClsid = '{6f2d8c10-3a41-4b9e-9c11-417209551001}'
+$script:HelloZipRootClsid = '{6f2d8c10-3a41-4b9e-9c11-417209551008}'
 $script:HelloZipShellExtClsidMap = [ordered]@{
-    '{6f2d8c10-3a41-4b9e-9c11-417209551001}' = 'HelloZip Root Menu'
-    '{6f2d8c10-3a41-4b9e-9c11-417209551002}' = 'HelloZip Open'
-    '{6f2d8c10-3a41-4b9e-9c11-417209551003}' = 'HelloZip Test'
-    '{6f2d8c10-3a41-4b9e-9c11-417209551004}' = 'HelloZip Smart Extract'
-    '{6f2d8c10-3a41-4b9e-9c11-417209551005}' = 'HelloZip Smart Extract To Folder'
-    '{6f2d8c10-3a41-4b9e-9c11-417209551006}' = 'HelloZip Compress'
-    '{6f2d8c10-3a41-4b9e-9c11-417209551007}' = 'HelloZip Hash'
+    '{6f2d8c10-3a41-4b9e-9c11-417209551008}' = 'HelloZip Context Menu'
 }
 
 # Mirrors HelloZip.Core ArchiveTypes.Extensions, the kExts table in
@@ -178,6 +172,7 @@ function Test-HelloZipRuntimePayloadPath {
     $exact = @(
         'HelloZip.exe', 'HelloZip.dll', 'HelloZip.deps.json', 'HelloZip.runtimeconfig.json',
         'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll',
+        'engine\7z.sfx', 'engine\7zCon.sfx',
         'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json',
         'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json'
     )
@@ -189,4 +184,170 @@ function Test-HelloZipRuntimePayloadPath {
     if ($lower -match '^third_party\\[^\\]+(?:\\[^\\]+)*\\(license|licence|notice|copying|provenance)([-._][a-z0-9._-]*)?\.(md|txt)$') { return $true }
     if ($lower -match '^resources\\strings\\(?:[^\\]+\\)*[^\\]+\.resw$') { return $true }
     return $false
+}
+
+# ---------------------------------------------------------------------------
+# Authenticode signing helpers shared by Package-HelloZip.ps1 and
+# Build-HelloZipInstallers.ps1. Keep this file PowerShell 5.1 compatible.
+# ---------------------------------------------------------------------------
+
+# The project-owned PE payload files that must be Authenticode-signed whenever
+# signing is enabled. The shell extension additionally exists only in the
+# installer payloads (shell\<version>\HelloZip.ShellExtension.dll), never in the
+# portable ZIP. Third-party binaries (7z.dll / 7z-official.dll / *.sfx) and the
+# bundled .NET runtime files are deliberately NOT in this list; SIGNING.txt
+# discloses them as outside this certificate's scope.
+$script:HelloZipSignablePayloadRelativePaths = @(
+    'HelloZip.exe', 'HelloZip.dll', 'HelloZip.Core.dll',
+    'hz.exe', 'hz.dll',
+    'HelloZip.Worker.exe', 'HelloZip.Worker.dll',
+    'engine\HelloZip.Engine.dll'
+)
+
+function Resolve-HelloZipSignTool {
+    param([string]$Requested)
+    if (-not [string]::IsNullOrWhiteSpace($Requested)) {
+        if (-not (Test-Path -LiteralPath $Requested -PathType Leaf)) {
+            throw "SignTool was not found at '$Requested'."
+        }
+        return (Resolve-Path -LiteralPath $Requested).Path
+    }
+    $command = Get-Command 'signtool.exe' -ErrorAction SilentlyContinue
+    if ($null -ne $command) { return $command.Source }
+    $kitsRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+    if (Test-Path -LiteralPath $kitsRoot -PathType Container) {
+        $candidates = @(Get-ChildItem -LiteralPath $kitsRoot -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\signtool.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+        if ($candidates.Count -gt 0) { return $candidates[0] }
+    }
+    throw 'signtool.exe was not found. Install the Windows SDK or pass -SignTool <path>.'
+}
+
+function Assert-HelloZipSignedFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Thumbprint,
+        [switch]$AllowUntrustedTestCertificate
+    )
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Signed artifact not found: $Path"
+    }
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -eq 'NotSigned' -or $null -eq $signature.SignerCertificate) {
+        throw "Signing did not produce an Authenticode signature for '$Path'."
+    }
+    if ($signature.SignerCertificate.Thumbprint -ne $Thumbprint) {
+        throw "Signed certificate thumbprint mismatch for '$Path': expected $Thumbprint, got $($signature.SignerCertificate.Thumbprint)."
+    }
+    if ($signature.Status -eq 'Valid') {
+        return
+    }
+    if (-not $AllowUntrustedTestCertificate) {
+        throw "Authenticode signature on '$Path' is not valid (status $($signature.Status)); a trusted chain plus a valid signature and certificate validity are required. Self-signed test certificates require the explicit -AllowUntrustedTestCertificate switch and must never be used for release artifacts."
+    }
+    # Only the two statuses an explicitly accepted, untrusted self-signed test certificate
+    # can produce are tolerated. Tampering (HashMismatch), expiry, revoked or any other
+    # error still fails even in test-certificate mode.
+    if ($signature.Status -notin @('NotTrusted', 'UnknownError')) {
+        throw "Authenticode signature on '$Path' has status '$($signature.Status)', which is rejected even with -AllowUntrustedTestCertificate (only NotTrusted/UnknownError are accepted for an explicitly allowed test certificate)."
+    }
+    Write-Warning "TEST CERTIFICATE ONLY: signature on '$Path' is present but untrusted (status $($signature.Status)); accepted only because -AllowUntrustedTestCertificate was explicitly supplied. Never ship these artifacts."
+}
+
+function Invoke-HelloZipSignFiles {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Files,
+        [Parameter(Mandatory = $true)][string]$SignToolPath,
+        [Parameter(Mandatory = $true)][string]$Thumbprint,
+        [Parameter(Mandatory = $true)][string]$Timestamp,
+        [switch]$AllowUntrustedTestCertificate
+    )
+    foreach ($file in $Files) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+            throw "Signing target not found: $file"
+        }
+        & $SignToolPath sign /sha1 $Thumbprint /fd SHA256 /tr $Timestamp /td SHA256 $file
+        if ($LASTEXITCODE -ne 0) {
+            throw "signtool sign failed for '$file' (exit code $LASTEXITCODE)."
+        }
+        Assert-HelloZipSignedFile -Path $file -Thumbprint $Thumbprint -AllowUntrustedTestCertificate:$AllowUntrustedTestCertificate
+    }
+}
+
+function Invoke-HelloZipSignBurnBundle {
+    param(
+        [Parameter(Mandatory = $true)][string]$BundlePath,
+        [Parameter(Mandatory = $true)][string]$WixPath,
+        [Parameter(Mandatory = $true)][string]$SignToolPath,
+        [Parameter(Mandatory = $true)][string]$Thumbprint,
+        [Parameter(Mandatory = $true)][string]$Timestamp,
+        [switch]$AllowUntrustedTestCertificate
+    )
+    # WiX v5 Burn bundles carry an attached container after the engine; signing the final EXE
+    # directly moves the container and makes the engine fail to acquire its payload
+    # (0x80070002). Detach the engine, sign it, reattach it, then sign the whole bundle.
+    $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ("hz-burn-sign-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+    $enginePath = Join-Path $workDir 'engine.exe'
+    $reattachedPath = Join-Path $workDir 'bundle-reattached.exe'
+    try {
+        & $WixPath burn detach $BundlePath -engine $enginePath
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $enginePath -PathType Leaf)) {
+            throw "wix burn detach failed for '$BundlePath' (exit code $LASTEXITCODE)."
+        }
+        Invoke-HelloZipSignFiles -Files @($enginePath) -SignToolPath $SignToolPath -Thumbprint $Thumbprint -Timestamp $Timestamp -AllowUntrustedTestCertificate:$AllowUntrustedTestCertificate
+        & $WixPath burn reattach $BundlePath -engine $enginePath -o $reattachedPath
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $reattachedPath -PathType Leaf)) {
+            throw "wix burn reattach failed for '$BundlePath' (exit code $LASTEXITCODE)."
+        }
+        Copy-Item -LiteralPath $reattachedPath -Destination $BundlePath -Force
+        Invoke-HelloZipSignFiles -Files @($BundlePath) -SignToolPath $SignToolPath -Thumbprint $Thumbprint -Timestamp $Timestamp -AllowUntrustedTestCertificate:$AllowUntrustedTestCertificate
+    } finally {
+        if (Test-Path -LiteralPath $workDir) {
+            Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Get-HelloZipSignablePayloadFiles {
+    # Returns the absolute paths of the project-owned PE files present in one
+    # staged payload. The eight shared application binaries are mandatory for
+    # both the portable staging and the installer payloads; the versioned shell
+    # extension is added only when that staging contains it.
+    param(
+        [Parameter(Mandatory = $true)][string]$PayloadDirectory,
+        [Parameter(Mandatory = $true)][string]$Version
+    )
+    if (-not (Test-Path -LiteralPath $PayloadDirectory -PathType Container)) {
+        throw "Payload directory for signing was not found: $PayloadDirectory"
+    }
+    $payloadRoot = (Resolve-Path -LiteralPath $PayloadDirectory).Path
+    $files = New-Object System.Collections.ArrayList
+    foreach ($relative in $script:HelloZipSignablePayloadRelativePaths) {
+        $full = Join-Path $payloadRoot $relative
+        if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+            throw "Signable payload file is missing: $relative"
+        }
+        [void]$files.Add($full)
+    }
+    $shell = Join-Path $payloadRoot ("shell\$Version\HelloZip.ShellExtension.dll")
+    if (Test-Path -LiteralPath $shell -PathType Leaf) {
+        [void]$files.Add($shell)
+    }
+    return @($files.ToArray())
+}
+
+function Invoke-HelloZipSignPayload {
+    param(
+        [Parameter(Mandatory = $true)][string]$PayloadDirectory,
+        [Parameter(Mandatory = $true)][string]$Version,
+        [Parameter(Mandatory = $true)][string]$SignToolPath,
+        [Parameter(Mandatory = $true)][string]$Thumbprint,
+        [Parameter(Mandatory = $true)][string]$Timestamp,
+        [switch]$AllowUntrustedTestCertificate
+    )
+    $files = @(Get-HelloZipSignablePayloadFiles -PayloadDirectory $PayloadDirectory -Version $Version)
+    Invoke-HelloZipSignFiles -Files $files -SignToolPath $SignToolPath -Thumbprint $Thumbprint -Timestamp $Timestamp -AllowUntrustedTestCertificate:$AllowUntrustedTestCertificate
 }

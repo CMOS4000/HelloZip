@@ -26,14 +26,24 @@
 
         <TextBlock Grid.Row="0" Text="{DynamicResource Loc.SmartStrategy.Title}" Style="{StaticResource DialogTitleStyle}" Margin="24,14,24,12" />
 
-        <!-- Changes apply and save immediately; no OK/Cancel footer is needed. -->
-        <StackPanel Grid.Row="1" Margin="24,0,24,22">
-            <TextBlock Text="{DynamicResource Loc.SmartStrategy.SingleLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5" />
+        <!-- Changes apply and save immediately; no OK/Cancel footer is needed. The options
+             scroll inside the star row so a small/high-DPI work area or large UI font never
+             clips the lower strategy or group checkbox. -->
+        <ScrollViewer x:Name="BodyScrollViewer"
+                      Grid.Row="1"
+                      Margin="24,0,24,22"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False">
+        <StackPanel>
+            <TextBlock x:Name="SingleLabelText" Text="{DynamicResource Loc.SmartStrategy.SingleLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5" />
             <ComboBox x:Name="SingleCombo" DisplayMemberPath="Label" Margin="0,0,0,14"
+                      AutomationProperties.LabeledBy="{Binding ElementName=SingleLabelText}"
                       SelectionChanged="Strategy_Changed" />
 
-            <TextBlock Text="{DynamicResource Loc.SmartStrategy.MultiLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5" />
+            <TextBlock x:Name="MultiLabelText" Text="{DynamicResource Loc.SmartStrategy.MultiLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5" />
             <ComboBox x:Name="MultiCombo" DisplayMemberPath="Label"
+                      AutomationProperties.LabeledBy="{Binding ElementName=MultiLabelText}"
                       SelectionChanged="Strategy_Changed" />
 
             <Grid Margin="0,14,0,0" HorizontalAlignment="Left">
@@ -45,16 +55,22 @@
                           Checked="Strategy_Changed" Unchecked="Strategy_Changed">
                     <TextBlock Text="{DynamicResource Loc.SmartStrategy.GroupCheck}" TextWrapping="Wrap" MaxWidth="360" />
                 </CheckBox>
-                <!-- 紧贴说明文字右上角，而不是贴到整行/窗口最右侧。 -->
-                <Border Grid.Column="1" Width="16" Height="16" Margin="4,-4,0,0" VerticalAlignment="Top"
-                        CornerRadius="8" BorderBrush="{StaticResource TextSecondaryBrush}" BorderThickness="1"
-                        Background="Transparent"
-                        ToolTip="{DynamicResource Loc.SmartStrategy.GroupTooltip}">
+                <!-- A real focusable button (with tooltip + accessible name/help text) instead of a
+                     hover-only Border: keyboard and screen-reader users can reach the explanation,
+                     and activating it opens the same text in an info dialog. -->
+                <Button x:Name="GroupHelpButton" Grid.Column="1" Width="22" Height="22" Margin="4,-4,0,0"
+                        VerticalAlignment="Top" Padding="0"
+                        Style="{StaticResource SubtleIconButtonStyle}"
+                        ToolTip="{DynamicResource Loc.SmartStrategy.GroupTooltip}"
+                        AutomationProperties.Name="{DynamicResource Loc.SmartStrategy.GroupHelpName}"
+                        AutomationProperties.HelpText="{DynamicResource Loc.SmartStrategy.GroupTooltip}"
+                        Click="GroupHelp_Click">
                     <TextBlock Text="?" FontSize="10" FontWeight="SemiBold"
                                Foreground="{StaticResource TextSecondaryBrush}"
                                HorizontalAlignment="Center" VerticalAlignment="Center" />
-                </Border>
+                </Button>
             </Grid>
         </StackPanel>
+        </ScrollViewer>
     </Grid>
 </Window>

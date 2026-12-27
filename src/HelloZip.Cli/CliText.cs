@@ -1,12 +1,18 @@
+using HelloZip.Core;
+
 namespace HelloZip.Cli;
 
 /// <summary>
-/// CLI output language (U4). Chinese stays the default for backwards compatibility;
-/// <c>--lang en</c> selects English for the CLI's own messages and help text.
+/// CLI language flag. Shares its state with <see cref="HelloZip.Core.CoreText"/> so messages
+/// produced by Core and the isolated Worker follow the same --lang choice.
 /// </summary>
 internal static class CliText
 {
-    public static bool IsEnglish { get; set; }
+    public static bool IsEnglish
+    {
+        get => CoreText.IsEnglish;
+        set => CoreText.IsEnglish = value;
+    }
 
-    public static string L(string zh, string en) => IsEnglish ? en : zh;
+    public static string L(string zh, string en) => CoreText.L(zh, en);
 }

@@ -291,9 +291,19 @@ HZ_API void HZ_CloseArchive(HZ_Archive* archive);
  * Archive/NotContentIndexed), CreationTime, LastAccessTime and LastWriteTime
  * are restored after the file is committed. Directories are restored after
  * all items have been processed, deepest first, so child creation cannot
- * overwrite a directory timestamp. Reparse/symlink attributes are never set;
- * symbolic links, hard links, alternate data streams and ACLs (NtSecurity)
- * are NOT created or restored by this engine.
+ * overwrite a directory timestamp. Reparse-point attribute bits are never
+ * copied from archive metadata.
+ *
+ * TAR link entries are materialized as real links through guarded, handle-
+ * relative creation. Symbolic-link targets are lexically confined to destDir
+ * and must resolve through plain directories to an existing plain file or
+ * directory; pre-existing symlinks/junctions are rejected, while chains of
+ * symlinks created by this extraction are followed through their recorded
+ * targets. Hard links may only target regular files committed by the same
+ * extraction. Test-only mode validates the lexical link-target rules, but
+ * cannot validate target existence or ownership without extracting. Alternate
+ * data streams and ACLs (NtSecurity) are not restored (Zone.Identifier is
+ * propagated best-effort by the host callback).
  */
 HZ_API int32_t HZ_ExtractArchive(
     HZ_Archive* archive,

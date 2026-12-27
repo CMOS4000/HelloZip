@@ -93,7 +93,10 @@ public static class FileSplitter
             throw new InvalidOperationException("Volume size produces too many parts (> 9999).");
 
         if (info.Name.Length + 4 > 255)
-            throw new IOException($"源文件名过长，无法追加 .001 分卷后缀（最多支持 251 个字符）：{info.Name}");
+            throw new IOException(CoreText.F(
+                "源文件名过长，无法追加 .001 分卷后缀（最多支持 251 个字符）：{0}",
+                "Source file name is too long to append a .001 volume suffix (at most 251 characters): {0}",
+                info.Name));
         var baseName = Path.Combine(outputDirectory, info.Name);
         var manifestSuffix = info.Name.Length + ManifestSuffix.Length <= 255
             ? ManifestSuffix
@@ -103,15 +106,21 @@ public static class FileSplitter
         // new set. Check all possible volume names (both in-range collisions and leftover higher
         // numbers) before creating anything, so a rejected Split leaves the directory untouched.
         if (File.Exists(manifestPath) || Directory.Exists(manifestPath))
-            throw new IOException($"分卷清单已存在，拒绝混合新旧分卷：{manifestPath}");
+            throw new IOException(CoreText.F(
+                "分卷清单已存在，拒绝混合新旧分卷：{0}",
+                "A volume manifest already exists; refusing to mix old and new volumes: {0}",
+                manifestPath));
         for (var i = 1; i <= 9999; i++)
         {
             var existing = $"{baseName}.{i:000}";
             if (!File.Exists(existing))
                 continue;
             throw new IOException(i > (int)partCount
-                ? $"分卷输出目录残留更高编号的旧分卷 {existing}；请先移除旧分卷，避免后续合并混入陈旧数据。"
-                : $"Volume already exists: {existing}");
+                ? CoreText.F(
+                    "分卷输出目录残留更高编号的旧分卷 {0}；请先移除旧分卷，避免后续合并混入陈旧数据。",
+                    "A higher-numbered stale volume remains in the output directory: {0}. Remove old volumes first so later combines cannot mix stale data.",
+                    existing)
+                : CoreText.L("分卷已存在：" + existing, "Volume already exists: " + existing));
         }
         // Every rejection above happens before this point, so a refused Split leaves the
         // output directory untouched (it is only created once all checks passed).
@@ -136,7 +145,9 @@ public static class FileSplitter
             using (var input = new FileStream(sourceFile, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 if ((ulong)input.Length != total)
-                    throw new IOException("源文件在分卷过程中长度发生变化，未能完整生成分卷。");
+                            throw new IOException(CoreText.L(
+                            "源文件在分卷过程中长度发生变化，未能完整生成分卷。",
+                            "The source file length changed while splitting; no complete volume set was produced."));
                 for (var i = 1; i <= (int)partCount; i++)
                 {
                     WaitForControl(cancellationToken, control);
@@ -153,7 +164,9 @@ public static class FileSplitter
                         var request = (int)Math.Min((ulong)buffer.Length, remaining);
                         var got = input.Read(buffer, 0, request);
                         if (got <= 0)
-                            throw new IOException("源文件在分卷过程中长度发生变化，未能完整生成分卷。");
+                                    throw new IOException(CoreText.L(
+                            "源文件在分卷过程中长度发生变化，未能完整生成分卷。",
+                            "The source file length changed while splitting; no complete volume set was produced."));
                         output.Write(buffer, 0, got);
                         hash.AppendData(buffer, 0, got);
                         remaining -= (ulong)got;
@@ -169,7 +182,9 @@ public static class FileSplitter
                 // A growing or shrinking source is detected by the original length and by the
                 // exact byte count read. Content read is covered by the manifest hash.
                 if (processed != total || (ulong)input.Length != total)
-                    throw new IOException("源文件在分卷过程中长度发生变化，未能完整生成分卷。");
+                            throw new IOException(CoreText.L(
+                            "源文件在分卷过程中长度发生变化，未能完整生成分卷。",
+                            "The source file length changed while splitting; no complete volume set was produced."));
             }
 
             var manifest = new SplitManifest(
@@ -281,7 +296,10 @@ public static class FileSplitter
             for (var i = missingIndex + 1; i <= 9999; i++)
             {
                 if (File.Exists($"{basePath}.{i:000}"))
-                    throw new IOException($"分卷不完整：缺少 {missingIndex:000} 号分卷，但存在 {i:000} 号分卷。请补齐缺失分卷后再合并。");
+                    throw new IOException(CoreText.F(
+                        "分卷不完整：缺少 {0:000} 号分卷，但存在 {1:000} 号分卷。请补齐缺失分卷后再合并。",
+                        "Incomplete volume set: volume {0:000} is missing but volume {1:000} exists. Restore the missing volume before combining.",
+                        missingIndex, i));
             }
         }
 
@@ -296,16 +314,24 @@ public static class FileSplitter
             if (parts.Count != manifest.Parts)
             {
                 throw new IOException(parts.Count < manifest.Parts
-                    ? $"分卷不完整：分卷清单声明 {manifest.Parts} 卷，但实际只找到 {parts.Count} 卷（缺少 {parts.Count + 1:000} 号及之后的分卷）。"
-                    : $"分卷数量与清单不符：清单声明 {manifest.Parts} 卷，但目录中存在额外的分卷（从 {manifest.Parts + 1:000} 开始）。");
+                    ? CoreText.F(
+                        "分卷不完整：分卷清单声明 {0} 卷，但实际只找到 {1} 卷（缺少 {2:000} 号及之后的分卷）。",
+                        "Incomplete volume set: the manifest declares {0} volumes but only {1} were found (volume {2:000} and later are missing).",
+                        manifest.Parts, parts.Count, parts.Count + 1)
+                    : CoreText.F(
+                        "分卷数量与清单不符：清单声明 {0} 卷，但目录中存在额外的分卷（从 {1:000} 开始）。",
+                        "Volume count does not match the manifest: the manifest declares {0} volumes but extra volumes exist in the directory (starting at {1:000}).",
+                        manifest.Parts, manifest.Parts + 1));
             }
             for (var i = 0; i < parts.Count; i++)
             {
                 var expected = i == parts.Count - 1 ? expectedLast : expectedStandard;
                 if (lengths[i] != expected)
                 {
-                    throw new IOException(
-                        $"分卷长度与清单不符：{parts[i]} 为 {lengths[i]} 字节，应为 {expected} 字节；分卷可能被截断或混入了其他数据。");
+                    throw new IOException(CoreText.F(
+                        "分卷长度与清单不符：{0} 为 {1} 字节，应为 {2} 字节；分卷可能被截断或混入了其他数据。",
+                        "Volume length does not match the manifest: {0} is {1} bytes, expected {2} bytes; the volume may be truncated or mixed with other data.",
+                        parts[i], lengths[i], expected));
                 }
             }
             total = manifest.TotalBytes;
@@ -327,21 +353,32 @@ public static class FileSplitter
                     var partLength = lengths[i];
                     var isLast = i == parts.Count - 1;
                     if (partLength == 0)
-                        throw new IOException($"分卷为空：{parts[i]}。请重新生成完整分卷后再合并。");
+                        throw new IOException(CoreText.F(
+                            "分卷为空：{0}。请重新生成完整分卷后再合并。",
+                            "Volume is empty: {0}. Regenerate the complete volume set before combining.",
+                            parts[i]));
                     if (!isLast && partLength != standardLength)
-                        throw new IOException($"分卷长度不一致：{parts[i]} 为 {partLength} 字节，标准分卷长度应为 {standardLength} 字节。");
+                        throw new IOException(CoreText.F(
+                            "分卷长度不一致：{0} 为 {1} 字节，标准分卷长度应为 {2} 字节。",
+                            "Inconsistent volume length: {0} is {1} bytes; the standard volume length should be {2} bytes.",
+                            parts[i], partLength, standardLength));
                     if (isLast && partLength > standardLength)
-                        throw new IOException($"最后一个分卷 {parts[i]} 超出标准分卷长度（{partLength} > {standardLength}），可能混入了陈旧数据。");
+                        throw new IOException(CoreText.F(
+                            "最后一个分卷 {0} 超出标准分卷长度（{1} > {2}），可能混入了陈旧数据。",
+                            "The last volume {0} exceeds the standard volume length ({1} > {2}) and may contain stale data.",
+                            parts[i], partLength, standardLength));
                 }
                 // A single volume has no observable standard length, so keep accepting legacy
                 // one-part sets. With two or more volumes a full-sized last volume is ambiguous:
                 // it is indistinguishable from a set whose trailing volumes are missing.
                 if (parts.Count > 1 && lengths[^1] == standardLength)
                 {
-                    throw new IOException(
+                    throw new IOException(CoreText.L(
                         "旧版分卷缺少校验清单（" + ManifestSuffix + "），且最后一个分卷长度恰好等于标准卷长，" +
                         "无法判断是否还有缺失的后续分卷。为避免静默生成截断文件，已拒绝合并；请补齐后续分卷并带上原分卷清单，" +
-                        "或使用 7-Zip 等工具确认分卷完整性。");
+                        "或使用 7-Zip 等工具确认分卷完整性。",
+                        "A legacy volume set has no completion manifest (" + ManifestSuffix + ") and its last volume is exactly the standard volume length, so missing trailing volumes cannot be ruled out. " +
+                        "To avoid silently producing a truncated file, the combine was refused; restore any missing volumes together with the original manifest, or verify the volume set with a tool such as 7-Zip."));
                 }
                 foreach (var partLength in lengths)
                 {
@@ -378,7 +415,7 @@ public static class FileSplitter
                     var expected = lengths[index];
                     using var input = new FileStream(part, FileMode.Open, FileAccess.Read, FileShare.Read);
                     if ((ulong)input.Length != expected)
-                        throw new IOException($"分卷在合并过程中发生变化：{part}");
+                        throw new IOException(CoreText.F("分卷在合并过程中发生变化：{0}", "A volume changed while combining: {0}", part));
                     ulong readFromPart = 0;
                     int got;
                     while ((got = input.Read(buffer, 0, buffer.Length)) > 0)
@@ -386,17 +423,20 @@ public static class FileSplitter
                         WaitForControl(cancellationToken, control);
                         readFromPart += (ulong)got;
                         if (readFromPart > expected)
-                            throw new IOException($"分卷在合并过程中发生变化：{part}");
+                            throw new IOException(CoreText.F("分卷在合并过程中发生变化：{0}", "A volume changed while combining: {0}", part));
                         output.Write(buffer, 0, got);
                         hash?.AppendData(buffer, 0, got);
                         processed += (ulong)got;
                         progress?.Invoke(processed, total, part);
                     }
                     if (readFromPart != expected || (ulong)input.Length != expected)
-                        throw new IOException($"分卷在合并过程中发生变化：{part}");
+                        throw new IOException(CoreText.F("分卷在合并过程中发生变化：{0}", "A volume changed while combining: {0}", part));
                 }
                 if (processed != total)
-                    throw new IOException($"分卷合并未完成：已处理 {processed} 字节，应为 {total} 字节。");
+                    throw new IOException(CoreText.F(
+                        "分卷合并未完成：已处理 {0} 字节，应为 {1} 字节。",
+                        "Volume combine did not complete: processed {0} bytes, expected {1} bytes.",
+                        processed, total));
                 output.Flush(flushToDisk: true);
             }
 
@@ -405,9 +445,10 @@ public static class FileSplitter
                 var actualHash = Convert.ToHexString(hash!.GetHashAndReset()).ToLowerInvariant();
                 if (!string.Equals(actualHash, manifest.Sha256, StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new IOException(
-                        "分卷内容校验失败：合并数据的 SHA-256 与分卷清单不一致，分卷可能已损坏或被替换。" +
-                        $"（期望 {manifest.Sha256}，实际 {actualHash}）");
+                    throw new IOException(CoreText.F(
+                        "分卷内容校验失败：合并数据的 SHA-256 与分卷清单不一致，分卷可能已损坏或被替换。（期望 {0}，实际 {1}）",
+                        "Volume content verification failed: the SHA-256 of the combined data does not match the manifest; the volumes may be damaged or replaced. (expected {0}, got {1})",
+                        manifest.Sha256, actualHash));
                 }
             }
 
@@ -441,7 +482,7 @@ public static class FileSplitter
         {
             var info = new FileInfo(manifestPath);
             if (info.Length > MaxManifestBytes)
-                throw new IOException("分卷清单过大，已拒绝读取：" + manifestPath);
+                throw new IOException(CoreText.L("分卷清单过大，已拒绝读取：", "The volume manifest is too large and was refused: ") + manifestPath);
             text = File.ReadAllText(manifestPath);
         }
         catch (IOException)
@@ -450,7 +491,7 @@ public static class FileSplitter
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or NotSupportedException)
         {
-            throw new IOException("无法读取分卷清单：" + manifestPath, ex);
+            throw new IOException(CoreText.L("无法读取分卷清单：", "Could not read the volume manifest: ") + manifestPath, ex);
         }
 
         SplitManifest? manifest;
@@ -460,7 +501,7 @@ public static class FileSplitter
         }
         catch (JsonException ex)
         {
-            throw new IOException("分卷清单格式无效：" + manifestPath, ex);
+            throw new IOException(CoreText.L("分卷清单格式无效：", "Invalid volume manifest format: ") + manifestPath, ex);
         }
         if (manifest is null || manifest.Version != ManifestVersion ||
             manifest.Parts < 1 || manifest.Parts > 9999 ||
@@ -469,13 +510,13 @@ public static class FileSplitter
             manifest.Sha256.Length != 64 ||
             manifest.Sha256.Any(c => !Uri.IsHexDigit(c)))
         {
-            throw new IOException("分卷清单字段无效：" + manifestPath);
+            throw new IOException(CoreText.L("分卷清单字段无效：", "Invalid volume manifest fields: ") + manifestPath);
         }
         var expectedParts = manifest.TotalBytes == 0
             ? 1UL
             : (manifest.TotalBytes - 1) / manifest.VolumeBytes + 1;
         if (expectedParts != (ulong)manifest.Parts)
-            throw new IOException("分卷清单声明的分卷数量与总长度不一致：" + manifestPath);
+            throw new IOException(CoreText.L("分卷清单声明的分卷数量与总长度不一致：", "The volume count declared by the manifest is inconsistent with its total length: ") + manifestPath);
         return manifest;
     }
 

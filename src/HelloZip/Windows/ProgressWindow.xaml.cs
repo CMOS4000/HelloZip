@@ -31,6 +31,9 @@ public partial class ProgressWindow : Window
     private readonly Func<ProgressWindowContext, Task> _work;
     private readonly bool _countItems;
     private readonly uint _sizeUnit;
+    // Archive work runs in HelloZip.Worker.exe, so "background" must lower that process rather
+    // than the UI process. Null means the work itself runs in this process (copy/paste/split).
+    private readonly Func<bool, bool>? _backgroundPriority;
     private readonly Stopwatch _stopwatch = new();
     private readonly object _progressLock = new();
     private ProgressWindowContext _context = null!;
@@ -50,10 +53,12 @@ public partial class ProgressWindow : Window
 
     public ProgressWindow(
         Window? owner, string title, string description, Func<ProgressWindowContext, Task> work,
-        bool countItems = false, uint sizeUnit = 1)
+        bool countItems = false, uint sizeUnit = 1, Func<bool, bool>? backgroundPriority = null)
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        // Progress details scroll only when needed; the footer buttons stay fixed and reachable.
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         WindowAppearanceHelper.ApplyDialogOwner(this, owner);
         Title = title;
         TitleText.Text = title;
@@ -61,6 +66,7 @@ public partial class ProgressWindow : Window
         _work = work;
         _countItems = countItems;
         _sizeUnit = sizeUnit;
+        _backgroundPriority = backgroundPriority;
         if (_countItems)
         {
             // Paste/drag operations report item counts, not bytes: label them accordingly and
@@ -99,8 +105,8 @@ public partial class ProgressWindow : Window
             _finished = true;
             if (_backgroundMode)
             {
-                try { using var proc = Process.GetCurrentProcess(); proc.PriorityClass = _originalPriority; }
-                catch { }
+                _backgroundMode = false;
+                ApplyBackgroundMode(false);
             }
             // Never free the shared control memory here: a forced close (for example during
             // application shutdown) can happen while the background operation still polls it.
@@ -340,26 +346,41 @@ public partial class ProgressWindow : Window
 
     private void Background_Click(object sender, RoutedEventArgs e)
     {
+        var background = !_backgroundMode;
+        if (!ApplyBackgroundMode(background))
+            return;
+        _backgroundMode = background;
+        BackgroundButton.Content = background
+            ? LocalizationService.T("Progress.Foreground", "前台")
+            : LocalizationService.T("Progress.Background", "后台");
+    }
+
+    /// <summary>
+    /// Applies or clears background priority on the process that performs the work. The supplied
+    /// target is used for archive operations (the isolated worker); operations executed in this
+    /// process fall back to lowering the current process. Returns false when the change failed.
+    /// </summary>
+    private bool ApplyBackgroundMode(bool background)
+    {
+        if (_backgroundPriority is not null)
+            return _backgroundPriority(background);
         try
         {
             using var proc = Process.GetCurrentProcess();
-            if (!_backgroundMode)
+            if (background)
             {
                 _originalPriority = proc.PriorityClass;
                 proc.PriorityClass = ProcessPriorityClass.BelowNormal;
-                _backgroundMode = true;
-                BackgroundButton.Content = LocalizationService.T("Progress.Foreground", "前台");
             }
             else
             {
                 proc.PriorityClass = _originalPriority;
-                _backgroundMode = false;
-                BackgroundButton.Content = LocalizationService.T("Progress.Background", "后台");
             }
+            return true;
         }
         catch
         {
-            // Ignore if OS rejects priority change.
+            return false;
         }
     }
 
@@ -374,22 +395,22 @@ public partial class ProgressWindow : Window
     {
         if (_finished || _context is null)
             return;
-        var paused = _context.Control.IsPaused;
-        _context.Control.IsPaused = !paused;
+        var paused = !_context.Control.IsPaused;
+        _context.Control.IsPaused = paused;
         PauseButton.Content = paused
-            ? LocalizationService.T("Progress.Pause", "暂停")
-            : LocalizationService.T("Progress.Resume", "继续");
-        TaskbarProgress.ProgressState = paused ? TaskbarItemProgressState.Normal : TaskbarItemProgressState.Paused;
+            ? LocalizationService.T("Progress.Resume", "继续")
+            : LocalizationService.T("Progress.Pause", "暂停");
+        TaskbarProgress.ProgressState = paused ? TaskbarItemProgressState.Paused : TaskbarItemProgressState.Normal;
         if (paused)
+        {
+            CurrentFileText.Text = LocalizationService.T("Progress.Paused", "已暂停");
+        }
+        else
         {
             string? path;
             lock (_progressLock)
                 path = _lastPath;
             CurrentFileText.Text = path ?? "";
-        }
-        else
-        {
-            CurrentFileText.Text = LocalizationService.T("Progress.Paused", "已暂停");
         }
     }
 

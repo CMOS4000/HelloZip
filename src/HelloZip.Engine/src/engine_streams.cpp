@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bcrypt.h>
 #include <new>
+#include <winioctl.h>
 
 namespace {
 
@@ -171,6 +172,9 @@ public:
             nullptr, OPEN_EXISTING, flags, nullptr);
         return handle_ != INVALID_HANDLE_VALUE;
     }
+
+    // Takes ownership of an already-open (and validated) file handle.
+    void Adopt(HANDLE handle) noexcept { handle_ = handle; }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override
     {
@@ -499,6 +503,22 @@ HRESULT OpenInFileStream(
     return S_OK;
 }
 
+HRESULT CreateInFileStreamFromHandle(
+    HANDLE fileHandle, hz::IInStream** outStream)
+{
+    if (!outStream)
+        return E_POINTER;
+    *outStream = nullptr;
+    if (fileHandle == nullptr || fileHandle == INVALID_HANDLE_VALUE)
+        return E_HANDLE;
+    auto* stream = new (std::nothrow) InFileStream();
+    if (!stream)
+        return E_OUTOFMEMORY;
+    stream->Adopt(fileHandle);
+    *outStream = stream;
+    return S_OK;
+}
+
 HRESULT OpenRootDirectory(const std::wstring& rootPath, HANDLE* outHandle) noexcept
 {
     if (!outHandle)
@@ -751,13 +771,13 @@ long OpenLockFileRelative(
 
 HRESULT RenameOutFileStreamHandle(
     HANDLE fileHandle, HANDLE parentDirectory, const std::wstring& leafName,
-    bool replace) noexcept
+    bool replace, bool flushData) noexcept
 {
     if (fileHandle == INVALID_HANDLE_VALUE || fileHandle == nullptr ||
         parentDirectory == INVALID_HANDLE_VALUE || parentDirectory == nullptr ||
         leafName.empty() || leafName.find_first_of(L"\\/") != std::wstring::npos)
         return E_INVALIDARG;
-    if (!::FlushFileBuffers(fileHandle))
+    if (flushData && !::FlushFileBuffers(fileHandle))
         return HRESULT_FROM_WIN32(::GetLastError());
     // The destination is expressed as a leaf name relative to the guarded
     // parent directory handle (FILE_RENAME_INFO::RootDirectory). The kernel
@@ -803,8 +823,218 @@ HRESULT DeleteFileByHandle(HANDLE fileHandle) noexcept
     FILE_DISPOSITION_INFO disposition{};
     disposition.DeleteFile = TRUE;
     if (!::SetFileInformationByHandle(
-            fileHandle, FileDispositionInfo, &disposition, sizeof(disposition)))
-        return HRESULT_FROM_WIN32(::GetLastError());
+            fileHandle, FileDispositionInfo, &disposition, sizeof(disposition))) {
+        const DWORD error = ::GetLastError();
+        if (error != ERROR_ACCESS_DENIED)
+            return HRESULT_FROM_WIN32(error);
+        // A temporary hard link inherits READONLY from its target. Clearing READONLY
+        // on the shared inode would modify the target itself, so delete just this
+        // link name instead by ignoring the READONLY attribute for the disposition.
+        FILE_DISPOSITION_INFO_EX dispositionEx{};
+        dispositionEx.Flags = FILE_DISPOSITION_FLAG_DELETE |
+                              FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE;
+        if (!::SetFileInformationByHandle(
+                fileHandle, FileDispositionInfoEx, &dispositionEx, sizeof(dispositionEx)))
+            return HRESULT_FROM_WIN32(::GetLastError());
+    }
+    return S_OK;
+}
+
+HRESULT DeleteRegularFileRelative(
+    HANDLE parentDirectory, const std::wstring& leafName) noexcept
+{
+    if (parentDirectory == nullptr || parentDirectory == INVALID_HANDLE_VALUE ||
+        leafName.empty())
+        return E_INVALIDARG;
+    // Open the exact leaf relative to the guarded parent handle with
+    // OBJ_DONT_REPARSE + FILE_OPEN_REPARSE_POINT: reparse points are opened as
+    // themselves (never followed) and directories fail the non-directory option.
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    const NTSTATUS status = CreateRelative(
+        parentDirectory, leafName,
+        DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        kNtFileOpen, kNtFileNonDirectoryFile | kNtFileOpenReparsePoint |
+            kNtFileSynchronousIoNonAlert,
+        0, &handle);
+    if (status < 0)
+        return HResultFromNtStatus(status);
+    const HRESULT deleted = DeleteFileByHandle(handle);
+    ::CloseHandle(handle);
+    return deleted;
+}
+
+HRESULT OpenRegularFileRelativeValidated(
+    HANDLE parentDirectory, const std::wstring& leafName, ACCESS_MASK access,
+    HANDLE* outHandle, ULONG share) noexcept
+{
+    if (!outHandle)
+        return E_POINTER;
+    *outHandle = INVALID_HANDLE_VALUE;
+    if (parentDirectory == nullptr || parentDirectory == INVALID_HANDLE_VALUE ||
+        leafName.empty())
+        return E_INVALIDARG;
+    // OBJ_DONT_REPARSE (CreateRelative) plus FILE_OPEN_REPARSE_POINT guarantees a
+    // link/junction leaf is opened as itself and never followed to its target.
+    const NTSTATUS status = CreateRelative(
+        parentDirectory, leafName, access,
+        share,
+        kNtFileOpen, kNtFileNonDirectoryFile | kNtFileOpenReparsePoint |
+            kNtFileSynchronousIoNonAlert,
+        0, outHandle);
+    if (status < 0)
+        return HResultFromNtStatus(status);
+    FILE_ATTRIBUTE_TAG_INFO tag{};
+    if (!::GetFileInformationByHandleEx(
+            *outHandle, FileAttributeTagInfo, &tag, sizeof(tag))) {
+        const DWORD error = ::GetLastError();
+        ::CloseHandle(*outHandle);
+        *outHandle = INVALID_HANDLE_VALUE;
+        return HRESULT_FROM_WIN32(error);
+    }
+    if ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        ::CloseHandle(*outHandle);
+        *outHandle = INVALID_HANDLE_VALUE;
+        return HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE);
+    }
+    if ((tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        ::CloseHandle(*outHandle);
+        *outHandle = INVALID_HANDLE_VALUE;
+        return HRESULT_FROM_WIN32(ERROR_DIRECTORY);
+    }
+    return S_OK;
+}
+
+HRESULT OpenLeafObjectRelative(
+    HANDLE parentDirectory, const std::wstring& leafName, ACCESS_MASK access,
+    ULONG share, HANDLE* outHandle) noexcept
+{
+    if (!outHandle)
+        return E_POINTER;
+    *outHandle = INVALID_HANDLE_VALUE;
+    if (parentDirectory == nullptr || parentDirectory == INVALID_HANDLE_VALUE ||
+        leafName.empty())
+        return E_INVALIDARG;
+    // CreateRelative always sets OBJ_DONT_REPARSE. Together with FILE_OPEN_REPARSE_POINT
+    // the leaf is opened as itself: a symbolic link/junction becomes an inspectable
+    // reparse object and is never resolved to its target. FILE_NON_DIRECTORY_FILE is
+    // deliberately absent so directory reparse points (junctions/mount points) can be
+    // opened too; the caller decides from FileAttributeTagInfo what it actually got.
+    const NTSTATUS status = CreateRelative(
+        parentDirectory, leafName, access, share,
+        kNtFileOpen, kNtFileOpenReparsePoint | kNtFileSynchronousIoNonAlert,
+        0, outHandle);
+    if (status < 0) {
+        *outHandle = INVALID_HANDLE_VALUE;
+        return HResultFromNtStatus(status);
+    }
+    return S_OK;
+}
+
+HRESULT CreateSymbolicLinkHandleRelative(
+    HANDLE parentDirectory, const std::wstring& leafName,
+    const std::wstring& relativeTarget, HANDLE* outHandle) noexcept
+{
+    if (!outHandle)
+        return E_POINTER;
+    *outHandle = INVALID_HANDLE_VALUE;
+    if (relativeTarget.empty() || relativeTarget.size() > 4000 ||
+        relativeTarget.find(L'\0') != std::wstring::npos)
+        return E_INVALIDARG;
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    const HRESULT createHr = CreateOutFileHandleRelative(
+        parentDirectory, leafName, /*overwrite=*/false, &handle, FILE_SHARE_READ);
+    if (FAILED(createHr))
+        return createHr;
+
+    // IO_REPARSE_TAG_SYMLINK with SYMLINK_FLAG_RELATIVE. The substitute and print
+    // names both carry the normalized relative target; the kernel resolves it
+    // against the link's own directory.
+    struct alignas(4) SymlinkReparseData
+    {
+        ULONG ReparseTag;
+        USHORT ReparseDataLength;
+        USHORT Reserved;
+        USHORT SubstituteNameOffset;
+        USHORT SubstituteNameLength;
+        USHORT PrintNameOffset;
+        USHORT PrintNameLength;
+        ULONG Flags;
+        WCHAR PathBuffer[1];
+    };
+    static_assert(offsetof(SymlinkReparseData, PathBuffer) == 20,
+        "IO_REPARSE_TAG_SYMLINK header layout mismatch");
+    const size_t targetChars = relativeTarget.size();
+    const size_t oneNameBytes = (targetChars + 1) * sizeof(wchar_t);
+    const size_t reparseDataLength = 12 + oneNameBytes * 2;
+    if (reparseDataLength > 0xFFF0 || 8 + reparseDataLength > 16384) {
+        ::CloseHandle(handle);
+        return E_INVALIDARG;
+    }
+    std::vector<unsigned char> buffer(8 + reparseDataLength, 0);
+    auto* reparse = reinterpret_cast<SymlinkReparseData*>(buffer.data());
+    reparse->ReparseTag = IO_REPARSE_TAG_SYMLINK;
+    reparse->ReparseDataLength = static_cast<USHORT>(reparseDataLength);
+    reparse->SubstituteNameOffset = 0;
+    reparse->SubstituteNameLength = static_cast<USHORT>(targetChars * sizeof(wchar_t));
+    reparse->PrintNameOffset = static_cast<USHORT>(oneNameBytes);
+    reparse->PrintNameLength = static_cast<USHORT>(targetChars * sizeof(wchar_t));
+    reparse->Flags = 1; // SYMLINK_FLAG_RELATIVE
+    std::memcpy(reparse->PathBuffer, relativeTarget.c_str(), oneNameBytes);
+    std::memcpy(reparse->PathBuffer + targetChars + 1, relativeTarget.c_str(), oneNameBytes);
+    DWORD returned = 0;
+    if (!::DeviceIoControl(
+            handle, FSCTL_SET_REPARSE_POINT, buffer.data(),
+            static_cast<DWORD>(buffer.size()), nullptr, 0, &returned, nullptr)) {
+        const DWORD error = ::GetLastError();
+        DeleteFileByHandle(handle);
+        ::CloseHandle(handle);
+        return HRESULT_FROM_WIN32(error ? error : ERROR_GEN_FAILURE);
+    }
+    *outHandle = handle;
+    return S_OK;
+}
+
+HRESULT SetHardLinkRelative(
+    HANDLE existingFileHandle, HANDLE parentDirectory, const std::wstring& leafName,
+    bool replaceIfExists) noexcept
+{
+    if (existingFileHandle == nullptr || existingFileHandle == INVALID_HANDLE_VALUE ||
+        parentDirectory == nullptr || parentDirectory == INVALID_HANDLE_VALUE ||
+        leafName.empty() || leafName.size() > 0x7FFE ||
+        leafName.find_first_of(L"\\/") != std::wstring::npos)
+        return E_INVALIDARG;
+    // NT FILE_LINK_INFORMATION (class 11) has no public user-mode wrapper; the
+    // layout is stable on x64 (BOOLEAN, padding, HANDLE, ULONG, WCHAR[]).
+    struct FileLinkInformation
+    {
+        BOOLEAN ReplaceIfExists;
+        HANDLE RootDirectory;
+        ULONG FileNameLength;
+        WCHAR FileName[1];
+    };
+    static_assert(offsetof(FileLinkInformation, FileName) == 20,
+        "FILE_LINK_INFORMATION layout mismatch");
+    const size_t nameChars = leafName.size();
+    const size_t infoSize =
+        offsetof(FileLinkInformation, FileName) + (nameChars + 1) * sizeof(wchar_t);
+    std::vector<unsigned char> buffer(infoSize, 0);
+    auto* info = reinterpret_cast<FileLinkInformation*>(buffer.data());
+    info->ReplaceIfExists = replaceIfExists ? TRUE : FALSE;
+    info->RootDirectory = parentDirectory;
+    info->FileNameLength = static_cast<ULONG>(nameChars * sizeof(wchar_t));
+    std::memcpy(info->FileName, leafName.c_str(), (nameChars + 1) * sizeof(wchar_t));
+    static const NtSetInformationFileFn setInformation =
+        NtdllProcedure<NtSetInformationFileFn>("NtSetInformationFile");
+    if (!setInformation)
+        return HRESULT_FROM_WIN32(ERROR_CALL_NOT_IMPLEMENTED);
+    NtIoStatusBlock ioStatus{};
+    constexpr ULONG kFileLinkInformation = 11;
+    const NTSTATUS status = setInformation(
+        existingFileHandle, &ioStatus, buffer.data(), static_cast<ULONG>(buffer.size()),
+        kFileLinkInformation);
+    if (status < 0)
+        return HResultFromNtStatus(status);
     return S_OK;
 }
 
@@ -835,12 +1065,20 @@ HRESULT SetReadOnlyAttributeRelative(
         return HResultFromNtStatus(status);
     HRESULT result = S_OK;
     FILE_ATTRIBUTE_TAG_INFO tag{};
+    FILE_STANDARD_INFO standard{};
     if (!::GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof(tag))) {
         result = HRESULT_FROM_WIN32(::GetLastError());
     } else if ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
         result = HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE);
     } else if ((tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
         result = HRESULT_FROM_WIN32(ERROR_DIRECTORY);
+    } else if (!::GetFileInformationByHandleEx(handle, FileStandardInfo, &standard, sizeof(standard))) {
+        result = HRESULT_FROM_WIN32(::GetLastError());
+    } else if (standard.Directory || standard.NumberOfLinks != 1) {
+        // READONLY is an attribute of the inode, not of one name: clearing it on a
+        // hard-linked file would silently change every other link (SEC-03). Only an
+        // object that is demonstrably exclusive may have its attribute toggled here.
+        result = HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION);
     } else if (((tag.FileAttributes & FILE_ATTRIBUTE_READONLY) != 0) != readOnly) {
         FILE_BASIC_INFO basic{};
         if (!::GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof(basic))) {

@@ -58,6 +58,7 @@ internal static class Program
             ("password sources: --password-stdin, HZ_PASSWORD, priority and no echo", PasswordInputSources),
             ("output language selection --lang zh|en", LanguageSelection),
             ("diagnostics: --version --verbose and diag", DiagnosticsOutput),
+            ("delete/rename entries, combine volumes, quiet and progress", MaintenanceAndOutputOptions),
         };
 
         try
@@ -113,6 +114,136 @@ internal static class Program
         all[0] = _root;
         Array.Copy(parts, 0, all, 1, parts.Length);
         return Path.Combine(all);
+    }
+
+    private static void MaintenanceAndOutputOptions()
+    {
+        var dir = PathOf("maintenance");
+        Directory.CreateDirectory(dir);
+        var fileA = Path.Combine(dir, "alpha.txt");
+        var fileB = Path.Combine(dir, "beta.txt");
+        WriteText(fileA, "alpha-content");
+        WriteText(fileB, "beta-content");
+
+        // Create, delete by index and rename by index.
+        var archive = Path.Combine(dir, "demo.7z");
+        Expect(0, "create demo archive", "a", archive, fileA, fileB);
+        uint IndexOf(string name)
+        {
+            using var doc = Json(Expect(0, "list demo", "l", archive, "--json"));
+            foreach (var entry in doc.RootElement.GetProperty("entries").EnumerateArray())
+            {
+                var path = entry.GetProperty("path").GetString() ?? string.Empty;
+                if (string.Equals(path.Replace('\\', '/'), name, StringComparison.OrdinalIgnoreCase))
+                    return entry.GetProperty("index").GetUInt32();
+            }
+            throw new Exception($"entry '{name}' was not found in {archive}");
+        }
+        var betaIndex = IndexOf("beta.txt");
+        var deleteResult = Expect(0, "delete beta by index", "d", archive, betaIndex.ToString());
+        Check(deleteResult.StandardOutput.Contains("已删除条目", StringComparison.Ordinal), "delete status message");
+        using (var doc = Json(Expect(0, "list after delete", "l", archive, "--json")))
+        {
+            var paths = doc.RootElement.GetProperty("entries").EnumerateArray()
+                .Select(e => e.GetProperty("path").GetString() ?? string.Empty).ToList();
+            Check(!paths.Any(p => p.Equals("beta.txt", StringComparison.OrdinalIgnoreCase)), "deleted entry must be gone");
+            Check(paths.Any(p => p.Equals("alpha.txt", StringComparison.OrdinalIgnoreCase)), "remaining entry must stay");
+        }
+        var alphaIndex = IndexOf("alpha.txt");
+        var renameResult = Expect(0, "rename alpha", "rn", archive, alphaIndex.ToString(), "renamed-alpha.txt");
+        Check(renameResult.StandardOutput.Contains("已重命名条目", StringComparison.Ordinal), "rename status message");
+        IndexOf("renamed-alpha.txt");
+        var renamedOut = Path.Combine(dir, "renamed-out");
+        Expect(0, "extract renamed archive", "x", archive, "-o", renamedOut);
+        Equal("alpha-content", ReadText(Path.Combine(renamedOut, "renamed-alpha.txt")), "renamed content preserved");
+
+        // Usage errors for d/rn/combine.
+        Equal(2, RunCli("d", archive).ExitCode, "d without indices must exit 2");
+        Equal(2, RunCli("d", archive, "not-a-number").ExitCode, "d with invalid index must exit 2");
+        Equal(2, RunCli("rn", archive, "0").ExitCode, "rn with missing target must exit 2");
+        Equal(2, RunCli("rn", archive, "bad", "x.txt").ExitCode, "rn with invalid index must exit 2");
+        Equal(2, RunCli("combine", Path.Combine(dir, "not-a-volume.bin")).ExitCode, "combine requires .001");
+        Equal(2, RunCli("combine").ExitCode, "combine requires a path");
+        var help = Expect(0, "help lists new commands", "--help");
+        foreach (var needle in new[] { "hz d ", "hz rn ", "hz combine", "--quiet", "--progress" })
+            Check(help.StandardOutput.Contains(needle, StringComparison.Ordinal), $"help must document {needle}");
+        var enHelp = Expect(0, "english help lists new commands", "--help", "--lang", "en");
+        Check(enHelp.StandardOutput.Contains("hz combine", StringComparison.Ordinal) &&
+              enHelp.StandardOutput.Contains("--progress", StringComparison.Ordinal), "English help documents new commands");
+
+        // Encrypted archive mutations verify the password and exit 3 on failure without modifying the file.
+        var secure = Path.Combine(dir, "secure.7z");
+        const string right = "mutation-right-pw";
+        const string wrong = "mutation-wrong-pw";
+        Expect(0, "create encrypted archive", "a", secure, fileA, "-p", right, "--he");
+        var secureHash = Sha256File(secure);
+        Equal(3, RunCli("d", secure, "0", "-p", wrong).ExitCode, "wrong password delete exits 3");
+        Equal(3, RunCli("rn", secure, "0", "x.txt", "-p", wrong).ExitCode, "wrong password rename exits 3");
+        Equal(secureHash, Sha256File(secure), "failed mutations must leave the archive unchanged");
+        Expect(0, "rename encrypted archive", "rn", secure, "0", "secret-renamed.txt", "-p", right);
+        Expect(0, "test encrypted archive after rename", "t", secure, "-p", right);
+        Expect(0, "delete encrypted archive entry", "d", secure, "0", "-p", right);
+        Expect(0, "test encrypted archive after delete", "t", secure, "-p", right);
+
+        // --quiet suppresses success status output; --progress writes to stderr and keeps stdout status.
+        var quietArchive = Path.Combine(dir, "quiet.7z");
+        var quietCreate = Expect(0, "quiet create", "a", quietArchive, fileA, "--quiet");
+        Check(string.IsNullOrWhiteSpace(quietCreate.StandardOutput), "quiet create must not print a status line");
+        Check(string.IsNullOrWhiteSpace(quietCreate.StandardError), "quiet create without --progress must keep stderr clean");
+        Check(File.Exists(quietArchive), "quiet create still produces the archive");
+        var quietTest = Expect(0, "quiet test", "t", quietArchive, "--quiet");
+        Check(string.IsNullOrWhiteSpace(quietTest.StandardOutput), "quiet test must not print a status line");
+        var quietOut = Path.Combine(dir, "quiet-out");
+        var quietExtract = Expect(0, "quiet extract", "x", quietArchive, "-o", quietOut, "--quiet");
+        Check(string.IsNullOrWhiteSpace(quietExtract.StandardOutput), "quiet extract must not print a status line");
+        Equal("alpha-content", ReadText(Path.Combine(quietOut, "alpha.txt")), "quiet extraction content");
+        Equal(2, RunCli("t", quietArchive, "--quiet", "--progress").ExitCode, "--quiet and --progress conflict must exit 2");
+
+        var progressArchive = Path.Combine(dir, "progress.7z");
+        var progressCreate = Expect(0, "progress create", "a", progressArchive, fileA, "--progress");
+        Check(progressCreate.StandardOutput.Contains("已创建", StringComparison.Ordinal), "progress mode keeps the success status");
+        Check(progressCreate.StandardError.Contains("进度", StringComparison.Ordinal), "progress create writes progress to stderr");
+        var progressOut = Path.Combine(dir, "progress-out");
+        var progressExtract = Expect(0, "progress extract", "x", progressArchive, "-o", progressOut, "--progress");
+        Check(progressExtract.StandardError.Contains("进度", StringComparison.Ordinal), "progress extract writes progress to stderr");
+        var progressTest = Expect(0, "progress test", "t", progressArchive, "--progress");
+        Check(progressTest.StandardError.Contains("进度", StringComparison.Ordinal), "progress test writes progress to stderr");
+
+        // Combine volumes (with manifest validation) and its English/quiet/progress behavior.
+        var volumeSource = Path.Combine(dir, "volume-source.bin");
+        var payloadBytes = new byte[350 * 1024];
+        new Random(20261226).NextBytes(payloadBytes);
+        File.WriteAllBytes(volumeSource, payloadBytes);
+        var volumeDir = Path.Combine(dir, "volumes");
+        Directory.CreateDirectory(volumeDir);
+        var volumes = FileSplitter.Split(volumeSource, volumeDir, 100 * 1024);
+        Equal(4, volumes, "split should produce four volumes");
+        var firstVolume = Path.Combine(volumeDir, "volume-source.bin.001");
+        // FileSplitter.Split writes next to the source file name inside the output directory.
+        var combined = Path.Combine(dir, "combined.bin");
+        var combineResult = Expect(0, "combine volumes", "combine", firstVolume, "-o", combined);
+        Check(combineResult.StandardOutput.Contains("合并完成", StringComparison.Ordinal), "combine status message");
+        Equal(Sha256File(volumeSource), Sha256File(combined), "combined content matches source");
+        var combinedProgress = Path.Combine(dir, "combined-progress.bin");
+        var combineProgress = Expect(0, "combine with progress", "combine", firstVolume, "-o", combinedProgress, "--progress");
+        Check(combineProgress.StandardError.Contains("进度", StringComparison.Ordinal), "combine progress writes to stderr");
+        var combinedEnglish = Path.Combine(dir, "combined-en.bin");
+        var combineEnglish = Expect(0, "combine english progress", "combine", firstVolume, "-o", combinedEnglish, "--progress", "--lang", "en");
+        Check(combineEnglish.StandardError.Contains("Progress", StringComparison.Ordinal), "English progress label");
+        var combinedQuiet = Path.Combine(dir, "combined-quiet.bin");
+        var combineQuiet = Expect(0, "combine quiet", "combine", firstVolume, "-o", combinedQuiet, "--quiet");
+        Check(string.IsNullOrWhiteSpace(combineQuiet.StandardOutput), "quiet combine must not print a status line");
+
+        // Damaged/incomplete volume set fails with exit 1 and an English Core message under --lang en.
+        var brokenFirst = Path.Combine(dir, "broken.bin.001");
+        File.Copy(firstVolume, brokenFirst);
+        File.Copy(Path.Combine(volumeDir, "volume-source.bin.002"), Path.Combine(dir, "broken.bin.002"));
+        File.Copy(Path.Combine(volumeDir, "volume-source.bin.hz-parts.json"), Path.Combine(dir, "broken.bin.hz-parts.json"));
+        var missing = RunCli("combine", brokenFirst, "-o", Path.Combine(dir, "broken-out.bin"), "--lang", "en");
+        Equal(1, missing.ExitCode, "combine of an incomplete volume set must exit 1");
+        Check(!missing.StandardError.Any(c => c >= '\u4e00' && c <= '\u9fff'), "English combine error must not contain Chinese: " + missing.StandardError);
+        Check(missing.StandardError.Contains("missing", StringComparison.OrdinalIgnoreCase), "English combine error explains missing volumes: " + missing.StandardError);
+        Check(!File.Exists(Path.Combine(dir, "broken-out.bin")), "failed combine must not leave an output file");
     }
 
     private static void WriteText(string path, string content)
@@ -236,6 +367,68 @@ internal static class Program
         Expect(2, "whitespace dict", "a", PathOf("out.7z"), PathOf("input.txt"), "-d", "   ");
         Expect(2, "whitespace volume", "a", PathOf("out.7z"), PathOf("input.txt"), "-v", "   ");
         Expect(2, "formats rejects positionals", "formats", "extra");
+
+        // CLI-02: a repeated option is a usage error (exit 2), including short/long aliases
+        // and repeated flags. Values must never be silently overwritten and no file is touched.
+        var duplicateCases = new[]
+        {
+            new[] { "x", PathOf("missing.zip"), "-o", "first-out", "-o", "second-out" },
+            new[] { "x", PathOf("missing.zip"), "-o", "first-out", "--output", "second-out" },
+            new[] { "x", PathOf("missing.zip"), "-p", "first-pw", "--password", "second-pw" },
+            new[] { "x", PathOf("missing.zip"), "-p", "first-pw", "-p", "second-pw" },
+            new[] { "a", PathOf("dup-out.zip"), PathOf("input.txt"), "-f", "zip", "--format", "zip" },
+            new[] { "a", PathOf("dup-out.zip"), PathOf("input.txt"), "-f", "zip", "-f", "zip" },
+            new[] { "h", PathOf("missing.txt"), "-a", "sha1", "--algo", "sha256" },
+            new[] { "x", PathOf("missing.zip"), "--overwrite", "--overwrite" },
+            new[] { "l", PathOf("missing.7z"), "--lang", "zh", "--lang", "en" },
+        };
+        foreach (var duplicateArgs in duplicateCases)
+        {
+            var duplicate = RunCli(duplicateArgs);
+            Equal(2, duplicate.ExitCode, "repeated option must be a usage error: " + string.Join(" ", duplicateArgs) + "\n" + duplicate.Both);
+            Check(duplicate.StandardError.Contains("重复", StringComparison.Ordinal) ||
+                  duplicate.StandardError.Contains("more than once", StringComparison.Ordinal),
+                "repeated option error should explain the repetition: " + duplicate.Both);
+            Check(!File.Exists(PathOf("dup-out.zip")), "a rejected duplicate option must not create an output file");
+        }
+
+        // The same spellings after a standalone "--" are literal file names, not options.
+        WriteText(PathOf("-a"), "literal dash-a content");
+        var literalDashA = Expect(0, "hash literal -a path after --", "h", "--", "-a");
+        Check(literalDashA.StandardOutput.Contains("  -a", StringComparison.Ordinal), "the literal path after -- is hashed as a positional");
+
+        // Top-level help/version tails are validated explicitly; they must not silently ignore
+        // repeated switches or unexpected trailing arguments. The documented forms keep working.
+        Expect(2, "duplicate top-level --help", "--help", "--help");
+        Expect(2, "duplicate top-level help alias", "-h", "help");
+        Expect(2, "top-level help with an extra argument", "--help", "extra");
+        Expect(2, "duplicate --verbose after --version", "--version", "--verbose", "--verbose");
+        Expect(2, "unknown option after --version", "--version", "--verbose", "--bogus");
+        Expect(2, "help combined with version", "--version", "--help");
+        Expect(0, "top-level help command", "help");
+        Expect(0, "top-level -h alias", "-h");
+        Expect(0, "top-level version command", "version");
+        var verboseVersion = Expect(0, "--version --verbose", "--version", "--verbose");
+        Check(verboseVersion.StandardOutput.Contains("HelloZip diagnostics", StringComparison.Ordinal),
+            "--version --verbose must still print diagnostics");
+        Check(verboseVersion.StandardOutput.StartsWith("hz " + expectedVersion, StringComparison.Ordinal),
+            "--version --verbose must still start with the version line");
+        Expect(0, "version command with --verbose", "version", "--verbose");
+        var helpWithTrailingLanguage = Expect(0, "--help --lang en", "--help", "--lang", "en");
+        Check(helpWithTrailingLanguage.StandardOutput.Contains("Top-level help/version", StringComparison.Ordinal),
+            "--help --lang en still works and prints the English tail-validation contract");
+
+        // The help documents both new contracts.
+        Check(help.StandardOutput.Contains("重复选项", StringComparison.Ordinal) &&
+              help.StandardOutput.Contains("顶层 help/version", StringComparison.Ordinal) &&
+              help.StandardOutput.Contains("--json 有意保留原始字符串", StringComparison.Ordinal),
+            "Chinese help must document duplicate-option rejection and raw-JSON/escaped-text behavior");
+        var englishHelp = Expect(0, "--lang en --help", "--lang", "en", "--help");
+        Check(englishHelp.StandardOutput.Contains("Top-level help/version", StringComparison.Ordinal) &&
+              englishHelp.StandardOutput.Contains("at most once", StringComparison.Ordinal) &&
+              englishHelp.StandardOutput.Contains("bidirectional format characters", StringComparison.Ordinal) &&
+              englishHelp.StandardOutput.Contains("--json deliberately keeps raw string values", StringComparison.Ordinal),
+            "English help must document duplicate-option rejection and raw-JSON/escaped-text behavior");
     }
 
     private static void FormatsCapabilities()
@@ -886,6 +1079,98 @@ internal static class Program
         Check(!ctrl.StandardOutput.Contains('\u001b'), "raw ESC must not reach stdout");
         Check(ctrl.StandardOutput.Contains("\\x1B", StringComparison.Ordinal), "ESC is escaped visibly");
         Check(ctrl.StandardOutput.Contains("\\x0A", StringComparison.Ordinal), "newline is escaped visibly");
+
+        // 2b) CLI-01: bidi format characters (RLO and friends) in untrusted paths/names are
+        // escaped in every human-readable output: hash, create, list, test, extract, delete,
+        // rename, combine, and error/usage messages. JSON keeps the raw strings on purpose.
+        void CheckEscapedBidi(CliResult result, string context)
+        {
+            var forbidden = new[]
+            {
+                '\u202A', '\u202B', '\u202C', '\u202D', '\u202E',
+                '\u2066', '\u2067', '\u2068', '\u2069', '\u200E', '\u200F', '\u061C', '\u2028', '\u2029',
+            };
+            Check(result.StandardOutput.IndexOfAny(forbidden) < 0 && result.StandardError.IndexOfAny(forbidden) < 0,
+                context + ": raw control/bidi characters must not reach stdout/stderr\n" + result.Both);
+            Check(result.StandardOutput.Contains("\\u202E", StringComparison.Ordinal) ||
+                  result.StandardError.Contains("\\u202E", StringComparison.Ordinal),
+                context + ": RLO must be shown as the visible escape \\u202E\n" + result.Both);
+        }
+
+        var bidiDir = Path.Combine(dir, "bidi");
+        var bidiRoot = Path.Combine(bidiDir, "rlo\u202Eroot");
+        Directory.CreateDirectory(bidiRoot);
+        var bidiFirst = Path.Combine(bidiRoot, "in\u202Eput.txt");
+        var bidiSecond = Path.Combine(bidiRoot, "second.txt");
+        WriteText(bidiFirst, "bidi one");
+        WriteText(bidiSecond, "bidi two");
+        var bidiArchive = Path.Combine(bidiRoot, "bid\u202Earchive.zip");
+
+        var bidiHash = Expect(0, "hash RLO file", "h", bidiFirst);
+        CheckEscapedBidi(bidiHash, "hash output");
+
+        var bidiCreate = Expect(0, "create archive in RLO path", "a", bidiArchive, bidiFirst, bidiSecond);
+        CheckEscapedBidi(bidiCreate, "create status");
+        Check(File.Exists(bidiArchive), "archive with RLO characters in its path still works");
+
+        var bidiList = Expect(0, "list RLO archive", "l", bidiArchive);
+        CheckEscapedBidi(bidiList, "human list output");
+        var bidiJson = Expect(0, "list RLO archive as JSON", "l", bidiArchive, "--json");
+        using (var doc = Json(bidiJson))
+        {
+            Check(doc.RootElement.GetProperty("entries").EnumerateArray().Any(e =>
+                    e.GetProperty("path").GetString()!.Contains('\u202E', StringComparison.Ordinal)),
+                "--json must preserve raw path strings (documented exception to terminal escaping)");
+        }
+
+        var bidiTest = Expect(0, "test RLO archive", "t", bidiArchive);
+        CheckEscapedBidi(bidiTest, "test status");
+        var bidiOut = Path.Combine(bidiRoot, "out\u202Edir");
+        var bidiExtract = Expect(0, "extract RLO archive", "x", bidiArchive, "-o", bidiOut);
+        CheckEscapedBidi(bidiExtract, "extract status");
+        Check(File.Exists(Path.Combine(bidiOut, "in\u202Eput.txt")), "extraction keeps the literal RLO file name");
+        var bidiRename = Expect(0, "rename RLO archive entry", "rn", bidiArchive, "1", "renamed\u202Eentry.txt");
+        CheckEscapedBidi(bidiRename, "rename status");
+        var bidiDelete = Expect(0, "delete RLO archive entry", "d", bidiArchive, "1");
+        CheckEscapedBidi(bidiDelete, "delete status");
+
+        // Usage errors quote the offending untrusted path; they must be escaped as well.
+        var bidiSelfEmbed = RunCli("a", bidiFirst, bidiFirst);
+        Equal(2, bidiSelfEmbed.ExitCode, "output equal to input must be a usage error\n" + bidiSelfEmbed.Both);
+        CheckEscapedBidi(bidiSelfEmbed, "usage error text");
+        var bidiFailure = RunCli("l", Path.Combine(bidiRoot, "missing\u202Earchive.zip"));
+        Equal(1, bidiFailure.ExitCode, "missing archive must be an operation failure\n" + bidiFailure.Both);
+        Check(!bidiFailure.StandardError.Contains('\u202E'), "failure error text must not contain a raw RLO");
+
+        // Diagnostics embed the application directory: run a private copy of the CLI from an RLO path.
+        var bidiBin = Path.Combine(dir, "bin\u202Edir");
+        var cliBin = Path.GetDirectoryName(_hzPath)!;
+        foreach (var sourceFile in Directory.EnumerateFiles(cliBin, "*", SearchOption.AllDirectories))
+        {
+            var destinationFile = Path.Combine(bidiBin, Path.GetRelativePath(cliBin, sourceFile));
+            Directory.CreateDirectory(Path.GetDirectoryName(destinationFile)!);
+            File.Copy(sourceFile, destinationFile, overwrite: true);
+        }
+        var bidiDiag = RunTool(Path.Combine(bidiBin, "hz.exe"), "diag");
+        Equal(0, bidiDiag.ExitCode, "diag from an RLO install path must succeed\n" + bidiDiag.Both);
+        CheckEscapedBidi(bidiDiag, "diagnostics output");
+        Check(bidiDiag.StandardOutput.Contains("HelloZip diagnostics", StringComparison.Ordinal) &&
+              bidiDiag.StandardOutput.Contains("abi=3", StringComparison.Ordinal),
+            "diagnostics keeps its report content while escaping paths");
+
+        // Combine status prints the output path.
+        var bidiVolumeDir = Path.Combine(bidiRoot, "volumes\u202Ehere");
+        var bidiVolumeSource = Path.Combine(bidiDir, "volume-source.bin");
+        var bidiVolumeBytes = new byte[40_000];
+        new Random(7).NextBytes(bidiVolumeBytes);
+        File.WriteAllBytes(bidiVolumeSource, bidiVolumeBytes);
+        var bidiVolumeCount = FileSplitter.Split(bidiVolumeSource, bidiVolumeDir, 16 * 1024);
+        Check(bidiVolumeCount >= 2, "RLO combine fixture should produce multiple volumes");
+        var bidiFirstVolume = Path.Combine(bidiVolumeDir, "volume-source.bin.001");
+        var bidiCombined = Path.Combine(bidiRoot, "comb\u202Eined.bin");
+        var bidiCombine = Expect(0, "combine volumes under RLO path", "combine", bidiFirstVolume, "-o", bidiCombined);
+        CheckEscapedBidi(bidiCombine, "combine status");
+        Equal(Sha256File(bidiVolumeSource), Sha256File(bidiCombined), "RLO-path combine content matches source");
 
         // 3) CLI extraction propagates Zone.Identifier to extracted files.
         var zoneSrc = Path.Combine(dir, "zone-payload.txt");

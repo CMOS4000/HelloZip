@@ -4,6 +4,8 @@
     <None Include="$(MSBuildThisFileDirectory)..\artifacts\native\x64\$(Configuration)\HelloZip.Engine.dll" Link="engine\HelloZip.Engine.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(MSBuildThisFileDirectory)..\native\x64\7z.dll" Link="engine\7z.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(MSBuildThisFileDirectory)..\native\x64\7z-official.dll" Link="engine\7z-official.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\native\x64\7z.sfx" Link="engine\7z.sfx" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\native\x64\7zCon.sfx" Link="engine\7zCon.sfx" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(MSBuildThisFileDirectory)..\native\x64\License.txt" Link="licenses\7z-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(MSBuildThisFileDirectory)..\native\x64\License-7z-official.txt" Link="licenses\7z-LICENSE-official.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(MSBuildThisFileDirectory)..\third_party\7zip-zstd\readme.txt" Link="licenses\7z-README.txt" CopyToOutputDirectory="PreserveNewest" />

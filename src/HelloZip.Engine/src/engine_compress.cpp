@@ -160,13 +160,145 @@ HRESULT AppendDirectoryContents(
     return S_OK;
 }
 
+// One validated anchor per caller-supplied input root (SEC-05). The handle is opened at
+// scan time from the exact root path the caller named (so junctions or mounted folders
+// ABOVE the root - a profile junction, a mounted-folder ancestor, etc. - are honoured
+// exactly as before) and the root object itself is verified to be a plain, non-reparse
+// directory or regular file. Every descendant read is opened relative to this held handle
+// and rejects reparse points at each component below the root.
+struct ScanRootAnchor
+{
+    HANDLE rootHandle = INVALID_HANDLE_VALUE;
+    std::wstring archivePath; // root's archive name; prefix of descendant archive paths
+    bool isDirectory = false;
+
+    ScanRootAnchor() = default;
+    ScanRootAnchor(HANDLE handle, const std::wstring& path, bool directory)
+        : rootHandle(handle), archivePath(path), isDirectory(directory) {}
+    ~ScanRootAnchor()
+    {
+        if (rootHandle != INVALID_HANDLE_VALUE && rootHandle != nullptr)
+            ::CloseHandle(rootHandle);
+    }
+    ScanRootAnchor(const ScanRootAnchor&) = delete;
+    ScanRootAnchor& operator=(const ScanRootAnchor&) = delete;
+    ScanRootAnchor(ScanRootAnchor&& other) noexcept
+        : rootHandle(other.rootHandle), archivePath(std::move(other.archivePath)),
+          isDirectory(other.isDirectory)
+    {
+        other.rootHandle = INVALID_HANDLE_VALUE;
+    }
+    ScanRootAnchor& operator=(ScanRootAnchor&& other) noexcept
+    {
+        if (this != &other) {
+            if (rootHandle != INVALID_HANDLE_VALUE && rootHandle != nullptr)
+                ::CloseHandle(rootHandle);
+            rootHandle = other.rootHandle;
+            archivePath = std::move(other.archivePath);
+            isDirectory = other.isDirectory;
+            other.rootHandle = INVALID_HANDLE_VALUE;
+        }
+        return *this;
+    }
+};
+
+// Opens and holds the anchor for one input root. The root is opened with
+// FILE_FLAG_OPEN_REPARSE_POINT: ancestors are resolved normally (legitimate junction or
+// mounted-folder ancestors are fine), while the root object itself must be a plain
+// directory (directory input) or a plain regular file (file input); a root that is itself
+// a symlink/junction is rejected. The handle is held for the whole creation so the root
+// cannot be renamed/replaced while its descendants are being read.
+HRESULT OpenScanRootAnchor(
+    const std::wstring& absolute, bool isDirectory, HANDLE* outHandle)
+{
+    if (!outHandle)
+        return E_POINTER;
+    *outHandle = INVALID_HANDLE_VALUE;
+    const DWORD access = isDirectory
+        ? (FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+        : FILE_GENERIC_READ;
+    const DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT |
+        (isDirectory ? FILE_FLAG_BACKUP_SEMANTICS : 0);
+    HANDLE handle = ::CreateFileW(
+        ToExtendedPath(absolute).c_str(), access,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, flags, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return HRESULT_FROM_WIN32(::GetLastError());
+    FILE_ATTRIBUTE_TAG_INFO tag{};
+    if (!::GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof(tag))) {
+        const DWORD error = ::GetLastError();
+        ::CloseHandle(handle);
+        return HRESULT_FROM_WIN32(error);
+    }
+    if ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        ::CloseHandle(handle);
+        return HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE);
+    }
+    if (((tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != isDirectory) {
+        ::CloseHandle(handle);
+        return HRESULT_FROM_WIN32(ERROR_DIRECTORY);
+    }
+    *outHandle = handle;
+    return S_OK;
+}
+
+// Finds the scan anchor that covers an item's archive path. Directory roots cover their
+// own descendants (archivePath prefix + '/'); a file root covers exactly its own entry.
+// The longest matching root wins when roots overlap.
+const ScanRootAnchor* FindScanRootAnchor(
+    const std::vector<ScanRootAnchor>* roots, const std::wstring& archivePath)
+{
+    if (!roots)
+        return nullptr;
+    const ScanRootAnchor* best = nullptr;
+    for (const auto& root : *roots) {
+        bool matches = false;
+        if (root.isDirectory) {
+            matches = archivePath.size() > root.archivePath.size() &&
+                archivePath.compare(0, root.archivePath.size(), root.archivePath) == 0 &&
+                archivePath[root.archivePath.size()] == L'/';
+        } else {
+            matches = archivePath == root.archivePath;
+        }
+        if (matches && (!best || root.archivePath.size() > best->archivePath.size()))
+            best = &root;
+    }
+    return best;
+}
+
+// Validates an opened input file handle against what the scan recorded for it: a
+// non-reparse, non-directory regular file whose logical size and last-write time are
+// unchanged. The content is read from this handle; no path is resolved again.
+HRESULT ValidateScannedInputHandle(
+    HANDLE fileHandle, uint64_t expectedSize, uint64_t expectedMtime)
+{
+    FILE_ATTRIBUTE_TAG_INFO tag{};
+    FILE_STANDARD_INFO standard{};
+    FILE_BASIC_INFO basic{};
+    if (!::GetFileInformationByHandleEx(fileHandle, FileAttributeTagInfo, &tag, sizeof(tag)) ||
+        !::GetFileInformationByHandleEx(fileHandle, FileStandardInfo, &standard, sizeof(standard)) ||
+        !::GetFileInformationByHandleEx(fileHandle, FileBasicInfo, &basic, sizeof(basic))) {
+        return HRESULT_FROM_WIN32(::GetLastError());
+    }
+    if ((tag.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0 ||
+        standard.Directory) {
+        return HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE);
+    }
+    if (static_cast<uint64_t>(standard.EndOfFile.QuadPart) != expectedSize ||
+        static_cast<uint64_t>(basic.LastWriteTime.QuadPart) != expectedMtime) {
+        return HRESULT_FROM_WIN32(ERROR_FILE_INVALID);
+    }
+    return S_OK;
+}
+
 HRESULT CollectInputItems(
     HZ_Engine* engine, const wchar_t* const* inputPaths, uint32_t inputCount,
-    std::vector<InputItem>* outItems)
+    std::vector<InputItem>* outItems, std::vector<ScanRootAnchor>* outRoots)
 {
-    if (!engine || !inputPaths || inputCount == 0 || !outItems)
+    if (!engine || !inputPaths || inputCount == 0 || !outItems || !outRoots)
         return E_INVALIDARG;
     outItems->clear();
+    outRoots->clear();
     std::set<std::wstring> seen;
     for (uint32_t i = 0; i < inputCount; ++i) {
         if (!inputPaths[i] || !inputPaths[i][0]) {
@@ -201,6 +333,20 @@ HRESULT CollectInputItems(
                 absolute.c_str());
         }
         const bool isDir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        // Capture the verified anchor for this root now, while the path refers to the
+        // object the listing is about to enumerate. Ancestor junctions/mounted folders
+        // above the named root are resolved by the OS as part of this open; the root
+        // object itself must be plain (non-reparse). Held until creation finishes.
+        HANDLE rootHandle = INVALID_HANDLE_VALUE;
+        const HRESULT anchorHr = OpenScanRootAnchor(absolute, isDir, &rootHandle);
+        if (FAILED(anchorHr)) {
+            return FailEngine(
+                engine, anchorHr,
+                L"Could not safely open input root '%s' for reading: it is missing, is a "
+                L"reparse point, or cannot be inspected (%s)",
+                absolute.c_str(), FormatHResult(anchorHr).c_str());
+        }
+        outRoots->emplace_back(rootHandle, name, isDir);
         InputItem root;
         root.archivePath = name;
         root.fullPath = absolute;
@@ -226,6 +372,132 @@ HRESULT CollectInputItems(
     return S_OK;
 }
 
+// Opens a scanned input file for archiving and wraps the already-open handle in an
+// IInStream (SEC-05). The trust anchor is the root the caller selected, captured at scan
+// time (ScanRootAnchor): an ancestor junction or mounted folder above that root is not
+// re-validated and cannot break legitimate archives, while nothing below the root can be
+// redirected by a reparse point:
+//   * a regular-file root: the held, scan-validated handle is duplicated (the anchor stays
+//     open for the whole creation) and the duplicate is reset to offset 0;
+//   * a descendant of a directory root: intermediate components are opened relative to
+//     the held root handle with OpenDirectoryRelative (plain directories only; a reparse
+//     point is rejected at every level below the root) and the leaf is opened relative to
+//     its validated parent with OBJ_DONT_REPARSE + FILE_OPEN_REPARSE_POINT +
+//     FileAttributeTagInfo;
+//   * the opened handle's size and last-write time must still equal what the scan
+//     recorded (a same-size/timestamp replacement is not distinguished - the metadata is
+//     unchanged - but every reparse-point substitution below the root is refused);
+//   * 7-Zip receives a stream that owns the opened handle and reads only from it. No path
+//     is resolved again for the content, so swapping a name after the open cannot redirect
+//     the bytes that enter the archive.
+HRESULT OpenScannedInputFile(
+    const std::vector<ScanRootAnchor>& roots, const InputItem& item,
+    hz::IInStream** outStream)
+{
+    if (!outStream)
+        return E_POINTER;
+    *outStream = nullptr;
+    const ScanRootAnchor* root = FindScanRootAnchor(&roots, item.archivePath);
+    if (!root || root->rootHandle == INVALID_HANDLE_VALUE)
+        return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    HANDLE fileHandle = INVALID_HANDLE_VALUE;
+    HRESULT hr = S_OK;
+    if (!root->isDirectory) {
+        // A single-file input root. Its anchor handle is already the validated object;
+        // duplicate it so the stream owns an independent handle, and reset the (shared)
+        // file pointer before handing it to 7-Zip. Every read still targets the scan-time
+        // object, not a later path resolution.
+        if (!::DuplicateHandle(
+                ::GetCurrentProcess(), root->rootHandle, ::GetCurrentProcess(),
+                &fileHandle, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+            return HRESULT_FROM_WIN32(::GetLastError());
+        }
+        LARGE_INTEGER zero{};
+        if (!::SetFilePointerEx(fileHandle, zero, nullptr, FILE_BEGIN)) {
+            const DWORD error = ::GetLastError();
+            ::CloseHandle(fileHandle);
+            return HRESULT_FROM_WIN32(error ? error : ERROR_SEEK);
+        }
+        hr = ValidateScannedInputHandle(fileHandle, item.size, item.mtime);
+        if (FAILED(hr)) {
+            ::CloseHandle(fileHandle);
+            return hr;
+        }
+    } else {
+        // A descendant of a directory root: the archive path below the root consists of
+        // scan-produced names joined with '/'. Walk its directory components from the held
+        // root handle; every component must be a plain directory (a junction or symlink
+        // placed below the root after the scan is rejected here).
+        const std::wstring& archivePath = item.archivePath;
+        const std::wstring relative = archivePath.substr(root->archivePath.size() + 1);
+        if (relative.empty())
+            return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+        std::vector<std::wstring> parts;
+        size_t start = 0;
+        while (start <= relative.size()) {
+            size_t slash = relative.find(L'/', start);
+            if (slash == std::wstring::npos)
+                slash = relative.size();
+            if (slash == start)
+                return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+            parts.emplace_back(relative.substr(start, slash - start));
+            if (slash == relative.size())
+                break;
+            start = slash + 1;
+        }
+        if (parts.empty())
+            return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+        const std::wstring& leaf = parts.back();
+        if (leaf == L"." || leaf == L"..")
+            return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+        HANDLE current = root->rootHandle; // borrowed: owned by ScanRootAnchor
+        for (size_t i = 0; i + 1 < parts.size(); ++i) {
+            HANDLE next = INVALID_HANDLE_VALUE;
+            hr = OpenDirectoryRelative(current, parts[i], false, &next);
+            if (current != root->rootHandle)
+                ::CloseHandle(current);
+            if (FAILED(hr))
+                return hr;
+            current = next;
+        }
+        hr = OpenRegularFileRelativeValidated(current, leaf, FILE_GENERIC_READ, &fileHandle);
+        if (current != root->rootHandle)
+            ::CloseHandle(current);
+        if (FAILED(hr))
+            return hr;
+        hr = ValidateScannedInputHandle(fileHandle, item.size, item.mtime);
+        if (FAILED(hr)) {
+            ::CloseHandle(fileHandle);
+            return hr;
+        }
+    }
+    hr = CreateInFileStreamFromHandle(fileHandle, outStream);
+    if (FAILED(hr))
+        ::CloseHandle(fileHandle);
+    return hr;
+}
+
+// Evaluates the boolean value of an "he" OptionSpec according to how ParseOptions stored
+// it. raw=he=... spelling matters: "on/off/true/false" are stored as Bool, "0"/"1" as UInt
+// and "no"/"yes"/other text as String. Treating every present "he" option (except Bool
+// false) as an encryption request misclassified raw=he=0 and raw=he=no and rejected
+// legitimate plain appends. Unknown/unparseable strings are conservatively treated as
+// requesting encryption.
+bool HeaderEncryptionOptionIsOn(const OptionSpec& option)
+{
+    switch (option.kind) {
+    case OptKind::Bool:
+        return option.boolValue;
+    case OptKind::UInt:
+        return option.uintValue != 0;
+    case OptKind::String: {
+        const std::wstring v = LowerAscii(Trim(option.stringValue));
+        return !(v.empty() || v == L"0" || v == L"no" || v == L"off" || v == L"false");
+    }
+    }
+    return true;
+}
+
 class UpdateCallback final : public hz::IArchiveUpdateCallback2,
                              public hz::ICryptoGetTextPassword,
                              public hz::ICryptoGetTextPassword2
@@ -234,10 +506,11 @@ public:
     UpdateCallback(
         HZ_Engine* engine, const std::vector<InputItem>* items,
         const HZ_Control* control, HZ_ProgressCallback progressCb,
-        const wchar_t* password, bool passwordDefined, void* userData)
+        const wchar_t* password, bool passwordDefined, void* userData,
+        const std::vector<ScanRootAnchor>* scanRoots)
         : engine_(engine), items_(items), control_(control), progressCb_(progressCb),
-          userData_(userData), password_(password ? password : L""),
-          passwordDefined_(passwordDefined) {}
+          userData_(userData), scanRoots_(scanRoots),
+          password_(password ? password : L""), passwordDefined_(passwordDefined) {}
 
     ~UpdateCallback()
     {
@@ -448,13 +721,23 @@ public:
             return S_OK; // existing archive item: copy compressed data unchanged
         if (item.isDir)
             return S_OK;
+        if (!scanRoots_) {
+            if (engine_) {
+                FailEngine(
+                    engine_, E_FAIL,
+                    L"Internal error: no validated scan root is available for input file '%s'",
+                    item.fullPath.c_str());
+            }
+            return E_FAIL;
+        }
         hz::ComPtr<hz::IInStream> stream;
-        const HRESULT hr = OpenInFileStream(item.fullPath, false, stream.put());
+        const HRESULT hr = OpenScannedInputFile(*scanRoots_, item, stream.put());
         if (FAILED(hr)) {
             if (engine_) {
                 FailEngine(
-                    engine_, hr, L"Could not read input file '%s'",
-                    item.fullPath.c_str());
+                    engine_, hr,
+                    L"Could not safely read input file '%s': it is missing, changed after the scan, or a path component below its input root is a reparse point (%s)",
+                    item.fullPath.c_str(), FormatHResult(hr).c_str());
             }
             return hr;
         }
@@ -515,6 +798,10 @@ private:
     const HZ_Control* control_ = nullptr;
     HZ_ProgressCallback progressCb_ = nullptr;
     void* userData_ = nullptr;
+    // Held scan anchors of the caller's input roots (owned by HZ_CreateOrUpdateArchive for
+    // the duration of UpdateItems). Null only in update-only rewrites that copy existing
+    // archive items and never open a source file.
+    const std::vector<ScanRootAnchor>* scanRoots_ = nullptr;
     std::wstring password_;
     bool passwordDefined_ = false;
     uint64_t total_ = 0;
@@ -616,7 +903,8 @@ HRESULT RewriteExistingArchiveAtomic(
         return FailEngine(engine, hr, L"Could not create temp archive '%s'", writeAbs.c_str());
 
     auto* callback = new (std::nothrow) UpdateCallback(
-        engine, &items, control, progressCb, password.c_str(), passwordDefined, userData);
+        engine, &items, control, progressCb, password.c_str(), passwordDefined, userData,
+        nullptr);
     if (!callback) {
         DeleteFileByHandle(fileHandle);
         outStream.reset();
@@ -693,13 +981,31 @@ HZ_EXPORT_TRY
         &options, &overwriteOutput, &appendOutput, &volumeSize);
     if (FAILED(hr))
         return hr;
+    // Normalise raw=he=... spellings to the boolean value they mean before any check or
+    // forwarding to the handler: ParseOptions stores "0"/"1" as UInt and "no"/"yes" as
+    // String, but 7-Zip's handler expects a boolean for "he" (raw=he=0/no made the handler
+    // reject the whole option set as invalid even though they do not request encryption).
+    for (auto& option : options) {
+        if (option.name == L"he") {
+            const bool he = HeaderEncryptionOptionIsOn(option);
+            option.kind = OptKind::Bool;
+            option.boolValue = he;
+            option.uintValue = 0;
+            option.stringValue.clear();
+        }
+    }
     if (volumeSize > 0 && (appendOutput || overwriteOutput)) {
         return FailEngine(
             engine, E_NOTIMPL, L"volume= cannot be combined with append=1 or overwrite=1");
     }
 
     std::vector<InputItem> items;
-    hr = CollectInputItems(engine, inputPaths, inputCount, &items);
+    // Validated scan anchors for the caller's input roots. They are opened while scanning
+    // (honouring ancestor junctions/mounted folders above each named root, rejecting a
+    // reparse root itself) and stay held until UpdateItems has finished reading every
+    // source file; descendants are always opened relative to these handles.
+    std::vector<ScanRootAnchor> scanRoots;
+    hr = CollectInputItems(engine, inputPaths, inputCount, &items, &scanRoots);
     if (FAILED(hr))
         return hr;
     if (items.empty())
@@ -711,10 +1017,10 @@ HZ_EXPORT_TRY
             engine, HRESULT_FROM_WIN32(::GetLastError()),
             L"Could not resolve output path '%s'", outputArchivePath);
     }
-    if (appendOutput && HasVolumeSetSuffix(outputAbs)) {
+    if ((appendOutput || overwriteOutput) && HasVolumeSetSuffix(outputAbs)) {
         return FailEngine(
             engine, E_NOTIMPL,
-            L"Multi-volume archives cannot be appended; recreate the archive as a single file instead");
+            L"Multi-volume archives cannot be appended or overwritten; recreate the archive as a single file instead");
     }
     if (appendOutput && hz::routing::IsZsOnlyStreamFormat(formatLower)) {
         return FailEngine(
@@ -850,7 +1156,7 @@ HZ_EXPORT_TRY
         if (anyExistingPlaintextData) {
             const bool requestsEncryption = passwordDefined || encryptHeaders != 0 ||
                 std::any_of(options.begin(), options.end(), [](const OptionSpec& o) {
-                    return o.name == L"he" && !(o.kind == OptKind::Bool && !o.boolValue);
+                    return o.name == L"he" && HeaderEncryptionOptionIsOn(o);
                 });
             if (requestsEncryption) {
                 return FailEngine(
@@ -966,7 +1272,7 @@ HZ_EXPORT_TRY
 
     auto* callback = new (std::nothrow) UpdateCallback(
         engine, &items, control, progressCb, password,
-        passwordDefined, userData);
+        passwordDefined, userData, &scanRoots);
     if (!callback) {
         DeleteFileByHandle(fileHandle);
         outStream.reset();

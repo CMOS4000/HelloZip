@@ -32,8 +32,15 @@
                        Foreground="{StaticResource TextSecondaryBrush}" FontWeight="SemiBold" />
         </Grid>
 
-        <!-- Advanced compression options: three grouped cards -->
-        <StackPanel Grid.Row="1" Margin="24,0,24,16" Grid.IsSharedSizeScope="True">
+        <!-- Advanced compression options: three grouped cards. The cards scroll inside the star
+             row; the footer with OK/Cancel stays outside the ScrollViewer. -->
+        <ScrollViewer x:Name="BodyScrollViewer"
+                      Grid.Row="1"
+                      Margin="24,0,24,16"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False">
+        <StackPanel Grid.IsSharedSizeScope="True">
 
             <!-- Card 1: Behavior & Encryption -->
             <Border Style="{StaticResource CardStyle}" Padding="16,12" Margin="0,0,0,10">
@@ -128,6 +135,7 @@
                 </StackPanel>
             </Border>
         </StackPanel>
+        </ScrollViewer>
 
         <Border Grid.Row="2" Style="{StaticResource DialogFooterStyle}">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

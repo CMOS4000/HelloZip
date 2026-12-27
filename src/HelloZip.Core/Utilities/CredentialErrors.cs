@@ -55,18 +55,24 @@ public static class CredentialErrors
 
     /// <summary>
     /// Compatibility fallback: recognizes the English phrases emitted by older native builds
-    /// for password failures that were reported as E_ACCESSDENIED. Quoted paths are stripped so
-    /// file names such as "wrong password" never masquerade as authentication failures.
+    /// for password failures that were reported as E_ACCESSDENIED. Non-credential open/path/IO
+    /// templates are rejected first, then quoted spans (including paths whose user name contains
+    /// an apostrophe, such as C:\Users\O'Brien\wrong password.7z) are stripped so file names
+    /// never masquerade as authentication failures. Typed HRESULTs are classified by the
+    /// callers before this compatibility fallback is consulted.
     /// </summary>
     public static bool IsPasswordPhrase(string? message)
     {
         if (string.IsNullOrEmpty(message))
             return false;
-        var sanitized = System.Text.RegularExpressions.Regex.Replace(message, @"'[^']*'", "''");
-        if (sanitized.Contains("Could not safely create destination directory", StringComparison.OrdinalIgnoreCase) ||
-            sanitized.Contains("Could not safely access parent directory", StringComparison.OrdinalIgnoreCase) ||
-            sanitized.Contains("Could not replace destination file", StringComparison.OrdinalIgnoreCase))
-            return false;
+        // Quoted user paths in these templates may contain any phrase (including "wrong
+        // password"); none of them means the supplied password was rejected.
+        foreach (var template in NonCredentialTemplates)
+        {
+            if (message.Contains(template, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        var sanitized = StripQuotedSpans(message);
         foreach (var phrase in new[]
                  {
                      "wrong password",
@@ -82,5 +88,78 @@ public static class CredentialErrors
                 return true;
         }
         return false;
+    }
+
+    private static readonly string[] NonCredentialTemplates =
+    [
+        "Could not safely create destination directory",
+        "Could not safely access parent directory",
+        "Could not replace destination file",
+        "Could not open archive file",
+        "Could not resolve archive path",
+        "Archive file was not found",
+        "Could not open file for hashing",
+        "Could not safely access source directory",
+        "Could not safely access the",
+        "Could not read attributes of the",
+        "Could not create destination",
+        "Could not open source file",
+        "Could not open the destination",
+    ];
+
+    /// <summary>
+    /// Replaces quoted spans with "''" for the legacy phrase search. A quote closes a span only
+    /// when it is followed by the end of the message or by whitespace / common punctuation; an
+    /// apostrophe inside a name (O'Brien) is followed by ordinary name characters and stays part
+    /// of the span.
+    /// </summary>
+    private static string StripQuotedSpans(string message)
+    {
+        if (message.IndexOf('\'') < 0)
+            return message;
+        var builder = new System.Text.StringBuilder(message.Length);
+        var i = 0;
+        while (i < message.Length)
+        {
+            var c = message[i];
+            if (c != '\'')
+            {
+                builder.Append(c);
+                i++;
+                continue;
+            }
+            var previous = i == 0 ? '\0' : message[i - 1];
+            var startsQuote = i == 0 || char.IsWhiteSpace(previous) ||
+                previous is '(' or '[' or '{' or '=' or ':' or ',';
+            if (!startsQuote)
+            {
+                builder.Append(c);
+                i++;
+                continue;
+            }
+            var close = -1;
+            for (var j = i + 1; j < message.Length; j++)
+            {
+                if (message[j] != '\'')
+                    continue;
+                var hasNext = j + 1 < message.Length;
+                var next = hasNext ? message[j + 1] : '\0';
+                if (!hasNext || char.IsWhiteSpace(next) ||
+                    next is ':' or '.' or ',' or ';' or ')' or ']' or '}' or '(' or '[')
+                {
+                    close = j;
+                    break;
+                }
+            }
+            if (close < 0)
+            {
+                builder.Append(c);
+                i++;
+                continue;
+            }
+            builder.Append("''");
+            i = close + 1;
+        }
+        return builder.ToString();
     }
 }

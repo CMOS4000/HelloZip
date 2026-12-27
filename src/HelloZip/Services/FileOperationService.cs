@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using System.IO;
+using System.Runtime.InteropServices;
 using HelloZip.Core;
 using HelloZip.Core.Utilities;
 using Microsoft.VisualBasic.FileIO;
@@ -30,6 +32,78 @@ internal sealed record FileDeleteOutcome(IReadOnlyList<string> Errors)
     public bool Succeeded => Errors.Count == 0;
 }
 
+/// <summary>The minimal selection facts needed by the shared command-availability rules.</summary>
+internal readonly record struct FileSelectionInfo(bool IsDirectory, bool IsArchive)
+{
+    public bool IsFile => !IsDirectory;
+    public bool IsArchiveFile => IsFile && IsArchive;
+}
+
+/// <summary>
+/// Single source of truth for commands that operate on exactly one item. Both the menu/toolbar
+/// enablement and the handlers call these rules so a multi-selection can never silently fall
+/// through to the first item. ("Empty" split/combine selections stay valid because those commands
+/// then open a file picker; any non-empty selection must be exactly one applicable file.)
+/// </summary>
+internal static class FileSelectionRules
+{
+    public static bool IsExactlyOneFile(IReadOnlyList<FileSelectionInfo> selection)
+        => selection.Count == 1 && selection[0].IsFile;
+
+    public static bool IsExactlyOneArchive(IReadOnlyList<FileSelectionInfo> selection)
+        => selection.Count == 1 && selection[0].IsArchiveFile;
+
+    public static bool IsFirstVolume(string? name)
+        => !string.IsNullOrEmpty(name) && name.EndsWith(".001", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Extract/Test: archive browsing always applies; in file-system mode exactly one archive.</summary>
+    public static bool CanExtractOrTest(ArchiveViewMode mode, IReadOnlyList<FileSelectionInfo> selection)
+        => mode == ArchiveViewMode.Archive || IsExactlyOneArchive(selection);
+
+    /// <summary>Hash: file-system mode with exactly one selected regular file (archives included).</summary>
+    public static bool CanHash(ArchiveViewMode mode, IReadOnlyList<FileSelectionInfo> selection)
+        => mode == ArchiveViewMode.FileSystem && IsExactlyOneFile(selection);
+
+    /// <summary>Split: no selection (file picker) or exactly one non-directory file that is not a .001 volume.</summary>
+    public static bool CanSplit(ArchiveViewMode mode, IReadOnlyList<FileSelectionInfo> selection, string? singleName = null)
+    {
+        if (mode != ArchiveViewMode.FileSystem)
+            return false;
+        if (selection.Count == 0)
+            return true;
+        return IsExactlyOneFile(selection) && !IsFirstVolume(singleName);
+    }
+
+    /// <summary>Combine: no selection (file picker) or exactly one .001 first-volume file.</summary>
+    public static bool CanCombine(ArchiveViewMode mode, IReadOnlyList<FileSelectionInfo> selection, string? singleName = null)
+    {
+        if (mode != ArchiveViewMode.FileSystem)
+            return false;
+        if (selection.Count == 0)
+            return true;
+        return IsExactlyOneFile(selection) && IsFirstVolume(singleName);
+    }
+
+    /// <summary>
+    /// Rename: exactly one selected item; in archive mode the entry must be mutable and have a
+    /// real archive entry (virtual folders without a directory entry cannot be renamed).
+    /// </summary>
+    public static bool CanRename(
+        ArchiveViewMode mode, bool canMutateArchive, bool archiveEntryLocatable,
+        IReadOnlyList<FileSelectionInfo> selection)
+        => selection.Count == 1 &&
+           (mode == ArchiveViewMode.FileSystem || (canMutateArchive && archiveEntryLocatable));
+}
+
+internal enum NewFolderResult
+{
+    Created,
+    Cancelled,
+    InvalidName,
+    AlreadyExists,
+    Failed,
+}
+
 /// <summary>
 /// File-system operations orchestrated by the main window: rename (including the two-step
 /// case-only rename), new folder, paste/drag-in planning and execution, and recycle-bin delete.
@@ -38,6 +112,13 @@ internal sealed record FileDeleteOutcome(IReadOnlyList<string> Errors)
 /// </summary>
 internal sealed class FileOperationService
 {
+    private const int ErrorFileExists = 80;
+    private const int ErrorAlreadyExists = 183;
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateDirectoryW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateDirectoryW(string path, nint securityAttributes);
+
     public NameValidationResult ValidateRenameName(
         string? rawName,
         string oldName,
@@ -148,29 +229,74 @@ internal sealed class FileOperationService
         }
     }
 
-    public bool CreateNewFolder(string currentDirectory, string? name, Action<string, string> showError)
+    /// <summary>
+    /// Creates a new folder atomically with CreateDirectoryW. Unlike Directory.CreateDirectory it
+    /// reports ERROR_ALREADY_EXISTS for an existing directory <b>or file</b> (including a reparse
+    /// point or a name that differs only in case on a case-insensitive volume) instead of silently
+    /// reusing it. The caller keeps the user's input and can prompt again with it after a conflict.
+    /// </summary>
+    public NewFolderResult CreateNewFolder(string currentDirectory, string? name, Action<string, string> showError)
     {
         if (string.IsNullOrWhiteSpace(name))
-            return false;
+            return NewFolderResult.Cancelled;
         if (!PathNameRules.IsValidSubfolderName(name))
         {
             showError(
                 LocalizationService.T("Common.InvalidName", "名称无效：不能包含非法字符、结尾的点或空格、保留设备名，且长度不能超过 255 个字符。"),
                 LocalizationService.T("Cmd.NewFolderTitle", "新建文件夹"));
-            return false;
+            return NewFolderResult.InvalidName;
         }
+        string fullTarget;
         try
         {
-            Directory.CreateDirectory(Path.Combine(currentDirectory, name));
-            return true;
+            fullTarget = Path.GetFullPath(Path.Combine(currentDirectory, name));
         }
         catch (Exception exception)
         {
             showError(
                 LocalizationService.F("Cmd.NewFolderFailed", "无法创建文件夹：{0}", exception.Message),
                 LocalizationService.T("Cmd.NewFolderTitle", "新建文件夹"));
-            return false;
+            return NewFolderResult.Failed;
         }
+        try
+        {
+            if (CreateDirectoryW(ToWin32DirectoryPath(fullTarget), 0))
+                return NewFolderResult.Created;
+        }
+        catch (Exception exception)
+        {
+            showError(
+                LocalizationService.F("Cmd.NewFolderFailed", "无法创建文件夹：{0}", exception.Message),
+                LocalizationService.T("Cmd.NewFolderTitle", "新建文件夹"));
+            return NewFolderResult.Failed;
+        }
+        var errorCode = Marshal.GetLastWin32Error();
+        if (errorCode == ErrorAlreadyExists || errorCode == ErrorFileExists ||
+            File.Exists(fullTarget) || Directory.Exists(fullTarget))
+        {
+            showError(
+                LocalizationService.T("Cmd.NewFolderExists", "同名文件或文件夹已存在，请换一个名称。"),
+                LocalizationService.T("Cmd.NewFolderTitle", "新建文件夹"));
+            return NewFolderResult.AlreadyExists;
+        }
+        showError(
+            LocalizationService.F("Cmd.NewFolderFailed", "无法创建文件夹：{0}", new Win32Exception(errorCode).Message),
+            LocalizationService.T("Cmd.NewFolderTitle", "新建文件夹"));
+        return NewFolderResult.Failed;
+    }
+
+    /// <summary>
+    /// Extends an absolute path with the Win32 "\\?\" prefix so CreateDirectoryW is not subject to
+    /// MAX_PATH and performs no alias normalization (trailing dots/spaces are rejected earlier by
+    /// the name validation). UNC paths use the "\\?\UNC\" form.
+    /// </summary>
+    internal static string ToWin32DirectoryPath(string fullPath)
+    {
+        if (fullPath.StartsWith(@"\\?\", StringComparison.Ordinal) || fullPath.StartsWith(@"\\.\", StringComparison.Ordinal))
+            return fullPath;
+        if (fullPath.StartsWith(@"\\", StringComparison.Ordinal))
+            return @"\\?\UNC\" + fullPath[2..];
+        return @"\\?\" + fullPath;
     }
 
     public FileTransferPlan PlanPaste(

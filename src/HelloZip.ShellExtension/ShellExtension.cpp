@@ -2,9 +2,13 @@
 #include <shlobj_core.h>
 #include <shlwapi.h>
 #include <shobjidl_core.h>
+#include <shellapi.h>
 
 #include <atomic>
+#include <cwchar>
+#include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -22,9 +26,14 @@ constexpr uint32_t kFlagCompress = 1u << 4;
 constexpr uint32_t kFlagHash = 1u << 5;
 constexpr uint32_t kFlagAll = 0x3Fu;
 
+// Single CLSID owned by the standalone HelloZip shell extension. It implements the
+// synchronous classic IContextMenu handler (registered under shellex\ContextMenuHandlers),
+// so the shell builds the final menu once instead of showing static ExplorerCommandHandler
+// entries and hiding them asynchronously (which made the menu flash on Windows 11).
+constexpr GUID CLSID_HelloZipContextMenu = { 0x6f2d8c10, 0x3a41, 0x4b9e, { 0x9c, 0x11, 0x41, 0x72, 0x09, 0x55, 0x10, 0x08 } };
+
 enum class VerbKind
 {
-    RootMenu,
     Open,
     Test,
     SmartExtract,
@@ -33,15 +42,20 @@ enum class VerbKind
     Hash,
 };
 
-// Fresh GUIDs owned by the standalone WPF HelloZip shell extension.
-// They are reserved for this product and its per-user classic verb registration.
-constexpr GUID CLSID_HelloZipRootMenu             = { 0x6f2d8c10, 0x3a41, 0x4b9e, { 0x9c, 0x11, 0x41, 0x72, 0x09, 0x55, 0x10, 0x01 } };
-constexpr GUID CLSID_HelloZipOpen                 = { 0x6f2d8c10, 0x3a41, 0x4b9e, { 0x9c, 0x11, 0x41, 0x72, 0x09, 0x55, 0x10, 0x02 } };
-constexpr GUID CLSID_HelloZipTest                 = { 0x6f2d8c10, 0x3a41, 0x4b9e, { 0x9c, 0x11, 0x41, 0x72, 0x09, 0x55, 0x10, 0x03 } };
-constexpr GUID CLSID_HelloZipSmartExtract         = { 0x6f2d8c10, 0x3a41, 0x4b9e, { 0x9c, 0x11, 0x41, 0x72, 0x09, 0x55, 0x10, 0x04 } };
-constexpr GUID CLSID_HelloZipSmartExtractToFolder = { 0x6f2d8c10, 0x3a41, 0x4b9e, { 0x9c, 0x11, 0x41, 0x72, 0x09, 0x55, 0x10, 0x05 } };
-constexpr GUID CLSID_HelloZipCompress             = { 0x6f2d8c10, 0x3a41, 0x4b9e, { 0x9c, 0x11, 0x41, 0x72, 0x09, 0x55, 0x10, 0x06 } };
-constexpr GUID CLSID_HelloZipHash                 = { 0x6f2d8c10, 0x3a41, 0x4b9e, { 0x9c, 0x11, 0x41, 0x72, 0x09, 0x55, 0x10, 0x07 } };
+struct VerbInfo
+{
+    VerbKind kind;
+    uint32_t flag;
+};
+
+constexpr VerbInfo kVerbs[] = {
+    { VerbKind::Open, kFlagOpen },
+    { VerbKind::Test, kFlagTest },
+    { VerbKind::SmartExtract, kFlagSmartExtract },
+    { VerbKind::SmartExtractToFolder, kFlagSmartExtractToFolder },
+    { VerbKind::Compress, kFlagCompress },
+    { VerbKind::Hash, kFlagHash },
+};
 
 DWORD ReadOptionDword(const wchar_t* name, DWORD fallback)
 {
@@ -148,27 +162,43 @@ bool HasArchiveExtension(const std::wstring& path)
     return false;
 }
 
-std::vector<std::wstring> CollectPaths(IShellItemArray* items)
+// Copies the CF_HDROP selection into paths. Never throws across the COM boundary.
+void ReadPathsFromDataObject(IDataObject* dataObject, std::vector<std::wstring>& paths) noexcept
 {
-    std::vector<std::wstring> paths;
-    if (!items)
-        return paths;
-    DWORD count = 0;
-    if (FAILED(items->GetCount(&count)))
-        return paths;
-    paths.reserve(count);
-    for (DWORD i = 0; i < count; ++i) {
-        IShellItem* item = nullptr;
-        if (SUCCEEDED(items->GetItemAt(i, &item)) && item) {
-            PWSTR raw = nullptr;
-            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw)) && raw) {
-                paths.emplace_back(raw);
-                ::CoTaskMemFree(raw);
+    if (!dataObject)
+        return;
+    FORMATETC format{};
+    format.cfFormat = static_cast<CLIPFORMAT>(CF_HDROP);
+    format.dwAspect = DVASPECT_CONTENT;
+    format.lindex = -1;
+    format.tymed = TYMED_HGLOBAL;
+    STGMEDIUM medium{};
+    if (FAILED(dataObject->GetData(&format, &medium)))
+        return;
+    if ((medium.tymed & TYMED_HGLOBAL) != 0) {
+        HDROP drop = reinterpret_cast<HDROP>(::GlobalLock(medium.hGlobal));
+        if (drop) {
+            try {
+                const UINT count = ::DragQueryFileW(drop, 0xFFFFFFFFu, nullptr, 0);
+                paths.reserve(count);
+                for (UINT i = 0; i < count; ++i) {
+                    const UINT length = ::DragQueryFileW(drop, i, nullptr, 0);
+                    if (length == 0)
+                        continue;
+                    std::wstring value(length, L'\0');
+                    const UINT copied = ::DragQueryFileW(drop, i, value.data(), length + 1);
+                    if (copied == 0)
+                        continue;
+                    value.resize(copied);
+                    paths.push_back(std::move(value));
+                }
+            } catch (...) {
+                paths.clear();
             }
-            item->Release();
+            ::GlobalUnlock(medium.hGlobal);
         }
     }
-    return paths;
+    ::ReleaseStgMedium(&medium);
 }
 
 std::wstring QuoteArg(const std::wstring& value)
@@ -228,11 +258,9 @@ HRESULT LaunchApp(const wchar_t* switchName, const std::vector<std::wstring>& pa
     return S_OK;
 }
 
-const wchar_t* TitleFor(VerbKind verb)
+const wchar_t* TitleFor(VerbKind verb, bool english)
 {
-    const bool english = UseEnglishUi();
     switch (verb) {
-    case VerbKind::RootMenu: return L"HelloZip";
     case VerbKind::Open: return english ? L"Open archive" : L"\u6253\u5f00\u538b\u7f29\u5305";
     case VerbKind::Test: return english ? L"Test archive" : L"\u6d4b\u8bd5\u538b\u7f29\u5305";
     case VerbKind::SmartExtract: return english ? L"Smart extract" : L"\u667a\u80fd\u89e3\u538b";
@@ -252,38 +280,9 @@ const wchar_t* SwitchFor(VerbKind verb)
     case VerbKind::SmartExtractToFolder: return L"--smart-extract-to-folder";
     case VerbKind::Compress: return L"--compress";
     case VerbKind::Hash: return L"--hash";
-    default: return L"--open";
     }
+    return L"--open";
 }
-
-uint32_t FlagFor(VerbKind verb)
-{
-    switch (verb) {
-    case VerbKind::Open: return kFlagOpen;
-    case VerbKind::Test: return kFlagTest;
-    case VerbKind::SmartExtract: return kFlagSmartExtract;
-    case VerbKind::SmartExtractToFolder: return kFlagSmartExtractToFolder;
-    case VerbKind::Compress: return kFlagCompress;
-    case VerbKind::Hash: return kFlagHash;
-    default: return 0;
-    }
-}
-
-GUID ClsidFor(VerbKind verb)
-{
-    switch (verb) {
-    case VerbKind::RootMenu: return CLSID_HelloZipRootMenu;
-    case VerbKind::Open: return CLSID_HelloZipOpen;
-    case VerbKind::Test: return CLSID_HelloZipTest;
-    case VerbKind::SmartExtract: return CLSID_HelloZipSmartExtract;
-    case VerbKind::SmartExtractToFolder: return CLSID_HelloZipSmartExtractToFolder;
-    case VerbKind::Compress: return CLSID_HelloZipCompress;
-    case VerbKind::Hash: return CLSID_HelloZipHash;
-    }
-    return CLSID_HelloZipRootMenu;
-}
-
-class HelloZipCommand;
 
 bool VerbAppliesToSelection(
     VerbKind verb, bool allArc, bool singleFile, bool singleArc, bool showCompressOnSingleArc)
@@ -300,33 +299,139 @@ bool VerbAppliesToSelection(
         return !(singleArc && !showCompressOnSingleArc);
     case VerbKind::Hash:
         return singleFile;
-    default:
-        return false;
     }
+    return false;
 }
 
-class CommandEnumerator final : public IEnumExplorerCommand
+// Renders the executable icon into a 32bpp alpha bitmap usable by MENUITEMINFO.hbmpItem.
+HBITMAP CreateMenuIconBitmap(const std::wstring& exePath)
+{
+    if (exePath.empty())
+        return nullptr;
+    const int cx = ::GetSystemMetrics(SM_CXSMICON);
+    const int cy = ::GetSystemMetrics(SM_CYSMICON);
+    if (cx <= 0 || cy <= 0)
+        return nullptr;
+    HICON largeIcon = nullptr;
+    HICON smallIcon = nullptr;
+    if (FAILED(::SHDefExtractIconW(exePath.c_str(), 0, 0, &largeIcon, &smallIcon, MAKELONG(32, cx)))) {
+        if (largeIcon)
+            ::DestroyIcon(largeIcon);
+        if (smallIcon)
+            ::DestroyIcon(smallIcon);
+        return nullptr;
+    }
+    HICON icon = smallIcon ? smallIcon : largeIcon;
+    if (!icon) {
+        if (largeIcon)
+            ::DestroyIcon(largeIcon);
+        if (smallIcon)
+            ::DestroyIcon(smallIcon);
+        return nullptr;
+    }
+
+    HDC screen = ::GetDC(nullptr);
+    if (!screen) {
+        if (largeIcon)
+            ::DestroyIcon(largeIcon);
+        if (smallIcon)
+            ::DestroyIcon(smallIcon);
+        return nullptr;
+    }
+
+    BITMAPINFOHEADER header{};
+    header.biSize = sizeof(header);
+    header.biWidth = cx;
+    header.biHeight = -cy;
+    header.biPlanes = 1;
+    header.biBitCount = 32;
+    header.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP bitmap = ::CreateDIBSection(
+        screen, reinterpret_cast<const BITMAPINFO*>(&header), DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (bitmap) {
+        HDC memory = ::CreateCompatibleDC(screen);
+        if (memory) {
+            HGDIOBJ old = ::SelectObject(memory, bitmap);
+            ::DrawIconEx(memory, 0, 0, icon, cx, cy, 0, nullptr, DI_NORMAL);
+            if (old)
+                ::SelectObject(memory, old);
+            ::DeleteDC(memory);
+        } else {
+            ::DeleteObject(bitmap);
+            bitmap = nullptr;
+        }
+    }
+    ::ReleaseDC(nullptr, screen);
+    if (largeIcon)
+        ::DestroyIcon(largeIcon);
+    if (smallIcon)
+        ::DestroyIcon(smallIcon);
+    return bitmap;
+}
+
+bool InsertVerbItem(HMENU menu, UINT position, UINT id, const wchar_t* text, HBITMAP bitmap)
+{
+    MENUITEMINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask = MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_STRING;
+    info.fType = MFT_STRING;
+    info.fState = MFS_ENABLED;
+    info.wID = id;
+    info.cch = static_cast<UINT>(::wcslen(text));
+    info.dwTypeData = const_cast<LPWSTR>(text);
+    if (bitmap) {
+        info.fMask |= MIIM_BITMAP;
+        info.hbmpItem = bitmap;
+    }
+    return ::InsertMenuItemW(menu, position, TRUE, &info) != FALSE;
+}
+
+bool InsertCascadeRoot(HMENU menu, UINT position, HMENU submenu, const wchar_t* text, HBITMAP bitmap)
+{
+    MENUITEMINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask = MIIM_FTYPE | MIIM_STATE | MIIM_STRING | MIIM_SUBMENU;
+    info.fType = MFT_STRING;
+    info.fState = MFS_ENABLED;
+    info.hSubMenu = submenu;
+    info.cch = static_cast<UINT>(::wcslen(text));
+    info.dwTypeData = const_cast<LPWSTR>(text);
+    if (bitmap) {
+        info.fMask |= MIIM_BITMAP;
+        info.hbmpItem = bitmap;
+    }
+    return ::InsertMenuItemW(menu, position, TRUE, &info) != FALSE;
+}
+
+class HelloZipContextMenu final : public IShellExtInit, public IContextMenu
 {
 public:
-    explicit CommandEnumerator(std::vector<IExplorerCommand*> commands)
-        : commands_(std::move(commands))
+    HelloZipContextMenu()
     {
         g_ObjectCount.fetch_add(1, std::memory_order_relaxed);
     }
 
-    ~CommandEnumerator()
+    ~HelloZipContextMenu()
     {
-        for (auto* cmd : commands_)
-            cmd->Release();
+        ClearIconBitmap();
         g_ObjectCount.fetch_sub(1, std::memory_order_relaxed);
     }
+
+    HelloZipContextMenu(const HelloZipContextMenu&) = delete;
+    HelloZipContextMenu& operator=(const HelloZipContextMenu&) = delete;
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
     {
         if (!ppv)
             return E_POINTER;
-        if (riid == IID_IUnknown || riid == IID_IEnumExplorerCommand) {
-            *ppv = static_cast<IEnumExplorerCommand*>(this);
+        if (riid == IID_IUnknown || riid == IID_IShellExtInit) {
+            *ppv = static_cast<IShellExtInit*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (riid == IID_IContextMenu) {
+            *ppv = static_cast<IContextMenu*>(this);
             AddRef();
             return S_OK;
         }
@@ -342,284 +447,181 @@ public:
         return left;
     }
 
-    HRESULT STDMETHODCALLTYPE Next(ULONG celt, IExplorerCommand** pUICommand, ULONG* pceltFetched) override
+    HRESULT STDMETHODCALLTYPE Initialize(PCIDLIST_ABSOLUTE, IDataObject* pdtobj, HKEY) override
     {
-        if (!pUICommand)
-            return E_POINTER;
-        ULONG fetched = 0;
-        while (fetched < celt && index_ < commands_.size()) {
-            commands_[index_]->AddRef();
-            pUICommand[fetched++] = commands_[index_++];
-        }
-        if (pceltFetched)
-            *pceltFetched = fetched;
-        return fetched == celt ? S_OK : S_FALSE;
-    }
-
-    HRESULT STDMETHODCALLTYPE Skip(ULONG celt) override
-    {
-        index_ += celt;
-        if (index_ > commands_.size()) {
-            index_ = commands_.size();
-            return S_FALSE;
-        }
+        paths_.clear();
+        ClearIconBitmap();
+        commandMap_.clear();
+        ReadPathsFromDataObject(pdtobj, paths_);
         return S_OK;
     }
 
-    HRESULT STDMETHODCALLTYPE Reset() override
+    HRESULT STDMETHODCALLTYPE QueryContextMenu(
+        HMENU hmenu, UINT indexMenu, UINT idCmdFirst, UINT idCmdLast, UINT uFlags) override
     {
-        index_ = 0;
-        return S_OK;
-    }
-
-    HRESULT STDMETHODCALLTYPE Clone(IEnumExplorerCommand** ppenum) override
-    {
-        if (!ppenum)
-            return E_POINTER;
-        *ppenum = nullptr;
-        std::vector<IExplorerCommand*> copy;
         try {
-            copy.reserve(commands_.size());
-            for (auto* cmd : commands_) {
-                copy.push_back(cmd);
-                cmd->AddRef();
-            }
-            auto* cloned = new (std::nothrow) CommandEnumerator(copy);
-            if (!cloned) {
-                for (auto* cmd : copy)
-                    cmd->Release();
-                return E_OUTOFMEMORY;
-            }
-            cloned->index_ = index_;
-            *ppenum = cloned;
-            return S_OK;
-        } catch (...) {
-            // Never let a C++ exception cross the COM boundary into Explorer; release the
-            // references added for the failed clone.
-            for (auto* cmd : copy)
-                cmd->Release();
-            return E_FAIL;
-        }
-    }
+            commandMap_.clear();
+            ClearIconBitmap();
+            if (!hmenu)
+                return E_INVALIDARG;
+            if ((uFlags & CMF_DEFAULTONLY) != 0)
+                return MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_NULL, 0);
+            if (paths_.empty())
+                return MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_NULL, 0);
+            if (idCmdLast < idCmdFirst)
+                return MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_NULL, 0);
 
-private:
-    std::atomic<ULONG> refs_{1};
-    std::vector<IExplorerCommand*> commands_;
-    size_t index_ = 0;
-};
+            const bool cascaded = ReadOptionDword(L"CascadedExplorerMenu", 1) != 0;
+            const uint32_t mask = ReadOptionDword(L"ExplorerContextMenuMask", kFlagAll) & kFlagAll;
+            const bool compressSingleArchive = ReadOptionDword(L"CompressSingleArchive", 0) != 0;
+            const bool hideIcons = ReadOptionDword(L"HideExplorerMenuIcons", 0) != 0;
+            const bool english = UseEnglishUi();
 
-class HelloZipCommand final : public IExplorerCommand
-{
-public:
-    explicit HelloZipCommand(VerbKind verb, bool isSubCommand = false)
-        : verb_(verb), isSubCommand_(isSubCommand)
-    {
-        g_ObjectCount.fetch_add(1, std::memory_order_relaxed);
-    }
-    ~HelloZipCommand()
-    {
-        g_ObjectCount.fetch_sub(1, std::memory_order_relaxed);
-    }
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
-    {
-        if (!ppv)
-            return E_POINTER;
-        if (riid == IID_IUnknown || riid == IID_IExplorerCommand) {
-            *ppv = static_cast<IExplorerCommand*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return refs_.fetch_add(1, std::memory_order_relaxed) + 1; }
-    ULONG STDMETHODCALLTYPE Release() override
-    {
-        const ULONG left = refs_.fetch_sub(1, std::memory_order_acq_rel) - 1;
-        if (left == 0)
-            delete this;
-        return left;
-    }
-
-    HRESULT STDMETHODCALLTYPE GetTitle(IShellItemArray*, LPWSTR* ppszName) override
-    {
-        if (!ppszName)
-            return E_POINTER;
-        *ppszName = nullptr;
-        try {
-            return ::SHStrDupW(TitleFor(verb_), ppszName);
-        } catch (...) {
-            return E_FAIL;
-        }
-    }
-    HRESULT STDMETHODCALLTYPE GetIcon(IShellItemArray*, LPWSTR* ppszIcon) override
-    {
-        if (!ppszIcon)
-            return E_POINTER;
-        *ppszIcon = nullptr;
-        if (ReadOptionDword(L"HideExplorerMenuIcons", 0) != 0)
-            return E_NOTIMPL;
-        try {
-            const std::wstring exe = GetSiblingAppExe();
-            if (exe.empty())
-                return E_FAIL;
-            const std::wstring icon = exe + L",0";
-            return ::SHStrDupW(icon.c_str(), ppszIcon);
-        } catch (...) {
-            return E_FAIL;
-        }
-    }
-    HRESULT STDMETHODCALLTYPE GetToolTip(IShellItemArray*, LPWSTR* ppszInfotip) override
-    {
-        if (!ppszInfotip)
-            return E_POINTER;
-        *ppszInfotip = nullptr;
-        try {
-            return ::SHStrDupW(TitleFor(verb_), ppszInfotip);
-        } catch (...) {
-            return E_FAIL;
-        }
-    }
-    HRESULT STDMETHODCALLTYPE GetCanonicalName(GUID* pguidCommandName) override
-    {
-        if (!pguidCommandName)
-            return E_POINTER;
-        *pguidCommandName = ClsidFor(verb_);
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetState(IShellItemArray* selection, BOOL, EXPCMDSTATE* pCmdState) override
-    {
-        if (!pCmdState)
-            return E_POINTER;
-        const bool cascaded = ReadOptionDword(L"CascadedExplorerMenu", 1) != 0;
-        const uint32_t mask = ReadOptionDword(L"ExplorerContextMenuMask", kFlagAll) & kFlagAll;
-        if (verb_ == VerbKind::RootMenu && (!cascaded || mask == 0)) {
-            *pCmdState = ECS_HIDDEN;
-            return S_OK;
-        }
-        // Always enforce the configured per-verb visibility bit (both flat and cascaded modes).
-        if (verb_ != VerbKind::RootMenu && (mask & FlagFor(verb_)) == 0) {
-            *pCmdState = ECS_HIDDEN;
-            return S_OK;
-        }
-        // Top-level flat verbs (created via DllGetClassObject, not EnumSubCommands)
-        // are shown only when cascaded mode is disabled.
-        if (verb_ != VerbKind::RootMenu && !isSubCommand_ && cascaded) {
-            *pCmdState = ECS_HIDDEN;
-            return S_OK;
-        }
-        try {
-            const auto paths = CollectPaths(selection);
-            if (paths.empty()) {
-                *pCmdState = ECS_HIDDEN;
-                return S_OK;
-            }
             bool allArc = true;
-            for (const auto& p : paths) {
+            for (const auto& path : paths_) {
                 // Directories are never archives for menu purposes, even when named like
                 // "folder.zip"; every selected item must be a non-directory archive file.
-                if (::PathIsDirectoryW(p.c_str()) || !HasArchiveExtension(p)) {
+                if (::PathIsDirectoryW(path.c_str()) || !HasArchiveExtension(path)) {
                     allArc = false;
                     break;
                 }
             }
-            const bool singleItem = paths.size() == 1;
-            const bool singleFile = singleItem && !::PathIsDirectoryW(paths[0].c_str());
+            const bool singleItem = paths_.size() == 1;
+            const bool singleFile = singleItem && !::PathIsDirectoryW(paths_[0].c_str());
             const bool singleArc = singleFile && allArc;
-            const bool showCompressOnSingleArc = ReadOptionDword(L"CompressSingleArchive", 0) != 0;
-            if (verb_ == VerbKind::RootMenu) {
-                // The cascaded root is only shown when at least one enabled subcommand applies
-                // to the current selection; otherwise it would open an empty submenu.
-                bool any = false;
-                for (VerbKind kind : { VerbKind::Open, VerbKind::Test, VerbKind::SmartExtract,
-                                       VerbKind::SmartExtractToFolder, VerbKind::Compress, VerbKind::Hash }) {
-                    if ((mask & FlagFor(kind)) == 0)
-                        continue;
-                    if (VerbAppliesToSelection(kind, allArc, singleFile, singleArc, showCompressOnSingleArc)) {
-                        any = true;
-                        break;
-                    }
+
+            std::vector<VerbKind> visible;
+            visible.reserve(std::size(kVerbs));
+            for (const auto& verb : kVerbs) {
+                if ((mask & verb.flag) == 0)
+                    continue;
+                if (!VerbAppliesToSelection(
+                        verb.kind, allArc, singleFile, singleArc, compressSingleArchive)) {
+                    continue;
                 }
-                *pCmdState = any ? ECS_ENABLED : ECS_HIDDEN;
+                visible.push_back(verb.kind);
+            }
+            if (visible.empty())
+                return MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_NULL, 0);
+
+            const UINT maxCommands = idCmdLast - idCmdFirst + 1;
+            if (visible.size() > maxCommands)
+                visible.resize(maxCommands);
+            commandMap_.reserve(visible.size());
+
+            if (!hideIcons) {
+                const std::wstring exe = GetSiblingAppExe();
+                if (!exe.empty())
+                    iconBitmap_ = CreateMenuIconBitmap(exe);
+            }
+
+            if (cascaded) {
+                HMENU submenu = ::CreatePopupMenu();
+                if (!submenu)
+                    return E_OUTOFMEMORY;
+                UINT subPosition = 0;
+                for (VerbKind kind : visible) {
+                    const UINT id = idCmdFirst + static_cast<UINT>(commandMap_.size());
+                    if (!InsertVerbItem(submenu, subPosition, id, TitleFor(kind, english), iconBitmap_)) {
+                        ::DestroyMenu(submenu);
+                        return E_FAIL;
+                    }
+                    commandMap_.push_back(kind);
+                    ++subPosition;
+                }
+                if (!InsertCascadeRoot(hmenu, indexMenu, submenu, L"HelloZip", iconBitmap_)) {
+                    ::DestroyMenu(submenu);
+                    commandMap_.clear();
+                    return E_FAIL;
+                }
+            } else {
+                UINT position = indexMenu;
+                for (VerbKind kind : visible) {
+                    const UINT id = idCmdFirst + static_cast<UINT>(commandMap_.size());
+                    if (!InsertVerbItem(hmenu, position, id, TitleFor(kind, english), iconBitmap_)) {
+                        commandMap_.clear();
+                        return E_FAIL;
+                    }
+                    commandMap_.push_back(kind);
+                    ++position;
+                }
+            }
+            return MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_NULL, static_cast<ULONG>(commandMap_.size()));
+        } catch (...) {
+            ClearIconBitmap();
+            commandMap_.clear();
+            return E_FAIL;
+        }
+    }
+
+    HRESULT STDMETHODCALLTYPE InvokeCommand(LPCMINVOKECOMMANDINFO lpici) override
+    {
+        if (!lpici)
+            return E_INVALIDARG;
+        try {
+            // lpVerb is MAKEINTRESOURCEA(offset); offset 0 is represented by a null pointer,
+            // which is a valid first command rather than an invalid argument.
+            const UINT_PTR raw = reinterpret_cast<UINT_PTR>(lpici->lpVerb);
+            if ((raw >> 16) != 0)
+                return E_INVALIDARG;
+            const UINT offset = static_cast<UINT>(raw & 0xFFFFu);
+            if (offset >= commandMap_.size())
+                return E_INVALIDARG;
+            return LaunchApp(SwitchFor(commandMap_[offset]), paths_);
+        } catch (...) {
+            return E_FAIL;
+        }
+    }
+
+    HRESULT STDMETHODCALLTYPE GetCommandString(
+        UINT_PTR idCmd, UINT uType, UINT*, LPSTR pszName, UINT cchMax) override
+    {
+        try {
+            if (idCmd >= commandMap_.size())
+                return E_FAIL;
+            const UINT kind = uType & 0x3u;
+            if (kind == 2 /* GCS_VALIDATEA / GCS_VALIDATEW */)
+                return S_OK;
+            if (!pszName || cchMax == 0)
+                return E_FAIL;
+            const wchar_t* text = TitleFor(commandMap_[static_cast<size_t>(idCmd)], UseEnglishUi());
+            if (uType & GCS_UNICODE) {
+                wchar_t* destination = reinterpret_cast<wchar_t*>(pszName);
+                if (::wcslen(text) + 1 > cchMax)
+                    return E_FAIL;
+                ::wcsncpy_s(destination, cchMax, text, _TRUNCATE);
                 return S_OK;
             }
-            *pCmdState = VerbAppliesToSelection(verb_, allArc, singleFile, singleArc, showCompressOnSingleArc)
-                ? ECS_ENABLED : ECS_HIDDEN;
+            char* destination = pszName;
+            const int written = ::WideCharToMultiByte(
+                CP_ACP, 0, text, -1, destination, static_cast<int>(cchMax), nullptr, nullptr);
+            if (written <= 0)
+                return E_FAIL;
             return S_OK;
         } catch (...) {
-            *pCmdState = ECS_HIDDEN;
-            return E_FAIL;
-        }
-    }
-    HRESULT STDMETHODCALLTYPE Invoke(IShellItemArray* selection, IBindCtx*) override
-    {
-        if (verb_ == VerbKind::RootMenu)
-            return S_OK;
-        try {
-            return LaunchApp(SwitchFor(verb_), CollectPaths(selection));
-        } catch (...) {
-            return E_FAIL;
-        }
-    }
-    HRESULT STDMETHODCALLTYPE GetFlags(EXPCMDFLAGS* pFlags) override
-    {
-        if (!pFlags)
-            return E_POINTER;
-        *pFlags = verb_ == VerbKind::RootMenu ? ECF_HASSUBCOMMANDS : ECF_DEFAULT;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE EnumSubCommands(IEnumExplorerCommand** ppEnum) override
-    {
-        if (!ppEnum)
-            return E_POINTER;
-        *ppEnum = nullptr;
-        if (verb_ != VerbKind::RootMenu)
-            return E_NOTIMPL;
-        try {
-            const uint32_t mask = ReadOptionDword(L"ExplorerContextMenuMask", kFlagAll);
-            std::vector<IExplorerCommand*> items;
-            items.reserve(6);
-            auto push = [&](VerbKind kind) -> bool {
-                auto* cmd = new (std::nothrow) HelloZipCommand(kind, /*isSubCommand=*/true);
-                if (!cmd)
-                    return false;
-                items.push_back(cmd);
-                return true;
-            };
-            const bool ok =
-                (!(mask & kFlagOpen) || push(VerbKind::Open)) &&
-                (!(mask & kFlagTest) || push(VerbKind::Test)) &&
-                (!(mask & kFlagSmartExtract) || push(VerbKind::SmartExtract)) &&
-                (!(mask & kFlagSmartExtractToFolder) || push(VerbKind::SmartExtractToFolder)) &&
-                (!(mask & kFlagCompress) || push(VerbKind::Compress)) &&
-                (!(mask & kFlagHash) || push(VerbKind::Hash));
-            if (!ok) {
-                for (auto* item : items)
-                    item->Release();
-                return E_OUTOFMEMORY;
-            }
-            auto* enumerator = new (std::nothrow) CommandEnumerator(std::move(items));
-            if (!enumerator)
-                return E_OUTOFMEMORY;
-            *ppEnum = enumerator;
-            return S_OK;
-        } catch (...) {
-            *ppEnum = nullptr;
             return E_FAIL;
         }
     }
 
 private:
+    void ClearIconBitmap() noexcept
+    {
+        if (iconBitmap_) {
+            ::DeleteObject(iconBitmap_);
+            iconBitmap_ = nullptr;
+        }
+    }
+
     std::atomic<ULONG> refs_{1};
-    VerbKind verb_;
-    bool isSubCommand_;
+    std::vector<std::wstring> paths_;
+    std::vector<VerbKind> commandMap_;
+    HBITMAP iconBitmap_ = nullptr;
 };
 
 class ClassFactory final : public IClassFactory
 {
 public:
-    explicit ClassFactory(VerbKind verb) : verb_(verb)
+    ClassFactory()
     {
         g_ObjectCount.fetch_add(1, std::memory_order_relaxed);
     }
@@ -655,11 +657,11 @@ public:
         *ppv = nullptr;
         if (outer)
             return CLASS_E_NOAGGREGATION;
-        auto* cmd = new (std::nothrow) HelloZipCommand(verb_);
-        if (!cmd)
+        auto* handler = new (std::nothrow) HelloZipContextMenu();
+        if (!handler)
             return E_OUTOFMEMORY;
-        const HRESULT hr = cmd->QueryInterface(riid, ppv);
-        cmd->Release();
+        const HRESULT hr = handler->QueryInterface(riid, ppv);
+        handler->Release();
         return hr;
     }
     HRESULT STDMETHODCALLTYPE LockServer(BOOL lock) override
@@ -673,7 +675,6 @@ public:
 
 private:
     std::atomic<ULONG> refs_{1};
-    VerbKind verb_;
 };
 
 // Keeps the module non-unloadable for the whole DllGetClassObject call (including the
@@ -712,17 +713,10 @@ STDAPI DllGetClassObject(_In_ REFCLSID rclsid, _In_ REFIID riid, _Outptr_ LPVOID
         return E_POINTER;
     *ppv = nullptr;
     ObjectCountGuard objectCountGuard;
-    VerbKind verb;
-    if (rclsid == CLSID_HelloZipRootMenu) verb = VerbKind::RootMenu;
-    else if (rclsid == CLSID_HelloZipOpen) verb = VerbKind::Open;
-    else if (rclsid == CLSID_HelloZipTest) verb = VerbKind::Test;
-    else if (rclsid == CLSID_HelloZipSmartExtract) verb = VerbKind::SmartExtract;
-    else if (rclsid == CLSID_HelloZipSmartExtractToFolder) verb = VerbKind::SmartExtractToFolder;
-    else if (rclsid == CLSID_HelloZipCompress) verb = VerbKind::Compress;
-    else if (rclsid == CLSID_HelloZipHash) verb = VerbKind::Hash;
-    else return CLASS_E_CLASSNOTAVAILABLE;
+    if (rclsid != CLSID_HelloZipContextMenu)
+        return CLASS_E_CLASSNOTAVAILABLE;
 
-    auto* factory = new (std::nothrow) ClassFactory(verb);
+    auto* factory = new (std::nothrow) ClassFactory();
     if (!factory)
         return E_OUTOFMEMORY;
     const HRESULT hr = factory->QueryInterface(riid, ppv);

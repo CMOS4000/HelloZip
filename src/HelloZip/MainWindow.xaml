@@ -129,6 +129,7 @@
         <Style x:Key="TileListItemStyle" TargetType="ListViewItem">
             <Setter Property="OverridesDefaultStyle" Value="True" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
             <Setter Property="Margin" Value="2" />
             <Setter Property="Padding" Value="2" />
             <Setter Property="Template">
@@ -162,6 +163,12 @@
         <ItemsPanelTemplate x:Key="VerticalWrapPanelTemplate">
             <WrapPanel Orientation="Vertical" />
         </ItemsPanelTemplate>
+
+        <!-- Details-view row container: keep the theme's item style and expose the item name to
+             UI Automation instead of the view-model type name. -->
+        <Style x:Key="AccessibleFileListViewItemStyle" TargetType="ListViewItem" BasedOn="{StaticResource FileListViewItemStyle}">
+            <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+        </Style>
 
         <!-- Seamless borderless TextBox inside the composite address bar -->
         <Style x:Key="AddressInnerTextBoxStyle" TargetType="TextBox">
@@ -314,6 +321,7 @@
                              Grid.Column="1"
                              Style="{StaticResource AddressInnerTextBoxStyle}"
                              KeyDown="AddressTextBox_KeyDown"
+                             AutomationProperties.Name="{DynamicResource Loc.Main.AddressAccessibleName}"
                              ToolTip="{DynamicResource Loc.Main.AddressTooltip}" />
                     <Button x:Name="HistoryButton"
                             Grid.Column="2"
@@ -348,6 +356,7 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Main.RenameLabel}" VerticalAlignment="Center" Margin="0,0,8,0" />
                 <TextBox x:Name="RenameTextBox" Grid.Column="1" Style="{StaticResource FlatTextBoxStyle}"
+                         AutomationProperties.Name="{DynamicResource Loc.Main.RenameAccessibleName}"
                          KeyDown="RenameTextBox_KeyDown" />
                 <Button Grid.Column="2" Content="{DynamicResource Loc.Common.Ok}" Style="{StaticResource PrimaryButtonStyle}"
                         MinWidth="68" Margin="8,0,6,0" Click="RenameConfirm_Click" />
@@ -373,7 +382,8 @@
                               Foreground="{StaticResource TextPrimaryBrush}"
                               SelectionMode="Extended"
                               Padding="0"
-                              ItemContainerStyle="{StaticResource FileListViewItemStyle}"
+                              AutomationProperties.Name="{DynamicResource Loc.FileList.AccessibleName}"
+                              ItemContainerStyle="{StaticResource AccessibleFileListViewItemStyle}"
                               ItemsPanel="{StaticResource DetailsPanelTemplate}"
                               MouseDoubleClick="FileList_MouseDoubleClick"
                               SelectionChanged="FileList_SelectionChanged"

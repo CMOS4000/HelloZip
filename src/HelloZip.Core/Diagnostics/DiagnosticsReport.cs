@@ -37,13 +37,37 @@ public static class DiagnosticsReport
     public const string PinnedOfficialBackendSha256 =
         "500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e";
 
+    // key [=:] value, where the key may be bare or quoted (JSON style) and the value may be a
+    // double- or single-quoted string containing spaces / escaped quotes, or a bare token.
+    // Single-quoted bodies follow shell/PowerShell semantics: '' is an escaped quote and a
+    // backslash is an ordinary character, so 'abc\' is a complete value ending in a backslash.
+    // Double-quoted bodies understand backslash escapes (JSON/C) and PowerShell backtick escapes
+    // ("a`"b") plus "" doubling. When a quoted value is unterminated (for example "abc\" where
+    // the final quote is escaped and nothing closes the string), mask conservatively to the end
+    // of that line instead of leaving the tail unredacted. Examples: HZ_PASSWORD=abc,
+    // password: s3cr3t, "password":"a b", token='x y', password='it''s secret'.
     private static readonly Regex SecretAssignment = new(
-        @"(?i)\b(HZ_PASSWORD|HELLOZIP_WORKER_TOKEN|PASSWORD|PASSWD|PWD|TOKEN|SECRET)\b(\s*[=:]\s*)([^\s;,""']+)",
+        @"(?i)(?<prefix>(?<keyquote>[""']?)(?:HZ_PASSWORD|HELLOZIP_WORKER_TOKEN|PASSWORD|PASSWD|PWD|TOKEN|SECRET)\b\k<keyquote>\s*[=:]\s*)(?<value>""(?:""""|\\.|`[\s\S]|[^""\\`])*""|'(?:''|[^'])*'|""[^\r\n]*|'[^\r\n]*|[^\s;,""']+)",
         RegexOptions.Compiled);
 
+    // --password value, --password=value, -p value, -p=value, /p value. A quoted value is
+    // consumed through its matching closing quote (including PowerShell '' / "" doubling and
+    // backtick escapes), so spaces and escaped quotes stay masked instead of leaking the tail.
+    // An unterminated quoted value is masked to the end of its line (conservative).
     private static readonly Regex PasswordSwitch = new(
-        @"(?i)(?<!\S)(--password|-p|/p)(\s+)([^\s]+)",
+        @"(?i)(?<prefix>(?<!\S)(?:--password|-p|/p)(?:\s*=\s*|\s+))(?<value>""(?:""""|\\.|`[\s\S]|[^""\\`])*""|'(?:''|[^'])*'|""[^\r\n]*|'[^\r\n]*|[^\s""']+)",
         RegexOptions.Compiled);
+
+    private static string MaskValue(Match match)
+    {
+        var prefix = match.Groups["prefix"].Value;
+        var value = match.Groups["value"].Value;
+        // Keep surrounding quotes (JSON strings, --password="a b"): the result stays readable,
+        // valid JSON for object forms, and a second redaction pass is a no-op.
+        if (value.Length >= 2 && (value[0] == '"' || value[0] == '\'') && value[^1] == value[0])
+            return prefix + value[0] + "***" + value[0];
+        return prefix + "***";
+    }
 
     /// <summary>Computes the lowercase hex SHA-256 of a file, or null when it cannot be read.</summary>
     public static string? ComputeSha256(string? path)
@@ -65,14 +89,15 @@ public static class DiagnosticsReport
 
     /// <summary>
     /// Removes password/token values (for example <c>HZ_PASSWORD=...</c>, <c>token: ...</c>,
-    /// <c>-p secret</c>) and optionally rewrites a user profile path to <c>%USERPROFILE%</c>.
+    /// <c>-p secret</c>, JSON <c>"password":"..."</c> and quoted <c>--password="a b"</c>)
+    /// and optionally rewrites a user profile path to <c>%USERPROFILE%</c>.
     /// </summary>
     public static string Redact(string? text, string? userProfilePath = null)
     {
         if (string.IsNullOrEmpty(text))
             return string.Empty;
-        var result = SecretAssignment.Replace(text, "$1$2***");
-        result = PasswordSwitch.Replace(result, "$1$2***");
+        var result = SecretAssignment.Replace(text, MaskValue);
+        result = PasswordSwitch.Replace(result, MaskValue);
         if (!string.IsNullOrWhiteSpace(userProfilePath))
         {
             var trimmed = userProfilePath.TrimEnd('\\', '/');
@@ -95,6 +120,9 @@ public static class DiagnosticsReport
 
     public static string Build(DiagnosticsSnapshot snapshot)
     {
+        // Every user-visible path or error text in the report (config/log locations, backend
+        // paths, last error and worker stderr) goes through Redact with the same profile root.
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var builder = new StringBuilder();
         builder.AppendLine("HelloZip diagnostics");
         builder.AppendLine("version=" + snapshot.Version);
@@ -104,11 +132,11 @@ public static class DiagnosticsReport
         if (!string.IsNullOrEmpty(snapshot.OperatingSystem))
             builder.AppendLine("os=" + snapshot.OperatingSystem);
         AppendBackend(builder, "backend_zs", snapshot.ZsBackendPath, snapshot.ZsBackendSha256,
-            snapshot.ZsBackendMatchesPin, PinnedZsBackendSha256);
+            snapshot.ZsBackendMatchesPin, PinnedZsBackendSha256, userProfile);
         AppendBackend(builder, "backend_official", snapshot.OfficialBackendPath, snapshot.OfficialBackendSha256,
-            snapshot.OfficialBackendMatchesPin, PinnedOfficialBackendSha256);
-        builder.AppendLine("config=" + snapshot.ConfigLocation);
-        builder.AppendLine("log_dir=" + snapshot.LogDirectory);
+            snapshot.OfficialBackendMatchesPin, PinnedOfficialBackendSha256, userProfile);
+        builder.AppendLine("config=" + Redact(snapshot.ConfigLocation, userProfile));
+        builder.AppendLine("log_dir=" + Redact(snapshot.LogDirectory, userProfile));
         builder.AppendLine("worker_pid=" + snapshot.WorkerProcessId);
         builder.AppendLine("worker_restarts=" + snapshot.WorkerRestartCount);
         builder.AppendLine(snapshot.LastErrorHResult is { } hresult
@@ -116,16 +144,17 @@ public static class DiagnosticsReport
             : "last_error_hresult=none");
         builder.AppendLine("last_error_message=" + (string.IsNullOrEmpty(snapshot.LastErrorMessage)
             ? "(none)"
-            : Redact(snapshot.LastErrorMessage)));
-        var stderr = Redact(snapshot.WorkerStderrTail, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            : Redact(snapshot.LastErrorMessage, userProfile)));
+        var stderr = Redact(snapshot.WorkerStderrTail, userProfile);
         builder.AppendLine("worker_stderr_tail=" + (string.IsNullOrEmpty(stderr) ? "(empty)" : Tail(stderr, 1200)));
         return builder.ToString();
     }
 
     private static void AppendBackend(
-        StringBuilder builder, string prefix, string path, string sha256, bool? matchesPin, string pinnedSha256)
+        StringBuilder builder, string prefix, string path, string sha256, bool? matchesPin, string pinnedSha256,
+        string? userProfilePath)
     {
-        builder.AppendLine(prefix + "_path=" + path);
+        builder.AppendLine(prefix + "_path=" + Redact(path, userProfilePath));
         builder.AppendLine(prefix + "_sha256=" + (string.IsNullOrEmpty(sha256) ? "(missing)" : sha256));
         builder.AppendLine(prefix + "_sha256_pinned=" + pinnedSha256);
         builder.AppendLine(prefix + "_pin_match=" + (matchesPin is null ? "unknown" : matchesPin.Value ? "yes" : "no"));

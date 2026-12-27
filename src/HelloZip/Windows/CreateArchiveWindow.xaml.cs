@@ -40,6 +40,7 @@ public partial class CreateArchiveWindow : Window
     private bool _initializing = true;
     private bool _updatingPassword;
     private bool _closed;
+    private bool _updatingPreviewHeightLimit;
     private string _format = "7z";
     private List<PasswordEntry> _passwordEntries = [];
     private AdvancedCompressOptions _advanced = new();
@@ -48,6 +49,7 @@ public partial class CreateArchiveWindow : Window
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         WindowAppearanceHelper.ApplyDialogOwner(this, owner);
         _session = session;
         _inputPaths = inputPaths;
@@ -99,6 +101,7 @@ public partial class CreateArchiveWindow : Window
         {
             NameBox.Focus();
             NameBox.SelectAll();
+            UpdatePreviewListHeightLimit();
         };
         Closed += (_, _) => _closed = true;
     }
@@ -221,16 +224,62 @@ public partial class CreateArchiveWindow : Window
         }
     }
 
-    private static string DefaultStem(IReadOnlyList<string> paths)
+    internal static string DefaultStem(IReadOnlyList<string> paths)
     {
         if (paths.Count == 1)
         {
             var trimmed = paths[0].TrimEnd('\\', '/');
             var name = Path.GetFileName(trimmed);
-            return Directory.Exists(trimmed) ? name : Path.GetFileNameWithoutExtension(name);
+            if (Directory.Exists(trimmed))
+                return name;
+            // Path.GetFileNameWithoutExtension(".gitignore") returns an empty string because the
+            // whole dot-file is treated as its extension. A dot-file's default archive name must
+            // stay ".gitignore" (not validate as blank when the user presses Create).
+            var stem = Path.GetFileNameWithoutExtension(name);
+            return string.IsNullOrEmpty(stem) ? name : stem;
         }
         var parent = Path.GetDirectoryName(paths[0].TrimEnd('\\', '/'));
         return string.IsNullOrEmpty(parent) ? "Archive" : Path.GetFileName(parent);
+    }
+
+    private void MainScrollViewer_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (Math.Abs(e.ViewportHeightChange) > 0.5 || Math.Abs(e.ViewportWidthChange) > 0.5)
+            UpdatePreviewListHeightLimit();
+    }
+
+    /// <summary>
+    /// The main pane is inside a ScrollViewer, which measures its child with infinite height;
+    /// without a cap the preview ListView would grow to the full item extent and push the options
+    /// off the page instead of scrolling itself. Limit it to whatever vertical space is left at
+    /// the current viewport height (minimum 80 DIP so it stays usable); when even the minimum plus
+    /// the fixed rows exceeds the viewport, the inner Grid's MinHeight binding to ViewportHeight
+    /// lets the outer ScrollViewer show the remaining options and Advanced/OK/Cancel stay fixed in
+    /// the footer.
+    /// </summary>
+    private void UpdatePreviewListHeightLimit()
+    {
+        if (_updatingPreviewHeightLimit)
+            return;
+        var viewport = MainScrollViewer.ViewportHeight;
+        if (viewport <= 0 || LeftPaneGrid.RowDefinitions.Count < 3 || PreviewCard is null || PreviewHeader is null)
+            return;
+        var fixedRows = LeftPaneGrid.RowDefinitions[1].ActualHeight + LeftPaneGrid.RowDefinitions[2].ActualHeight;
+        var chrome = PreviewHeader.ActualHeight
+                     + PreviewList.Margin.Top + PreviewList.Margin.Bottom
+                     + PreviewCard.BorderThickness.Top + PreviewCard.BorderThickness.Bottom;
+        var limit = Math.Max(80.0, viewport - fixedRows - chrome);
+        if (Math.Abs(PreviewList.MaxHeight - limit) < 0.5)
+            return;
+        _updatingPreviewHeightLimit = true;
+        try
+        {
+            PreviewList.MaxHeight = limit;
+        }
+        finally
+        {
+            _updatingPreviewHeightLimit = false;
+        }
     }
 
     private void LoadPasswordBook()
@@ -505,9 +554,6 @@ public partial class CreateArchiveWindow : Window
         if (PasswordPlain is not null) PasswordPlain.IsEnabled = supportsPwd;
         if (ShowPasswordCheck is not null) ShowPasswordCheck.IsEnabled = supportsPwd;
         if (PasswordDropdownButton is not null) PasswordDropdownButton.IsEnabled = supportsPwd && _passwordEntries.Count > 0;
-        var showPlain = ShowPasswordCheck?.IsChecked == true;
-        if (ConfirmPasswordRow is not null)
-            ConfirmPasswordRow.Visibility = supportsPwd && hasPassword && !showPlain ? Visibility.Visible : Visibility.Collapsed;
         if (!is7z)
             _advanced.CreateSfx = false;
         // Only 7z supports header encryption, and it requires a non-empty password.
@@ -645,7 +691,6 @@ public partial class CreateArchiveWindow : Window
         _updatingPassword = true;
         PasswordInput.Password = value;
         PasswordPlain.Text = value;
-        ConfirmPasswordInput.Password = value;
         _updatingPassword = false;
         UpdateOptionsUi();
     }
@@ -667,7 +712,6 @@ public partial class CreateArchiveWindow : Window
             return;
         _updatingPassword = true;
         PasswordInput.Password = PasswordPlain.Text;
-        ConfirmPasswordInput.Password = PasswordPlain.Text;
         _updatingPassword = false;
         if (!_initializing)
             UpdateOptionsUi();
@@ -682,7 +726,6 @@ public partial class CreateArchiveWindow : Window
         {
             _updatingPassword = true;
             PasswordPlain.Text = PasswordInput.Password;
-            ConfirmPasswordInput.Password = PasswordInput.Password;
             _updatingPassword = false;
             PasswordInput.Visibility = Visibility.Collapsed;
             PasswordPlain.Visibility = Visibility.Visible;
@@ -853,13 +896,6 @@ public partial class CreateArchiveWindow : Window
         }
         var supportsPwd = ArchiveOptionBuilder.SupportsPassword(_format);
         var password = supportsPwd ? CurrentPassword : string.Empty;
-        if (supportsPwd && !string.IsNullOrEmpty(password) && ShowPasswordCheck.IsChecked != true &&
-            !string.Equals(password, ConfirmPasswordInput.Password, StringComparison.Ordinal))
-        {
-            MessageDialog.Error(this, LocalizationService.T("Create.PasswordMismatch", "两次输入的密码不一致。"), title);
-            ConfirmPasswordInput.Focus();
-            return;
-        }
         var encryptHeaders = _format == "7z" && EncryptHeadersCheck.IsChecked == true;
         if (encryptHeaders && string.IsNullOrEmpty(password))
         {

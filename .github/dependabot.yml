@@ -1,0 +1,13 @@
+version: 2
+
+updates:
+  # Keep GitHub Actions pinned to commit SHAs, with a human-readable version comment.
+  # Dependabot opens weekly PRs to refresh the pins; review the release notes and the
+  # tag-to-SHA mapping before merging.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci(actions)"

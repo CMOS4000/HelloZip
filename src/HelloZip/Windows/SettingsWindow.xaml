@@ -207,9 +207,10 @@
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.SizeUnitLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="SizeUnitLabel" Grid.Column="0" Text="{DynamicResource Loc.Settings.SizeUnitLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,16,0" />
                                         <ComboBox x:Name="SizeUnitCombo" Grid.Column="1" DisplayMemberPath="Label"
                                                   Style="{StaticResource SettingsDropdownStyle}"
+                                                  AutomationProperties.LabeledBy="{Binding ElementName=SizeUnitLabel}"
                                                   SelectionChanged="ImmediateSetting_Changed" />
                                     </Grid>
                                 </StackPanel>
@@ -222,12 +223,13 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
-                                        <TextBlock Text="{DynamicResource Loc.Settings.LanguageTitle}" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                        <TextBlock x:Name="LanguageTitleText" Text="{DynamicResource Loc.Settings.LanguageTitle}" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
                                         <TextBlock Text="{DynamicResource Loc.Settings.LanguageDesc}"
                                                    Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
                                     </StackPanel>
                                     <ComboBox x:Name="LanguageCombo" Grid.Column="1" DisplayMemberPath="Label"
                                               Style="{StaticResource SettingsDropdownStyle}"
+                                              AutomationProperties.LabeledBy="{Binding ElementName=LanguageTitleText}"
                                               SelectionChanged="ImmediateSetting_Changed" />
                                 </Grid>
                             </Border>
@@ -249,10 +251,11 @@
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.FontFamilyLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="FontFamilyLabelText" Grid.Column="0" Text="{DynamicResource Loc.Settings.FontFamilyLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,16,0" />
                                         <ComboBox x:Name="FontFamilyCombo" Grid.Column="1"
                                                   MaxDropDownHeight="300"
                                                   Style="{StaticResource SettingsDropdownStyle}"
+                                                  AutomationProperties.LabeledBy="{Binding ElementName=FontFamilyLabelText}"
                                                   SelectionChanged="FontFamilyCombo_SelectionChanged" />
                                     </Grid>
 
@@ -261,10 +264,11 @@
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.FontWeightLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="FontWeightLabelText" Grid.Column="0" Text="{DynamicResource Loc.Settings.FontWeightLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,16,0" />
                                         <ComboBox x:Name="FontWeightCombo" Grid.Column="1"
                                                   DisplayMemberPath="Label"
                                                   Style="{StaticResource SettingsDropdownStyle}"
+                                                  AutomationProperties.LabeledBy="{Binding ElementName=FontWeightLabelText}"
                                                   SelectionChanged="FontWeightCombo_SelectionChanged" />
                                     </Grid>
 
@@ -273,7 +277,7 @@
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.FontSizeLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="FontSizeLabelText" Grid.Column="0" Text="{DynamicResource Loc.Settings.FontSizeLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,16,0" />
                                         <Grid Grid.Column="1" Width="{StaticResource SettingsDropdownWidth}">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
@@ -281,6 +285,7 @@
                                             </Grid.ColumnDefinitions>
                                             <Slider x:Name="FontSizeSlider" Minimum="6" Maximum="32" SmallChange="0.5" LargeChange="1"
                                                     TickFrequency="0.5" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                                    AutomationProperties.LabeledBy="{Binding ElementName=FontSizeLabelText}"
                                                     ValueChanged="FontSizeSlider_ValueChanged" />
                                             <TextBlock x:Name="FontSizeValueText" Grid.Column="1" MinWidth="56" Margin="10,0,0,0"
                                                        VerticalAlignment="Center" TextAlignment="Right" Typography.NumeralAlignment="Tabular" />
@@ -334,7 +339,7 @@
                         <StackPanel x:Name="FilesAndToolsPanel" Visibility="Collapsed">
                             <Border Style="{StaticResource SettingsCardStyle}">
                                 <StackPanel>
-                                    <TextBlock Text="{DynamicResource Loc.Settings.WorkFolderTitle}" Style="{StaticResource SettingsCardTitleStyle}" />
+                                    <TextBlock x:Name="WorkFolderTitleText" Text="{DynamicResource Loc.Settings.WorkFolderTitle}" Style="{StaticResource SettingsCardTitleStyle}" />
                                     <WrapPanel Margin="0,0,0,8">
                                         <RadioButton x:Name="WorkTempRadio" Content="{DynamicResource Loc.Settings.WorkTemp}" GroupName="WorkFolder"
                                                      Style="{StaticResource SettingsRadioButtonStyle}" Checked="WorkFolderRadio_Changed" />
@@ -350,6 +355,7 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <TextBox x:Name="WorkPathBox" Grid.Column="0" Style="{StaticResource FlatTextBoxStyle}"
+                                                 AutomationProperties.LabeledBy="{Binding ElementName=WorkFolderTitleText}"
                                                  svc:InputAssist.Placeholder="{DynamicResource Loc.Settings.WorkPathPlaceholder}"
                                                  svc:InputAssist.ShowClearButton="True"
                                                  TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
@@ -376,11 +382,12 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
-                                            <TextBlock Text="{DynamicResource Loc.Settings.ZoneIdTitle}" Style="{StaticResource FieldLabelStyle}" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="ZoneIdTitleText" Text="{DynamicResource Loc.Settings.ZoneIdTitle}" Style="{StaticResource FieldLabelStyle}" TextWrapping="Wrap" />
                                             <TextBlock Text="{DynamicResource Loc.Settings.ZoneIdDesc}" Style="{StaticResource CaptionTextStyle}" Margin="0,2,0,0" TextWrapping="Wrap" />
                                         </StackPanel>
                                         <ComboBox x:Name="ZoneIdCombo" Grid.Column="1" DisplayMemberPath="Label"
                                                   Style="{StaticResource SettingsDropdownStyle}"
+                                                  AutomationProperties.LabeledBy="{Binding ElementName=ZoneIdTitleText}"
                                                   SelectionChanged="ImmediateSetting_Changed" />
                                     </Grid>
                                 </StackPanel>
@@ -397,8 +404,9 @@
                                             <ColumnDefinition Width="8" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.ViewerLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,0" />
+                                        <TextBlock x:Name="ViewerLabelText" Grid.Column="0" Text="{DynamicResource Loc.Settings.ViewerLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,0" />
                                         <TextBox x:Name="ViewerPathBox" Grid.Column="1" Style="{StaticResource FlatTextBoxStyle}"
+                                                 AutomationProperties.LabeledBy="{Binding ElementName=ViewerLabelText}"
                                                  svc:InputAssist.ShowClearButton="True"
                                                  TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
                                         <Button Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="viewer"
@@ -412,8 +420,9 @@
                                             <ColumnDefinition Width="8" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.EditorLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,0" />
+                                        <TextBlock x:Name="EditorLabelText" Grid.Column="0" Text="{DynamicResource Loc.Settings.EditorLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,0" />
                                         <TextBox x:Name="EditorPathBox" Grid.Column="1" Style="{StaticResource FlatTextBoxStyle}"
+                                                 AutomationProperties.LabeledBy="{Binding ElementName=EditorLabelText}"
                                                  svc:InputAssist.ShowClearButton="True"
                                                  TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
                                         <Button Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="editor"
@@ -427,8 +436,9 @@
                                             <ColumnDefinition Width="8" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Settings.DiffLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,0" />
+                                        <TextBlock x:Name="DiffLabelText" Grid.Column="0" Text="{DynamicResource Loc.Settings.DiffLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,0" />
                                         <TextBox x:Name="DiffPathBox" Grid.Column="1" Style="{StaticResource FlatTextBoxStyle}"
+                                                 AutomationProperties.LabeledBy="{Binding ElementName=DiffLabelText}"
                                                  svc:InputAssist.ShowClearButton="True"
                                                  TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
                                         <Button Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="diff"

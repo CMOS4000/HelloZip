@@ -18,7 +18,8 @@ The script is usable in CI: it exits non-zero when
   * the target executable does not exist,
   * any seed archive could not be created or fails its clean baseline test,
   * no mutants were produced, or
-  * any anomaly was observed.
+  * any anomaly was observed, or
+  * the temporary fuzz root could not be removed (unless HZ_FUZZ_KEEP=1).
 
 Environment:
   HZ_FUZZ_PER_SEED       mutants per seed (default 36)
@@ -29,6 +30,8 @@ Environment:
   HZ_FUZZ_TIMEOUT        per-case timeout in seconds (default 8)
   HZ_FUZZ_MAX_EXTRACT_BYTES  extract-mode output byte limit (default 67108864)
   HZ_FUZZ_MAX_EXTRACT_FILES  extract-mode output file limit (default 2000)
+  HZ_FUZZ_KEEP=1         keep the temporary fuzz root for debugging (default: always remove it;
+                         a failed removal prints ERROR and makes the exit code 1)
 """
 
 import argparse
@@ -78,6 +81,8 @@ PASSWORD = "fuzz-pw"
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 _PROCESS_ALL_ACCESS = 0x1F0FFF
+_PROCESS_SUSPEND_RESUME = 0x0800
+_CREATE_SUSPENDED = 0x00000004
 
 
 class _JobBasicLimitInformation(ctypes.Structure):
@@ -167,6 +172,38 @@ def assign_job(job, process):
         kernel32.CloseHandle(handle)
 
 
+def resume_suspended_process(process):
+    """Resume a process created with CREATE_SUSPENDED (after it joined the job).
+
+    subprocess.Popen does not expose the primary thread handle, so use the
+    documented-by-ntdll equivalent NtResumeProcess on the process handle. The
+    process must still be suspended: nothing has run yet, so hz cannot have
+    created its Worker process outside the Job Object.
+    """
+    kernel32 = _kernel32()
+    if kernel32 is None:
+        raise OSError("kernel32 is unavailable; cannot resume the suspended fuzz process")
+    try:
+        ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
+    except OSError as exc:
+        raise OSError(f"ntdll is unavailable; cannot resume the suspended fuzz process: {exc}") from exc
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    ntdll.NtResumeProcess.restype = ctypes.c_long
+    ntdll.NtResumeProcess.argtypes = [ctypes.c_void_p]
+    handle = kernel32.OpenProcess(_PROCESS_SUSPEND_RESUME, False, process.pid)
+    if not handle:
+        raise OSError(f"OpenProcess(PROCESS_SUSPEND_RESUME) failed for pid {process.pid}: Win32 error {ctypes.get_last_error()}")
+    try:
+        status = ntdll.NtResumeProcess(handle)
+        if status != 0:
+            raise OSError(f"NtResumeProcess failed for pid {process.pid}: NTSTATUS 0x{status & 0xFFFFFFFF:08X}")
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def terminate_job(job, process):
     kernel32 = _kernel32()
     if kernel32 is not None and job:
@@ -197,31 +234,61 @@ def run_limited(args, timeout, watchdog=None):
     """
     with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
         job = create_kill_job()
-        process = subprocess.Popen(
-            [str(HZ), *args], stdout=out_file, stderr=err_file,
-        )
-        if job:
-            assign_job(job, process)
-        reason = None
-        start = time.monotonic()
+        if os.name == "nt" and not job:
+            raise OSError("could not create a Job Object; refusing to run hz without a whole-tree watchdog")
+        process = None
         try:
-            while process.poll() is None:
-                elapsed = time.monotonic() - start
-                if elapsed > timeout:
-                    reason = "timeout"
-                elif watchdog is not None:
-                    reason = watchdog()
-                if reason:
-                    terminate_job(job, process)
-                    break
-                time.sleep(0.05)
+            if os.name == "nt":
+                # Start suspended, assign to the Job Object, and only then resume: hz must
+                # not execute a single instruction (or spawn Worker) before it is in the job.
+                process = subprocess.Popen(
+                    [str(HZ), *args], stdout=out_file, stderr=err_file,
+                    creationflags=_CREATE_SUSPENDED,
+                )
+                if not assign_job(job, process):
+                    raise OSError(f"AssignProcessToJobObject failed for pid {process.pid}; terminating the suspended process instead of running it uncontained")
+                resume_suspended_process(process)
+            else:
+                process = subprocess.Popen(
+                    [str(HZ), *args], stdout=out_file, stderr=err_file,
+                )
+            reason = None
+            start = time.monotonic()
             try:
-                returncode = process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                if reason is None:
-                    reason = "timeout"
+                while process.poll() is None:
+                    elapsed = time.monotonic() - start
+                    if elapsed > timeout:
+                        reason = "timeout"
+                    elif watchdog is not None:
+                        reason = watchdog()
+                    if reason:
+                        terminate_job(job, process)
+                        break
+                    time.sleep(0.05)
+                try:
+                    returncode = process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    if reason is None:
+                        reason = "timeout"
+                    terminate_job(job, process)
+                    returncode = process.wait(timeout=10)
+            finally:
+                if process.poll() is None:
+                    terminate_job(job, process)
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        pass
+        except Exception:
+            # Startup/assignment/resume failure: never leave a suspended or partially
+            # started process behind. It is not treated as a completed fuzz case.
+            if process is not None and process.poll() is None:
                 terminate_job(job, process)
-                returncode = process.wait(timeout=10)
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
+            raise
         finally:
             close_kill_job(job)
         out_file.seek(0)
@@ -389,7 +456,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Mutated-archive smoke fuzzer for HelloZip (hz).",
         epilog="Environment: HZ_FUZZ_PER_SEED, HZ_FUZZ_SEED, HZ_FUZZ_HZ, HZ_FUZZ_PASSWORD, "
-               "HZ_FUZZ_MODE, HZ_FUZZ_TIMEOUT, HZ_FUZZ_MAX_EXTRACT_BYTES, HZ_FUZZ_MAX_EXTRACT_FILES",
+               "HZ_FUZZ_MODE, HZ_FUZZ_TIMEOUT, HZ_FUZZ_MAX_EXTRACT_BYTES, HZ_FUZZ_MAX_EXTRACT_FILES, "
+               "HZ_FUZZ_KEEP (1 = keep the temp root for debugging)",
     )
     parser.add_argument("--mode", choices=("t", "x", "l"),
                         default=os.environ.get("HZ_FUZZ_MODE", "t"),
@@ -426,82 +494,97 @@ def main(argv=None):
     SEEDS.mkdir()
     MUTANTS.mkdir()
     EXTRACT_ROOT.mkdir()
+    keep_base = os.environ.get("HZ_FUZZ_KEEP") == "1"
+    exit_code = 0
+    try:
+        rng = random.Random(seed_value)
+        seeds, seed_failures = create_seeds()
+        print(f"mode={mode} seeds={len(seeds)} expected={len(SEED_SPECS)} base={BASE}")
+        if seed_failures or len(seeds) != len(SEED_SPECS):
+            print("ERROR: seed creation failed; refusing to report zero anomalies as success", file=sys.stderr)
+            exit_code = 2
+        else:
+            cases = []
+            for seed in seeds:
+                data = seed["path"].read_bytes()
+                for i in range(per_seed):
+                    mutated, kind = mutate(data, rng)
+                    name = f"{len(cases):04d}_{seed['path'].stem}_{kind}"
+                    path = MUTANTS / (name + ".bin")
+                    path.write_bytes(mutated)
+                    cases.append({"path": path, "password": seed["password"], "kind": kind})
+            print(f"mutants={len(cases)}")
+            anomalies = []
+            summary = {}
+            start = time.time()
+            for idx, case in enumerate(cases):
+                mutant = case["path"]
+                extract_dir = None
+                watchdog = None
+                if mode == "x":
+                    extract_dir = EXTRACT_ROOT / mutant.stem
+                    remove_tree(extract_dir)
+                    extract_dir.mkdir(parents=True, exist_ok=True)
 
-    rng = random.Random(seed_value)
-    seeds, seed_failures = create_seeds()
-    print(f"mode={mode} seeds={len(seeds)} expected={len(SEED_SPECS)} base={BASE}")
-    if seed_failures or len(seeds) != len(SEED_SPECS):
-        print("ERROR: seed creation failed; refusing to report zero anomalies as success", file=sys.stderr)
-        return 2
+                    def watchdog(directory=extract_dir):
+                        files, total = dir_stats(directory)
+                        if files > max_files:
+                            return "extract-files"
+                        if total > max_bytes:
+                            return "extract-bytes"
+                        return None
 
-    cases = []
-    for seed in seeds:
-        data = seed["path"].read_bytes()
-        for i in range(per_seed):
-            mutated, kind = mutate(data, rng)
-            name = f"{len(cases):04d}_{seed['path'].stem}_{kind}"
-            path = MUTANTS / (name + ".bin")
-            path.write_bytes(mutated)
-            cases.append({"path": path, "password": seed["password"], "kind": kind})
-    print(f"mutants={len(cases)}")
-    anomalies = []
-    summary = {}
-    start = time.time()
-    for idx, case in enumerate(cases):
-        mutant = case["path"]
-        extract_dir = None
-        watchdog = None
-        if mode == "x":
-            extract_dir = EXTRACT_ROOT / mutant.stem
-            remove_tree(extract_dir)
-            extract_dir.mkdir(parents=True, exist_ok=True)
+                cmd = build_command(mode, mutant, case["password"], extract_dir)
+                try:
+                    returncode, out, err, reason = run_limited(cmd, timeout, watchdog)
+                except Exception as exc:  # noqa: BLE001 - any launcher failure is an anomaly
+                    if extract_dir is not None:
+                        remove_tree(extract_dir)
+                    anomalies.append({"file": mutant.name, "kind": "launch-error", "error": str(exc)[-400:]})
+                    print("ANOMALY", mutant.name, "launch-error", exc)
+                    continue
 
-            def watchdog(directory=extract_dir):
-                files, total = dir_stats(directory)
-                if files > max_files:
-                    return "extract-files"
-                if total > max_bytes:
-                    return "extract-bytes"
-                return None
-
-        cmd = build_command(mode, mutant, case["password"], extract_dir)
-        try:
-            returncode, out, err, reason = run_limited(cmd, timeout, watchdog)
-        except Exception as exc:  # noqa: BLE001 - any launcher failure is an anomaly
-            if extract_dir is not None:
-                remove_tree(extract_dir)
-            anomalies.append({"file": mutant.name, "kind": "launch-error", "error": str(exc)[-400:]})
-            print("ANOMALY", mutant.name, "launch-error", exc)
-            continue
-
-        summary[returncode] = summary.get(returncode, 0) + 1
-        suspicious = check_common(returncode, out, err, mode)
-        if reason and reason not in suspicious:
-            suspicious.append(reason)
-        if mode == "x" and extract_dir is not None and reason is None:
-            files, total = dir_stats(extract_dir)
-            if files > max_files:
-                suspicious.append("extract-files")
-            if total > max_bytes:
-                suspicious.append("extract-bytes")
-        if extract_dir is not None:
-            remove_tree(extract_dir)
-        if suspicious:
-            anomalies.append({
-                "file": mutant.name, "kind": ",".join(suspicious), "rc": returncode,
-                "stdout": out[-300:], "stderr": err[-600:],
-            })
-            print("ANOMALY", mutant.name, suspicious, err[-200:].replace("\n", " | "))
-        if (idx + 1) % 100 == 0:
-            print(f"progress {idx+1}/{len(cases)} elapsed={time.time()-start:.1f}s summary={summary}", flush=True)
-    print(f"done mode={mode} cases={len(cases)} elapsed={time.time()-start:.1f}s summary={summary} anomalies={len(anomalies)}")
-    for a in anomalies:
-        print("ANOMALY_RECORD", a)
-    print("BASE=" + str(BASE))
-    if len(cases) == 0:
-        print("ERROR: no mutants were produced", file=sys.stderr)
-        return 2
-    return 1 if anomalies else 0
+                summary[returncode] = summary.get(returncode, 0) + 1
+                suspicious = check_common(returncode, out, err, mode)
+                if reason and reason not in suspicious:
+                    suspicious.append(reason)
+                if mode == "x" and extract_dir is not None and reason is None:
+                    files, total = dir_stats(extract_dir)
+                    if files > max_files:
+                        suspicious.append("extract-files")
+                    if total > max_bytes:
+                        suspicious.append("extract-bytes")
+                if extract_dir is not None:
+                    remove_tree(extract_dir)
+                if suspicious:
+                    anomalies.append({
+                        "file": mutant.name, "kind": ",".join(suspicious), "rc": returncode,
+                        "stdout": out[-300:], "stderr": err[-600:],
+                    })
+                    print("ANOMALY", mutant.name, suspicious, err[-200:].replace("\n", " | "))
+                if (idx + 1) % 100 == 0:
+                    print(f"progress {idx+1}/{len(cases)} elapsed={time.time()-start:.1f}s summary={summary}", flush=True)
+            print(f"done mode={mode} cases={len(cases)} elapsed={time.time()-start:.1f}s summary={summary} anomalies={len(anomalies)}")
+            for a in anomalies:
+                print("ANOMALY_RECORD", a)
+            if len(cases) == 0:
+                print("ERROR: no mutants were produced", file=sys.stderr)
+                exit_code = 2
+            else:
+                exit_code = 1 if anomalies else 0
+    finally:
+        # The fuzz root is always removed (success, failure, or exception), unless the
+        # developer explicitly opts in to keeping it with HZ_FUZZ_KEEP=1 for debugging.
+        if keep_base:
+            # Keep mode: the root is intentionally retained; never claim it was removed.
+            print("KEEP_BASE=" + str(BASE), flush=True)
+        else:
+            remove_tree(BASE)
+            if BASE.exists():
+                # A leftover temp root is a run failure even if all fuzz cases passed.
+                print("ERROR: could not fully remove fuzz temp root " + str(BASE), file=sys.stderr, flush=True)
+                exit_code = 1
+    return exit_code
 
 
 if __name__ == "__main__":

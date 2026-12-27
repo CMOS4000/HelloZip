@@ -7,6 +7,11 @@ public sealed class SettingsStore
 {
     private readonly IRegistryBackend _backend;
     private readonly string _root;
+    private readonly object _sync = new();
+    // Normalized settings this store last loaded from / wrote to the backend. SaveDetailed
+    // writes only fields that differ from this baseline, so another SettingsStore instance (or
+    // process) writing other fields from its own older snapshot is never overwritten.
+    private HelloZipSettings? _baseline;
 
     public SettingsStore(IRegistryBackend backend, string root = HelloZipDefaults.RegistryRoot)
     {
@@ -16,6 +21,8 @@ public sealed class SettingsStore
 
     public HelloZipSettings Load()
     {
+        lock (_sync)
+        {
         var fm = _root + "\\FM";
         var opt = _root + "\\Options";
         var explorerMenuMask = _backend.GetDWord(opt, "ExplorerContextMenuMask");
@@ -27,7 +34,7 @@ public sealed class SettingsStore
                 ? MapLegacyExplorerMenuMask(legacy)
                 : HelloZipDefaults.DefaultExplorerMenuMask;
         }
-        return new HelloZipSettings
+        var loaded = new HelloZipSettings
         {
             FontFamily = NormalizeFamily(_backend.GetString(_root + "\\FontSettings", "Family")),
             FontSizeTenths = NormalizeFontSize(_backend.GetDWord(_root + "\\FontSettings", "SizeTenths")),
@@ -70,6 +77,9 @@ public sealed class SettingsStore
             Language = NormalizeLanguage(
                 ReadStringWithFallback(opt, "Language", _root, "Lang")),
         };
+        _baseline = Normalize(loaded);
+        return loaded;
+        }
     }
 
     public RegistryWriteResult LastSaveResult { get; private set; } = RegistryWriteResult.Ok;
@@ -79,48 +89,94 @@ public sealed class SettingsStore
     public RegistryWriteResult SaveDetailed(HelloZipSettings input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        var s = Normalize(input);
-        var fm = _root + "\\FM";
-        var opt = _root + "\\Options";
-        var result = RegistryWriteResult.Ok;
-        void Apply(RegistryWriteResult write)
+        lock (_sync)
         {
-            if (result.Succeeded && !write.Succeeded)
-                result = write;
-        }
-        Apply(_backend.SetString(_root + "\\FontSettings", "Family", s.FontFamily));
-        Apply(_backend.SetDWord(_root + "\\FontSettings", "SizeTenths", s.FontSizeTenths));
-        Apply(_backend.SetDWord(fm, "FileSizeUnit", s.FileSizeUnit));
-        Apply(_backend.SetDWord(fm, "XamlContextMenuMask", s.ContextMenuMask));
-        Apply(_backend.SetDWord(fm, "ShowRealFileIcons", s.ShowRealFileIcons ? 1u : 0u));
-        Apply(_backend.SetDWord(fm, "ShowTypeColumn", s.ShowTypeColumn ? 1u : 0u));
-        Apply(_backend.SetString(fm, "XamlColumnOrder", s.ColumnOrder));
-        Apply(_backend.SetDWord(fm, "XamlColumnNameWidth", s.ColumnNameWidth));
-        Apply(_backend.SetDWord(fm, "XamlColumnSizeWidth", s.ColumnSizeWidth));
-        Apply(_backend.SetDWord(fm, "XamlColumnModifiedWidth", s.ColumnModifiedWidth));
+            var s = Normalize(input);
+            // Baseline: what this store last loaded from / wrote to the backend. Without one
+            // (first save on a fresh store) read and normalize the backend's current values so
+            // only fields that really differ from what is already persisted get written.
+            HelloZipSettings baseline;
+            if (_baseline is not null)
+            {
+                baseline = _baseline;
+            }
+            else
+            {
+                // A failed backend read returns empty/default values rather than throwing. If we
+                // took those as a baseline, saving the same defaults would report success without
+                // ever attempting a write (and a corrupt profile would look writable). Probe the
+                // structured read status first so unreadable/read-only backends fail closed.
+                var probe = _backend.ReadDWord(_root + "\\FM", "ShowRealFileIcons");
+                if (!probe.Succeeded && probe.Status != RegistryOperationStatus.NotFound)
+                {
+                    LastSaveResult = RegistryWriteResult.Fail(probe.Status, probe.ErrorMessage);
+                    return LastSaveResult;
+                }
+                baseline = Normalize(Load());
+            }
+            var font = _root + "\\FontSettings";
+            var fm = _root + "\\FM";
+            var opt = _root + "\\Options";
+            var result = RegistryWriteResult.Ok;
+            // Conservative baseline for a partial failure: fields whose write succeeded adopt
+            // the new value; failed (or not attempted) fields keep the old baseline value so a
+            // later save retries the failed ones and never overwrites fields this save did not
+            // actually store.
+            var next = baseline.Clone();
 
-        Apply(_backend.SetDWord(opt, "CompressSingleArchive", s.CompressSingleArchive ? 1u : 0u));
-        Apply(_backend.SetDWord(opt, "DeleteSourceToRecycleBin", s.DeleteSourceToRecycleBin ? 1u : 0u));
-        Apply(_backend.SetDWord(opt, "SmartExtractSingleMode", s.SmartExtractSingleMode));
-        Apply(_backend.SetDWord(opt, "SmartExtractMultiMode", s.SmartExtractMultiMode));
-        Apply(_backend.SetDWord(opt, "SmartExtractGroupIntoFolder", s.SmartExtractGroupIntoFolder ? 1u : 0u));
-        Apply(_backend.SetString(opt, "SmartExtractLastFolder", s.SmartExtractLastFolder));
-        Apply(_backend.SetDWord(opt, "ExplorerContextMenuMask", s.ExplorerMenuMask));
-        Apply(_backend.SetDWord(opt, "CascadedExplorerMenu", s.CascadedExplorerMenu ? 1u : 0u));
-        Apply(_backend.SetDWord(opt, "HideExplorerMenuIcons", s.HideExplorerMenuIcons ? 1u : 0u));
-        Apply(_backend.SetDWord(opt, "SuppressCompressCompletePrompt", s.SuppressCompressCompletePrompt ? 1u : 0u));
-        Apply(_backend.SetDWord(opt, "SuppressExtractCompletePrompt", s.SuppressExtractCompletePrompt ? 1u : 0u));
-        Apply(_backend.SetDWord(opt, "ExtractOnOpen", s.ExtractOnOpen ? 1u : 0u));
-        Apply(_backend.SetDWord(opt, "PropagateZoneId", s.PropagateZoneId));
-        Apply(_backend.SetDWord(opt, "WorkFolderMode", s.WorkFolderMode));
-        Apply(_backend.SetString(opt, "WorkFolderPath", s.WorkFolderPath));
-        Apply(_backend.SetDWord(opt, "WorkFolderRemovableOnly", s.WorkFolderRemovableOnly ? 1u : 0u));
-        Apply(_backend.SetString(opt, "ViewerPath", s.ViewerPath));
-        Apply(_backend.SetString(opt, "EditorPath", s.EditorPath));
-        Apply(_backend.SetString(opt, "DiffPath", s.DiffPath));
-        Apply(_backend.SetString(opt, "Language", s.Language));
-        LastSaveResult = result;
-        return result;
+            void ApplyString(bool changed, string subKey, string valueName, string value, Action<string> commit)
+            {
+                if (!changed) return;
+                var write = _backend.SetString(subKey, valueName, value);
+                if (write.Succeeded) commit(value);
+                else if (result.Succeeded) result = write;
+            }
+
+            void ApplyDWord(bool changed, string subKey, string valueName, uint value, Action<uint> commit)
+            {
+                if (!changed) return;
+                var write = _backend.SetDWord(subKey, valueName, value);
+                if (write.Succeeded) commit(value);
+                else if (result.Succeeded) result = write;
+            }
+
+            ApplyString(!string.Equals(s.FontFamily, baseline.FontFamily, StringComparison.Ordinal),
+                font, "Family", s.FontFamily, v => next.FontFamily = v);
+            ApplyDWord(s.FontSizeTenths != baseline.FontSizeTenths, font, "SizeTenths", s.FontSizeTenths, v => next.FontSizeTenths = v);
+            ApplyDWord(s.FileSizeUnit != baseline.FileSizeUnit, fm, "FileSizeUnit", s.FileSizeUnit, v => next.FileSizeUnit = v);
+            ApplyDWord(s.ContextMenuMask != baseline.ContextMenuMask, fm, "XamlContextMenuMask", s.ContextMenuMask, v => next.ContextMenuMask = v);
+            ApplyDWord(s.ShowRealFileIcons != baseline.ShowRealFileIcons, fm, "ShowRealFileIcons", s.ShowRealFileIcons ? 1u : 0u, v => next.ShowRealFileIcons = v != 0);
+            ApplyDWord(s.ShowTypeColumn != baseline.ShowTypeColumn, fm, "ShowTypeColumn", s.ShowTypeColumn ? 1u : 0u, v => next.ShowTypeColumn = v != 0);
+            ApplyString(!string.Equals(s.ColumnOrder, baseline.ColumnOrder, StringComparison.Ordinal), fm, "XamlColumnOrder", s.ColumnOrder, v => next.ColumnOrder = v);
+            ApplyDWord(s.ColumnNameWidth != baseline.ColumnNameWidth, fm, "XamlColumnNameWidth", s.ColumnNameWidth, v => next.ColumnNameWidth = v);
+            ApplyDWord(s.ColumnSizeWidth != baseline.ColumnSizeWidth, fm, "XamlColumnSizeWidth", s.ColumnSizeWidth, v => next.ColumnSizeWidth = v);
+            ApplyDWord(s.ColumnModifiedWidth != baseline.ColumnModifiedWidth, fm, "XamlColumnModifiedWidth", s.ColumnModifiedWidth, v => next.ColumnModifiedWidth = v);
+
+            ApplyDWord(s.CompressSingleArchive != baseline.CompressSingleArchive, opt, "CompressSingleArchive", s.CompressSingleArchive ? 1u : 0u, v => next.CompressSingleArchive = v != 0);
+            ApplyDWord(s.DeleteSourceToRecycleBin != baseline.DeleteSourceToRecycleBin, opt, "DeleteSourceToRecycleBin", s.DeleteSourceToRecycleBin ? 1u : 0u, v => next.DeleteSourceToRecycleBin = v != 0);
+            ApplyDWord(s.SmartExtractSingleMode != baseline.SmartExtractSingleMode, opt, "SmartExtractSingleMode", s.SmartExtractSingleMode, v => next.SmartExtractSingleMode = v);
+            ApplyDWord(s.SmartExtractMultiMode != baseline.SmartExtractMultiMode, opt, "SmartExtractMultiMode", s.SmartExtractMultiMode, v => next.SmartExtractMultiMode = v);
+            ApplyDWord(s.SmartExtractGroupIntoFolder != baseline.SmartExtractGroupIntoFolder, opt, "SmartExtractGroupIntoFolder", s.SmartExtractGroupIntoFolder ? 1u : 0u, v => next.SmartExtractGroupIntoFolder = v != 0);
+            ApplyString(!string.Equals(s.SmartExtractLastFolder, baseline.SmartExtractLastFolder, StringComparison.Ordinal), opt, "SmartExtractLastFolder", s.SmartExtractLastFolder, v => next.SmartExtractLastFolder = v);
+            ApplyDWord(s.ExplorerMenuMask != baseline.ExplorerMenuMask, opt, "ExplorerContextMenuMask", s.ExplorerMenuMask, v => next.ExplorerMenuMask = v);
+            ApplyDWord(s.CascadedExplorerMenu != baseline.CascadedExplorerMenu, opt, "CascadedExplorerMenu", s.CascadedExplorerMenu ? 1u : 0u, v => next.CascadedExplorerMenu = v != 0);
+            ApplyDWord(s.HideExplorerMenuIcons != baseline.HideExplorerMenuIcons, opt, "HideExplorerMenuIcons", s.HideExplorerMenuIcons ? 1u : 0u, v => next.HideExplorerMenuIcons = v != 0);
+            ApplyDWord(s.SuppressCompressCompletePrompt != baseline.SuppressCompressCompletePrompt, opt, "SuppressCompressCompletePrompt", s.SuppressCompressCompletePrompt ? 1u : 0u, v => next.SuppressCompressCompletePrompt = v != 0);
+            ApplyDWord(s.SuppressExtractCompletePrompt != baseline.SuppressExtractCompletePrompt, opt, "SuppressExtractCompletePrompt", s.SuppressExtractCompletePrompt ? 1u : 0u, v => next.SuppressExtractCompletePrompt = v != 0);
+            ApplyDWord(s.ExtractOnOpen != baseline.ExtractOnOpen, opt, "ExtractOnOpen", s.ExtractOnOpen ? 1u : 0u, v => next.ExtractOnOpen = v != 0);
+            ApplyDWord(s.PropagateZoneId != baseline.PropagateZoneId, opt, "PropagateZoneId", s.PropagateZoneId, v => next.PropagateZoneId = v);
+            ApplyDWord(s.WorkFolderMode != baseline.WorkFolderMode, opt, "WorkFolderMode", s.WorkFolderMode, v => next.WorkFolderMode = v);
+            ApplyString(!string.Equals(s.WorkFolderPath, baseline.WorkFolderPath, StringComparison.Ordinal), opt, "WorkFolderPath", s.WorkFolderPath, v => next.WorkFolderPath = v);
+            ApplyDWord(s.WorkFolderRemovableOnly != baseline.WorkFolderRemovableOnly, opt, "WorkFolderRemovableOnly", s.WorkFolderRemovableOnly ? 1u : 0u, v => next.WorkFolderRemovableOnly = v != 0);
+            ApplyString(!string.Equals(s.ViewerPath, baseline.ViewerPath, StringComparison.Ordinal), opt, "ViewerPath", s.ViewerPath, v => next.ViewerPath = v);
+            ApplyString(!string.Equals(s.EditorPath, baseline.EditorPath, StringComparison.Ordinal), opt, "EditorPath", s.EditorPath, v => next.EditorPath = v);
+            ApplyString(!string.Equals(s.DiffPath, baseline.DiffPath, StringComparison.Ordinal), opt, "DiffPath", s.DiffPath, v => next.DiffPath = v);
+            ApplyString(!string.Equals(s.Language, baseline.Language, StringComparison.Ordinal), opt, "Language", s.Language, v => next.Language = v);
+
+            _baseline = next;
+            LastSaveResult = result;
+            return result;
+        }
     }
 
     /// <summary>
@@ -240,7 +296,10 @@ public sealed class SettingsStore
         var seen = new List<int>();
         foreach (var part in parts)
         {
-            if (part.Length == 1 && part[0] >= '0' && part[0] <= '2')
+            // Columns 0..2 are the historical name/size/modified columns; WPF also persists
+            // column 3 (the Type column), so a full permutation such as "3,0,1,2" must survive
+            // normalize/save/load unchanged. Column 3 stays optional.
+            if (part.Length == 1 && part[0] >= '0' && part[0] <= '3')
             {
                 var idx = part[0] - '0';
                 if (!seen.Contains(idx))

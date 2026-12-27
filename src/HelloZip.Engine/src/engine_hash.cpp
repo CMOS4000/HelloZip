@@ -166,6 +166,9 @@ HZ_EXPORT_TRY
             engine, HRESULT_FROM_WIN32(::GetLastError()),
             L"Could not resolve hash input path '%s'", filePath);
     }
+    // The handle is opened with FULL sharing on purpose: hashing must not block a
+    // concurrent writer. Concurrent-modification detection is therefore best-effort
+    // (see the before/after comparison below), not a guarantee.
     HANDLE file = ::CreateFileW(
         ToExtendedPath(absolute).c_str(), GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -234,6 +237,14 @@ HZ_EXPORT_TRY
     } else {
         hr = FailEngine(engine, E_INVALIDARG, L"Unknown hash algorithm id %d", static_cast<int>(algorithm));
     }
+    // Best-effort concurrent-modification check (CORE-04): only the size, creation time
+    // and last-write time of the SAME already-open object are compared before and after
+    // hashing. This does not reopen the path (the returned digest describes the opened
+    // object, which may no longer be what the path names) and it cannot detect a
+    // same-size in-place rewrite within the filesystem's timestamp granularity (for
+    // example FAT's coarse timestamps or a write that restores the original times).
+    // Callers must treat a digest as "the bytes read from the opened handle", not as
+    // proof that the file stayed unchanged or that the path still resolves to it.
     if (SUCCEEDED(hr) && hasBeforeInfo) {
         BY_HANDLE_FILE_INFORMATION afterInfo{};
         if (!::GetFileInformationByHandle(file, &afterInfo) ||

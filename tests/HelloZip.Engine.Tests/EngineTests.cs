@@ -11,6 +11,32 @@ internal static class EngineTests
 {
     private const string UnicodePassword = "正确密码-🔐";
 
+    // Conditional-coverage bookkeeping. Capability-gated sub-assertions (symbolic links,
+    // NTFS 8.3 alias generation) call RecordSkip, and the runner reports them separately
+    // instead of counting them as executed coverage. Program.BeginTest clears the list before
+    // each test method (a test body runs on one thread, so a lock is enough for the list).
+    private static readonly List<string> pendingSkips = new();
+    internal static void BeginTest()
+    {
+        lock (pendingSkips)
+            pendingSkips.Clear();
+    }
+    internal static string[] TakeSkips()
+    {
+        lock (pendingSkips)
+        {
+            var result = pendingSkips.ToArray();
+            pendingSkips.Clear();
+            return result;
+        }
+    }
+    internal static void RecordSkip(string reason)
+    {
+        lock (pendingSkips)
+            pendingSkips.Add(reason);
+        Console.WriteLine("      SKIP: " + reason);
+    }
+
     public static Payload CreatePayload(TestContext ctx, string name = "payload")
     {
         var dir = ctx.PathOf(name);
@@ -419,6 +445,71 @@ internal static class EngineTests
             "cancelled extraction");
         Assert.Equal(unchecked((int)0x80004004), exception.HResultCode, "cancel maps to E_ABORT");
         Assert.True(!TestContext.FileExists(Path.Combine(cancelledDest, "cancel-input", "big.bin")), "cancelled extraction should not leave a completed file");
+
+        // Deferred directory metadata must not be applied to a cancelled extraction. A TAR
+        // directory entry with a distinctive 2001 timestamp is queued for metadata restore;
+        // cancellation arrives while its child file is being written. Without the abort check
+        // HZ_ExtractArchiveEx still applied the pending directory timestamp after the
+        // cancelled pass. The non-cancelled control extraction proves the timestamp is real.
+        var oldDirTime = new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var metaTar = ctx.PathOf("cancel-directory-metadata.tar");
+        using (var stream = File.Create(metaTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.Directory, "oldmeta/")
+            {
+                ModificationTime = new DateTimeOffset(oldDirTime),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "oldmeta/big.bin")
+            {
+                DataStream = new MemoryStream(new byte[48 * 1024 * 1024]),
+            });
+        }
+        var metaControlDest = ctx.PathOf("cancel-metadata-control-out");
+        using (var openedMetaControl = ctx.Engine.OpenArchive(metaTar))
+            openedMetaControl.Extract(metaControlDest);
+        var controlledDir = Path.Combine(metaControlDest, "oldmeta");
+        Assert.True(TestContext.DirectoryExists(controlledDir), "control extraction creates the metadata directory");
+        var appliedDirTime = Directory.GetLastWriteTimeUtc(controlledDir);
+        Assert.True(Math.Abs((appliedDirTime - oldDirTime).TotalHours) < 24,
+            $"control extraction must restore the archived 2001 directory timestamp (got {appliedDirTime:O})");
+
+        var metaCancelDest = ctx.PathOf("cancel-metadata-out");
+        using var metaCancelControl = new Hz.ArchiveControl();
+        var metaDelayScheduled = 0;
+        var metaCancelRequested = 0;
+        using (var openedMetaCancel = ctx.Engine.OpenArchive(metaTar))
+        {
+            var metaError = Assert.Throws<Hz.HelloZipException>(
+                () => openedMetaCancel.Extract(metaCancelDest, new Hz.ExtractOptions
+                {
+                    Control = metaCancelControl,
+                    Callbacks = new Hz.ArchiveCallbacks
+                    {
+                        Progress = progress =>
+                        {
+                            if (progress.Completed > 0 && progress.Completed < progress.Total &&
+                                Interlocked.Exchange(ref metaCancelRequested, 1) == 0)
+                                metaCancelControl.Cancel();
+                            if (Interlocked.Exchange(ref metaDelayScheduled, 1) == 0)
+                            {
+                                _ = Task.Run(async () =>
+                                {
+                                    await Task.Delay(10);
+                                    metaCancelControl.Cancel();
+                                });
+                            }
+                        },
+                    },
+                }),
+                "cancelling the extraction mid-file must still abort with directory metadata pending");
+            Assert.Equal(unchecked((int)0x80004004), metaError.HResultCode, "metadata cancel test maps to E_ABORT");
+        }
+        var cancelledMetaDir = Path.Combine(metaCancelDest, "oldmeta");
+        Assert.True(TestContext.DirectoryExists(cancelledMetaDir), "the directory entry was created before the mid-file cancellation");
+        var cancelledDirTime = Directory.GetLastWriteTimeUtc(cancelledMetaDir);
+        Assert.True(Math.Abs((cancelledDirTime - oldDirTime).TotalHours) >= 24,
+            $"a cancelled extraction must not apply the deferred archived directory timestamp (got {cancelledDirTime:O})");
     }
 
     public static void LongPathAndUnicode(TestContext ctx)
@@ -550,6 +641,777 @@ internal static class EngineTests
             () => traversal.Extract(traversalDest), "path traversal entry must be rejected");
         Assert.True(!TestContext.FileExists(ctx.PathOf("escape.txt")), "path traversal must not write outside destination");
         Assert.True(!TestContext.FileExists(Path.Combine(traversalDest, "escape.txt")), "path traversal must not create a normalized target");
+    }
+
+    public static void TarLinksExtraction(TestContext ctx)
+    {
+        const string payloadText = "hello-tar-link";
+        var tarPath = ctx.PathOf("links.tar");
+        using (var stream = File.Create(tarPath))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.Directory, "dir/"));
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "dir/target.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes(payloadText)),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "dir/link-to-target.txt")
+            {
+                LinkName = "target.txt",
+            });
+            // Legitimate chains of relative symlinks created by this same extraction: a
+            // link may target an earlier, already validated link published here.
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "dir/to-real.txt")
+            {
+                LinkName = "target.txt",
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "dir/to-link.txt")
+            {
+                LinkName = "to-real.txt",
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "dir/to-link2.txt")
+            {
+                LinkName = "to-link.txt",
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, "dir/hard-to-target.txt")
+            {
+                LinkName = "dir/target.txt",
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.Directory, "sub/"));
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "sub/up-link.txt")
+            {
+                LinkName = "../dir/target.txt",
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "sub/up-chain.txt")
+            {
+                LinkName = "../dir/to-link.txt",
+            });
+        }
+        var dest = ctx.PathOf("links-out");
+        using (var opened = ctx.Engine.OpenArchive(tarPath))
+        {
+            var entries = opened.GetEntries();
+            Assert.True(entries.Count >= 10, "tar link archive lists entries");
+            opened.Test(); // lexically safe links (symlink, hard link, link-of-a-link) pass Test()
+            opened.Extract(dest);
+        }
+        var targetPath = Path.Combine(dest, "dir", "target.txt");
+        Assert.Equal(payloadText, TestContext.ReadText(targetPath), "tar target content");
+        var symlinkPath = Path.Combine(dest, "dir", "link-to-target.txt");
+        var symlinkInfo = new FileInfo(symlinkPath);
+        Assert.True(symlinkInfo.LinkTarget is not null, "symlink entry must become a real reparse point");
+        Assert.Equal("target.txt", symlinkInfo.LinkTarget, "symlink stores the normalized relative target");
+        Assert.Equal(payloadText, TestContext.ReadText(symlinkPath), "reading through the symlink yields the target content");
+
+        var hardlinkPath = Path.Combine(dest, "dir", "hard-to-target.txt");
+        Assert.Equal(payloadText, TestContext.ReadText(hardlinkPath), "hard link reads the target content");
+        TestContext.WriteText(hardlinkPath, "hardlink-shared");
+        Assert.Equal("hardlink-shared", TestContext.ReadText(targetPath),
+            "writing through the hard link must update the same file object as the target");
+
+        var upLinkPath = Path.Combine(dest, "sub", "up-link.txt");
+        Assert.Equal("hardlink-shared", TestContext.ReadText(upLinkPath), "parent-relative symlink resolves inside the destination");
+        Assert.Equal(@"..\dir\target.txt", new FileInfo(upLinkPath).LinkTarget, "parent-relative symlink keeps its relative target");
+        // Chained symlinks created by this extraction resolve through the links published
+        // earlier in the same extraction; only the immediate target is stored.
+        var chainLink1 = Path.Combine(dest, "dir", "to-link.txt");
+        Assert.Equal("to-real.txt", new FileInfo(chainLink1).LinkTarget, "a chained symlink stores its immediate target");
+        Assert.Equal("hardlink-shared", TestContext.ReadText(chainLink1),
+            "a symlink to a symlink created by this extraction resolves to the final plain file");
+        Assert.Equal("hardlink-shared", TestContext.ReadText(Path.Combine(dest, "dir", "to-link2.txt")),
+            "a three-link chain of extraction-created symlinks resolves");
+        Assert.Equal("hardlink-shared", TestContext.ReadText(Path.Combine(dest, "sub", "up-chain.txt")),
+            "a cross-directory symlink targeting a chain of extraction-created symlinks resolves");
+        Assert.Equal(@"..\dir\to-link.txt", new FileInfo(Path.Combine(dest, "sub", "up-chain.txt")).LinkTarget,
+            "the cross-directory chain hop keeps its normalized relative target");
+
+        // Absolute and escaping symlink targets must be refused without creating any link.
+        foreach (var (name, target) in new[]
+        {
+            ("abs-link", "C:/Windows/System32/drivers/etc/hosts"),
+            ("escape-link", "../outside.txt"),
+        })
+        {
+            var unsafeTar = ctx.PathOf(name + ".tar");
+            using (var stream = File.Create(unsafeTar))
+            using (var writer = new TarWriter(stream, leaveOpen: false))
+            {
+                writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, name) { LinkName = target });
+            }
+            using var opened = ctx.Engine.OpenArchive(unsafeTar);
+            var error = Assert.Throws<Hz.HelloZipException>(
+                () => opened.Extract(ctx.PathOf(name + "-out")), $"unsafe symlink target '{target}' must fail");
+            Assert.True(error.Message.Contains("symbolic link", StringComparison.OrdinalIgnoreCase),
+                "error must explain the refused symbolic link: " + error.Message);
+            Assert.True(!TestContext.FileExists(ctx.PathOf(name + "-out", name)), "unsafe symlink must not be created");
+        }
+        Assert.True(!TestContext.FileExists(ctx.PathOf("outside.txt")), "escaping symlink target must not write outside destination");
+
+        // Hard links must reference an existing regular extracted file inside the destination.
+        foreach (var (name, target) in new[]
+        {
+            ("missing-hard", "not-there.txt"),
+            ("escape-hard", "../outside.txt"),
+        })
+        {
+            var unsafeTar = ctx.PathOf(name + ".tar");
+            using (var stream = File.Create(unsafeTar))
+            using (var writer = new TarWriter(stream, leaveOpen: false))
+            {
+                writer.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, name) { LinkName = target });
+            }
+            using var opened = ctx.Engine.OpenArchive(unsafeTar);
+            Assert.Throws<Hz.HelloZipException>(
+                () => opened.Extract(ctx.PathOf(name + "-out")), $"unsafe hard link target '{target}' must fail");
+            Assert.True(!TestContext.FileExists(ctx.PathOf(name + "-out", name)), "unsafe hard link must not be created");
+        }
+
+        // Strip-single-top-folder applies consistently to link entries and hard-link targets.
+        var stripTar = ctx.PathOf("links-strip.tar");
+        using (var stream = File.Create(stripTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "top/dir/target.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes(payloadText)),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "top/dir/link.txt") { LinkName = "target.txt" });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, "top/dir/hard.txt") { LinkName = "top/dir/target.txt" });
+        }
+        var stripDest = ctx.PathOf("links-strip-out");
+        using (var opened = ctx.Engine.OpenArchive(stripTar))
+            opened.Extract(stripDest, new Hz.ExtractOptions { StripSingleTopFolder = true });
+        Assert.True(new FileInfo(Path.Combine(stripDest, "dir", "link.txt")).LinkTarget is not null,
+            "stripped symlink is a real link");
+        Assert.Equal(payloadText, TestContext.ReadText(Path.Combine(stripDest, "dir", "link.txt")),
+            "stripped symlink resolves to the target");
+        TestContext.WriteText(Path.Combine(stripDest, "dir", "hard.txt"), "strip-hard-shared");
+        Assert.Equal("strip-hard-shared", TestContext.ReadText(Path.Combine(stripDest, "dir", "target.txt")),
+            "stripped hard link shares the target file object");
+
+        // ---- SEC-04: Test() applies the link-target path rules too ----
+        // Test() used to return before reading kPidSymLink/kPidHardLink, so lexically
+        // dangerous targets "passed" Test() and then failed Extract(). Both modes now
+        // share ValidateLinkTargetLexical.
+        foreach (var (label, type, target) in new[]
+        {
+            ("escape-sym", TarEntryType.SymbolicLink, "../d/t.txt"),
+            ("absolute-sym", TarEntryType.SymbolicLink, "C:/Windows/System32/drivers/etc/hosts"),
+            ("colon-sym", TarEntryType.SymbolicLink, "stream:name"),
+            ("self-sym", TarEntryType.SymbolicLink, "sec04-self-sym"),
+            ("escape-hard", TarEntryType.HardLink, "../outside.txt"),
+            ("self-hard", TarEntryType.HardLink, "sec04-self-hard"),
+        })
+        {
+            var entryName = label is "self-sym" ? "sec04-self-sym" : label is "self-hard" ? "sec04-self-hard" : label;
+            var dangerousTar = ctx.PathOf("sec04-" + label + ".tar");
+            using (var stream = File.Create(dangerousTar))
+            using (var writer = new TarWriter(stream, leaveOpen: false))
+            {
+                writer.WriteEntry(new PaxTarEntry(type, entryName) { LinkName = target });
+            }
+            using (var opened = ctx.Engine.OpenArchive(dangerousTar))
+            {
+                var testFailure = Assert.Throws<Hz.HelloZipException>(
+                    () => opened.Test(), $"Test() must reject the lexically dangerous link target '{target}' ({label})");
+                Assert.True(testFailure.Message.Contains("link", StringComparison.OrdinalIgnoreCase),
+                    $"Test() link rejection must explain itself: {testFailure.Message}");
+            }
+            using (var openedForExtract = ctx.Engine.OpenArchive(dangerousTar))
+            {
+                Assert.Throws<Hz.HelloZipException>(
+                    () => openedForExtract.Extract(ctx.PathOf("sec04-" + label + "-out")),
+                    $"Extract() must reject the same link target '{target}' ({label})");
+            }
+            Assert.True(!TestContext.FileExists(ctx.PathOf("sec04-" + label + "-out", entryName)),
+                $"no link artifact may exist after rejecting '{target}' ({label})");
+        }
+
+        // Hard-link existence/ownership is intentionally checked only by Extract(): Test()
+        // is a pure lexical/path preflight and does not promise that an archive extracts.
+        var missingHardTar = ctx.PathOf("sec04-missing-hard.tar");
+        using (var stream = File.Create(missingHardTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, "a/link.txt") { LinkName = "d/t.txt" });
+        }
+        using (var opened = ctx.Engine.OpenArchive(missingHardTar))
+        {
+            opened.Test(); // lexically safe; the target does not exist (Extract-only check)
+            Assert.Throws<Hz.HelloZipException>(
+                () => opened.Extract(ctx.PathOf("sec04-missing-hard-out")),
+                "Extract() must still reject a hard link to a missing target");
+        }
+        Assert.True(!TestContext.FileExists(ctx.PathOf("sec04-missing-hard-out", "a", "link.txt")),
+            "a hard link with a missing target must not be created");
+
+        // ---- SEC-02: a symbolic-link target is resolved to the ACTUAL object ----
+        // Lexical confinement alone let an archive ship `a.txt -> b.txt` where the
+        // pre-existing `b.txt` was a link to a file outside the extraction root.
+        var outsideSecret = ctx.PathOf("sec02-outside-secret.txt");
+        TestContext.WriteText(outsideSecret, "OUTSIDE-SENTINEL");
+        var hopDest = ctx.PathOf("sec02-hop-out");
+        TestContext.EnsureDirectory(hopDest);
+        var hopLink = Path.Combine(hopDest, "b.txt");
+        var hopCreated = false;
+        try
+        {
+            File.CreateSymbolicLink(hopLink, outsideSecret);
+            hopCreated = true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            // Creating symbolic links needs Developer Mode/SeCreateSymbolicLinkPrivilege.
+        }
+        if (hopCreated)
+        {
+            var hopTar = ctx.PathOf("sec02-hop.tar");
+            using (var stream = File.Create(hopTar))
+            using (var writer = new TarWriter(stream, leaveOpen: false))
+            {
+                writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "a.txt") { LinkName = "b.txt" });
+            }
+            using var opened = ctx.Engine.OpenArchive(hopTar);
+            Assert.Throws<Hz.HelloZipException>(
+                () => opened.Extract(hopDest),
+                "a symlink whose target resolves through a pre-existing root-outside link must be rejected");
+            Assert.True(!TestContext.FileExists(Path.Combine(hopDest, "a.txt")), "no link artifact may be created for the rejected hop");
+            Assert.Equal("OUTSIDE-SENTINEL", TestContext.ReadText(outsideSecret), "the root-outside target must stay untouched");
+        }
+        else
+        {
+            RecordSkip("SEC-02 pre-existing root-outside symlink hop not tested: creating symbolic links is not permitted on this machine");
+        }
+
+        // Same escape through a pre-existing directory junction used as an intermediate hop.
+        var junctionDest = ctx.PathOf("sec02-junction-out");
+        TestContext.EnsureDirectory(junctionDest);
+        var junctionOutsideDir = ctx.PathOf("sec02-junction-outside");
+        TestContext.WriteText(Path.Combine(junctionOutsideDir, "victim.txt"), "OUTSIDE-VICTIM");
+        var junctionHop = Path.Combine(junctionDest, "sub");
+        CreateJunction(junctionHop, junctionOutsideDir);
+        try
+        {
+            var junctionTar = ctx.PathOf("sec02-junction.tar");
+            using (var stream = File.Create(junctionTar))
+            using (var writer = new TarWriter(stream, leaveOpen: false))
+            {
+                writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "j.txt") { LinkName = @"sub\victim.txt" });
+            }
+            using var opened = ctx.Engine.OpenArchive(junctionTar);
+            Assert.Throws<Hz.HelloZipException>(
+                () => opened.Extract(junctionDest),
+                "a symlink whose target traverses a pre-existing junction must be rejected");
+            Assert.True(!TestContext.FileExists(Path.Combine(junctionDest, "j.txt")), "the junction hop must not produce a link");
+            Assert.Equal("OUTSIDE-VICTIM", TestContext.ReadText(Path.Combine(junctionOutsideDir, "victim.txt")), "the junction's outside target must stay untouched");
+        }
+        finally
+        {
+            RemoveJunction(junctionHop);
+        }
+
+        // A dangling target is refused at Extract() (Test() only validates the spelling).
+        var danglingTar = ctx.PathOf("sec02-dangling.tar");
+        using (var stream = File.Create(danglingTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "d.txt") { LinkName = "missing.txt" });
+        }
+        using (var opened = ctx.Engine.OpenArchive(danglingTar))
+        {
+            opened.Test();
+            Assert.Throws<Hz.HelloZipException>(
+                () => opened.Extract(ctx.PathOf("sec02-dangling-out")),
+                "a symbolic link to a non-existent target must be rejected");
+        }
+        Assert.True(!TestContext.FileExists(ctx.PathOf("sec02-dangling-out", "d.txt")), "no dangling symlink may be created");
+
+        // Legitimate relative links to an existing plain file / directory inside the root
+        // (not only files created by this extraction) keep working.
+        var allowedDest = ctx.PathOf("sec02-allowed-out");
+        TestContext.EnsureDirectory(allowedDest);
+        TestContext.WriteText(Path.Combine(allowedDest, "existing.txt"), "EXISTING-IN-ROOT");
+        TestContext.EnsureDirectory(Path.Combine(allowedDest, "real-dir"));
+        var allowedTar = ctx.PathOf("sec02-allowed.tar");
+        using (var stream = File.Create(allowedTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "ok-file.txt") { LinkName = "existing.txt" });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "ok-dir") { LinkName = "real-dir" });
+        }
+        using (var opened = ctx.Engine.OpenArchive(allowedTar))
+        {
+            opened.Test();
+            opened.Extract(allowedDest);
+        }
+        Assert.Equal("EXISTING-IN-ROOT", TestContext.ReadText(Path.Combine(allowedDest, "ok-file.txt")),
+            "a symlink to an existing plain in-root file is allowed and resolves to it");
+        Assert.Equal("real-dir", new DirectoryInfo(Path.Combine(allowedDest, "ok-dir")).LinkTarget,
+            "a symlink to an existing plain in-root directory is allowed");
+
+        // ---- SEC-02 extension: only symlinks created AND validated by this extraction are
+        //      trusted as chain hops; every hop is re-confined to the root, the walk is
+        //      bounded and ends on a pinned plain file/directory ----
+        // A pre-existing in-root symlink chain is NOT trusted, even though its final target
+        // is a plain file inside the destination.
+        var preexistingChainDest = ctx.PathOf("sec02-preexisting-chain-out");
+        TestContext.EnsureDirectory(preexistingChainDest);
+        TestContext.WriteText(Path.Combine(preexistingChainDest, "pre-real.txt"), "PRE-EXISTING-REAL");
+        var preexistingHop = Path.Combine(preexistingChainDest, "pre-hop.txt");
+        var preexistingHopCreated = false;
+        try
+        {
+            File.CreateSymbolicLink(preexistingHop, "pre-real.txt");
+            preexistingHopCreated = true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+        }
+        if (preexistingHopCreated)
+        {
+            var preexistingChainTar = ctx.PathOf("sec02-preexisting-chain.tar");
+            using (var stream = File.Create(preexistingChainTar))
+            using (var writer = new TarWriter(stream, leaveOpen: false))
+            {
+                writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "arch.txt") { LinkName = "pre-hop.txt" });
+            }
+            using var opened = ctx.Engine.OpenArchive(preexistingChainTar);
+            Assert.Throws<Hz.HelloZipException>(
+                () => opened.Extract(preexistingChainDest),
+                "a symlink hop that already existed before the extraction must not be trusted");
+            Assert.True(!TestContext.FileExists(Path.Combine(preexistingChainDest, "arch.txt")),
+                "the refused hop must not produce a link artifact");
+            Assert.Equal("PRE-EXISTING-REAL", TestContext.ReadText(Path.Combine(preexistingChainDest, "pre-real.txt")),
+                "the pre-existing symlink target must stay untouched");
+        }
+        else
+        {
+            RecordSkip("SEC-02 pre-existing in-root symlink hop rejection not tested: creating symbolic links is not permitted on this machine");
+        }
+
+        // A chain may end on a directory: file content reached through the chained directory
+        // links proves the final plain directory was resolved and pinned.
+        var dirChainTar = ctx.PathOf("sec02-dir-chain.tar");
+        using (var stream = File.Create(dirChainTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.Directory, "d/sub/"));
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "d/sub/child.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("DIR-CHILD")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "d/to-dir") { LinkName = "sub" });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "d/to-dirlink") { LinkName = "to-dir" });
+        }
+        var dirChainDest = ctx.PathOf("sec02-dir-chain-out");
+        using (var opened = ctx.Engine.OpenArchive(dirChainTar))
+        {
+            opened.Test();
+            opened.Extract(dirChainDest);
+        }
+        Assert.Equal("DIR-CHILD", TestContext.ReadText(Path.Combine(dirChainDest, "d", "to-dirlink", "child.txt")),
+            "a chain of extraction-created symlinks ending at a directory resolves to that plain directory");
+        Assert.Equal("to-dir", new FileInfo(Path.Combine(dirChainDest, "d", "to-dirlink")).LinkTarget,
+            "the directory-chain link stores only its immediate hop");
+
+        // Discriminating stale-record test: the extraction-created symlink s1 is later
+        // overwritten by a regular file in the same extraction, and while that overwrite is
+        // being decided the OLD recorded target (real.txt) is replaced by a junction to an
+        // outside directory. A later s2 -> s1 must succeed through the plain replacement
+        // file. If the stale record were still followed (s1 -> real.txt), the walk would
+        // hit the junction and reject the entry.
+        var staleOutside = ctx.PathOf("sec02-stale-outside");
+        TestContext.EnsureDirectory(staleOutside);
+        var staleChainTar = ctx.PathOf("sec02-stale-chain.tar");
+        using (var stream = File.Create(staleChainTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "d/real.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("OLD-TARGET")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "d/s1.txt") { LinkName = "real.txt" });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "d/s1.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("NEW-PLAIN")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "d/s2.txt") { LinkName = "s1.txt" });
+        }
+        var staleChainDest = ctx.PathOf("sec02-stale-chain-out");
+        TestContext.EnsureDirectory(Path.Combine(staleChainDest, "d"));
+        var staleOldTarget = Path.Combine(staleChainDest, "d", "real.txt");
+        var staleOldTargetSwapped = 0;
+        try
+        {
+            using (var opened = ctx.Engine.OpenArchive(staleChainTar))
+            {
+                opened.Extract(staleChainDest, new Hz.ExtractOptions
+                {
+                    Callbacks = new Hz.ArchiveCallbacks
+                    {
+                        Overwrite = context =>
+                        {
+                            // Fires for the plain-file entry that overwrites the trusted
+                            // symlink s1.txt (the only existing destination before s2).
+                            if (string.Equals(Path.GetFileName(context.DestinationPath), "s1.txt", StringComparison.OrdinalIgnoreCase) &&
+                                Interlocked.Exchange(ref staleOldTargetSwapped, 1) == 0)
+                            {
+                                File.Delete(staleOldTarget);
+                                CreateJunction(staleOldTarget, staleOutside);
+                            }
+                            return new Hz.OverwriteDecision(Hz.OverwriteAction.Overwrite);
+                        },
+                    },
+                });
+            }
+            Assert.Equal(1, staleOldTargetSwapped, "the overwrite callback should have swapped the old recorded target to a junction");
+            Assert.True(new FileInfo(Path.Combine(staleChainDest, "d", "s1.txt")).LinkTarget is null,
+                "the overwritten hop is now a plain regular file");
+            Assert.Equal("NEW-PLAIN", TestContext.ReadText(Path.Combine(staleChainDest, "d", "s1.txt")),
+                "the overwritten hop holds the replacement content");
+            Assert.Equal("NEW-PLAIN", TestContext.ReadText(Path.Combine(staleChainDest, "d", "s2.txt")),
+                "s2 -> s1 resolves to the plain replacement file, not through the stale symlink record");
+            Assert.Equal("s1.txt", new FileInfo(Path.Combine(staleChainDest, "d", "s2.txt")).LinkTarget,
+                "the later symlink stores its immediate target");
+            Assert.True((File.GetAttributes(staleOldTarget) & FileAttributes.ReparsePoint) != 0,
+                "the old recorded target is the test junction (so a stale follow would have hit a reparse point)");
+        }
+        finally
+        {
+            if (TestContext.DirectoryExists(staleOldTarget) &&
+                (File.GetAttributes(staleOldTarget) & FileAttributes.ReparsePoint) != 0)
+                RemoveJunction(staleOldTarget);
+        }
+
+        // Discriminating record-update test: s starts as s -> a.txt and is then overwritten
+        // by s -> b.txt inside the same extraction. While a later pre-existing trigger
+        // entry is being overwritten, a.txt (the OLD target) is replaced by a junction to an
+        // outside directory. s2 -> s must still succeed: the updated record follows to the
+        // still-plain b.txt (a stale record would follow a.txt into the junction and fail).
+        var updateOutside = ctx.PathOf("sec02-update-outside");
+        TestContext.EnsureDirectory(updateOutside);
+        var updateDest = ctx.PathOf("sec02-update-out");
+        TestContext.EnsureDirectory(Path.Combine(updateDest, "d"));
+        TestContext.WriteText(Path.Combine(updateDest, "d", "trigger.txt"), "TRIGGER-OLD");
+        var updateOldTarget = Path.Combine(updateDest, "d", "a.txt");
+        var updateOldTargetSwapped = 0;
+        var updateTar = ctx.PathOf("sec02-update-chain.tar");
+        using (var stream = File.Create(updateTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "d/a.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("AAA")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "d/b.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("BBB")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "d/s.txt") { LinkName = "a.txt" });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "d/s.txt") { LinkName = "b.txt" });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "d/trigger.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("TRIGGER-NEW")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "d/s2.txt") { LinkName = "s.txt" });
+        }
+        try
+        {
+            using (var opened = ctx.Engine.OpenArchive(updateTar))
+            {
+                opened.Extract(updateDest, new Hz.ExtractOptions
+                {
+                    Callbacks = new Hz.ArchiveCallbacks
+                    {
+                        Overwrite = context =>
+                        {
+                            // Fires for the symlink overwrite at s.txt and for the
+                            // pre-existing trigger.txt; only the latter swaps a.txt.
+                            if (string.Equals(Path.GetFileName(context.DestinationPath), "trigger.txt", StringComparison.OrdinalIgnoreCase) &&
+                                Interlocked.Exchange(ref updateOldTargetSwapped, 1) == 0)
+                            {
+                                File.Delete(updateOldTarget);
+                                CreateJunction(updateOldTarget, updateOutside);
+                            }
+                            return new Hz.OverwriteDecision(Hz.OverwriteAction.Overwrite);
+                        },
+                    },
+                });
+            }
+            Assert.Equal(1, updateOldTargetSwapped, "the overwrite callback should have swapped the old symlink target a.txt to a junction");
+            Assert.Equal("b.txt", new FileInfo(Path.Combine(updateDest, "d", "s.txt")).LinkTarget,
+                "the overwritten symlink s.txt stores the updated immediate target");
+            Assert.Equal("BBB", TestContext.ReadText(Path.Combine(updateDest, "d", "s.txt")),
+                "the overwritten symlink resolves through its updated record to the new target");
+            Assert.Equal("BBB", TestContext.ReadText(Path.Combine(updateDest, "d", "s2.txt")),
+                "a later chain hop through the overwritten symlink resolves to the new target, not the old one");
+            Assert.True((File.GetAttributes(updateOldTarget) & FileAttributes.ReparsePoint) != 0,
+                "the old target a.txt is the test junction (so a stale follow would have hit a reparse point)");
+        }
+        finally
+        {
+            if (TestContext.DirectoryExists(updateOldTarget) &&
+                (File.GetAttributes(updateOldTarget) & FileAttributes.ReparsePoint) != 0)
+                RemoveJunction(updateOldTarget);
+        }
+
+        // A trusted hop that is locally replaced AFTER its creation must not be followed
+        // through the old trust record: the hop s1 (recorded as symlink -> real.txt) is
+        // swapped for a junction to an outside directory while a pre-existing trigger entry
+        // is being overwritten. A later s2 -> s1 must be rejected (the re-read of s1's
+        // actual reparse data no longer matches the recorded relative symlink).
+        var tamperOutside = ctx.PathOf("sec02-tamper-outside");
+        TestContext.WriteText(Path.Combine(tamperOutside, "secret.txt"), "OUTSIDE-TAMPER");
+        var tamperDest = ctx.PathOf("sec02-tamper-out");
+        TestContext.EnsureDirectory(Path.Combine(tamperDest, "d"));
+        TestContext.WriteText(Path.Combine(tamperDest, "d", "trigger.txt"), "TRIGGER-OLD");
+        var tamperHop = Path.Combine(tamperDest, "d", "s1.txt");
+        var tamperTar = ctx.PathOf("sec02-tamper-chain.tar");
+        using (var stream = File.Create(tamperTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "d/real.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("REAL")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "d/s1.txt") { LinkName = "real.txt" });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "d/trigger.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("TRIGGER-NEW")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "d/s2.txt") { LinkName = "s1.txt" });
+        }
+        var tamperSwapped = 0;
+        try
+        {
+            using (var opened = ctx.Engine.OpenArchive(tamperTar))
+            {
+                Assert.Throws<Hz.HelloZipException>(
+                    () => opened.Extract(tamperDest, new Hz.ExtractOptions
+                    {
+                        Callbacks = new Hz.ArchiveCallbacks
+                        {
+                            Overwrite = context =>
+                            {
+                                if (string.Equals(Path.GetFileName(context.DestinationPath), "trigger.txt", StringComparison.OrdinalIgnoreCase) &&
+                                    Interlocked.Exchange(ref tamperSwapped, 1) == 0)
+                                {
+                                    // Replace the already-trusted hop s1 by a junction to an
+                                    // outside directory (no symlink privilege needed).
+                                    File.Delete(tamperHop);
+                                    CreateJunction(tamperHop, tamperOutside);
+                                }
+                                return new Hz.OverwriteDecision(Hz.OverwriteAction.Overwrite);
+                            },
+                        },
+                    }),
+                    "a trusted chain hop replaced by a junction after its creation must be rejected, not followed through the stale record");
+            }
+            Assert.Equal(1, tamperSwapped, "the overwrite callback should have swapped the trusted hop s1.txt for a junction");
+            Assert.True(!TestContext.FileExists(Path.Combine(tamperDest, "d", "s2.txt")),
+                "the later symlink targeting the tampered hop must not be created");
+            Assert.Equal("REAL", TestContext.ReadText(Path.Combine(tamperDest, "d", "real.txt")),
+                "the originally validated plain target file stays untouched");
+            Assert.True(new FileInfo(Path.Combine(tamperDest, "d", "real.txt")).LinkTarget is null,
+                "the plain target file is not a link");
+            Assert.Equal("OUTSIDE-TAMPER", TestContext.ReadText(Path.Combine(tamperOutside, "secret.txt")),
+                "the outside directory reached by the tampering junction is never archived or modified");
+        }
+        finally
+        {
+            if (TestContext.DirectoryExists(tamperHop) &&
+                (File.GetAttributes(tamperHop) & FileAttributes.ReparsePoint) != 0)
+                RemoveJunction(tamperHop);
+        }
+
+        // A chain that would loop back to the link currently being created is refused:
+        // after `d/s1.txt -> real.txt` is trusted, a symlink entry at `d/real.txt -> s1.txt`
+        // would make the two links cyclic. It must be rejected and leave the plain file
+        // that s1 resolves to intact; later entries of the archive are not extracted.
+        var cycleChainTar = ctx.PathOf("sec02-cycle-chain.tar");
+        using (var stream = File.Create(cycleChainTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "d/real.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("ROOT-VALUE")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "d/s1.txt") { LinkName = "real.txt" });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "d/real.txt") { LinkName = "s1.txt" });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "d/q.txt") { LinkName = "s1.txt" });
+        }
+        var cycleChainDest = ctx.PathOf("sec02-cycle-chain-out");
+        using (var opened = ctx.Engine.OpenArchive(cycleChainTar))
+        {
+            Assert.Throws<Hz.HelloZipException>(
+                () => opened.Extract(cycleChainDest),
+                "a trusted chain that loops back to the link being created must be rejected");
+        }
+        Assert.Equal("ROOT-VALUE", TestContext.ReadText(Path.Combine(cycleChainDest, "d", "real.txt")),
+            "the plain file that the cycle would have replaced must stay untouched");
+        Assert.True(new FileInfo(Path.Combine(cycleChainDest, "d", "real.txt")).LinkTarget is null,
+            "the refused cyclic link must not be created");
+        Assert.Equal("ROOT-VALUE", TestContext.ReadText(Path.Combine(cycleChainDest, "d", "s1.txt")),
+            "the earlier trusted link still resolves to the plain file");
+        Assert.True(!TestContext.FileExists(Path.Combine(cycleChainDest, "d", "q.txt")),
+            "entries after the refused cyclic link must not be extracted");
+
+        // ---- LRU pin: a symlink whose own directory is deeper than the guarded-directory
+        //      cache (1024 handles) must still be created relative to its pinned parent ----
+        // Resolving the target walks the same ~1030 directory prefixes again, which would
+        // evict (and close) the link's parent handle without the ActiveParentPin registration;
+        // the temporary link creation would then fail or use a recycled handle.
+        var deepPrefixBuilder = new StringBuilder();
+        for (var depth = 0; depth < 1030; depth++)
+            deepPrefixBuilder.Append("d/");
+        var deepPrefix = deepPrefixBuilder.ToString();
+        var deepTar = ctx.PathOf("links-deep.tar");
+        using (var stream = File.Create(deepTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, deepPrefix + "target.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("DEEP-VALUE")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, deepPrefix + "link.txt") { LinkName = "target.txt" });
+        }
+        var deepDest = ctx.PathOf("links-deep-out");
+        using (var opened = ctx.Engine.OpenArchive(deepTar))
+        {
+            opened.Test();
+            opened.Extract(deepDest);
+        }
+        var deepDirectory = new StringBuilder(deepDest);
+        for (var depth = 0; depth < 1030; depth++)
+            deepDirectory.Append("\\d");
+        var deepLinkPath = Path.Combine(deepDirectory.ToString(), "link.txt");
+        var deepTargetPath = Path.Combine(deepDirectory.ToString(), "target.txt");
+        Assert.Equal("DEEP-VALUE", TestContext.ReadText(deepTargetPath), "the deep plain target file was extracted");
+        var deepLinkInfo = new FileInfo(TestContext.Extended(deepLinkPath));
+        Assert.Equal("target.txt", deepLinkInfo.LinkTarget, "the symlink >1024 levels deep was created in its own pinned parent directory");
+        Assert.Equal("DEEP-VALUE", TestContext.ReadText(deepLinkPath), "the deep symlink resolves to its sibling target");
+
+        // F3: the same deep tree under a simulated FAT/exFAT identity regime. The test hook
+        // makes every handle report file index 0 while keeping the real volume serial (as
+        // FAT does), so GetHandleIdentity must take the per-handle synthetic fallback. During
+        // the deep target walk the guarded cache re-opens ancestors with new synthetic
+        // identities and replaces the pinned parent's cache entry; the displaced handle must
+        // stay open until ActiveParentPin releases it instead of being closed underneath.
+        var syntheticDeepOut = ctx.PathOf("links-deep-synthetic-out");
+        var (syntheticDeepHr, syntheticDeepError) = NativeExtractWithTestHook(
+            deepTar, syntheticDeepOut, "HELLOZIP_ENGINE_TEST_FORCE_SYNTHETIC_FILE_IDENTITY", "1");
+        Assert.Equal(0, syntheticDeepHr,
+            "deep tree + symlink with simulated FAT/exFAT identities (index==0 -> per-handle synthetic) must succeed: " + syntheticDeepError);
+        var syntheticDeepDir = new StringBuilder(syntheticDeepOut);
+        for (var depth = 0; depth < 1030; depth++)
+            syntheticDeepDir.Append("\\d");
+        Assert.Equal("DEEP-VALUE", TestContext.ReadText(Path.Combine(syntheticDeepDir.ToString(), "link.txt")),
+            "the synthetic-identity run still created the symlink in its own pinned directory and resolves the sibling target");
+
+        // ---- SEC-03: hard links may only bind regular files created by this extraction ----
+        var sentinelDest = ctx.PathOf("sec03-sentinel-out");
+        TestContext.EnsureDirectory(sentinelDest);
+        var sentinelPath = Path.Combine(sentinelDest, "sentinel.txt");
+        TestContext.WriteText(sentinelPath, "ORIGINAL-SENTINEL");
+        File.SetAttributes(sentinelPath, File.GetAttributes(sentinelPath) | FileAttributes.ReadOnly);
+        try
+        {
+            var sentinelTar = ctx.PathOf("sec03-sentinel.tar");
+            using (var stream = File.Create(sentinelTar))
+            using (var writer = new TarWriter(stream, leaveOpen: false))
+            {
+                writer.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, "alias.txt") { LinkName = "sentinel.txt" });
+                writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "alias.txt")
+                {
+                    DataStream = new MemoryStream(Encoding.UTF8.GetBytes("NEW-CONTENT")),
+                });
+            }
+            using var opened = ctx.Engine.OpenArchive(sentinelTar);
+            Assert.Throws<Hz.HelloZipException>(
+                () => opened.Extract(sentinelDest),
+                "a hard link to a pre-existing read-only sentinel must be rejected");
+            Assert.Equal("ORIGINAL-SENTINEL", TestContext.ReadText(sentinelPath), "the sentinel content must stay unchanged");
+            Assert.True((File.GetAttributes(sentinelPath) & FileAttributes.ReadOnly) != 0,
+                "the sentinel READONLY attribute must stay set (the later alias overwrite must never clear it)");
+            Assert.True(!TestContext.FileExists(Path.Combine(sentinelDest, "alias.txt")), "no alias to the pre-existing sentinel may be created");
+        }
+        finally
+        {
+            File.SetAttributes(sentinelPath, FileAttributes.Normal);
+        }
+
+        // Any pre-existing regular file (not only read-only ones) is outside the allowed
+        // hard-link target set.
+        var preexistingDest = ctx.PathOf("sec03-preexisting-out");
+        TestContext.EnsureDirectory(preexistingDest);
+        var preexistingFile = Path.Combine(preexistingDest, "existing.txt");
+        TestContext.WriteText(preexistingFile, "EXISTING");
+        var preexistingTar = ctx.PathOf("sec03-preexisting.tar");
+        using (var stream = File.Create(preexistingTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, "alias.txt") { LinkName = "existing.txt" });
+        }
+        using (var opened = ctx.Engine.OpenArchive(preexistingTar))
+        {
+            Assert.Throws<Hz.HelloZipException>(
+                () => opened.Extract(preexistingDest),
+                "a hard link to a pre-existing plain file must be rejected");
+        }
+        Assert.True(!TestContext.FileExists(Path.Combine(preexistingDest, "alias.txt")), "no alias to the pre-existing file may be created");
+        Assert.Equal("EXISTING", TestContext.ReadText(preexistingFile), "the pre-existing file must stay unchanged");
+
+        // Owned hard links keep working: a link of a link resolves, and overwriting the
+        // original alias with a regular file replaces only that name (the other links
+        // keep the old inode and its content).
+        var ownedTar = ctx.PathOf("sec03-owned.tar");
+        using (var stream = File.Create(ownedTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "A.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("V1")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, "H1.txt") { LinkName = "A.txt" });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, "H2.txt") { LinkName = "H1.txt" });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "A.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("V2")),
+            });
+        }
+        var ownedDest = ctx.PathOf("sec03-owned-out");
+        using (var opened = ctx.Engine.OpenArchive(ownedTar))
+        {
+            opened.Test();
+            opened.Extract(ownedDest);
+        }
+        Assert.Equal("V2", TestContext.ReadText(Path.Combine(ownedDest, "A.txt")), "the overwritten alias holds the new content");
+        Assert.Equal("V1", TestContext.ReadText(Path.Combine(ownedDest, "H1.txt")), "the hard link keeps the old inode's content");
+        Assert.Equal("V1", TestContext.ReadText(Path.Combine(ownedDest, "H2.txt")), "a hard link to a previously created hard link is allowed and shares the old inode");
+        Assert.True(!Directory.EnumerateFiles(ownedDest, "hz-*.tmp").Any(), "no link or extraction temp file may remain");
+
+        // ---- CORE-05: a temporary hard link whose validating open fails is rolled back ----
+        // The test-only native hook fails the open after SetHardLinkRelative succeeded, so
+        // cleanup must remove the random hz-lnk-* leaf through the verified parent handle.
+        var cleanupTar = ctx.PathOf("core05-hardlink-temp.tar");
+        using (var stream = File.Create(cleanupTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "A.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("DATA")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, "H.txt") { LinkName = "A.txt" });
+        }
+        var cleanupOut = ctx.PathOf("core05-hardlink-temp-out");
+        var (hookHr, hookError) = NativeExtractWithTestHook(
+            cleanupTar, cleanupOut, "HELLOZIP_ENGINE_TEST_FAIL_HARDLINK_TEMP_OPEN", "1");
+        Assert.True(hookHr < 0, "the injected temporary-hard-link open failure must fail extraction: " + hookError);
+        Assert.True(!Directory.EnumerateFileSystemEntries(cleanupOut)
+                .Any(path => Path.GetFileName(path).StartsWith("hz-lnk-", StringComparison.OrdinalIgnoreCase)),
+            "CORE-05: the temporary hard-link leaf must be cleaned up when its validating open fails");
+        Assert.Equal("DATA", TestContext.ReadText(Path.Combine(cleanupOut, "A.txt")), "the existing target file stays intact");
+        Assert.True(!TestContext.FileExists(Path.Combine(cleanupOut, "H.txt")), "the failed hard link alias must not be published");
     }
 
     public static void DeleteAndRenameArchiveItems(TestContext ctx)
@@ -813,6 +1675,124 @@ internal static class EngineTests
             "wrong password must fail extraction");
         TestContext.SequenceEqual(original, TestContext.ReadFile(target), "wrong-password failure must preserve pre-existing target");
         Assert.True(!Directory.EnumerateFiles(dest, "hz-ext-*.tmp").Any(), "wrong-password failure must remove temp output");
+
+        // ---- SEC-01: cumulative disk-budget credit only for provably exclusive old objects ----
+        // A test-only native hook caps the cumulative extraction budget at a small byte
+        // count (HELLOZIP_ENGINE_TEST_DISK_BUDGET_BYTES), so these accounting regressions
+        // run on an ordinary disk without filling it. The hook can only lower the budget.
+        const int budgetBlock = 64 * 1024;
+        byte[] BudgetBlock(char fill)
+        {
+            var data = new byte[budgetBlock];
+            Array.Fill(data, (byte)fill);
+            return data;
+        }
+        PaxTarEntry BudgetFile(string name, byte[] data) =>
+            new(TarEntryType.RegularFile, name) { DataStream = new MemoryStream(data) };
+
+        // (a) An exclusive overwrite still credits the freed old file: A, A(replace), B
+        //     fits exactly into a two-block budget only when the old A's block is credited.
+        var creditTar = ctx.PathOf("budget-credit.tar");
+        using (var stream = File.Create(creditTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(BudgetFile("A.bin", BudgetBlock('1')));
+            writer.WriteEntry(BudgetFile("A.bin", BudgetBlock('2')));
+            writer.WriteEntry(BudgetFile("B.bin", BudgetBlock('3')));
+        }
+        var creditOut = ctx.PathOf("budget-credit-out");
+        var (creditHr, creditError) = NativeExtractWithTestHook(
+            creditTar, creditOut, "HELLOZIP_ENGINE_TEST_DISK_BUDGET_BYTES", (2 * budgetBlock).ToString());
+        Assert.Equal(0, creditHr,
+            "an exclusive overwrite must still credit the freed old file (A, A, B within a two-block budget): " + creditError);
+        Assert.True(TestContext.ReadFile(Path.Combine(creditOut, "A.bin")).All(value => value == (byte)'2'),
+            "A.bin holds the replacement payload");
+        Assert.True(TestContext.ReadFile(Path.Combine(creditOut, "B.bin")).All(value => value == (byte)'3'),
+            "B.bin is extracted after the credited overwrite");
+
+        // (b) A hard-link alias keeps the old inode referenced: overwriting A while H
+        //     points at it must credit nothing, so the extra B block exceeds the budget.
+        var aliasTar = ctx.PathOf("budget-alias.tar");
+        using (var stream = File.Create(aliasTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(BudgetFile("X.bin", BudgetBlock('1')));
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, "H.bin") { LinkName = "X.bin" });
+            writer.WriteEntry(BudgetFile("X.bin", BudgetBlock('2')));
+            writer.WriteEntry(BudgetFile("B.bin", BudgetBlock('3')));
+        }
+        var aliasOut = ctx.PathOf("budget-alias-out");
+        var (aliasHr, aliasError) = NativeExtractWithTestHook(
+            aliasTar, aliasOut, "HELLOZIP_ENGINE_TEST_DISK_BUDGET_BYTES", (2 * budgetBlock).ToString());
+        Assert.True(aliasHr < 0,
+            "overwriting a hard-linked alias must not credit the still-referenced old blocks: " + aliasError);
+        Assert.True(TestContext.FileExists(Path.Combine(aliasOut, "X.bin")) && TestContext.FileExists(Path.Combine(aliasOut, "H.bin")),
+            "X and H were committed before the budget was exhausted");
+        Assert.True(!TestContext.FileExists(Path.Combine(aliasOut, "B.bin")), "B.bin must not be written after the budget is exhausted");
+        Assert.True(!Directory.EnumerateFiles(aliasOut, "hz-ext-*.tmp").Any(), "no extraction temp file may remain after a budget failure");
+        Assert.True(TestContext.ReadFile(Path.Combine(aliasOut, "X.bin")).All(value => value == (byte)'2'), "X.bin holds the replacement payload");
+        Assert.True(TestContext.ReadFile(Path.Combine(aliasOut, "H.bin")).All(value => value == (byte)'1'), "H.bin still holds the old inode's payload");
+
+        // (c) The audit's repeated shape A, H1, A, H2, A, H3, A with a three-block
+        //     budget: exactly three rounds fit (no credit is granted for any overwrite
+        //     because A is hard-linked at that moment) and the fourth round fails.
+        var roundsTar = ctx.PathOf("budget-rounds.tar");
+        using (var stream = File.Create(roundsTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(BudgetFile("A.bin", BudgetBlock('1')));
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, "H1.bin") { LinkName = "A.bin" });
+            writer.WriteEntry(BudgetFile("A.bin", BudgetBlock('2')));
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, "H2.bin") { LinkName = "A.bin" });
+            writer.WriteEntry(BudgetFile("A.bin", BudgetBlock('3')));
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, "H3.bin") { LinkName = "A.bin" });
+            writer.WriteEntry(BudgetFile("A.bin", BudgetBlock('4')));
+        }
+        var roundsOut = ctx.PathOf("budget-rounds-out");
+        var (roundsHr, roundsError) = NativeExtractWithTestHook(
+            roundsTar, roundsOut, "HELLOZIP_ENGINE_TEST_DISK_BUDGET_BYTES", (3 * budgetBlock).ToString());
+        Assert.True(roundsHr < 0, "the repeated alias/overwrite sequence must fail once the budget is exhausted: " + roundsError);
+        var roundsCommitted = Directory.EnumerateFiles(roundsOut).Select(Path.GetFileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.True(roundsCommitted.SetEquals(new[] { "A.bin", "H1.bin", "H2.bin", "H3.bin" }),
+            "exactly three overwrite rounds fit the three-block budget: " + string.Join(",", roundsCommitted));
+        Assert.True(!Directory.EnumerateFiles(roundsOut, "hz-ext-*.tmp").Any(), "no extraction temp file may remain after the repeated budget failure");
+        Assert.True(TestContext.ReadFile(Path.Combine(roundsOut, "H1.bin")).All(value => value == (byte)'1') &&
+                    TestContext.ReadFile(Path.Combine(roundsOut, "H2.bin")).All(value => value == (byte)'2') &&
+                    TestContext.ReadFile(Path.Combine(roundsOut, "H3.bin")).All(value => value == (byte)'3') &&
+                    TestContext.ReadFile(Path.Combine(roundsOut, "A.bin")).All(value => value == (byte)'3'),
+            "each surviving hard link kept its own old inode and A.bin holds the third-round payload");
+
+        // (d) A pre-existing sparse target has a 1 MiB logical size but no allocated data
+        //     clusters (verified below through FileAttributes.SparseFile). Overwriting it
+        //     must credit only the reclaimable allocation (here zero), never EndOfFile:
+        //     with a single-block budget X fits and B must fail. Crediting the logical size
+        //     would make B succeed, so this is a discriminating regression for SEC-01.
+        var sparseOut = ctx.PathOf("budget-sparse-out");
+        TestContext.EnsureDirectory(sparseOut);
+        var sparseTarget = Path.Combine(sparseOut, "X.bin");
+        NativeExtractApi.CreateSparseFile(sparseTarget, 1024 * 1024);
+        Assert.True((File.GetAttributes(sparseTarget) & FileAttributes.SparseFile) != 0,
+            "the sparse fixture X.bin must carry FILE_ATTRIBUTE_SPARSE_FILE");
+        // The sparse file is unallocated apart from metadata: its compressed size is zero.
+        Assert.True(TestContext.ReadFile(sparseTarget).All(value => value == 0),
+            "the sparse fixture must read as zeros of its logical length");
+        var sparseTar = ctx.PathOf("budget-sparse.tar");
+        using (var stream = File.Create(sparseTar))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(BudgetFile("X.bin", BudgetBlock('2')));
+            writer.WriteEntry(BudgetFile("B.bin", BudgetBlock('3')));
+        }
+        var (sparseHr, sparseError) = NativeExtractWithTestHook(
+            sparseTar, sparseOut, "HELLOZIP_ENGINE_TEST_DISK_BUDGET_BYTES", budgetBlock.ToString());
+        Assert.True(sparseHr < 0,
+            "overwriting a sparse target must credit only its reclaimable allocation (zero here), so B exceeds the one-block budget: " + sparseError);
+        Assert.True(!TestContext.FileExists(Path.Combine(sparseOut, "B.bin")),
+            "B.bin must not be written after the sparse-overwrite budget is exhausted");
+        Assert.True(TestContext.ReadFile(sparseTarget).All(value => value == (byte)'2'),
+            "X.bin holds the replacement payload: the sparse old object was replaced by the verified temp file");
+        Assert.True(!File.Exists(Path.Combine(sparseOut, "B.bin")) && new FileInfo(sparseTarget).Length == budgetBlock,
+            "the replacement X.bin has the archive's logical size");
     }
 
     public static void EncryptionTriStateAndLimits(TestContext ctx)
@@ -939,6 +1919,29 @@ internal static class EngineTests
         Assert.Throws<Hz.HelloZipException>(
             () => ctx.Engine.CreateArchive(new[] { extra }, first, "7z", new Hz.CreateArchiveOptions { Options = "append=1" }),
             "append on volume set must be rejected");
+        // F2: overwrite=1 must be rejected for volume-set targets as well. Otherwise it
+        // could replace the first part (.001) and leave the old .002.. parts behind, or
+        // create a fresh .001 next to stale later parts. The failure is the same
+        // unsupported-operation error as append and no file may change.
+        var overwriteFirst = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.CreateArchive(new[] { extra }, first, "7z", new Hz.CreateArchiveOptions { Options = "overwrite=1" }),
+            "overwrite=1 of a volume-set first part must be rejected");
+        Assert.Equal(unchecked((int)0x80004001), overwriteFirst.HResultCode, "overwrite=1 on a volume set maps to E_NOTIMPL");
+        // Negative case without .001: only a stale .002 exists. Creating a new .001 with
+        // overwrite=1 would produce a mixed set (.001 new + .002 old) and is rejected too.
+        var staleBase = ctx.PathOf("stale-vol.7z");
+        var staleFirst = staleBase + ".001";
+        var staleSecond = staleBase + ".002";
+        TestContext.WriteText(staleSecond, "PRE-EXISTING STALE SECOND VOLUME");
+        var staleSecondBefore = TestContext.Sha256(staleSecond);
+        var overwriteStale = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.CreateArchive(new[] { extra }, staleFirst, "7z", new Hz.CreateArchiveOptions { Options = "overwrite=1" }),
+            "overwrite=1 to a .001 path without .001 but with a stale .002 must be rejected");
+        Assert.Equal(unchecked((int)0x80004001), overwriteStale.HResultCode, "missing-.001 overwrite of a volume-set suffix maps to E_NOTIMPL");
+        Assert.True(!TestContext.FileExists(staleFirst), "the rejected overwrite must not create a fresh .001");
+        Assert.True(!TestContext.FileExists(staleBase), "the rejected overwrite must not create a base archive");
+        Assert.True(TestContext.FileExists(staleSecond), "the pre-existing stale .002 must still exist");
+        Assert.Equal(staleSecondBefore, TestContext.Sha256(staleSecond), "the pre-existing stale .002 must stay byte-identical");
         foreach (var pair in before)
             Assert.Equal(pair.Value, TestContext.Sha256(pair.Key), "rejected volume mutation must not alter any part");
         using var after = ctx.Engine.OpenArchive(first);
@@ -950,6 +1953,21 @@ internal static class EngineTests
         {
             File.Delete(volumes[1]);
             Assert.Throws<Hz.HelloZipException>(() => ctx.Engine.OpenArchive(first), "volume set with missing middle part and later part is rejected");
+        }
+
+        // Positive control: overwrite=1 on an ordinary (non-volume-set) single-file archive
+        // still works; the new restriction is limited to .NNN volume-set targets.
+        var normalOverwrite = ctx.PathOf("single-overwrite.7z");
+        ctx.Engine.CreateArchive(new[] { extra }, normalOverwrite, "7z", new Hz.CreateArchiveOptions { Options = "level=0" });
+        ctx.Engine.CreateArchive(new[] { fileA }, normalOverwrite, "7z", new Hz.CreateArchiveOptions { Options = "overwrite=1;level=0" });
+        using (var replaced = ctx.Engine.OpenArchive(normalOverwrite))
+        {
+            replaced.Test();
+            var replacedOut = ctx.PathOf("single-overwrite-out");
+            replaced.Extract(replacedOut);
+            Assert.True(TestContext.DirectoryExists(replacedOut) &&
+                        Directory.EnumerateFiles(replacedOut, "vol-a.txt", SearchOption.AllDirectories).Any(),
+                "overwrite=1 on a normal archive still replaces it with the new content");
         }
     }
 
@@ -998,6 +2016,46 @@ internal static class EngineTests
                 Assert.Equal("OLD PLAINTEXT MARKER " + format, TestContext.ReadText(Path.Combine(outDir, "plain-old-" + format + ".txt")), $"{format}: original plain content intact");
             }
             Assert.True(!Directory.EnumerateFiles(ctx.Root, ".hz-tmp-*").Any(), $"{format}: rejected append must not leave staging files");
+        }
+
+        // F4: raw=he=... spellings are evaluated by their boolean value, not by the mere
+        // presence of an "he" option. 0/no/off/false do not request encryption and must not
+        // block appending to an archive that still holds plaintext items.
+        var rawHeInput = ctx.PathOf("raw-he-input.txt");
+        TestContext.WriteText(rawHeInput, "plain payload for raw he spellings");
+        var rawHeArchive = ctx.PathOf("raw-he-plain.7z");
+        ctx.Engine.CreateArchive([rawHeInput], rawHeArchive, "7z", new Hz.CreateArchiveOptions { Options = "level=0;threads=1" });
+        foreach (var spelling in new[] { "0", "no", "off", "false" })
+        {
+            var rawHeExtra = ctx.PathOf("raw-he-false-" + spelling + ".txt");
+            TestContext.WriteText(rawHeExtra, "appended with raw=he=" + spelling);
+            ctx.Engine.CreateArchive([rawHeExtra], rawHeArchive, "7z", new Hz.CreateArchiveOptions { Options = "append=1;level=0;threads=1;raw=he=" + spelling });
+            using var openedFalse = ctx.Engine.OpenArchive(rawHeArchive);
+            Assert.True(!openedFalse.HeadersEncrypted, $"raw=he={spelling} must not encrypt headers");
+            var rawNames = openedFalse.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+            Assert.True(rawNames.Contains("raw-he-false-" + spelling + ".txt"), $"plain append with raw=he={spelling} must add the entry");
+            openedFalse.Test();
+        }
+        // on/1/yes/true do request header encryption and remain rejected on a plain archive;
+        // the archive bytes and entry set must stay unchanged.
+        var rawHeTrueArchive = ctx.PathOf("raw-he-true.7z");
+        ctx.Engine.CreateArchive([rawHeInput], rawHeTrueArchive, "7z", new Hz.CreateArchiveOptions { Options = "level=0;threads=1" });
+        var rawHeTrueBefore = TestContext.Sha256(rawHeTrueArchive);
+        foreach (var spelling in new[] { "on", "1", "yes", "true" })
+        {
+            var rawHeExtra = ctx.PathOf("raw-he-true-" + spelling + ".txt");
+            TestContext.WriteText(rawHeExtra, "must be rejected with raw=he=" + spelling);
+            var rawHeError = Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.CreateArchive([rawHeExtra], rawHeTrueArchive, "7z", new Hz.CreateArchiveOptions { Options = "append=1;level=0;threads=1;raw=he=" + spelling }),
+                $"raw=he={spelling} requests encryption on a plain archive and must be rejected");
+            Assert.True(rawHeError.HResultCode == unchecked((int)0x80004001) || rawHeError.HResultCode == unchecked((int)0x80070057),
+                $"raw=he={spelling} rejection must be E_NOTIMPL/E_INVALIDARG (got 0x{rawHeError.HResultCode:X8})");
+            Assert.Equal(rawHeTrueBefore, TestContext.Sha256(rawHeTrueArchive), $"raw=he={spelling} rejection must leave the archive unchanged");
+        }
+        using (var openedTrue = ctx.Engine.OpenArchive(rawHeTrueArchive))
+        {
+            Assert.True(openedTrue.GetEntries().All(e => e.RelativePath.Replace('\\', '/') == "raw-he-input.txt"),
+                "no rejected raw=he=true append may add entries or change the plain archive");
         }
     }
 
@@ -1155,6 +2213,50 @@ internal static class EngineTests
 
     private static string SevenZipDllPath() => Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
     private static string OfficialSevenZipDllPath() => Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
+
+    /// <summary>
+    /// Runs one whole-archive extraction through the native API directly (not through the
+    /// engine/worker transport) with one process-local test hook environment variable set
+    /// for the duration of the call. The native hooks only make operations fail earlier or
+    /// lower the disk budget, so they can deterministically exercise SEC-01 accounting and
+    /// CORE-05 cleanup on an ordinary disk. The variable is always restored.
+    /// </summary>
+    private static (int Hr, string Error) NativeExtractWithTestHook(
+        string archivePath, string destination, string variable, string? value)
+    {
+        var previous = Environment.GetEnvironmentVariable(variable);
+        var previousMasterSwitch = Environment.GetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS");
+        var engineHr = NativeExtractApi.HZ_CreateEngine(SevenZipDllPath(), OfficialSevenZipDllPath(), out var engine);
+        Assert.Equal(0, engineHr, "native engine creation for the hooked extraction");
+        try
+        {
+            var openHr = NativeExtractApi.HZ_OpenArchive(engine, archivePath, IntPtr.Zero, IntPtr.Zero, out var archive);
+            Assert.Equal(0, openHr, "native archive open for the hooked extraction");
+            try
+            {
+                // The native test-only hooks require the explicit master switch as well.
+                Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS", "1");
+                Environment.SetEnvironmentVariable(variable, value);
+                var hr = NativeExtractApi.HZ_ExtractArchiveEx(
+                    archive, null, 0, destination, 0, 0, IntPtr.Zero, IntPtr.Zero,
+                    IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                var buffer = new char[2048];
+                var length = NativeExtractApi.HZ_GetLastErrorMessage(engine, buffer, (uint)buffer.Length);
+                var error = new string(buffer, 0, (int)Math.Min(length, (uint)buffer.Length - 1));
+                return (hr, error);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(variable, previous);
+                Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS", previousMasterSwitch);
+                NativeExtractApi.HZ_CloseArchive(archive);
+            }
+        }
+        finally
+        {
+            NativeExtractApi.HZ_DestroyEngine(engine);
+        }
+    }
 
     public static void FileCommittedCallbackSuccess(TestContext ctx)
     {
@@ -1399,6 +2501,67 @@ internal static class EngineTests
         var strayError = Assert.Throws<Hz.HelloZipException>(
             () => ctx.Engine.OpenArchive(fakePeStraySig), "a stray 7z signature in a plain PE must not make it open as an archive");
         Assert.Equal(unchecked((int)0x8007000B), strayError.HResultCode, "stray signature PE failure stays ERROR_BAD_FORMAT");
+    }
+
+    public static void RealSfxStubBuildsRunnableArchive(TestContext ctx)
+    {
+        // The release payload ships the official 7-Zip 26.06 bare stubs under engine\.
+        // Verify the real binaries pass validation, are discovered as the default module,
+        // and that a generated SFX actually runs and extracts its payload.
+        var guiStub = Path.Combine(AppContext.BaseDirectory, "engine", "7z.sfx");
+        var consoleStub = Path.Combine(AppContext.BaseDirectory, "engine", "7zCon.sfx");
+        Assert.True(File.Exists(guiStub), "bundled 7z.sfx should be present in engine/");
+        Assert.True(File.Exists(consoleStub), "bundled 7zCon.sfx should be present in engine/");
+        Assert.True(Hz.Utilities.SfxBuilder.IsValidSfxStub(guiStub, out var guiReason),
+            "bundled 7z.sfx must pass strict SFX validation: " + guiReason);
+        Assert.True(Hz.Utilities.SfxBuilder.IsValidSfxStub(consoleStub, out var consoleReason),
+            "bundled 7zCon.sfx must pass strict SFX validation: " + consoleReason);
+        var discovered = Hz.Utilities.SfxBuilder.FindDefaultModule(AppContext.BaseDirectory);
+        Assert.Equal(Path.GetFullPath(guiStub), Path.GetFullPath(discovered ?? string.Empty),
+            "default SFX module lookup should find the bundled engine/7z.sfx");
+
+        var payloadDir = ctx.PathOf("real-sfx-payload");
+        var expected = "hello from a real bundled sfx stub";
+        TestContext.WriteText(Path.Combine(payloadDir, "hello.txt"), expected);
+        var archive = ctx.PathOf("real-sfx-payload.7z");
+        ctx.Engine.CreateArchive(new[] { payloadDir }, archive, "7z", new Hz.CreateArchiveOptions { Options = "level=1" });
+
+        var exe = ctx.PathOf("real-sfx.exe");
+        Hz.Utilities.SfxBuilder.Build(archive, exe, consoleStub);
+        Assert.True(TestContext.FileExists(exe), "SFX output should exist");
+
+        using (var opened = ctx.Engine.OpenArchive(exe))
+        {
+            Assert.Equal("7z", opened.FormatName, "generated SFX should open as 7z");
+            opened.Test();
+        }
+
+        var outDir = ctx.PathOf("real-sfx-out");
+        var startInfo = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = exe,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        startInfo.ArgumentList.Add("-y");
+        startInfo.ArgumentList.Add("-o" + outDir);
+        using var process = System.Diagnostics.Process.Start(startInfo)
+            ?? throw new Exception("could not start the generated SFX executable");
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(120_000))
+        {
+            try { process.Kill(entireProcessTree: true); } catch { }
+            throw new Exception("generated 7zCon SFX did not exit within 120 seconds");
+        }
+        var stdout = stdoutTask.GetAwaiter().GetResult();
+        var stderr = stderrTask.GetAwaiter().GetResult();
+        Assert.Equal(0, process.ExitCode,
+            $"generated SFX should extract successfully; stdout='{stdout}' stderr='{stderr}'");
+        Assert.Equal(expected, TestContext.ReadText(Path.Combine(outDir, "real-sfx-payload", "hello.txt")),
+            "generated SFX should extract the original payload");
     }
 
     public static void SfxMutationsRejected(TestContext ctx)
@@ -1876,6 +3039,163 @@ internal static class EngineTests
         Assert.True(!TestContext.DirectoryExists(swapParked), "the guarded directory must not be renameable during extraction");
         Assert.Equal("fresh content", TestContext.ReadText(Path.Combine(swapDest, "swap-input", "inside.txt")), "extraction should complete in the original guarded directory");
         Assert.True(!Directory.EnumerateFiles(Path.Combine(swapDest, "swap-input"), "hz-ext-*.tmp").Any(), "no temporary output may be left behind");
+
+        // 3) SEC-05: archive creation must not re-resolve a scanned input path. Swap a
+        //    scanned subdirectory for a junction to an outside directory after the scan
+        //    has listed its files, but before 7-Zip asks for their data. A staging file
+        //    watcher (the staging temp exists before the first GetStream) replaces the
+        //    subdirectory in place with a junction; a large stored file ordered before it
+        //    keeps the worker busy so the swap is in place before zsub\victim.txt is read.
+        //    This is deterministic in both transports (unlike a progress callback, which the
+        //    worker sends without waiting for the host).
+        var scanInput = ctx.PathOf("scan-swap-input");
+        TestContext.WriteFile(Path.Combine(scanInput, "a-delay.bin"), new byte[64 * 1024 * 1024]);
+        var scanSub = Path.Combine(scanInput, "zsub");
+        TestContext.WriteFile(Path.Combine(scanSub, "victim.txt"), Encoding.UTF8.GetBytes("ORIGINAL-LOCAL"));
+        var scanOutside = ctx.PathOf("scan-swap-outside");
+        TestContext.WriteFile(Path.Combine(scanOutside, "victim.txt"), Encoding.UTF8.GetBytes("OUTSIDE-SENTINEL-MUST-NOT-ENTER-ARCHIVE"));
+        var scanOutDir = ctx.PathOf("scan-swap-outdir");
+        TestContext.EnsureDirectory(scanOutDir);
+        var scanOutput = Path.Combine(scanOutDir, "scan-swap.zip");
+        var scanWatcher = StartWhenTempFileAppears(scanOutDir, ".hz-tmp-*", () =>
+        {
+            // Make the scanned directory empty, then convert it IN PLACE to a mount-point
+            // junction to the outside directory (no privileged symlink call needed).
+            File.Delete(Path.Combine(scanSub, "victim.txt"));
+            var converted = NativeExtractApi.TryConvertDirectoryToJunction(scanSub, scanOutside);
+            if (!converted.Ok)
+                throw new IOException("converting zsub to a junction failed: " + converted.Error);
+        });
+        try
+        {
+            var scanError = Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.CreateArchive(new[] { scanInput }, scanOutput, "zip", new Hz.CreateArchiveOptions
+                {
+                    Options = "level=0;threads=1",
+                }),
+                "a scanned subdirectory swapped for an outside junction before its file is read must fail archive creation");
+            Assert.True(scanError.HResultCode < 0, "the refused reparse-point read must be reported as a failure");
+        }
+        finally
+        {
+            scanWatcher.Stop();
+            Assert.True(scanWatcher.Task.Wait(TimeSpan.FromSeconds(20)), "the scan-swap watcher must finish");
+            if (TestContext.DirectoryExists(scanSub) && (File.GetAttributes(scanSub) & FileAttributes.ReparsePoint) != 0)
+                RemoveJunction(scanSub);
+        }
+        Assert.True(scanWatcher.Error() is null, "scan-swap watcher failed: " + scanWatcher.Error()?.Message);
+        Assert.True(scanWatcher.Ran(), "the watcher must have converted the scanned subdirectory into a junction");
+        Assert.True(!TestContext.FileExists(scanOutput), "no archive may be published when a scanned input was swapped for a reparse point");
+        Assert.True(!Directory.EnumerateFiles(scanOutDir, ".hz-tmp-*").Any(), "the failed creation must remove its staging file");
+
+        // 4) SEC-05 file-leaf variant: replace a listed regular file with a symbolic link
+        //    to an outside file after the scan (same deterministic staging watcher; a large
+        //    stored file ordered before victim.txt keeps the worker busy until the swap is
+        //    in place). Skipped when symbolic-link creation is not allowed.
+        var symProbeTarget = ctx.PathOf("scan-swap-sym-probe-target.txt");
+        var symProbeLink = ctx.PathOf("scan-swap-sym-probe-link.txt");
+        TestContext.WriteText(symProbeTarget, "probe");
+        var canCreateSymlink = false;
+        try
+        {
+            File.CreateSymbolicLink(symProbeLink, symProbeTarget);
+            canCreateSymlink = true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+        }
+        finally
+        {
+            if (TestContext.FileExists(symProbeLink))
+                File.Delete(symProbeLink);
+            if (TestContext.FileExists(symProbeTarget))
+                File.Delete(symProbeTarget);
+        }
+        if (canCreateSymlink)
+        {
+            var leafInput = ctx.PathOf("scan-swap-leaf-input");
+            TestContext.WriteFile(Path.Combine(leafInput, "a-delay.bin"), new byte[64 * 1024 * 1024]);
+            var leafPath = Path.Combine(leafInput, "victim.txt");
+            TestContext.WriteText(leafPath, "ORIGINAL-LOCAL");
+            var leafOutside = ctx.PathOf("scan-swap-leaf-outside.txt");
+            TestContext.WriteText(leafOutside, "OUTSIDE-LEAF-SENTINEL");
+            var leafOutDir = ctx.PathOf("scan-swap-leaf-outdir");
+            TestContext.EnsureDirectory(leafOutDir);
+            var leafOutput = Path.Combine(leafOutDir, "scan-swap-leaf.zip");
+            var leafWatcher = StartWhenTempFileAppears(leafOutDir, ".hz-tmp-*", () =>
+            {
+                File.Delete(leafPath);
+                File.CreateSymbolicLink(leafPath, leafOutside);
+            });
+            try
+            {
+                Assert.Throws<Hz.HelloZipException>(
+                    () => ctx.Engine.CreateArchive(new[] { leafInput }, leafOutput, "zip", new Hz.CreateArchiveOptions
+                    {
+                        Options = "level=0;threads=1",
+                    }),
+                    "a scanned regular file swapped for a symbolic link before it is read must fail archive creation");
+            }
+            finally
+            {
+                leafWatcher.Stop();
+                Assert.True(leafWatcher.Task.Wait(TimeSpan.FromSeconds(20)), "the leaf-swap watcher must finish");
+                if (TestContext.FileExists(leafPath) &&
+                    (File.GetAttributes(leafPath) & FileAttributes.ReparsePoint) != 0)
+                    File.Delete(leafPath);
+            }
+            Assert.True(leafWatcher.Error() is null, "leaf-swap watcher failed: " + leafWatcher.Error()?.Message);
+            Assert.True(leafWatcher.Ran(), "the watcher should have replaced the scanned file with a symbolic link");
+            Assert.True(!TestContext.FileExists(leafOutput), "no archive may be published when a listed file became a symbolic link");
+            Assert.True(!Directory.EnumerateFiles(leafOutDir, ".hz-tmp-*").Any(), "the failed creation must remove its staging file");
+        }
+        else
+        {
+            RecordSkip("SEC-05 file-leaf symlink swap not tested: creating symbolic links is not permitted on this machine");
+        }
+
+        // 5) SEC-05 compatibility: a legitimate junction/mounted-folder ancestor ABOVE the
+        //    caller-selected input root must not reject archiving. The scan captures a
+        //    verified anchor for the root itself (opened through the caller's path, so
+        //    ancestor junctions are honoured); only descendants below that anchor are
+        //    re-opened handle-relative and re-validated against reparse points.
+        var ancestorReal = ctx.PathOf("scan-ancestor-real");
+        TestContext.WriteFile(Path.Combine(ancestorReal, "folder", "a.txt"), Encoding.UTF8.GetBytes("ANCESTOR-A"));
+        TestContext.WriteFile(Path.Combine(ancestorReal, "folder", "sub", "b.txt"), Encoding.UTF8.GetBytes("ANCESTOR-B"));
+        var ancestorLink = ctx.PathOf("scan-ancestor-link");
+        CreateJunction(ancestorLink, ancestorReal);
+        try
+        {
+            var rootedAtJunction = Path.Combine(ancestorLink, "folder");
+            var ancestorArchive = ctx.PathOf("scan-ancestor.zip");
+            ctx.Engine.CreateArchive(new[] { rootedAtJunction }, ancestorArchive, "zip", new Hz.CreateArchiveOptions { Options = "level=0;threads=1" });
+            Assert.True(TestContext.FileExists(ancestorArchive), "an input directory whose ancestor is a junction must archive successfully");
+            var ancestorOut = ctx.PathOf("scan-ancestor-out");
+            using (var opened = ctx.Engine.OpenArchive(ancestorArchive))
+            {
+                opened.Test();
+                opened.Extract(ancestorOut);
+            }
+            Assert.Equal("ANCESTOR-A", TestContext.ReadText(Path.Combine(ancestorOut, "folder", "a.txt")),
+                "the junction-ancestor archive contains the root file");
+            Assert.Equal("ANCESTOR-B", TestContext.ReadText(Path.Combine(ancestorOut, "folder", "sub", "b.txt")),
+                "the junction-ancestor archive contains the nested file");
+
+            // A single-file input root inside the same junctioned ancestor works too.
+            var ancestorFileArchive = ctx.PathOf("scan-ancestor-file.zip");
+            ctx.Engine.CreateArchive(new[] { Path.Combine(ancestorLink, "folder", "a.txt") }, ancestorFileArchive, "zip", new Hz.CreateArchiveOptions { Options = "level=0;threads=1" });
+            var ancestorFileOut = ctx.PathOf("scan-ancestor-file-out");
+            using (var opened = ctx.Engine.OpenArchive(ancestorFileArchive))
+                opened.Extract(ancestorFileOut);
+            Assert.Equal("ANCESTOR-A", TestContext.ReadText(Path.Combine(ancestorFileOut, "a.txt")),
+                "a single-file input root below a junctioned ancestor archives successfully");
+            Assert.True(!Directory.EnumerateFiles(ctx.Root, "scan-ancestor*.zip.hz-*").Any(),
+                "successful junction-ancestor creations leave no staging files");
+        }
+        finally
+        {
+            RemoveJunction(ancestorLink);
+        }
     }
 
     public static void RenameDirectoryDescendantsRejectsUnsafePaths(TestContext ctx)
@@ -1990,6 +3310,64 @@ internal static class EngineTests
                 Assert.True(TestContext.FileExists(extractedTar), $".{tarAlias} extracted tar exists");
                 TestContext.SequenceEqual(tarBytes, TestContext.ReadFile(extractedTar), $".{tarAlias} extracted tar bytes");
             }
+        }
+
+        // F5: a synthesized single-stream entry name must pass the same segment validation as
+        // archive paths. Stream archives whose derived name is a reserved Windows device name
+        // (CON.gz -> "CON", aux.zst -> "aux") fall back to the generic "data" name so that
+        // Test()/Extract() stay consistent instead of rejecting an archive they just opened.
+        foreach (var (seedName, reservedName) in new[]
+        {
+            ("stream-sample.txt.zst", "CON.zst"),
+            ("stream-sample.txt.zst", "aux.zst"),
+        })
+        {
+            var seed = ctx.PathOf(seedName);
+            var reservedPath = ctx.PathOf(reservedName);
+            // Reserved names are legal on NTFS when addressed through the extended path prefix.
+            File.Copy(TestContext.Extended(seed), TestContext.Extended(reservedPath), overwrite: true);
+            using var openedReserved = ctx.Engine.OpenArchive(reservedPath);
+            var reservedEntry = openedReserved.GetEntries().Single();
+            Assert.Equal("data", reservedEntry.RelativePath, $"reserved-derived stream name for '{reservedName}' must fall back to 'data'");
+            openedReserved.Test();
+            var reservedOut = ctx.PathOf("out_reserved_stream_" + reservedName.Replace('.', '_'));
+            openedReserved.Extract(reservedOut);
+            var reservedExtracted = Path.Combine(reservedOut, "data");
+            Assert.True(TestContext.FileExists(reservedExtracted), $"'{reservedName}' must extract as 'data'");
+            TestContext.SequenceEqual(sampleBytes, TestContext.ReadFile(reservedExtracted), $"'{reservedName}' must extract the original stream bytes under the safe name");
+            Assert.True(!TestContext.FileExists(Path.Combine(reservedOut, "con")) && !TestContext.FileExists(Path.Combine(reservedOut, "aux")),
+                $"no reserved device-name artifact may be created for '{reservedName}'");
+        }
+        // Control: an ordinary stream stem still synthesizes its stem as before.
+        var normalStreamPath = ctx.PathOf("normal-name.zst");
+        File.Copy(TestContext.Extended(ctx.PathOf("stream-sample.txt.zst")), TestContext.Extended(normalStreamPath), overwrite: true);
+        using (var openedNormalName = ctx.Engine.OpenArchive(normalStreamPath))
+        {
+            Assert.Equal("normal-name", openedNormalName.GetEntries().Single().RelativePath, "a non-reserved stream stem still synthesizes its stem");
+            openedNormalName.Test();
+        }
+        // The reviewer's gzip example: a raw gzip stream without an embedded file name
+        // (System.IO.Compression.GZipStream writes no FNAME) makes the handler fall back to
+        // the archive file name; CON.gz derives "CON", a reserved device name, so the entry
+        // must become "data" instead of an unusable synthesized "CON".
+        byte[] rawGzipBytes;
+        using (var rawGzipMemory = new MemoryStream())
+        {
+            using (var rawGzip = new GZipStream(rawGzipMemory, CompressionLevel.Optimal, leaveOpen: true))
+                rawGzip.Write(sampleBytes, 0, sampleBytes.Length);
+            rawGzipBytes = rawGzipMemory.ToArray();
+        }
+        var rawGzipPath = ctx.PathOf("CON.gz");
+        TestContext.WriteFile(rawGzipPath, rawGzipBytes); // \\?\ extended path allows the reserved name
+        using (var openedRawGzip = ctx.Engine.OpenArchive(rawGzipPath))
+        {
+            Assert.Equal("data", openedRawGzip.GetEntries().Single().RelativePath,
+                "CON.gz without an embedded name synthesizes the reserved 'CON' and must fall back to 'data'");
+            openedRawGzip.Test();
+            var rawGzipOut = ctx.PathOf("out_reserved_raw_gzip");
+            openedRawGzip.Extract(rawGzipOut);
+            TestContext.SequenceEqual(sampleBytes, TestContext.ReadFile(Path.Combine(rawGzipOut, "data")),
+                "the nameless CON.gz gzip stream extracts its bytes under the safe 'data' name");
         }
     }
 
@@ -2464,18 +3842,44 @@ internal static class EngineTests
         var concurrentArchive = ctx.PathOf("concurrent.zip");
         raw.CreateArchive([concurrentInput], concurrentArchive, "zip");
         var collisions = 0;
+        var lockContention = 0;
+        var succeeded = 0;
+        var unexpectedErrors = new System.Collections.Concurrent.ConcurrentBag<int>();
         Parallel.For(0, 8, _ =>
         {
-            try { raw.CreateArchive([concurrentInput], concurrentArchive, "zip", new Hz.CreateArchiveOptions { Options = "overwrite=1" }); }
+            try
+            {
+                raw.CreateArchive([concurrentInput], concurrentArchive, "zip", new Hz.CreateArchiveOptions { Options = "overwrite=1" });
+                Interlocked.Increment(ref succeeded);
+            }
             catch (Hz.HelloZipException ex)
             {
-                // On Windows, final MoveFileEx replace can contend briefly across threads (sharing violation),
-                // but the temp-file creation itself (ERROR_FILE_EXISTS / 0x80070050) must never collide.
+                // Concurrent overwrite=1 calls serialize on the per-archive update lock, so a
+                // losing caller fails with the lock's sharing-violation error (ERROR_SHARING_VIOLATION,
+                // 0x80070020) or a transient destination sharing violation (0x80070021). Those
+                // are the expected real concurrency outcomes. A temporary archive-name collision
+                // (ERROR_FILE_EXISTS, 0x80070050) or any other error must not occur.
                 if (ex.HResultCode == unchecked((int)0x80070050))
                     Interlocked.Increment(ref collisions);
+                else if (ex.HResultCode == unchecked((int)0x80070020) || ex.HResultCode == unchecked((int)0x80070021))
+                    Interlocked.Increment(ref lockContention);
+                else
+                    unexpectedErrors.Add(ex.HResultCode);
             }
         });
         Assert.Equal(0, collisions, "concurrent overwrite=1 calls must never collide on temporary filenames");
+        Assert.Equal(0, unexpectedErrors.Count,
+            "concurrent overwrite=1 may only fail with the update-lock/sharing category, got: " +
+            string.Join(",", unexpectedErrors.Select(code => "0x" + code.ToString("X8"))));
+        Assert.True(succeeded >= 1, "at least one concurrent overwrite=1 call must succeed");
+        Assert.Equal(8, succeeded + lockContention,
+            "every concurrent overwrite=1 call must either succeed or report the lock/sharing category");
+        using (var openedConcurrent = raw.OpenArchive(concurrentArchive))
+        {
+            openedConcurrent.Test();
+            Assert.True(openedConcurrent.GetEntries().Any(e => e.RelativePath.Replace('\\', '/') == "concurrent.txt"),
+                "the archive left by concurrent overwrites is readable and contains the entry");
+        }
 
         // 5. Disguised single-stream append is rejected cleanly.
         var streamArc = ctx.PathOf("no-append.zst");
@@ -3631,6 +5035,76 @@ internal static class EngineTests
             opened.Extract(caseOut);
         }
         Assert.Equal("B", TestContext.ReadText(Path.Combine(caseOut, "Moved", "b.txt")), "renamed Unicode directory content extracts under the new name");
+
+        // F1 scale regression: an archive with tens of thousands of entries sharing one name
+        // used to run a quadratic pairwise conflict scan during rename (every pair in the
+        // bucket was compared even when all old keys were identical). Pre-existing identical
+        // duplicates are allowed; renaming one of them must finish within the scale bound
+        // below (the old quadratic scan needs minutes for this fixture).
+        const int duplicateCount = 30000;
+        var manyDup = ctx.PathOf("rename-many-duplicates.zip");
+        using (var fs = new FileStream(manyDup, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            for (var i = 0; i < duplicateCount; i++)
+            {
+                var duplicateEntry = zip.CreateEntry("dup.txt", CompressionLevel.NoCompression);
+                using var duplicateStream = duplicateEntry.Open();
+                duplicateStream.WriteByte((byte)'D');
+            }
+        }
+        uint lastDupIndex;
+        using (var openedDups = ctx.Engine.OpenArchive(manyDup))
+        {
+            var dupEntries = openedDups.GetEntries();
+            Assert.Equal(duplicateCount, dupEntries.Count, "all duplicate fixture entries are listed");
+            lastDupIndex = dupEntries[^1].Index;
+            Assert.True(dupEntries.All(e => e.RelativePath == "dup.txt"), "fixture entries share the same name");
+        }
+        var renameTimer = System.Diagnostics.Stopwatch.StartNew();
+        ctx.Engine.RenameArchiveItem(manyDup, lastDupIndex, "renamed.txt");
+        renameTimer.Stop();
+        Assert.True(renameTimer.Elapsed < TimeSpan.FromSeconds(3),
+            $"renaming inside a {duplicateCount}-entry same-name bucket must scale (took {renameTimer.Elapsed.TotalSeconds:0.00}s; the old quadratic scan would take minutes)");
+        using (var openedRenamed = ctx.Engine.OpenArchive(manyDup))
+        {
+            var renamedNames = openedRenamed.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+            Assert.Equal(duplicateCount - 1, renamedNames.Count(n => n == "dup.txt"), "pre-existing identical duplicates remain allowed and unchanged");
+            Assert.Equal(1, renamedNames.Count(n => n == "renamed.txt"), "the renamed entry appears exactly once under its new name");
+            Assert.Equal(duplicateCount, renamedNames.Count, "the entry count is preserved");
+        }
+
+        // Small boundary counterpart (does not depend on scale): a pre-existing identical
+        // duplicate pair does not block unrelated renames, and renaming one duplicate to a
+        // fresh name leaves exactly one entry under the old name. Newly created duplicates
+        // (different old keys mapping to one new key) remain rejected by the tests above.
+        var smallDup = ctx.PathOf("rename-small-duplicates.zip");
+        using (var fs = new FileStream(smallDup, FileMode.CreateNew, FileAccess.ReadWrite))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "same.txt", "S1");
+            WriteZipEntry(zip, "same.txt", "S2");
+            WriteZipEntry(zip, "other.txt", "OTHER");
+        }
+        uint smallOtherIndex;
+        uint smallSecondSameIndex;
+        using (var openedSmall = ctx.Engine.OpenArchive(smallDup))
+        {
+            var smallEntries = openedSmall.GetEntries();
+            Assert.Equal(3, smallEntries.Count, "small duplicate fixture lists three entries");
+            smallOtherIndex = smallEntries.Single(e => e.RelativePath == "other.txt").Index;
+            smallSecondSameIndex = smallEntries.Where(e => e.RelativePath == "same.txt").Select(e => e.Index).Max();
+        }
+        ctx.Engine.RenameArchiveItem(smallDup, smallOtherIndex, "other-renamed.txt");
+        ctx.Engine.RenameArchiveItem(smallDup, smallSecondSameIndex, "same-renamed.txt");
+        using (var openedSmallAfter = ctx.Engine.OpenArchive(smallDup))
+        {
+            var smallNames = openedSmallAfter.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
+            Assert.Equal(3, smallNames.Count, "small duplicate fixture keeps three entries");
+            Assert.Equal(1, smallNames.Count(n => n == "same.txt"), "one pre-existing duplicate keeps the original name");
+            Assert.Equal(1, smallNames.Count(n => n == "same-renamed.txt"), "the renamed duplicate appears under its new name");
+            Assert.True(smallNames.Contains("other-renamed.txt"), "the unrelated entry was renamed");
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -4433,7 +5907,10 @@ internal static class EngineTests
         TestContext.WriteText(longFile, "probe");
         var shortName = Path.GetFileName(GetShortName(longFile) ?? string.Empty);
         if (string.IsNullOrEmpty(shortName) || string.Equals(shortName, longFileName, StringComparison.OrdinalIgnoreCase))
+        {
+            RecordSkip("NTFS 8.3 alias collision extraction checks skipped: 8.3 alias generation is disabled for this directory/volume");
             return; // 8.3 alias generation is disabled for this directory/volume; nothing to probe.
+        }
 
         var aliasZip = ctx.PathOf("ntfs-alias-collision.zip");
         using (var fs = new FileStream(aliasZip, FileMode.CreateNew, FileAccess.ReadWrite))
@@ -4579,7 +6056,10 @@ internal static class EngineTests
         TestContext.WriteText(longFile, "probe");
         var shortName = Path.GetFileName(GetShortName(longFile) ?? string.Empty);
         if (string.IsNullOrEmpty(shortName) || string.Equals(shortName, longName, StringComparison.OrdinalIgnoreCase))
+        {
+            RecordSkip("NTFS 8.3 alias collision for skipped targets not tested: 8.3 alias generation is disabled on this volume");
             return; // 8.3 alias generation disabled on this volume; the rename half still ran.
+        }
 
         var aliasZip = ctx.PathOf("skip-alias-collision.zip");
         using (var fs = new FileStream(aliasZip, FileMode.CreateNew, FileAccess.ReadWrite))
@@ -4620,8 +6100,10 @@ internal static class EngineTests
         var stop = 0;
         var ran = 0;
         Exception? error = null;
+        using var started = new ManualResetEventSlim(false);
         var task = Task.Run(() =>
         {
+            started.Set();
             var spinner = new SpinWait();
             try
             {
@@ -4648,6 +6130,10 @@ internal static class EngineTests
                 error = exception;
             }
         });
+        // Do not let the caller start the operation before the watcher is actually polling;
+        // otherwise a fast create can finish before the thread-pool task begins and the
+        // helper misses the short-lived staging file (timing flake on busy machines).
+        started.Wait();
         return (task, () => Volatile.Write(ref stop, 1), () => Volatile.Read(ref ran) == 1, () => error);
     }
 
@@ -4833,6 +6319,10 @@ internal static class EngineTests
                     "explicit overwrite through a file symbolic link must be refused");
                 Assert.Equal(targetHash, TestContext.Sha256(linkTarget), "the symlink target must be untouched");
                 Assert.True((File.GetAttributes(linkTarget) & FileAttributes.ReadOnly) != 0, "the symlink target READONLY bit must not be cleared");
+            }
+            else
+            {
+                RecordSkip("archive-creation overwrite through a file symbolic link not tested: creating symbolic links is not permitted on this machine");
             }
         }
         finally

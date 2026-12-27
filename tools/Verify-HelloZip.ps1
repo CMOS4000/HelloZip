@@ -11,6 +11,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $expectedSevenZipSha256 = 'd480e5f7acf03183dc8cd9fe341a06d34e768b3c6606c0db4aec2a7d0eb5098e'
 $expectedOfficialSevenZipSha256 = '500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e'
+$expectedSfxSha256 = '73af2700392aa92bc9342ae63844dfeed157d8d68bd356326a9bddb5e9e312d7'
+$expectedSfxConsoleSha256 = '0aee2fc9478ca520068fc758d6b21854fd9993034a045364a8991e068080706c'
 $commonModule = Join-Path $PSScriptRoot 'HelloZip.Installer.Common.ps1'
 if (-not (Test-Path -LiteralPath $commonModule -PathType Leaf)) {
     throw "Shared installer module was not found next to this script: $commonModule"
@@ -201,12 +203,29 @@ function Clear-HelloZipGeneratedOutputs {
         }
     }
     [void]$targets.Add('artifacts\native\x64\' + $Configuration)
+    # artifacts\obj is cleaned element-by-element so the generated installer include
+    # (artifacts\obj\installer\Payload.wxi) survives -Clean. Test-InstallerScripts requires
+    # that include whenever a current-version payload manifest exists in artifacts\package;
+    # Package-HelloZip regenerates both together. Removing the include here would make a
+    # following Verify/Package fail against otherwise unchanged packaged manifests.
     [void]$targets.Add('artifacts\obj')
     foreach ($relative in $targets) {
         $full = Resolve-HelloZipOwnedPath -BaseDirectory $root -RelativePath $relative
         if (-not (Test-Path -LiteralPath $full)) { continue }
         # Resolve-HelloZipOwnedPath has verified base/existing components are not
         # junctions or symlinks, so recursive deletion cannot escape the repo.
+        if ($relative -eq 'artifacts\obj') {
+            foreach ($child in @(Get-ChildItem -LiteralPath $full -Force)) {
+                if ($child.Name -eq 'installer') { continue }
+                $childRelative = 'artifacts\obj\' + $child.Name
+                $childFull = Resolve-HelloZipOwnedPath -BaseDirectory $root -RelativePath $childRelative
+                if (Test-Path -LiteralPath $childFull) {
+                    Remove-Item -LiteralPath $childFull -Recurse -Force
+                    Write-Host "  clean: $childRelative"
+                }
+            }
+            continue
+        }
         Remove-Item -LiteralPath $full -Recurse -Force
         Write-Host "  clean: $relative"
     }
@@ -271,6 +290,26 @@ if ([string]::IsNullOrWhiteSpace($officialVersion) -or $officialVersion -notmatc
 }
 Write-Pass "7z-official.dll SHA-256 $actualOfficialHash (official 7-Zip 26.06) + ZS 26.05; both x64"
 
+Write-Step 'Checking bundled official 7-Zip 26.06 SFX stubs'
+foreach ($sfxPin in @(
+    @{ Name = '7z.sfx'; Hash = $expectedSfxSha256; Label = '7z.sfx (GUI bare stub)' },
+    @{ Name = '7zCon.sfx'; Hash = $expectedSfxConsoleSha256; Label = '7zCon.sfx (console bare stub)' }
+)) {
+    $sfxPath = Join-Path $root ('native\x64\' + $sfxPin.Name)
+    if (-not (Test-Path -LiteralPath $sfxPath -PathType Leaf)) {
+        throw "Missing pinned SFX stub: $sfxPath"
+    }
+    $sfxHash = (Get-FileHash -LiteralPath $sfxPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($sfxHash -ne $sfxPin.Hash) {
+        throw "$($sfxPin.Label) SHA-256 mismatch. Expected $($sfxPin.Hash), got $sfxHash"
+    }
+    $sfxMachine = Get-PeMachine $sfxPath
+    if ($sfxMachine -ne 0x014C -and $sfxMachine -ne 0x8664) {
+        throw "$($sfxPin.Label) is not a valid x86/x64 PE image (machine=0x$('{0:X4}' -f $sfxMachine))."
+    }
+}
+Write-Pass "7z.sfx / 7zCon.sfx pinned to official 7-Zip 26.06 (SHA-256 verified)"
+
 Write-Step 'Validating installer/packaging scripts (PowerShell 5.1 parse and static safety checks)'
 $scriptTestOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-InstallerScripts.ps1') 2>&1
 $scriptTestOutput | ForEach-Object { Write-Host $_ }
@@ -333,7 +372,8 @@ $appDir = Join-Path $root "src\HelloZip\bin\$Configuration\net10.0-windows"
 $appExe = Join-Path $appDir 'HelloZip.exe'
 foreach ($required in @(
     'HelloZip.exe', 'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\7z.dll',
-    'engine\7z-official.dll', 'licenses\7z-LICENSE.txt', 'licenses\7z-LICENSE-official.txt',
+    'engine\7z-official.dll', 'engine\7z.sfx', 'engine\7zCon.sfx',
+    'licenses\7z-LICENSE.txt', 'licenses\7z-LICENSE-official.txt',
     'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json',
     'THIRD_PARTY_NOTICES.md', 'third_party\MoreModern7Zip\LICENSE.md',
     'PROVENANCE.md', 'third_party\NanaZip\LICENSE.md', 'third_party\BLAKE3\LICENSE.txt',
@@ -383,7 +423,7 @@ $cliExe = Join-Path $cliDir 'hz.exe'
 foreach ($required in @(
     'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json', 'HelloZip.Core.dll',
     'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json',
-    'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll',
+    'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll', 'engine\7z.sfx', 'engine\7zCon.sfx',
     'licenses\7z-LICENSE.txt', 'licenses\7z-LICENSE-official.txt',
     'THIRD_PARTY_NOTICES.md', 'PROVENANCE.md', 'third_party\7zip-official\License.txt'
 )) {
@@ -432,7 +472,8 @@ $workerDir = Join-Path $root "src\HelloZip.Worker\bin\$Configuration\net10.0-win
 $workerExe = Join-Path $workerDir 'HelloZip.Worker.exe'
 foreach ($required in @(
     'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json',
-    'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll'
+    'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll',
+    'engine\7z.sfx', 'engine\7zCon.sfx'
 )) {
     if (-not (Test-Path -LiteralPath (Join-Path $workerDir $required))) {
         throw "Worker output is missing $required"
@@ -467,7 +508,9 @@ Write-Pass "Worker staged without WPF/GUI references; engine assets and payload 
 
 $pinnedBackends = @(
     @{ Relative = 'engine\7z.dll'; Hash = $expectedSevenZipSha256; Label = 'ZS 26.05' },
-    @{ Relative = 'engine\7z-official.dll'; Hash = $expectedOfficialSevenZipSha256; Label = 'official 26.06' }
+    @{ Relative = 'engine\7z-official.dll'; Hash = $expectedOfficialSevenZipSha256; Label = 'official 26.06' },
+    @{ Relative = 'engine\7z.sfx'; Hash = $expectedSfxSha256; Label = 'official 26.06 7z.sfx' },
+    @{ Relative = 'engine\7zCon.sfx'; Hash = $expectedSfxConsoleSha256; Label = 'official 26.06 7zCon.sfx' }
 )
 $engineHash = (Get-FileHash -LiteralPath $nativeDll -Algorithm SHA256).Hash.ToLowerInvariant()
 foreach ($runtimeDir in @($appDir, $cliDir, $workerDir)) {
@@ -487,7 +530,7 @@ foreach ($runtimeDir in @($appDir, $cliDir, $workerDir)) {
         throw "Runtime output copy '$engineCopy' does not match the freshly built HelloZip.Engine.dll ($engineCopyHash != $engineHash)."
     }
 }
-Write-Pass 'App, CLI and Worker outputs contain the freshly built native engine and both pinned backend DLLs (SHA-256 verified)'
+Write-Pass 'App, CLI and Worker outputs contain the freshly built native engine, both pinned backend DLLs and pinned SFX stubs (SHA-256 verified)'
 
 Write-Step "Building HelloZip.Engine.Tests ($Configuration, $script:BuildModeShort)"
 $engineTestsBuildArgs = @('build', $testsProj, '-c', $Configuration, '-p:PlatformTarget=x64', '--nologo', '-v:minimal')
@@ -496,35 +539,35 @@ Invoke-LoggedBuild -FilePath 'dotnet' -Arguments $engineTestsBuildArgs -LogName 
 
 Write-Step 'Running HelloZip.Engine.Tests (end-to-end native engine tests)'
 $testsExe = Join-Path $root "tests\HelloZip.Engine.Tests\bin\$Configuration\net10.0-windows\HelloZip.Engine.Tests.exe"
-    Invoke-TestSuite -ExePath $testsExe -LogName 'run-engine-tests.log' -Label 'HelloZip.Engine.Tests' -MinimumPassed 143
+    Invoke-TestSuite -ExePath $testsExe -LogName 'run-engine-tests.log' -Label 'HelloZip.Engine.Tests' -MinimumPassed 148
 
 Write-Step "Building and running HelloZip.Core.Tests ($Configuration, $script:BuildModeShort)"
 $coreTestsBuildArgs = @('build', $coreTestsProj, '-c', $Configuration, '-p:PlatformTarget=x64', '--nologo', '-v:minimal')
 if ($script:FullRebuild) { $coreTestsBuildArgs += '--no-incremental' }
 Invoke-LoggedBuild -FilePath 'dotnet' -Arguments $coreTestsBuildArgs -LogName 'build-core-tests.log' -Label "HelloZip.Core.Tests build ($Configuration)" -BuildMode $script:BuildModeText
 $coreTestsExe = Join-Path $root "tests\HelloZip.Core.Tests\bin\$Configuration\net10.0-windows\HelloZip.Core.Tests.exe"
-    Invoke-TestSuite -ExePath $coreTestsExe -LogName 'run-core-tests.log' -Label 'HelloZip.Core.Tests' -MinimumPassed 47
+ Invoke-TestSuite -ExePath $coreTestsExe -LogName 'run-core-tests.log' -Label 'HelloZip.Core.Tests' -MinimumPassed 61
 
 Write-Step "Building and running HelloZip.Tests (options, fonts, cursor, instance isolation; $Configuration, $script:BuildModeShort)"
 $appTestsBuildArgs = @('build', $appTestsProj, '-c', $Configuration, '-p:PlatformTarget=x64', '--nologo', '-v:minimal')
 if ($script:FullRebuild) { $appTestsBuildArgs += '--no-incremental' }
 Invoke-LoggedBuild -FilePath 'dotnet' -Arguments $appTestsBuildArgs -LogName 'build-app-tests.log' -Label "HelloZip.Tests build ($Configuration)" -BuildMode $script:BuildModeText
 $appTestsExe = Join-Path $root "tests\HelloZip.Tests\bin\$Configuration\net10.0-windows\HelloZip.Tests.exe"
-    Invoke-TestSuite -ExePath $appTestsExe -LogName 'run-app-tests.log' -Label 'HelloZip.Tests' -MinimumPassed 60
+ Invoke-TestSuite -ExePath $appTestsExe -LogName 'run-app-tests.log' -Label 'HelloZip.Tests' -MinimumPassed 78
 
 Write-Step "Building and running HelloZip.Cli.Tests (hz.exe black-box integration; $Configuration, $script:BuildModeShort)"
 $cliTestsBuildArgs = @('build', $cliTestsProj, '-c', $Configuration, '-p:PlatformTarget=x64', '--nologo', '-v:minimal')
 if ($script:FullRebuild) { $cliTestsBuildArgs += '--no-incremental' }
 Invoke-LoggedBuild -FilePath 'dotnet' -Arguments $cliTestsBuildArgs -LogName 'build-cli-tests.log' -Label "HelloZip.Cli.Tests build ($Configuration)" -BuildMode $script:BuildModeText
 $cliTestsExe = Join-Path $root "tests\HelloZip.Cli.Tests\bin\$Configuration\net10.0-windows\HelloZip.Cli.Tests.exe"
-Invoke-TestSuite -ExePath $cliTestsExe -LogName 'run-cli-tests.log' -Label 'HelloZip.Cli.Tests' -MinimumPassed 21
+Invoke-TestSuite -ExePath $cliTestsExe -LogName 'run-cli-tests.log' -Label 'HelloZip.Cli.Tests' -MinimumPassed 22
 
 Write-Step "Running in-process COM smoke test for the built shell extension (not registered; $Configuration, $script:BuildModeShort)"
 $shellExtTestsBuildArgs = @('build', $shellExtTestsProj, '-c', $Configuration, '-p:PlatformTarget=x64', '--nologo', '-v:minimal')
 if ($script:FullRebuild) { $shellExtTestsBuildArgs += '--no-incremental' }
 Invoke-LoggedBuild -FilePath 'dotnet' -Arguments $shellExtTestsBuildArgs -LogName 'build-shellext-tests.log' -Label "HelloZip.ShellExtension.Tests build ($Configuration)" -BuildMode $script:BuildModeText
 $shellExtTestsExe = Join-Path $root "tests\HelloZip.ShellExtension.Tests\bin\$Configuration\net10.0-windows\HelloZip.ShellExtension.Tests.exe"
-Invoke-TestSuite -ExePath $shellExtTestsExe -LogName 'run-shellext-tests.log' -Label 'HelloZip.ShellExtension.Tests' -MinimumPassed 9
+Invoke-TestSuite -ExePath $shellExtTestsExe -LogName 'run-shellext-tests.log' -Label 'HelloZip.ShellExtension.Tests' -MinimumPassed 8
 
 if (-not $SkipWpfSmoke) {
     Write-Step 'Launching WPF prototype with --self-test'

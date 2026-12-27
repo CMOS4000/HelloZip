@@ -63,7 +63,9 @@ public sealed class PasswordBookStore
                 return Deserialize(serialized);
             }
             ProtectedLoadFailed = true;
-            ProtectedLoadError = "已保存的受保护密码本无法解密（可能来自其他用户/计算机，或数据已损坏）。";
+            ProtectedLoadError = CoreText.L(
+                "已保存的受保护密码本无法解密（可能来自其他用户/计算机，或数据已损坏）。",
+                "The saved protected password book could not be decrypted (it may come from another user/machine, or the data is damaged).");
         }
         else
         {
@@ -91,7 +93,9 @@ public sealed class PasswordBookStore
             if (!TryUnprotect(protectedValue, out _))
             {
                 ProtectedLoadFailed = true;
-                ProtectedLoadError = "已保存的受保护密码本无法解密（可能来自其他用户/计算机，或数据已损坏）。";
+                ProtectedLoadError = CoreText.L(
+                "已保存的受保护密码本无法解密（可能来自其他用户/计算机，或数据已损坏）。",
+                "The saved protected password book could not be decrypted (it may come from another user/machine, or the data is damaged).");
                 LastWriteResult = RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, ProtectedLoadError);
                 return true;
             }
@@ -127,7 +131,8 @@ public sealed class PasswordBookStore
         }
         if (!TryProtect(Serialize(entries), out var protectedValue))
         {
-            LastWriteResult = RegistryWriteResult.Fail(RegistryOperationStatus.Unknown, "密码本加密失败。");
+            LastWriteResult = RegistryWriteResult.Fail(RegistryOperationStatus.Unknown,
+                CoreText.L("密码本加密失败。", "Password book encryption failed."));
             return false;
         }
         var protectedWrite = _backend.SetString(_keyPath, ProtectedValueName, protectedValue);

@@ -34,6 +34,7 @@ internal static class CliApplication
     private static readonly Dictionary<string, (string Canonical, bool TakesValue)> TestSpecs = Specs(
         ("-p", "password", true), ("--password", "password", true),
         ("--password-stdin", "passwordStdin", false),
+        ("--quiet", "quiet", false), ("--progress", "progress", false),
         ("-h", "help", false), ("--help", "help", false));
 
     private static readonly Dictionary<string, (string Canonical, bool TakesValue)> ExtractSpecs = Specs(
@@ -42,6 +43,7 @@ internal static class CliApplication
         ("--password-stdin", "passwordStdin", false),
         ("--strip", "strip", false), ("--overwrite", "overwrite", false),
         ("--skip", "skip", false), ("--rename", "rename", false),
+        ("--quiet", "quiet", false), ("--progress", "progress", false),
         ("-h", "help", false), ("--help", "help", false));
 
     private static readonly Dictionary<string, (string Canonical, bool TakesValue)> AddSpecs = Specs(
@@ -55,6 +57,19 @@ internal static class CliApplication
         ("--password-stdin", "passwordStdin", false),
         ("--he", "he", false), ("--append", "append", false),
         ("--overwrite", "overwrite", false),
+        ("--quiet", "quiet", false), ("--progress", "progress", false),
+        ("-h", "help", false), ("--help", "help", false));
+
+    private static readonly Dictionary<string, (string Canonical, bool TakesValue)> MutationSpecs = Specs(
+        ("-p", "password", true), ("--password", "password", true),
+        ("--password-stdin", "passwordStdin", false),
+        ("--he", "he", false),
+        ("--quiet", "quiet", false), ("--progress", "progress", false),
+        ("-h", "help", false), ("--help", "help", false));
+
+    private static readonly Dictionary<string, (string Canonical, bool TakesValue)> CombineSpecs = Specs(
+        ("-o", "output", true), ("--output", "output", true),
+        ("--quiet", "quiet", false), ("--progress", "progress", false),
         ("-h", "help", false), ("--help", "help", false));
 
     private static readonly Dictionary<string, (string Canonical, bool TakesValue)> HashSpecs = Specs(
@@ -97,15 +112,11 @@ internal static class CliApplication
             var command = args[0].ToLowerInvariant();
             if (command is "-h" or "--help" or "help")
             {
-                PrintHelp();
-                return ExitOk;
+                return ShowTopLevelHelp(args);
             }
             if (command is "-v" or "--version" or "version")
             {
-                Console.WriteLine("hz " + VersionText());
-                if (args.Skip(1).Any(token => token.Equals("--verbose", StringComparison.OrdinalIgnoreCase)))
-                    PrintDiagnostics();
-                return ExitOk;
+                return ShowTopLevelVersion(args);
             }
             var rest = args.Skip(1).ToArray();
             return command switch
@@ -114,6 +125,9 @@ internal static class CliApplication
                 "t" => TestArchive(rest),
                 "x" => ExtractArchive(rest),
                 "a" => AddArchive(rest),
+                "d" => DeleteArchiveItems(rest),
+                "rn" => RenameArchiveItem(rest),
+                "combine" => CombineVolumes(rest),
                 "h" => HashFile(rest),
                 "formats" => ShowFormats(rest),
                 "diag" => ShowDiagnostics(rest),
@@ -122,30 +136,91 @@ internal static class CliApplication
         }
         catch (UsageException ex)
         {
-            Console.Error.WriteLine("hz: " + ex.Message);
+            Console.Error.WriteLine("hz: " + EscapeUntrustedText(ex.Message));
             Console.Error.WriteLine(L("使用 'hz --help' 查看用法。", "Run 'hz --help' for usage."));
             return ExitUsage;
         }
         catch (CliFailureException ex)
         {
-            Console.Error.WriteLine("hz: " + ex.Message);
+            Console.Error.WriteLine("hz: " + EscapeUntrustedText(ex.Message));
             return ExitFailure;
         }
         catch (CliCredentialException ex)
         {
-            Console.Error.WriteLine("hz: " + ex.Message);
+            Console.Error.WriteLine("hz: " + EscapeUntrustedText(ex.Message));
             return ExitPassword;
         }
         catch (HelloZipException ex)
         {
-            Console.Error.WriteLine("hz: " + ex.Message);
+            Console.Error.WriteLine("hz: " + EscapeUntrustedText(ex.Message));
             return IsPasswordFailure(ex) ? ExitPassword : ExitFailure;
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine("hz: " + ex.Message);
+            Console.Error.WriteLine("hz: " + EscapeUntrustedText(ex.Message));
             return ExitFailure;
         }
+    }
+
+    /// <summary>
+    /// Top-level help takes no extra arguments. This must validate the tail explicitly:
+    /// otherwise "--help --help" or "--help &lt;anything&gt;" would be silently accepted
+    /// instead of following the single-occurrence / usage-error contract.
+    /// </summary>
+    private static int ShowTopLevelHelp(string[] args)
+    {
+        foreach (var token in args.Skip(1))
+        {
+            if (token is "-h" or "--help" or "help")
+            {
+                throw new UsageException(L(
+                    $"选项 '{token}' 重复给出；help 最多只能指定一次。",
+                    $"Option '{token}' was specified more than once; help may be given at most once."));
+            }
+            throw new UsageException(L(
+                $"help 不接受额外参数 '{token}'。",
+                $"The help command does not accept the extra argument '{token}'."));
+        }
+        PrintHelp();
+        return ExitOk;
+    }
+
+    /// <summary>
+    /// Top-level version accepts at most one --verbose (and nothing else). "--version
+    /// --verbose" remains valid; repeated --verbose or unexpected trailing tokens are usage
+    /// errors rather than being silently ignored.
+    /// </summary>
+    private static int ShowTopLevelVersion(string[] args)
+    {
+        var verbose = false;
+        for (var i = 1; i < args.Length; i++)
+        {
+            var token = args[i];
+            if (string.Equals(token, "--verbose", StringComparison.OrdinalIgnoreCase))
+            {
+                if (verbose)
+                {
+                    throw new UsageException(L(
+                        "选项 '--verbose' 重复给出；--version 最多只能指定一次 --verbose。",
+                        "Option '--verbose' was specified more than once; --version accepts --verbose at most once."));
+                }
+                verbose = true;
+                continue;
+            }
+            if (token is "-h" or "--help" or "help")
+            {
+                throw new UsageException(L(
+                    "--version 不能与 help 同时使用。",
+                    "--version cannot be combined with help."));
+            }
+            throw new UsageException(L(
+                $"--version 不支持参数 '{token}'（仅支持一次 --verbose）。",
+                $"Option '{token}' is not supported after --version (only one --verbose is accepted)."));
+        }
+        Console.WriteLine("hz " + VersionText());
+        if (verbose)
+            PrintDiagnostics();
+        return ExitOk;
     }
 
     /// <summary>
@@ -158,6 +233,7 @@ internal static class CliApplication
         CliText.IsEnglish = false;
         var result = new List<string>(args.Length);
         var endOfOptions = false;
+        var languageSeen = false;
         for (var i = 0; i < args.Length; i++)
         {
             var token = args[i];
@@ -185,6 +261,11 @@ internal static class CliApplication
             }
             if (language is not null)
             {
+                if (languageSeen)
+                    throw new UsageException(L(
+                        "选项 '--lang' 重复给出；--lang 最多只能指定一次（--lang=en 与 --lang en 视为同一选项）。",
+                        "Option '--lang' was specified more than once; --lang may be given at most once (--lang=en and --lang en are the same option)."));
+                languageSeen = true;
                 switch (language.Trim().ToLowerInvariant())
                 {
                     case "en":
@@ -253,7 +334,7 @@ internal static class CliApplication
         {
             var flags = entry.IsDirectory ? "d" : "-";
             if (entry.IsEncrypted) flags += "e";
-            Console.WriteLine($"{flags,-4} {entry.Size,16} {FormatTimestamp(entry.MTimeUtcFileTime),16}  {EscapeControlCharacters(entry.RelativePath)}");
+            Console.WriteLine($"{flags,-4} {entry.Size,16} {FormatTimestamp(entry.MTimeUtcFileTime),16}  {EscapeUntrustedText(entry.RelativePath)}");
         }
         return ExitOk;
     }
@@ -263,6 +344,9 @@ internal static class CliApplication
         var args = CliArguments.Parse(tokens, TestSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
         RequirePositionals(args, 1, "t <archive>");
+        var showProgress = ValidateOutputOptions(args);
+        var quiet = args.Has("quiet");
+        var reporter = new ProgressPrinter(showProgress);
         var password = ReadPassword(args);
         using var engine = OpenEngine();
         using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password));
@@ -273,7 +357,7 @@ internal static class CliApplication
                 Callbacks = new ArchiveCallbacks
                 {
                     PasswordProvider = PasswordProvider(password),
-                    Progress = _ => { },
+                    Progress = progress => reporter.Report(progress),
                 },
             });
         }
@@ -281,7 +365,12 @@ internal static class CliApplication
         {
             throw new CliCredentialException(ex.Message);
         }
-        Console.WriteLine(L("校验通过: ", "Test passed: ") + args.Positionals[0]);
+        finally
+        {
+            reporter.Complete();
+        }
+        if (!quiet)
+            Console.WriteLine(L("校验通过: ", "Test passed: ") + EscapeUntrustedText(args.Positionals[0]));
         return ExitOk;
     }
 
@@ -301,6 +390,9 @@ internal static class CliApplication
         var conflict = false;
         var renameFailed = false;
         var zoneFailures = 0;
+        var showProgress = ValidateOutputOptions(args);
+        var quiet = args.Has("quiet");
+        var reporter = new ProgressPrinter(showProgress);
         var destination = output ?? ".";
         var overwrite = args.Has("overwrite");
         var skip = args.Has("skip");
@@ -310,13 +402,17 @@ internal static class CliApplication
         {
             PasswordProvider = PasswordProvider(password),
             // Requesting progress keeps the worker's liveness deadline active for long
-            // extractions without adding any visible output to the CLI.
-            Progress = _ => { },
-            FileCommitted = path =>
-            {
-                if (zonePropagator.Propagate(path) != 0)
-                    Interlocked.Increment(ref zoneFailures);
-            },
+            // extractions without adding any visible output unless --progress is given.
+            Progress = progress => reporter.Report(progress),
+            // Only pay the per-file worker->host round trip when the archive actually carries a
+            // zone marker (or reading it failed and must be reported); otherwise it is a no-op.
+            FileCommitted = zonePropagator.IsActive
+                ? path =>
+                {
+                    if (zonePropagator.Propagate(path) != 0)
+                        Interlocked.Increment(ref zoneFailures);
+                }
+                : null,
             Overwrite = context =>
             {
                 if (overwrite)
@@ -356,13 +452,18 @@ internal static class CliApplication
         {
             throw new CliCredentialException(ex.Message);
         }
+        finally
+        {
+            reporter.Complete();
+        }
         if (conflict || renameFailed)
             throw new CliFailureException(ConflictMessage(renameFailed));
         if (zoneFailures > 0)
             Console.Error.WriteLine(L(
                 $"警告：{zoneFailures} 个文件的 Zone.Identifier 传播失败。",
                 $"Warning: Zone.Identifier propagation failed for {zoneFailures} file(s)."));
-        Console.WriteLine(L("解压完成: ", "Extracted: ") + destination);
+        if (!quiet)
+            Console.WriteLine(L("解压完成: ", "Extracted: ") + EscapeUntrustedText(destination));
         return ExitOk;
     }
 
@@ -378,6 +479,9 @@ internal static class CliApplication
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
         if (args.Positionals.Count < 2)
             throw new UsageException(L("a 需要输出路径和至少一个输入路径：hz a <output> <inputs...>。", "a requires an output path and at least one input path: hz a <output> <inputs...>."));
+        var showProgress = ValidateOutputOptions(args);
+        var quiet = args.Has("quiet");
+        var reporter = new ProgressPrinter(showProgress);
 
         var output = args.Positionals[0];
         var inputs = args.Positionals.Skip(1).ToArray();
@@ -529,21 +633,162 @@ internal static class CliApplication
                 $"输出文件 '{output}' 已存在；如需替换请指定 --overwrite。",
                 $"Output file '{output}' already exists; specify --overwrite to replace it."));
         var tempTarParent = Path.Combine(Path.GetTempPath(), "HelloZip", "Cli");
-        ArchiveWorkflowHelper.RunWithOptionalTarWrap(
-            engine,
-            inputs,
-            output,
-            needsTar,
-            tempTarParent,
-            actualInputs => engine.CreateArchive(actualInputs, output, format, new CreateArchiveOptions
-            {
-                Options = options,
-                Password = password,
-                EncryptHeaders = encryptHeaders,
-                Progress = _ => { },
-            }),
-            new CreateArchiveOptions { Progress = _ => { } });
-        Console.WriteLine((append ? L("追加完成: ", "Appended: ") : L("已创建: ", "Created: ")) + output);
+        try
+        {
+            ArchiveWorkflowHelper.RunWithOptionalTarWrap(
+                engine,
+                inputs,
+                output,
+                needsTar,
+                tempTarParent,
+                actualInputs => engine.CreateArchive(actualInputs, output, format, new CreateArchiveOptions
+                {
+                    Options = options,
+                    Password = password,
+                    EncryptHeaders = encryptHeaders,
+                    Progress = progress => reporter.Report(progress),
+                }),
+                new CreateArchiveOptions { Progress = progress => reporter.Report(progress) });
+        }
+        finally
+        {
+            reporter.Complete();
+        }
+        if (!quiet)
+            Console.WriteLine((append ? L("追加完成: ", "Appended: ") : L("已创建: ", "Created: ")) + EscapeUntrustedText(output));
+        return ExitOk;
+    }
+
+    private static int DeleteArchiveItems(string[] tokens)
+    {
+        var args = CliArguments.Parse(tokens, MutationSpecs);
+        if (args.Has("help")) { PrintHelp(); return ExitOk; }
+        if (args.Positionals.Count < 2)
+            throw new UsageException(L(
+                "d 需要归档路径和至少一个条目索引：hz d <archive> <index>...。",
+                "d requires an archive path and at least one entry index: hz d <archive> <index>..."));
+        var archivePath = args.Positionals[0];
+        if (string.IsNullOrWhiteSpace(archivePath))
+            throw new UsageException(L("归档路径不能为空。", "The archive path must not be empty."));
+        var indices = new List<uint>(args.Positionals.Count - 1);
+        foreach (var token in args.Positionals.Skip(1))
+        {
+            if (!uint.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var index))
+                throw new UsageException(L(
+                    $"无效的条目索引 '{token}'（应为非负整数）。",
+                    $"Invalid entry index '{token}' (expected a non-negative integer)."));
+            indices.Add(index);
+        }
+        var showProgress = ValidateOutputOptions(args);
+        var quiet = args.Has("quiet");
+        var password = ReadPassword(args);
+        var reporter = new ProgressPrinter(showProgress);
+        using var engine = OpenEngine();
+        try
+        {
+            engine.DeleteArchiveItems(
+                archivePath,
+                indices,
+                control: null,
+                progress: progress => reporter.Report(progress),
+                password: password,
+                encryptHeaders: args.Has("he") ? 1 : -1);
+        }
+        catch (HelloZipException ex) when (IsPasswordFailure(ex))
+        {
+            throw new CliCredentialException(ex.Message);
+        }
+        finally
+        {
+            reporter.Complete();
+        }
+        if (!quiet)
+            Console.WriteLine(L("已删除条目: ", "Deleted entries: ") + EscapeUntrustedText(archivePath));
+        return ExitOk;
+    }
+
+    private static int RenameArchiveItem(string[] tokens)
+    {
+        var args = CliArguments.Parse(tokens, MutationSpecs);
+        if (args.Has("help")) { PrintHelp(); return ExitOk; }
+        RequirePositionals(args, 3, "rn <archive> <index> <newRelativePath>");
+        var archivePath = args.Positionals[0];
+        if (string.IsNullOrWhiteSpace(archivePath))
+            throw new UsageException(L("归档路径不能为空。", "The archive path must not be empty."));
+        if (!uint.TryParse(args.Positionals[1], NumberStyles.None, CultureInfo.InvariantCulture, out var index))
+            throw new UsageException(L(
+                $"无效的条目索引 '{args.Positionals[1]}'（应为非负整数）。",
+                $"Invalid entry index '{args.Positionals[1]}' (expected a non-negative integer)."));
+        var newRelativePath = args.Positionals[2];
+        if (string.IsNullOrWhiteSpace(newRelativePath))
+            throw new UsageException(L("新的归档内路径不能为空。", "The new archive-relative path must not be empty."));
+        var showProgress = ValidateOutputOptions(args);
+        var quiet = args.Has("quiet");
+        var password = ReadPassword(args);
+        var reporter = new ProgressPrinter(showProgress);
+        using var engine = OpenEngine();
+        try
+        {
+            engine.RenameArchiveItem(
+                archivePath,
+                index,
+                newRelativePath,
+                control: null,
+                progress: progress => reporter.Report(progress),
+                password: password,
+                encryptHeaders: args.Has("he") ? 1 : -1);
+        }
+        catch (HelloZipException ex) when (IsPasswordFailure(ex))
+        {
+            throw new CliCredentialException(ex.Message);
+        }
+        finally
+        {
+            reporter.Complete();
+        }
+        if (!quiet)
+            Console.WriteLine(L("已重命名条目: ", "Renamed entry: ") + EscapeUntrustedText(archivePath));
+        return ExitOk;
+    }
+
+    private static int CombineVolumes(string[] tokens)
+    {
+        var args = CliArguments.Parse(tokens, CombineSpecs);
+        if (args.Has("help")) { PrintHelp(); return ExitOk; }
+        RequirePositionals(args, 1, "combine <first.001> [-o <output>]");
+        var first = args.Positionals[0];
+        if (string.IsNullOrWhiteSpace(first) || !first.EndsWith(".001", StringComparison.OrdinalIgnoreCase))
+            throw new UsageException(L(
+                "请选择 .001 分卷文件：hz combine <volumes.001> [-o <output>]。",
+                "Please select the .001 volume file: hz combine <volumes.001> [-o <output>]."));
+        var output = args.Value("output");
+        if (output is not null && string.IsNullOrWhiteSpace(output))
+            throw new UsageException(L("选项 '-o' 的路径不能为空。", "The path for option '-o' must not be empty."));
+        output ??= first[..^4];
+        if (string.IsNullOrWhiteSpace(output) || output.EndsWith('\\') || output.EndsWith('/'))
+            throw new UsageException(L("合并输出路径无效。", "The combine output path is invalid."));
+        var showProgress = ValidateOutputOptions(args);
+        var quiet = args.Has("quiet");
+        var reporter = new ProgressPrinter(showProgress);
+        try
+        {
+            FileSplitter.Combine(
+                first,
+                output,
+                CancellationToken.None,
+                (processed, total, _) => reporter.Report(processed, total),
+                control: null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            throw new CliFailureException(ex.Message);
+        }
+        finally
+        {
+            reporter.Complete();
+        }
+        if (!quiet)
+            Console.WriteLine(L("合并完成: ", "Combined: ") + EscapeUntrustedText(output));
         return ExitOk;
     }
 
@@ -566,7 +811,7 @@ internal static class CliApplication
                 $"Unknown hash algorithm '{algorithm}' (available: crc32, crc64, sha1, sha256, blake3, xxhash64).")),
         };
         var result = FileHasher.ComputeFile(args.Positionals[0], kind);
-        Console.WriteLine($"{result.Hex}  {args.Positionals[0]}");
+        Console.WriteLine($"{result.Hex}  {EscapeUntrustedText(args.Positionals[0])}");
         return ExitOk;
     }
 
@@ -657,7 +902,10 @@ internal static class CliApplication
             ConfigLocation = "(CLI does not read a settings profile)",
             LogDirectory = "(CLI writes no log files)",
         };
-        Console.Write(DiagnosticsReport.Build(snapshot));
+        // Diagnostics embed local install paths and recent error text. Keep the report's
+        // line structure, but escape control/bidi characters per line so terminal output
+        // cannot be visually spoofed. (--json output is the only raw-text exception.)
+        Console.Write(EscapeUntrustedMultilineText(DiagnosticsReport.Build(snapshot)));
     }
 
     private static IArchiveEngine OpenEngine()
@@ -709,10 +957,72 @@ internal static class CliApplication
     private static string? NextAvailablePath(string path)
         => ArchiveWorkflowHelper.GetUniquePath(path, maxAttempts: 9999, fallbackToGuid: false);
 
+    private static bool ValidateOutputOptions(CliArguments args)
+    {
+        var progress = args.Has("progress");
+        if (progress && args.Has("quiet"))
+            throw new UsageException(L(
+                "--quiet 与 --progress 不能同时使用。",
+                "--quiet and --progress cannot be used together."));
+        return progress;
+    }
+
+    /// <summary>
+    /// Writes an optional single-line progress indicator to stderr (stdout stays clean for
+    /// machine-readable output). Disabled unless --progress is supplied.
+    /// </summary>
+    private sealed class ProgressPrinter
+    {
+        private readonly bool _enabled;
+        private long _lastTick = long.MinValue / 2;
+        private bool _active;
+
+        public ProgressPrinter(bool enabled) => _enabled = enabled;
+
+        public void Report(ArchiveProgress progress) => Report(progress.Completed, progress.Total);
+
+        public void Report(ulong completed, ulong total)
+        {
+            if (!_enabled)
+                return;
+            var now = Environment.TickCount64;
+            if (_active && now - _lastTick < 100 && (total == 0 || completed < total))
+                return;
+            _lastTick = now;
+            var percent = total > 0 ? Math.Clamp(completed * 100.0 / total, 0, 100) : 0;
+            Console.Error.Write("\r" + L("进度", "Progress") + $": {completed}/{total} ({percent:0}%)");
+            _active = true;
+        }
+
+        public void Complete()
+        {
+            if (!_active)
+                return;
+            Console.Error.WriteLine();
+            _active = false;
+        }
+    }
+
     private static string AppendOption(string options, string extra) =>
         string.IsNullOrEmpty(options) ? extra : options + ";" + extra;
 
-    private static string EscapeControlCharacters(string value)
+    /// <summary>
+    /// Escapes untrusted text for human-readable terminal output: C0/C1 control characters,
+    /// Unicode format characters (including all bidi embeddings, overrides, isolates and
+    /// marks: U+061C, U+200E/F, U+202A-E, U+2066-69, ...), and U+2028/U+2029 line/paragraph
+    /// separators become \xNN / \uNNNN. This one helper is used for file paths and names in
+    /// success, error, warning and diagnostic text. JSON output deliberately keeps raw
+    /// strings so machine consumers receive the original values.
+    /// </summary>
+    private static string EscapeUntrustedText(string value)
+        => EscapeUntrusted(value, preserveLineBreaks: false);
+
+    /// <summary>Same escaping as <see cref="EscapeUntrustedText"/>, but keeps CR/LF so a
+    /// multi-line report (for example diagnostics) retains its layout.</summary>
+    private static string EscapeUntrustedMultilineText(string value)
+        => EscapeUntrusted(value, preserveLineBreaks: true);
+
+    private static string EscapeUntrusted(string value, bool preserveLineBreaks)
     {
         if (string.IsNullOrEmpty(value))
             return value;
@@ -720,9 +1030,15 @@ internal static class CliApplication
         for (var i = 0; i < value.Length; i++)
         {
             var c = value[i];
+            if (preserveLineBreaks && (c == '\r' || c == '\n'))
+            {
+                builder?.Append(c);
+                continue;
+            }
+            var category = CharUnicodeInfo.GetUnicodeCategory(c);
             var escape = char.IsControl(c) ||
-                         (c >= '\u202A' && c <= '\u202E') ||
-                         (c >= '\u2066' && c <= '\u2069');
+                         category == UnicodeCategory.Format ||
+                         c == '\u2028' || c == '\u2029';
             if (!escape)
             {
                 builder?.Append(c);
@@ -803,16 +1119,22 @@ internal static class CliApplication
                 Usage:
                   hz l <archive> [-p <pwd>] [--json]
                       List archive entries; --json prints machine-readable JSON.
-                  hz t <archive> [-p <pwd>]
+                  hz t <archive> [-p <pwd>] [--quiet|--progress]
                       Test archive integrity.
                   hz x <archive> [-o <dir>] [-p <pwd>] [--strip]
-                       [--overwrite|--skip|--rename]
+                       [--overwrite|--skip|--rename] [--quiet|--progress]
                       Extract (default output: current directory). If targets exist, choose one of --overwrite, --skip, or --rename.
                   hz a <output> <inputs...> [-f <fmt>] [-m <method>] [-l <level>]
                        [-d <dict>] [-t <threads>] [-v <vol>] [-p <pwd>]
-                       [--he] [--append] [--overwrite]
+                       [--he] [--append] [--overwrite] [--quiet|--progress]
                       Create or append an archive; without -f the format is inferred from the output extension (7z when unknown).
                       Stream formats wrap directories or multiple inputs in .tar first, then compress to .tar.<ext>.
+                  hz d <archive> <index>... [-p <pwd>] [--he] [--quiet|--progress]
+                      Delete entries by index from a 7z/zip archive (atomic rewrite).
+                  hz rn <archive> <index> <newRelativePath> [-p <pwd>] [--he] [--quiet|--progress]
+                      Rename one entry (or a directory prefix) in a 7z/zip archive.
+                  hz combine <first.001> [-o <output>] [--quiet|--progress]
+                      Combine split volumes; validates the .hz-parts.json manifest and SHA-256 when present.
                   hz h <file> [--algo crc32|crc64|sha1|sha256|blake3|xxhash64]
                       Compute a file hash (default sha256) and print "<hex>  <path>".
                   hz formats [--json]
@@ -828,6 +1150,16 @@ internal static class CliApplication
                   --password-stdin  Read one password line from standard input.
                   HZ_PASSWORD   Password from the environment (used when neither -p nor --password-stdin is given).
                   --lang zh|en  Select output language (default: zh).
+                  --quiet       Suppress success status messages and progress (exit codes still report results).
+                  --progress    Print a compact progress indicator to stderr (cannot be combined with --quiet).
+                  Repeated options  Each option may be given at most once; short/long aliases (for example -o and --output)
+                                are the same option. Repeating one is a usage error (exit 2); values are never silently overwritten.
+                  Top-level help/version  help accepts no extra arguments; --version accepts at most one --verbose
+                                (hz --version --verbose works; --help --help and --version --verbose --verbose exit 2).
+                                Extra trailing arguments after help/version are usage errors, never silently ignored.
+                  Text output   Human-readable stdout/stderr (success, errors, warnings, diagnostics) escapes control and
+                                bidirectional format characters in untrusted text such as file names as \xNN or \uNNNN.
+                                --json deliberately keeps raw string values; JSON consumers must handle them as untrusted data.
                   -h, --help    Show this help.
                   Exit codes: 0 success; 1 operation/test failure; 2 usage error; 3 wrong password or cancelled.
 
@@ -835,6 +1167,9 @@ internal static class CliApplication
                   hz a backup.7z "Project folder" -m LZMA2 -l 5
                   hz a bundle.tar.zst .\folder -f zstd -l 5
                   hz x backup.7z -o restored --strip
+                  hz d backup.7z 3 5
+                  hz rn backup.7z 1 "docs/readme.md"
+                  hz combine backup.7z.001 -o backup-restored.7z
                   hz a -- -dash.zip "-dash input.txt"
                 """);
             return;
@@ -846,16 +1181,22 @@ internal static class CliApplication
             用法:
               hz l <archive> [-p <pwd>] [--json]
                   列出归档条目；--json 输出机器可读 JSON。
-              hz t <archive> [-p <pwd>]
+              hz t <archive> [-p <pwd>] [--quiet|--progress]
                   校验归档完整性。
               hz x <archive> [-o <dir>] [-p <pwd>] [--strip]
-                   [--overwrite|--skip|--rename]
+                   [--overwrite|--skip|--rename] [--quiet|--progress]
                   解压（默认输出到当前目录）。目标已存在时必须三选一：覆盖、跳过或自动重命名。
               hz a <output> <inputs...> [-f <fmt>] [-m <method>] [-l <level>]
                    [-d <dict>] [-t <threads>] [-v <vol>] [-p <pwd>]
-                   [--he] [--append] [--overwrite]
+                   [--he] [--append] [--overwrite] [--quiet|--progress]
                   创建或追加归档；未指定 -f 时按输出扩展名推断（未知则用 7z）。
                   流格式遇到目录或多文件输入时，自动先打包为 .tar 再压缩为 .tar.<ext>。
+              hz d <archive> <index>... [-p <pwd>] [--he] [--quiet|--progress]
+                  按索引删除 7z/zip 归档中的条目（原子重写）。
+              hz rn <archive> <index> <newRelativePath> [-p <pwd>] [--he] [--quiet|--progress]
+                  重命名 7z/zip 归档中的单个条目（或目录前缀）。
+              hz combine <first.001> [-o <output>] [--quiet|--progress]
+                  合并分卷；存在 .hz-parts.json 清单时校验卷数、逐卷长度与 SHA-256。
               hz h <file> [--algo crc32|crc64|sha1|sha256|blake3|xxhash64]
                   计算文件哈希（默认 sha256），输出 "<hex>  <path>"。
               hz formats [--json]
@@ -871,6 +1212,14 @@ internal static class CliApplication
               --password-stdin  从标准输入读取一行密码（去除行尾换行）。
               HZ_PASSWORD   环境变量密码（未指定 -p 与 --password-stdin 时使用）。
               --lang zh|en  选择输出语言（默认 zh）。
+              --quiet       静默模式：不输出成功状态与进度（退出码仍表示结果）。
+              --progress    向 stderr 输出紧凑进度（不能与 --quiet 同时使用）。
+              重复选项      每个选项最多指定一次；短/长别名（如 -o 与 --output）视为同一选项，重复给出按用法错误退出 2，
+                            不会静默覆盖先前的值。
+              顶层 help/version  help 不接受额外参数；--version 最多可跟一次 --verbose（--version --verbose 仍有效；
+                            --help --help 与 --version --verbose --verbose 均按用法错误退出 2）；尾部多余参数一律报错而非忽略。
+              文本输出      人类可读的 stdout/stderr（成功、错误、警告、诊断）会把文件名等不可信文本中的控制字符与
+                            双向格式字符转义为 \xNN 或 \uNNNN；--json 有意保留原始字符串，JSON 消费方须按不可信数据处理。
               -h, --help    显示本帮助。
               退出码: 0 成功；1 操作/校验失败；2 参数错误；3 密码错误或取消。
 
@@ -878,6 +1227,9 @@ internal static class CliApplication
               hz a backup.7z "项目 目录" -m LZMA2 -l 5
               hz a bundle.tar.zst .\folder -f zstd -l 5
               hz x backup.7z -o restored --strip
+              hz d backup.7z 3 5
+              hz rn backup.7z 1 "docs/readme.md"
+              hz combine backup.7z.001 -o backup-restored.7z
               hz a -- -dash.zip "-dash input.txt"
             """);
     }

@@ -8,13 +8,16 @@
           UpgradeCode="{223351CC-09B5-47BB-B8F7-5763036CE55B}"
           IconSourceFile="$(var.IconFile)"
           Compressed="yes">
-    <!-- Fail early with a clear, actionable message instead of a generic MSI error when
-         the .NET 10 Desktop Runtime (x64) is missing. -->
+    <!-- The framework-dependent bundle fails early with a clear, actionable message instead
+         of a generic MSI error when the .NET 10 Desktop Runtime (x64) is missing. The
+         self-contained bundle carries the runtime and skips this prerequisite. -->
+    <?if $(var.SelfContained) = "0" ?>
     <netfx:DotNetCoreSearch RuntimeType="desktop"
                             Platform="x64"
                             MajorVersion="10"
                             Variable="DotNet10DesktopVersion" />
     <bal:Condition Condition="DotNet10DesktopVersion &gt;= &quot;10.0.0&quot;" Message="HelloZip 需要 .NET 10 Desktop Runtime（x64）。请先安装后重试：https://dotnet.microsoft.com/download/dotnet/10.0" />
+    <?endif ?>
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl="" />
     </BootstrapperApplication>

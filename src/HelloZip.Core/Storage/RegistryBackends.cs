@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
 
@@ -128,10 +130,16 @@ public sealed class FileRegistryBackend : IRegistryBackend
     private bool _loadFailed;
     private string? _loadFailureReason;
 
+    /// <summary>
+    /// How long a write waits for the cross-process profile mutex before reporting an I/O failure.
+    /// Settable so tests can exercise the timeout without waiting the production interval.
+    /// </summary>
+    internal static TimeSpan ProfileWriteLockTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
     public FileRegistryBackend(string filePath)
     {
         _filePath = Path.GetFullPath(filePath);
-        Load();
+        Adopt(LoadProfile(_filePath));
     }
 
     public string FilePath => _filePath;
@@ -197,71 +205,145 @@ public sealed class FileRegistryBackend : IRegistryBackend
     }
 
     public RegistryWriteResult SetString(string subKey, string valueName, string value)
-    {
-        lock (_sync)
-        {
-            if (_loadFailed)
-                return RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, _loadFailureReason ?? "配置文件损坏或只读");
-            var next = new Dictionary<string, StoredValue>(_values, StringComparer.OrdinalIgnoreCase)
-            {
-                [Key(subKey, valueName)] = new StoredValue { Kind = "String", Value = value },
-            };
-            var rawNext = new Dictionary<string, JsonElement>(_rawEntries, StringComparer.OrdinalIgnoreCase);
-            rawNext.Remove(Key(subKey, valueName));
-            var persist = Persist(next, rawNext);
-            if (!persist.Succeeded)
-                return persist;
-            _values = next;
-            _rawEntries = rawNext;
-            return RegistryWriteResult.Ok;
-        }
-    }
+        => WriteValue(subKey, valueName, new StoredValue { Kind = "String", Value = value });
 
     public RegistryWriteResult SetDWord(string subKey, string valueName, uint value)
+        => WriteValue(subKey, valueName, new StoredValue
+        {
+            Kind = "DWord",
+            Value = value.ToString(CultureInfo.InvariantCulture),
+        });
+
+    /// <summary>
+    /// Persists exactly one key. The in-memory snapshot of this instance may be stale when
+    /// another FileRegistryBackend instance or another process wrote other keys in the meantime;
+    /// therefore the writer takes a named mutex derived from the normalized profile path,
+    /// re-reads the latest on-disk profile, applies only this key's change and atomically
+    /// replaces the file. Concurrent writers of different keys are merged instead of silently
+    /// overwriting each other. A corrupt profile found under the lock turns this instance
+    /// read-only and is never replaced by a partial snapshot.
+    /// </summary>
+    private RegistryWriteResult WriteValue(string subKey, string valueName, StoredValue value)
     {
+        var key = Key(subKey, valueName);
         lock (_sync)
         {
             if (_loadFailed)
-                return RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, _loadFailureReason ?? "配置文件损坏或只读");
-            var next = new Dictionary<string, StoredValue>(_values, StringComparer.OrdinalIgnoreCase)
+                return RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, _loadFailureReason ?? CoreText.L("配置文件损坏或只读", "Profile is damaged or read-only"));
+            // Ownership of the mutex transfers to this frame on success and is released in the
+            // finally below (CA2000 cannot see the out-parameter ownership transfer).
+#pragma warning disable CA2000
+            if (!TryAcquireProfileMutex(out var mutex, out var lockFailure))
+#pragma warning restore CA2000
+                return lockFailure;
+            try
             {
-                [Key(subKey, valueName)] = new StoredValue
+                var latest = LoadProfile(_filePath);
+                if (latest.LoadFailed)
                 {
-                    Kind = "DWord",
-                    Value = value.ToString(CultureInfo.InvariantCulture),
-                },
-            };
-            var rawNext = new Dictionary<string, JsonElement>(_rawEntries, StringComparer.OrdinalIgnoreCase);
-            rawNext.Remove(Key(subKey, valueName));
-            var persist = Persist(next, rawNext);
-            if (!persist.Succeeded)
-                return persist;
-            _values = next;
-            _rawEntries = rawNext;
-            return RegistryWriteResult.Ok;
+                    Adopt(latest);
+                    return RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly,
+                        _loadFailureReason ?? CoreText.L("配置文件损坏或只读", "Profile is damaged or read-only"));
+                }
+                latest.Values[key] = value;
+                latest.RawEntries.Remove(key);
+                var persist = Persist(latest.Values, latest.RawEntries);
+                if (!persist.Succeeded)
+                    return persist; // failed write leaves this instance's memory snapshot unchanged
+                Adopt(latest);
+                return RegistryWriteResult.Ok;
+            }
+            finally
+            {
+                try { mutex!.ReleaseMutex(); } catch (ApplicationException) { }
+                mutex!.Dispose();
+            }
         }
     }
 
-    private void Load()
+    /// <summary>Named mutex for a profile path; identical across processes for the same normalized path.</summary>
+    internal static string GetProfileMutexName(string filePath)
     {
-        _values = new Dictionary<string, StoredValue>(StringComparer.OrdinalIgnoreCase);
-        _rawEntries = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
-        if (!File.Exists(_filePath))
-            return;
+        var normalized = Path.GetFullPath(filePath).ToUpperInvariant();
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)));
+        return @"Local\HelloZip.Profile." + hash[..32];
+    }
+
+    private bool TryAcquireProfileMutex(out Mutex? mutex, out RegistryWriteResult failure)
+    {
+        mutex = null;
+        failure = RegistryWriteResult.Ok;
+        try
+        {
+            var candidate = new Mutex(initiallyOwned: false, GetProfileMutexName(_filePath));
+            bool acquired;
+            try
+            {
+                acquired = candidate.WaitOne(ProfileWriteLockTimeout);
+            }
+            catch (AbandonedMutexException)
+            {
+                // The previous owner died while holding the lock (possibly mid-save). The update
+                // is a temp-file replace, so the file is still a complete old or new snapshot; we
+                // now own the mutex and re-read it from disk below before applying our key.
+                acquired = true;
+            }
+            if (acquired)
+            {
+                mutex = candidate;
+                return true;
+            }
+            candidate.Dispose();
+            failure = RegistryWriteResult.Fail(RegistryOperationStatus.IoFailure,
+                CoreText.L("等待配置文件写入锁超时，请重试。", "Timed out waiting for the profile write lock; please retry."));
+            return false;
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException or IOException or
+            System.Security.SecurityException or WaitHandleCannotBeOpenedException or NotSupportedException or ArgumentException)
+        {
+            failure = RegistryWriteResult.FromException(exception);
+            if (failure.Succeeded)
+                failure = RegistryWriteResult.Fail(RegistryOperationStatus.IoFailure, exception.Message);
+            return false;
+        }
+    }
+
+    private sealed class ProfileState
+    {
+        public Dictionary<string, StoredValue> Values { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, JsonElement> RawEntries { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+        public bool LoadFailed { get; init; }
+        public string? LoadFailureReason { get; init; }
+    }
+
+    private void Adopt(ProfileState state)
+    {
+        _values = state.Values;
+        _rawEntries = state.RawEntries;
+        _loadFailed = state.LoadFailed;
+        _loadFailureReason = state.LoadFailureReason;
+    }
+
+    /// <summary>Parses one complete snapshot of the profile file without touching instance state.</summary>
+    private static ProfileState LoadProfile(string filePath)
+    {
+        var values = new Dictionary<string, StoredValue>(StringComparer.OrdinalIgnoreCase);
+        var rawEntries = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(filePath))
+            return new ProfileState { Values = values, RawEntries = rawEntries };
         string text;
         try
         {
-            text = File.ReadAllText(_filePath);
+            text = File.ReadAllText(filePath);
         }
         catch (Exception ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException)
         {
-            FailLoad("无法读取配置文件：" + ex.Message);
-            return;
+            return new ProfileState { LoadFailed = true, LoadFailureReason = CoreText.L("无法读取配置文件：", "Could not read the profile file: ") + ex.Message };
         }
         catch
         {
             // The file disappeared between the existence check and opening it: treat as absent.
-            return;
+            return new ProfileState { Values = values, RawEntries = rawEntries };
         }
 
         try
@@ -269,8 +351,13 @@ public sealed class FileRegistryBackend : IRegistryBackend
             using var document = JsonDocument.Parse(text);
             if (document.RootElement.ValueKind != JsonValueKind.Object)
             {
-                FailLoad("配置文件根节点不是 JSON 对象，无法安全读取。");
-                return;
+                return new ProfileState
+                {
+                    LoadFailed = true,
+                    LoadFailureReason = CoreText.L(
+                        "配置文件根节点不是 JSON 对象，无法安全读取。",
+                        "The profile root is not a JSON object, so it cannot be read safely."),
+                };
             }
             foreach (var property in document.RootElement.EnumerateObject())
             {
@@ -280,7 +367,7 @@ public sealed class FileRegistryBackend : IRegistryBackend
                 // discard data from individually damaged entries.
                 if (string.IsNullOrEmpty(property.Name) || property.Value.ValueKind != JsonValueKind.Object)
                 {
-                    _rawEntries[property.Name] = property.Value.Clone();
+                    rawEntries[property.Name] = property.Value.Clone();
                     continue;
                 }
                 StoredValue? entry;
@@ -291,53 +378,50 @@ public sealed class FileRegistryBackend : IRegistryBackend
                 catch (JsonException)
                 {
                     // One structurally invalid value must not discard every other valid setting.
-                    _rawEntries[property.Name] = property.Value.Clone();
+                    rawEntries[property.Name] = property.Value.Clone();
                     continue;
                 }
                 if (entry is null || entry.Value is null)
                 {
-                    _rawEntries[property.Name] = property.Value.Clone();
+                    rawEntries[property.Name] = property.Value.Clone();
                     continue;
                 }
                 if (!string.Equals(entry.Kind, "String", StringComparison.OrdinalIgnoreCase) &&
                     !string.Equals(entry.Kind, "DWord", StringComparison.OrdinalIgnoreCase))
                 {
-                    _rawEntries[property.Name] = property.Value.Clone();
+                    rawEntries[property.Name] = property.Value.Clone();
                     continue;
                 }
-                _values[property.Name] = entry;
-                _rawEntries.Remove(property.Name);
+                values[property.Name] = entry;
+                rawEntries.Remove(property.Name);
             }
             // A valid occurrence wins if a duplicate JSON property name appeared later as a bad one.
-            foreach (var name in _values.Keys)
-                _rawEntries.Remove(name);
+            foreach (var name in values.Keys)
+                rawEntries.Remove(name);
         }
         catch (JsonException ex)
         {
             // The whole document is malformed. Keep an empty view for display and mark the
             // backend read-only/fail-closed so the next write cannot wipe the original bytes.
-            _values = new Dictionary<string, StoredValue>(StringComparer.OrdinalIgnoreCase);
-            _rawEntries = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
-            FailLoad("配置文件 JSON 损坏：" + ex.Message);
+            return new ProfileState
+            {
+                LoadFailed = true,
+                LoadFailureReason = CoreText.L("配置文件 JSON 损坏：", "The profile JSON is damaged: ") + ex.Message,
+            };
         }
         catch (Exception ex)
         {
-            _values = new Dictionary<string, StoredValue>(StringComparer.OrdinalIgnoreCase);
-            _rawEntries = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
-            FailLoad("读取配置文件失败：" + ex.Message);
+            return new ProfileState
+            {
+                LoadFailed = true,
+                LoadFailureReason = CoreText.L("读取配置文件失败：", "Reading the profile file failed: ") + ex.Message,
+            };
         }
-    }
-
-    private void FailLoad(string reason)
-    {
-        _loadFailed = true;
-        _loadFailureReason = reason;
+        return new ProfileState { Values = values, RawEntries = rawEntries };
     }
 
     private RegistryWriteResult Persist(Dictionary<string, StoredValue> snapshot, Dictionary<string, JsonElement> rawSnapshot)
     {
-        if (_loadFailed)
-            return RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, _loadFailureReason ?? "配置文件损坏或只读");
         string? temp = null;
         try
         {
@@ -484,7 +568,8 @@ public sealed class WindowsRegistryBackend : IRegistryBackend
         {
             using var key = Registry.CurrentUser.CreateSubKey(subKey, writable: true);
             if (key is null)
-                return RegistryWriteResult.Fail(RegistryOperationStatus.Unknown, "无法创建注册表项：" + subKey);
+                return RegistryWriteResult.Fail(RegistryOperationStatus.Unknown,
+                CoreText.L("无法创建注册表项：", "Could not create registry key: ") + subKey);
             key.SetValue(valueName, value, RegistryValueKind.String);
             return RegistryWriteResult.Ok;
         }
@@ -500,7 +585,8 @@ public sealed class WindowsRegistryBackend : IRegistryBackend
         {
             using var key = Registry.CurrentUser.CreateSubKey(subKey, writable: true);
             if (key is null)
-                return RegistryWriteResult.Fail(RegistryOperationStatus.Unknown, "无法创建注册表项：" + subKey);
+                return RegistryWriteResult.Fail(RegistryOperationStatus.Unknown,
+                CoreText.L("无法创建注册表项：", "Could not create registry key: ") + subKey);
             key.SetValue(valueName, unchecked((int)value), RegistryValueKind.DWord);
             return RegistryWriteResult.Ok;
         }

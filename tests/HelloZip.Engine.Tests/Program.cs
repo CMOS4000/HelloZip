@@ -100,6 +100,8 @@ internal static class Program
             ("HZ_ExtractArchiveEx file-committed callback success", EngineTests.FileCommittedCallbackSuccess),
             ("file-committed callback silent on failure/cancel", EngineTests.FileCommittedCallbackNotCalledOnFailureOrCancel),
             ("SFX PE readback", EngineTests.SfxReadback),
+            ("bundled official SFX stub builds a runnable self-extracting archive", EngineTests.RealSfxStubBuildsRunnableArchive),
+            ("TAR symbolic and hard links extract safely as real links", EngineTests.TarLinksExtraction),
             ("SFX container append/delete/rename rejected", EngineTests.SfxMutationsRejected),
             ("SFX renamed to .7z is still read-only", EngineTests.SfxRenamedTo7zStillReadOnly),
             ("header-encrypted mixed archive append rejected", EngineTests.HeaderEncryptedMixedArchiveRejected),
@@ -153,6 +155,7 @@ internal static class Program
             ("worker silent request timeout kills a wedged worker", WorkerEngineTests.SilentRequestTimeoutKillsWedgedWorker),
             ("worker host callback wait is bounded", WorkerEngineTests.HostCallbackWaitIsBounded),
             ("worker ignores malformed frames without terminating the transport", WorkerEngineTests.MalformedFramesDoNotKillWorker),
+            ("worker language sync follows CoreText across a live worker", WorkerEngineTests.LanguageSyncWithWorker),
         };
 
         var modes = modeOption == "both" ? new[] { "in-process", "worker" } : new[] { modeOption };
@@ -161,6 +164,7 @@ internal static class Program
         Console.WriteLine($"Worker: {workerPath}");
         var passed = 0;
         var failed = 0;
+        var skippedChecks = 0;
         var total = Stopwatch.StartNew();
         foreach (var mode in modes)
         {
@@ -175,17 +179,26 @@ internal static class Program
                     continue;
                 using var ctx = new TestContext(engine);
                 var timer = Stopwatch.StartNew();
+                EngineTests.BeginTest();
                 try
                 {
                     body(ctx);
                     timer.Stop();
                     passed++;
-                    Console.WriteLine($"PASS  [{mode}] {name} ({timer.ElapsedMilliseconds} ms)");
+                    // Conditional checks skipped because a system capability (symbolic links,
+                    // NTFS 8.3 alias generation) is unavailable are reported beside the PASS
+                    // and counted separately, so they are not mistaken for executed coverage.
+                    var skips = EngineTests.TakeSkips();
+                    skippedChecks += skips.Length;
+                    Console.WriteLine(skips.Length == 0
+                        ? $"PASS  [{mode}] {name} ({timer.ElapsedMilliseconds} ms)"
+                        : $"PASS  [{mode}] {name} ({timer.ElapsedMilliseconds} ms) [{skips.Length} conditional check(s) skipped: {string.Join(" | ", skips)}]");
                 }
                 catch (Exception exception)
                 {
                     timer.Stop();
                     failed++;
+                    EngineTests.TakeSkips();
                     Console.WriteLine($"FAIL  [{mode}] {name} ({timer.ElapsedMilliseconds} ms)");
                     Console.WriteLine("      " + exception.Message.Replace("\n", "\n      "));
                     if (exception.InnerException is not null)
@@ -194,7 +207,7 @@ internal static class Program
             }
         }
         total.Stop();
-        Console.WriteLine($"Result: {passed} passed, {failed} failed, {total.ElapsedMilliseconds} ms total");
+        Console.WriteLine($"Result: {passed} passed, {failed} failed, {skippedChecks} conditional check(s) skipped, {total.ElapsedMilliseconds} ms total");
         return failed == 0 && passed > 0 ? 0 : 1;
     }
 

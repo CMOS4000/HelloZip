@@ -1,4 +1,5 @@
 using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -114,6 +115,10 @@ public partial class MainWindow : Window, IDisposable
     private string? _statusTextBeforeLoading;
     private readonly List<FileItemViewModel> _allItems = [];
     private List<FileItemViewModel> _viewItems = [];
+    // Logical identity of the folder/archive prefix the last ApplySort rendered. Selection and
+    // scroll are only restored when the next rebuild shows the same container (sort/refresh),
+    // never when navigating to another directory or archive that happens to share item names.
+    private string _lastAppliedViewKey = string.Empty;
     private readonly Dictionary<string, MenuItem> _contextItems = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, MenuItem> _moreItems = new(StringComparer.OrdinalIgnoreCase);
     private MenuItem? _moreSplitMenuItem;
@@ -159,7 +164,35 @@ public partial class MainWindow : Window, IDisposable
     private uint? _appliedFileSizeUnit;
     private string? _appliedLocale;
 
-    private Window? DialogOwner => IsVisible && _externalActionDepth == 0 ? this : null;
+    // A visible main window owns every dialog, including dialogs opened by an Explorer-
+    // forwarded one-shot command. That keeps the main window disabled while the dialog is
+    // modal, so the user cannot close it and tear down the engine mid-command.
+    private Window? DialogOwner => IsVisible ? this : null;
+
+    /// <summary>
+    /// Background-mode hook for progress windows whose work runs in the isolated worker process,
+    /// so the "background" toggle lowers the process that actually compresses/extracts. Engines
+    /// without a separate process return null and the progress window falls back to this process.
+    /// </summary>
+    private Func<bool, bool>? EngineBackgroundPriority
+        => _engine is IBackgroundPriorityControl control ? control.SetBackgroundPriority : null;
+
+    /// <summary>
+    /// Single entry for progress windows whose work runs inside the isolated worker process.
+    /// Every engine-backed operation goes through this factory (never a bare ProgressWindow) so
+    /// the background toggle always targets the worker; in-process copy/split work uses
+    /// <see cref="CreateLocalProgressWindow"/>.
+    /// </summary>
+    private ProgressWindow CreateEngineProgressWindow(
+        Window? owner, string title, string description, Func<ProgressWindowContext, Task> work,
+        bool countItems = false, uint sizeUnit = 1)
+        => new(owner, title, description, work, countItems, sizeUnit, EngineBackgroundPriority);
+
+    /// <summary>Progress window for work executed in this process (paste/drag-in/split/combine).</summary>
+    private static ProgressWindow CreateLocalProgressWindow(
+        Window? owner, string title, string description, Func<ProgressWindowContext, Task> work,
+        bool countItems = false, uint sizeUnit = 1)
+        => new(owner, title, description, work, countItems, sizeUnit);
 
     /// <summary>Test seam: replaces the directory enumeration service without a WPF window.</summary>
     internal FileSystemListService FileSystemList
@@ -229,6 +262,10 @@ public partial class MainWindow : Window, IDisposable
             _ => null,
         };
     }
+
+    /// <summary>Test hook: exposes one right-click menu action for availability contract tests.</summary>
+    internal MenuItem? ContextMenuItemForKey(string key)
+        => _contextItems.TryGetValue(key, out var item) ? item : null;
 
     /// <summary>Test seam: supplies password retry input without opening a modal prompt.</summary>
     internal Func<string, string, string?>? PasswordPromptOverride { get; set; }
@@ -376,6 +413,20 @@ public partial class MainWindow : Window, IDisposable
                     LocalizationService.T("Common.EngineTitle", "HelloZip 引擎"));
             });
         }
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        // Forwarded Explorer commands run asynchronously on this window (even when the main
+        // window was already visible). Do not let closing dispose the session/engine while such
+        // a command is queued or executing. Modal dialogs are also owned by this window now,
+        // so this is a backstop for the short interval before a dialog appears.
+        if (!e.Cancel && IsVisible && (_activeHeadlessCommands > 0 || _externalActionDepth > 0))
+        {
+            e.Cancel = true;
+            return;
+        }
+        base.OnClosing(e);
     }
 
     internal void PreloadStartupDirectory()
@@ -1032,8 +1083,10 @@ public partial class MainWindow : Window, IDisposable
         }
         ModeBadgeText.Text = LocalizationService.F("Main.ModeArchiveFmt", "压缩包 · {0}", _sessionController.Archive!.FormatName);
         ArchiveModeBadge.Visibility = Visibility.Visible;
-        await RefreshArchiveViewCoreAsync(version, token, pushHistory: true).ConfigureAwait(true);
-        return true;
+        // If a newer view/navigation request superseded this one while the entry list was being
+        // built, report failure so the caller's continuation does not mutate the controller
+        // state of the newer request or start yet another refresh.
+        return await RefreshArchiveViewCoreAsync(version, token, pushHistory: true).ConfigureAwait(true);
     }
 
     internal async Task<bool> RefreshArchiveViewAsync(bool pushHistory = false)
@@ -1048,8 +1101,9 @@ public partial class MainWindow : Window, IDisposable
     private async Task<bool> RefreshArchiveViewCoreAsync(int version, CancellationToken token, bool pushHistory)
     {
         ShowLoadingIndicator();
-        var entries = _sessionController.ArchiveEntries;
-        var prefix = _sessionController.ArchivePrefix;
+        var controller = _sessionController;
+        var entries = controller.ArchiveEntries;
+        var prefix = controller.ArchivePrefix;
         var showRealIcons = _showRealIcons;
         var formatting = CaptureArchiveFormatting();
         List<FileItemViewModel> items;
@@ -1058,7 +1112,7 @@ public partial class MainWindow : Window, IDisposable
             items = await Task.Run(() =>
             {
                 token.ThrowIfCancellationRequested();
-                var visible = ArchiveSessionController.ProjectVisibleEntries(entries, prefix);
+                var visible = controller.GetVisibleEntries(entries, prefix);
                 token.ThrowIfCancellationRequested();
                 return BuildArchiveItems(visible, formatting, showRealIcons, token);
             }, token).ConfigureAwait(true);
@@ -1297,7 +1351,7 @@ public partial class MainWindow : Window, IDisposable
                 FileList.ItemTemplate = null;
                 FileList.View = _detailsView;
                 FileList.ItemsPanel = (ItemsPanelTemplate)FindResource("DetailsPanelTemplate");
-                FileList.ItemContainerStyle = (Style)FindResource("FileListViewItemStyle");
+                FileList.ItemContainerStyle = (Style)FindResource("AccessibleFileListViewItemStyle");
                 ScrollViewer.SetHorizontalScrollBarVisibility(FileList, ScrollBarVisibility.Auto);
                 FitColumnsToViewport();
                 break;
@@ -1343,6 +1397,20 @@ public partial class MainWindow : Window, IDisposable
 
     private void ApplySort()
     {
+        // Sort and refresh both rebuild ItemsSource. Capture the selected rows by logical key
+        // (absolute path on disk / archive-relative path) and the scroll offset first, then restore
+        // them while _refreshingList suppresses SelectionChanged side effects (availability,
+        // rename cancellation and any command that reacts to selection).
+        // Restore only into the same container: opening another archive or navigating to another
+        // folder must not select same-named rows there or jump to the previous scroll offset.
+        var viewKey = CurrentViewRestoreKey();
+        var sameView = string.Equals(viewKey, _lastAppliedViewKey, StringComparison.OrdinalIgnoreCase);
+        var previousSelectionKeys = sameView
+            ? SelectedItems().Select(SelectionKey).Where(key => key.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var previousScroll = sameView ? FindDescendant<ScrollViewer>(FileList) : null;
+        var previousVerticalOffset = previousScroll?.VerticalOffset ?? 0;
+        var previousHorizontalOffset = previousScroll?.HorizontalOffset ?? 0;
         var comparer = StringComparer.CurrentCultureIgnoreCase;
         var ordered = _allItems.OrderByDescending(item => item.IsDirectory);
         IOrderedEnumerable<FileItemViewModel> sorted = _sortKey switch
@@ -1362,12 +1430,48 @@ public partial class MainWindow : Window, IDisposable
         };
         _viewItems = sorted.ThenBy(item => item.Name, comparer).ToList();
         _refreshingList = true;
-        FileList.ItemsSource = null;
-        FileList.ItemsSource = _viewItems;
-        _refreshingList = false;
+        try
+        {
+            FileList.ItemsSource = null;
+            FileList.ItemsSource = _viewItems;
+            if (previousSelectionKeys.Count > 0)
+            {
+                foreach (var item in _viewItems)
+                {
+                    if (previousSelectionKeys.Contains(SelectionKey(item)))
+                        FileList.SelectedItems.Add(item);
+                }
+            }
+        }
+        finally
+        {
+            _refreshingList = false;
+        }
+        if (previousVerticalOffset > 0 || previousHorizontalOffset > 0)
+        {
+            // The new extent is only known after the list is measured. Restore the offset once
+            // layout has run; the snapshot reference drops the request if another view has
+            // replaced the list in the meantime. (With item scrolling this is an item-index
+            // offset; it is the same "first visible row" after a re-sort of the same rows.)
+            var viewSnapshot = _viewItems;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_windowClosed || !ReferenceEquals(_viewItems, viewSnapshot) ||
+                    !string.Equals(_lastAppliedViewKey, viewKey, StringComparison.OrdinalIgnoreCase))
+                    return;
+                var viewer = FindDescendant<ScrollViewer>(FileList);
+                if (viewer is null)
+                    return;
+                if (previousVerticalOffset > 0)
+                    viewer.ScrollToVerticalOffset(previousVerticalOffset);
+                if (previousHorizontalOffset > 0)
+                    viewer.ScrollToHorizontalOffset(previousHorizontalOffset);
+            }), DispatcherPriority.Loaded);
+        }
         UpdateSortHeaders();
         UpdateSelectionStatus();
         UpdateCommandAvailability();
+        _lastAppliedViewKey = viewKey;
     }
 
     private void UpdateSortHeaders()
@@ -1412,10 +1516,35 @@ public partial class MainWindow : Window, IDisposable
         return result;
     }
 
+    private static List<FileSelectionInfo> SelectionInfos(IReadOnlyList<FileItemViewModel> items)
+        => items.Select(item => new FileSelectionInfo(item.IsDirectory, item.IsArchive)).ToList();
+
+    /// <summary>Logical identity of a row across rebuilds: absolute path on disk, archive-relative path in an archive.</summary>
+    private string SelectionKey(FileItemViewModel item)
+        => _sessionController.Mode == ViewMode.Archive
+            ? $"A|{(item.IsDirectory ? "D" : "F")}|{item.ArchiveIndex?.ToString(CultureInfo.InvariantCulture) ?? "-"}|{item.RelativePath}"
+            : "F|" + item.FullPath;
+
+    private string CurrentViewRestoreKey()
+        => _sessionController.Mode == ViewMode.Archive
+            ? "A|" + _sessionController.ArchivePath + "|" + _sessionController.ArchivePrefix
+            : "F|" + _currentDirectory;
+
     private void FileList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_refreshingList)
             return;
+        // An inline rename belongs to the item that was selected when F2 was pressed. As soon as
+        // the selection is cleared or moves elsewhere the editor is cancelled, so pressing Enter
+        // in the list can never commit the old name to an item the user can no longer see as the
+        // rename target. (Programmatic selection updates while restoring a sort/refresh are
+        // guarded by _refreshingList and do not cancel the rename.)
+        if (_renameTarget is not null)
+        {
+            var selected = SelectedItems();
+            if (selected.Count != 1 || !ReferenceEquals(selected[0], _renameTarget))
+                CancelInlineRename();
+        }
         UpdateSelectionStatus();
         UpdateCommandAvailability();
     }
@@ -1474,13 +1603,16 @@ public partial class MainWindow : Window, IDisposable
         if (AddButton is null)
             return;
         var selected = SelectedItems();
+        var infos = SelectionInfos(selected);
+        var mode = _sessionController.Mode;
         var hasSelection = selected.Count > 0;
-        var hasArchiveSelection = selected.Any(item => !item.IsDirectory && item.IsArchive);
-        var canOperateOnArchive = _sessionController.Mode == ViewMode.Archive || hasArchiveSelection;
-        AddButton.IsEnabled = _sessionController.Mode == ViewMode.FileSystem;
+        // Extract/Test act on exactly one archive in file-system mode. A multi-selection (or a
+        // mixed archive+folder/file selection) would otherwise silently use only the first archive.
+        var canOperateOnArchive = FileSelectionRules.CanExtractOrTest(mode, infos);
+        AddButton.IsEnabled = mode == ViewMode.FileSystem;
         ExtractButton.IsEnabled = canOperateOnArchive;
         TestButton.IsEnabled = canOperateOnArchive;
-        DeleteButton.IsEnabled = (_sessionController.Mode == ViewMode.FileSystem && hasSelection) || (_sessionController.CanMutateOpenArchive && hasSelection);
+        DeleteButton.IsEnabled = (mode == ViewMode.FileSystem && hasSelection) || (_sessionController.CanMutateOpenArchive && hasSelection);
         OptionsButton.IsEnabled = true;
         UpdateMenuStates();
     }
@@ -1488,37 +1620,62 @@ public partial class MainWindow : Window, IDisposable
     private void UpdateMenuStates()
     {
         var selected = SelectedItems();
+        var infos = SelectionInfos(selected);
+        var mode = _sessionController.Mode;
         var hasSelection = selected.Count > 0;
-        var fs = _sessionController.Mode == ViewMode.FileSystem;
+        var fs = mode == ViewMode.FileSystem;
         var canMutateArc = _sessionController.CanMutateOpenArchive;
-        var hasArchiveSelection = selected.Any(item => !item.IsDirectory && item.IsArchive);
+        // A virtual folder projected from archive file paths has no archive entry to rename.
+        // Keep its rename command disabled and let RenameSelectedCore explain why if invoked.
+        var archiveEntryLocatable = true;
+        if (mode == ViewMode.Archive && selected.Count == 1)
+        {
+            archiveEntryLocatable = FileOperationService.FindArchiveEntryIndexForRename(
+                _sessionController.ArchiveEntries, selected[0].ArchiveIndex, selected[0].RelativePath) is not null;
+        }
+        var canRename = FileSelectionRules.CanRename(mode, canMutateArc, archiveEntryLocatable, infos);
+        var singleName = selected.Count == 1 ? selected[0].Name : null;
+        var canSplit = FileSelectionRules.CanSplit(mode, infos, singleName);
+        var canCombine = FileSelectionRules.CanCombine(mode, infos, singleName);
         bool IsEnabledFor(string key) => key switch
         {
             "open" => hasSelection,
-            "rename" => (fs || canMutateArc) && selected.Count == 1,
+            "rename" => canRename,
             "delete" => (fs || canMutateArc) && hasSelection,
             "copy" or "cut" => fs && hasSelection,
             "paste" => fs,
             "newfolder" => fs,
             "addtoarchive" => fs && hasSelection,
-            "extract" or "extracthere" or "testarchive" => _sessionController.Mode == ViewMode.Archive || hasArchiveSelection,
-            "hash" => fs && selected.Any(i => !i.IsDirectory),
-            "properties" => hasSelection || _sessionController.Mode == ViewMode.Archive,
+            "extract" or "extracthere" or "testarchive" => FileSelectionRules.CanExtractOrTest(mode, infos),
+            "hash" => FileSelectionRules.CanHash(mode, infos),
+            "properties" => hasSelection || mode == ViewMode.Archive,
             _ => false,
         };
         foreach (var (key, item) in _contextItems)
             item.IsEnabled = IsEnabledFor(key);
         foreach (var (key, item) in _moreItems)
             item.IsEnabled = IsEnabledFor(key);
+        // In archive browsing the properties action opens the archive overview, so label it
+        // accordingly instead of promising per-entry shell properties it does not show.
+        var propertiesLabel = mode == ViewMode.Archive
+            ? LocalizationService.T("Main.MoreArchiveInfo", "压缩包信息")
+            : LocalizationService.T("Main.MoreProperties", "属性");
+        if (_contextItems.TryGetValue("properties", out var contextProperties))
+            contextProperties.Header = propertiesLabel;
+        if (_moreItems.TryGetValue("properties", out var moreProperties))
+            moreProperties.Header = propertiesLabel;
         if (_moreSplitMenuItem is not null)
-            _moreSplitMenuItem.IsEnabled = fs;
+            _moreSplitMenuItem.IsEnabled = canSplit;
         if (_moreCombineMenuItem is not null)
-            _moreCombineMenuItem.IsEnabled = fs;
+            _moreCombineMenuItem.IsEnabled = canCombine;
         UpdateExternalToolMenuStates(selected);
     }
 
     private void FileList_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
+        // Opening the list context menu is not a rename gesture; never leave the F2 editor alive
+        // behind the menu or after the chosen action changes the list.
+        CancelInlineRename();
         ApplyMenuMask();
         UpdateMenuStates();
     }
@@ -1603,12 +1760,27 @@ public partial class MainWindow : Window, IDisposable
                 }
                 var archivePath = parsed.ArchivePath;
                 var prefix = parsed.Prefix;
+                var openedArchive = false;
                 if (_sessionController.Mode != ViewMode.Archive || !string.Equals(_sessionController.ArchivePath, archivePath, StringComparison.OrdinalIgnoreCase))
                 {
                     if (!await OpenArchiveWithPromptAsync(archivePath, suppressHistoryRecord: suppressHistoryRecord).ConfigureAwait(true))
                         return;
+                    openedArchive = true;
                 }
-                else if (!string.Equals(_sessionController.ArchivePrefix, prefix, StringComparison.OrdinalIgnoreCase))
+                // A typed sub-path that does not exist must not be presented as an empty folder.
+                // Validate it against the entry list before touching the controller prefix; if a
+                // different archive was opened just now, it stays at its root and its address is
+                // already correct, otherwise the previous address and view are restored.
+                if (!ArchiveSessionController.ArchivePrefixExists(_sessionController.ArchiveEntries, prefix))
+                {
+                    ShowErrorNotice(
+                        LocalizationService.F("Msg.ArchiveFolderNotFound", "压缩包内不存在文件夹：{0}", prefix.TrimEnd('/')),
+                        LocalizationService.T("Msg.OpenPathTitle", "打开路径"));
+                    if (!openedArchive)
+                        RestoreAddressText();
+                    return;
+                }
+                if (!openedArchive && !string.Equals(_sessionController.ArchivePrefix, prefix, StringComparison.OrdinalIgnoreCase))
                 {
                     if (!suppressHistoryRecord)
                         RecordNavigationTarget(ArchiveAddressForPrefix(_sessionController.ArchivePath, prefix));
@@ -1722,7 +1894,13 @@ public partial class MainWindow : Window, IDisposable
         {
             if (_sessionController.Archive is null)
                 return;
-            var nextPrefix = _sessionController.EnterDirectoryPrefix(item.Name);
+            // Derive the target from the clicked row itself. Using the controller's mutable
+            // current prefix here turned a second click on another visible row into "A/B/"
+            // when the first navigation was still refreshing.
+            var nextPrefix = ArchiveSessionController.DirectoryPrefixForRelativePath(item.RelativePath);
+            if (nextPrefix.Length == 0 ||
+                !ArchiveSessionController.ArchivePrefixExists(_sessionController.ArchiveEntries, nextPrefix))
+                return;
             RecordNavigationTarget(ArchiveAddressForPrefix(_sessionController.ArchivePath, nextPrefix));
             _sessionController.ArchivePrefix = nextPrefix;
             await RefreshArchiveViewAsync(pushHistory: true).ConfigureAwait(true);
@@ -1900,34 +2078,7 @@ public partial class MainWindow : Window, IDisposable
             return;
         if (_sessionController.Mode == ViewMode.Archive)
         {
-            if (paths.Count == 1 && File.Exists(paths[0]) && ArchiveTypes.IsArchiveFileName(paths[0]))
-            {
-                await OpenArchiveWithPromptAsync(paths[0]);
-            }
-            else if (_sessionController.CanMutateOpenArchive && _engine is not null && _sessionController.Archive is { } archive)
-            {
-                if (MessageDialog.Confirm(
-                        this,
-                        LocalizationService.F("Msg.DragAppendConfirm", "是否将拖入的 {0} 个项目追加到当前压缩包？", paths.Count),
-                        LocalizationService.T("Msg.DragAppendTitle", "追加到压缩包"),
-                        LocalizationService.T("Common.Add", "添加")))
-                {
-                    var pwd = EnsureArchivePasswordForMutation();
-                    if (pwd == string.Empty && (_sessionController.ArchiveEntries.Any(entry => entry.IsEncrypted) || archive.HeadersEncrypted))
-                        return;
-                    var fmt = archive.FormatName.ToLowerInvariant();
-                    var archivePath = _sessionController.ArchivePath;
-                    var headersEncrypted = archive.HeadersEncrypted;
-                    // ExecuteCreateAsync releases the browsing handle only for the rewrite
-                    // and reopens it after success, failure or cancellation.
-                    await ExecuteCreateAsync(new CreateArchiveRequest(
-                        paths, archivePath, fmt, "level=5", pwd, headersEncrypted, AppendExisting: true));
-                }
-            }
-            else
-            {
-                MessageDialog.Info(this, LocalizationService.T("Msg.DragAppendUnsupported", "当前压缩包不支持直接追加（仅 7z/zip 支持；分卷、SFX 或只读归档不可修改），或可拖入另一个压缩包切换查看。"), "HelloZip");
-            }
+            await HandleArchiveModeDropAsync(paths).ConfigureAwait(true);
             return;
         }
         if (string.IsNullOrEmpty(_currentDirectory))
@@ -1938,7 +2089,7 @@ public partial class MainWindow : Window, IDisposable
         var failed = plan.Errors;
         if (workItems.Count > 0)
         {
-            var progress = new ProgressWindow(
+            var progress = CreateLocalProgressWindow(
                 this,
                 LocalizationService.T("Msg.DragDropTitle", "拖放"),
                 currentDirectory,
@@ -1974,6 +2125,47 @@ public partial class MainWindow : Window, IDisposable
         _ = LoadFileSystemAsync(currentDirectory);
         if (failed.Count > 0)
             MessageDialog.Error(this, LocalizationService.F("Msg.DragFailed", "部分项目无法拖入：\n{0}", string.Join("\n", failed)), LocalizationService.T("Msg.DragDropTitle", "拖放"));
+    }
+
+    /// <summary>
+    /// Handles files dropped while an archive is open: a single dropped archive switches to it,
+    /// everything else is appended to the current archive when it is mutable. Kept separate from
+    /// the DragEventArgs plumbing so the password/append flow can be exercised headlessly.
+    /// </summary>
+    internal async Task HandleArchiveModeDropAsync(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0)
+            return;
+        if (paths.Count == 1 && File.Exists(paths[0]) && ArchiveTypes.IsArchiveFileName(paths[0]))
+        {
+            await OpenArchiveWithPromptAsync(paths[0]).ConfigureAwait(true);
+        }
+        else if (_sessionController.CanMutateOpenArchive && _engine is not null && _sessionController.Archive is { } archive)
+        {
+            if (MessageDialog.Confirm(
+                    this,
+                    LocalizationService.F("Msg.DragAppendConfirm", "是否将拖入的 {0} 个项目追加到当前压缩包？", paths.Count),
+                    LocalizationService.T("Msg.DragAppendTitle", "追加到压缩包"),
+                    LocalizationService.T("Common.Add", "添加")))
+            {
+                var needsPassword = _sessionController.NeedsPassword;
+                var pwd = EnsureArchivePasswordForMutation();
+                if (pwd == string.Empty && needsPassword)
+                    return;
+                var fmt = archive.FormatName.ToLowerInvariant();
+                var archivePath = _sessionController.ArchivePath;
+                var headersEncrypted = archive.HeadersEncrypted;
+                // ExecuteCreateAsync releases the browsing handle only for the rewrite and reopens
+                // it afterwards. Its recovery uses this password only when the rewrite succeeded;
+                // after a failure the untrusted input is not written back to the session cache.
+                await ExecuteCreateAsync(new CreateArchiveRequest(
+                    paths, archivePath, fmt, "level=5", pwd, headersEncrypted, AppendExisting: true)).ConfigureAwait(true);
+            }
+        }
+        else
+        {
+            MessageDialog.Info(this, LocalizationService.T("Msg.DragAppendUnsupported", "当前压缩包不支持直接追加（仅 7z/zip 支持；分卷、SFX 或只读归档不可修改），或可拖入另一个压缩包切换查看。"), "HelloZip");
+        }
     }
 
 }

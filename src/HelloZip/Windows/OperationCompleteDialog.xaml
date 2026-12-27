@@ -23,30 +23,39 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <StackPanel Grid.Row="0" Margin="24,18,24,18">
-            <TextBlock x:Name="TitleText" Style="{StaticResource DialogTitleStyle}" Margin="0,0,0,6" />
-            <TextBlock x:Name="PathText" TextWrapping="Wrap" LineHeight="20" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,12" />
+        <!-- Long warnings/paths scroll in the star row; the footer with Delete/Hash/OK stays outside
+             the scroll viewer and the window is capped to the work area. -->
+        <ScrollViewer x:Name="BodyScrollViewer"
+                      Grid.Row="0"
+                      Margin="24,18,24,18"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False">
+            <StackPanel>
+                <TextBlock x:Name="TitleText" Style="{StaticResource DialogTitleStyle}" Margin="0,0,0,6" />
+                <TextBlock x:Name="PathText" TextWrapping="Wrap" LineHeight="20" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,12" />
 
-            <Border Style="{StaticResource CardStyle}" Padding="14,10">
-                <StackPanel>
-                    <TextBlock x:Name="SummaryText" Typography.NumeralAlignment="Tabular" TextWrapping="Wrap" />
-                    <TextBlock x:Name="SizeText" Style="{StaticResource CaptionTextStyle}" Typography.NumeralAlignment="Tabular"
-                               Margin="0,4,0,0" Visibility="Collapsed" />
-                </StackPanel>
-            </Border>
+                <Border Style="{StaticResource CardStyle}" Padding="14,10">
+                    <StackPanel>
+                        <TextBlock x:Name="SummaryText" Typography.NumeralAlignment="Tabular" TextWrapping="Wrap" />
+                        <TextBlock x:Name="SizeText" Style="{StaticResource CaptionTextStyle}" Typography.NumeralAlignment="Tabular"
+                                   Margin="0,4,0,0" Visibility="Collapsed" />
+                    </StackPanel>
+                </Border>
 
-            <TextBlock x:Name="WarningText"
-                       Foreground="{StaticResource DangerBrush}"
-                       TextWrapping="Wrap"
-                       LineHeight="20"
-                       Margin="0,10,0,0"
-                       Visibility="Collapsed" />
-            <TextBlock x:Name="ActionStatusText"
-                       Style="{StaticResource CaptionTextStyle}"
-                       TextWrapping="Wrap"
-                       Margin="0,8,0,0"
-                       Visibility="Collapsed" />
-        </StackPanel>
+                <TextBlock x:Name="WarningText"
+                           Foreground="{StaticResource DangerBrush}"
+                           TextWrapping="Wrap"
+                           LineHeight="20"
+                           Margin="0,10,0,0"
+                           Visibility="Collapsed" />
+                <TextBlock x:Name="ActionStatusText"
+                           Style="{StaticResource CaptionTextStyle}"
+                           TextWrapping="Wrap"
+                           Margin="0,8,0,0"
+                           Visibility="Collapsed" />
+            </StackPanel>
+        </ScrollViewer>
 
         <Border Grid.Row="1" Style="{StaticResource DialogFooterStyle}">
             <Grid>

@@ -28,7 +28,8 @@ internal sealed class WorkerServer : IDisposable
     /// to answer. The host freezes its own inactivity deadline while a callback is pending (the
     /// user may legitimately leave a dialog open), so a lost or deadlocked host handler would
     /// otherwise block the single executor forever. Overridable through
-    /// HELLOZIP_WORKER_CALLBACK_TIMEOUT_MS for tests.
+    /// the existing test-only environment knob HELLOZIP_WORKER_CALLBACK_TIMEOUT_MS (read once in
+    /// the worker process at startup; not part of the wire protocol, inert when unset).
     /// </summary>
     internal static TimeSpan HostCallbackTimeout { get; set; } = ReadHostCallbackTimeout();
 
@@ -38,6 +39,24 @@ internal sealed class WorkerServer : IDisposable
         return int.TryParse(raw, out var ms) && ms > 0
             ? TimeSpan.FromMilliseconds(ms)
             : TimeSpan.FromMinutes(10);
+    }
+
+    /// <summary>
+    /// Interval of the worker's independent keep-alive frame for requests whose host explicitly
+    /// opted in (heartbeat=true on the request). Unlike native Progress notifications it keeps
+    /// running when the engine emits nothing at all - for example during encrypted-item
+    /// verification before a delete/rename/append, or before the first native progress callback.
+    /// Overridable through the test-only environment knob HELLOZIP_WORKER_HEARTBEAT_INTERVAL_MS
+    /// (read once at worker startup; default 30 s, clamped to at least 10 ms).
+    /// </summary>
+    internal static TimeSpan HeartbeatInterval { get; set; } = ReadHeartbeatInterval();
+
+    private static TimeSpan ReadHeartbeatInterval()
+    {
+        var raw = Environment.GetEnvironmentVariable("HELLOZIP_WORKER_HEARTBEAT_INTERVAL_MS");
+        return int.TryParse(raw, out var ms) && ms > 0
+            ? TimeSpan.FromMilliseconds(Math.Max(ms, 10))
+            : TimeSpan.FromSeconds(30);
     }
 
     private readonly string _pipeName;
@@ -69,7 +88,9 @@ internal sealed class WorkerServer : IDisposable
     private sealed record OutboundResponse(long RequestId, object? Result) : OutboundItem;
     private sealed record OutboundError(long RequestId, int Hresult, string Message, string? NativeDetail) : OutboundItem;
     private sealed record OutboundCallbackRequest(long CallbackId, string Method, long ContextId, object Parameters) : OutboundItem;
+    private sealed record OutboundCallbackAbandoned(long CallbackId) : OutboundItem;
     private sealed record OutboundProgress(long ContextId, WorkerProgressParams Progress) : OutboundItem;
+    private sealed record OutboundFileCommittedBatch(long ContextId, List<string> Paths) : OutboundItem;
 
     public WorkerServer(string pipeName, string token)
     {
@@ -140,6 +161,10 @@ internal sealed class WorkerServer : IDisposable
             !versionElement.TryGetInt32(out var protocolVersion) ||
             protocolVersion != WorkerProtocol.Version)
             return false;
+        var english = parameters.TryGetProperty("language", out var languageElement) &&
+                      languageElement.ValueKind == JsonValueKind.String &&
+                      string.Equals(languageElement.GetString(), "en", StringComparison.OrdinalIgnoreCase);
+        CoreText.IsEnglish = english;
         await _frames!.WriteAsync(new
         {
             type = "response",
@@ -231,10 +256,27 @@ internal sealed class WorkerServer : IDisposable
         if (!frame.TryGetProperty("id", out var idElement) || !idElement.TryGetInt64(out var id)) return;
         if (!_callbackWaiters.TryRemove(id, out var waiter)) return;
         var ok = frame.TryGetProperty("ok", out var okElement) && okElement.ValueKind == JsonValueKind.True;
-        if (ok && frame.TryGetProperty("result", out var result))
-            waiter.TrySetResult(result.Clone());
-        else
-            waiter.TrySetResult(default);
+        if (ok)
+        {
+            waiter.TrySetResult(frame.TryGetProperty("result", out var result) ? result.Clone() : default);
+            return;
+        }
+        // A failed host callback (the handler threw, or the host rejected it) is not an empty
+        // success. Surface the error to the waiter: password/overwrite already map any failure
+        // to their cancel defaults, while the synchronous fileCommitted callback records it and
+        // fails the extraction once the native call returns.
+        WorkerError? error = null;
+        if (frame.TryGetProperty("error", out var errorElement) && errorElement.ValueKind == JsonValueKind.Object)
+        {
+            try { error = errorElement.Deserialize<WorkerError>(WorkerProtocol.JsonOptions); }
+            catch (JsonException) { error = null; }
+        }
+        waiter.TrySetException(new HelloZipException(
+            string.IsNullOrWhiteSpace(error?.Message)
+                ? CoreText.L("主机回调处理失败。", "The host callback failed.")
+                : error!.Message,
+            error?.Hresult ?? unchecked((int)0x80004005),
+            error?.NativeDetail));
     }
 
     private async Task ProcessRequestsAsync()
@@ -250,9 +292,42 @@ internal sealed class WorkerServer : IDisposable
                 break;
             }
 
+            // Test-only seam: simulates a worker wedged inside native code for one request while
+            // its pipe read loop still accepts frames (so the host's write does not block). The
+            // host's own liveness deadline must then kill the worker. Double opt-in: inert unless
+            // a test explicitly sets HELLOZIP_WORKER_TEST_MODE=1 and names the method in
+            // HELLOZIP_WORKER_TEST_WEDGE_METHOD.
+            var wedgeMethod = Environment.GetEnvironmentVariable("HELLOZIP_WORKER_TEST_MODE") == "1"
+                ? Environment.GetEnvironmentVariable("HELLOZIP_WORKER_TEST_WEDGE_METHOD")
+                : null;
+            if (!string.IsNullOrEmpty(wedgeMethod) &&
+                string.Equals(request.Method, wedgeMethod, StringComparison.Ordinal))
+                Thread.Sleep(Timeout.Infinite);
+
+            // Background keep-alive for requests whose host asked for it (heartbeat=true). It
+            // emits the existing progress notification with empty fields on its own timer, so a
+            // long phase without any native progress frame still refreshes the host's liveness
+            // clock. Raw protocol clients that did not opt in never get these extra frames.
+            // Ownership of the returned heartbeat (null when the host did not opt in) transfers
+            // to this using declaration; CA2000 cannot follow the StartFor factory return.
+#pragma warning disable CA2000
+            using var heartbeat = RequestHeartbeat.StartFor(request, _outbound.Writer, HeartbeatInterval);
+#pragma warning restore CA2000
             try
             {
-                var result = Dispatch(request);
+                object? result;
+                try
+                {
+                    result = Dispatch(request);
+                }
+                finally
+                {
+                    // Stop and await the keep-alive loop before the response/error frame is
+                    // queued (and on every exception path), so no heartbeat can be emitted after
+                    // the response or leak its timer task into the next request.
+                    if (heartbeat is not null)
+                        await heartbeat.StopAsync().ConfigureAwait(false);
+                }
                 EnqueueResponse(request.Id, result);
             }
             catch (HelloZipException exception)
@@ -291,6 +366,14 @@ internal sealed class WorkerServer : IDisposable
                     if (_engine is not null)
                         throw new HelloZipException("This worker already owns an engine instance.", unchecked((int)0x80004005));
                     _engine = Engine.Create(zsPath, officialPath);
+                    return new { };
+                }
+            case "setLanguage":
+                {
+                    var parameters = Deserialize<Dictionary<string, JsonElement>>(request.Params);
+                    if (parameters is not null &&
+                        TryGetBool(parameters, "english", out var english))
+                        CoreText.IsEnglish = english;
                     return new { };
                 }
             case "getFormats":
@@ -401,21 +484,217 @@ internal sealed class WorkerServer : IDisposable
         var parameters = Deserialize<WorkerExtractParams>(request.Params)
             ?? throw InvalidArgument("extract/test parameters are required.");
         var archive = GetArchive(parameters.ArchiveId);
+        var testOnly = request.Method == "test" || parameters.TestOnly;
+        var wantsSynchronousAck = parameters.ReportFileCommitted && !testOnly;
+        // Batched committed paths are sent as bounded notifications while extraction is still
+        // running (and the remainder before this request's response), so the host sees every path
+        // before Extract returns and the worker never holds the whole committed list in memory.
+        var committedBuffer = parameters.BatchFileCommitted && !parameters.ReportFileCommitted && !testOnly
+            ? new CommittedBatchBuffer(request.Id, _outbound.Writer)
+            : null;
+        var committedLock = new object();
+        // Serializes synchronous committed-file acknowledgements: the first failure becomes a
+        // sticky flag every other (possibly concurrent) native solver callback observes before
+        // it could start another host round trip.
+        var committedCallbackGate = new object();
+        HelloZipException? committedFailure = null;
+        var committedCallbackFailed = 0;
+        // Even when the caller supplied no control (the common Core API default), keep a
+        // local control so a sticky synchronous-commit failure can stop the native solver
+        // instead of writing every remaining file before the error is reported.
+        var suppliedControl = parameters.ControlId is int cid ? _controls.Get(cid) : null;
+        using var localControl = suppliedControl is null ? new ArchiveControl() : null;
+        var control = suppliedControl ?? localControl;
+
+        void OnSynchronousFileCommitted(string path)
+        {
+            lock (committedCallbackGate)
+            {
+                // Sticky failure: once the host failed to acknowledge a committed file, stop
+                // asking it about later files (every further ask could wait another full callback
+                // timeout) and let the first error decide the operation's outcome.
+                if (Volatile.Read(ref committedCallbackFailed) != 0)
+                    return;
+                // Native callbacks swallow managed exceptions, so the outcome is recorded here
+                // and turned into an operation failure after Extract returns. A failed/timed-out
+                // synchronous commit callback must never be silently reported as a success.
+                var failure = RequestFileCommitted(request.Id, path);
+                if (failure is null) return;
+                lock (committedLock) committedFailure ??= failure;
+                Volatile.Write(ref committedCallbackFailed, 1);
+                // Ask the engine to stop early when the caller supplied a control. Any
+                // cancellation/secondary error this causes is replaced by the root-cause failure
+                // below so the host still sees why it failed.
+                try { control?.Cancel(); } catch { }
+            }
+        }
+
         var options = new ExtractOptions
         {
             Indices = parameters.Indices,
-            TestOnly = request.Method == "test" || parameters.TestOnly,
+            TestOnly = testOnly,
             StripSingleTopFolder = parameters.Strip,
-            Control = parameters.ControlId is int cid ? _controls.Get(cid) : null,
+            Control = control,
             Callbacks = CreateCallbacks(
-                request.Id, parameters.AskPassword, parameters.AskOverwrite,
-                parameters.ReportProgress, parameters.ReportFileCommitted),
+                request.Id, parameters.AskPassword, parameters.AskOverwrite, parameters.ReportProgress,
+                fileCommitted: committedBuffer is not null
+                    ? committedBuffer.Add
+                    : wantsSynchronousAck ? OnSynchronousFileCommitted : null,
+                // The host opts in through "heartbeat": the worker's own progress notifications
+                // then act as its liveness heartbeat. The host only forwards them to a registered
+                // Progress handler, so a caller that asked for no progress never sees them.
+                heartbeat: parameters.Heartbeat),
         };
-        if (request.Method == "test")
-            archive.Test(options);
-        else
-            archive.Extract(parameters.Destination ?? string.Empty, options);
-        return new { };
+        try
+        {
+            try
+            {
+                if (request.Method == "test")
+                    archive.Test(options);
+                else
+                    archive.Extract(parameters.Destination ?? string.Empty, options);
+            }
+            catch (Exception) when (Volatile.Read(ref committedCallbackFailed) != 0)
+            {
+                HelloZipException? rootCause;
+                lock (committedLock) rootCause = committedFailure;
+                if (rootCause is not null)
+                    throw rootCause;
+                throw;
+            }
+            HelloZipException? observed;
+            lock (committedLock) observed = committedFailure;
+            if (observed is not null)
+                throw observed;
+            return new { };
+        }
+        finally
+        {
+            // Flushes the partial last batch (and still delivers already-committed paths when
+            // extraction throws/cancels, matching the previous finally-based behaviour).
+            committedBuffer?.Complete();
+        }
+    }
+
+    /// <summary>
+    /// Accumulates batched fileCommitted paths and emits bounded notification frames WHILE the
+    /// extraction runs, so the worker never holds every committed path until the operation ends.
+    /// Each batch is at most 256 paths / 512K characters. Residual risk (accepted): _outbound
+    /// itself is still an unbounded channel, so a host that stops reading while extraction keeps
+    /// committing can still make queued batches grow; true backpressure would require making
+    /// every outbound producer bounded (progress, callbacks and responses included).
+    /// </summary>
+    private sealed class CommittedBatchBuffer
+    {
+        private const int MaxPaths = 256;
+        private const int MaxChars = 512 * 1024;
+        private readonly object _lock = new();
+        private readonly long _contextId;
+        private readonly ChannelWriter<OutboundItem> _outbound;
+        private List<string> _batch = new();
+        private int _chars;
+
+        public CommittedBatchBuffer(long contextId, ChannelWriter<OutboundItem> outbound)
+        {
+            _contextId = contextId;
+            _outbound = outbound;
+        }
+
+        /// <summary>Called from the commit callback (possibly several solver threads): O(batch) memory.</summary>
+        public void Add(string path)
+        {
+            lock (_lock)
+            {
+                if (_batch.Count >= MaxPaths || (_batch.Count > 0 && _chars + path.Length > MaxChars))
+                    Publish();
+                _batch.Add(path);
+                _chars += path.Length;
+                if (_batch.Count >= MaxPaths || _chars >= MaxChars)
+                    Publish();
+            }
+        }
+
+        /// <summary>Publishes the remaining partial batch (empty input writes nothing).</summary>
+        public void Complete()
+        {
+            lock (_lock) Publish();
+        }
+
+        private void Publish()
+        {
+            if (_batch.Count == 0)
+                return;
+            _outbound.TryWrite(new OutboundFileCommittedBatch(_contextId, _batch));
+            _batch = new List<string>();
+            _chars = 0;
+        }
+    }
+
+    /// <summary>
+    /// Timer-backed liveness for one in-flight host request. Sends an existing "progress"
+    /// notification carrying only the Heartbeat flag (no fields and never a user Progress call
+    /// on the host) every <see cref="HeartbeatInterval"/> while the worker's single executor is
+    /// inside a long native phase that emits no progress of its own.
+    /// </summary>
+    private sealed class RequestHeartbeat : IDisposable
+    {
+        private readonly CancellationTokenSource _cts = new();
+        private readonly Task _loop;
+        private int _stopped;
+
+        private RequestHeartbeat(long contextId, ChannelWriter<OutboundItem> outbound, TimeSpan interval)
+        {
+            _loop = Task.Run(async () =>
+            {
+                using var timer = new PeriodicTimer(interval);
+                try
+                {
+                    while (await timer.WaitForNextTickAsync(_cts.Token).ConfigureAwait(false))
+                    {
+                        if (Volatile.Read(ref _stopped) != 0)
+                            break;
+                        // Failed TryWrite only means the outbound channel was completed during
+                        // shutdown; the host is gone and nobody needs liveness anymore.
+                        _ = outbound.TryWrite(new OutboundProgress(contextId, new WorkerProgressParams { Heartbeat = true }));
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    // Stopped by StopAsync after the request completed or failed.
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Same as cancellation: the timer/CTS was torn down by StopAsync.
+                }
+            });
+        }
+
+        /// <summary>Starts a heartbeat only for requests that explicitly carry "heartbeat": true.</summary>
+        public static RequestHeartbeat? StartFor(HostRequest request, ChannelWriter<OutboundItem> outbound, TimeSpan interval)
+        {
+            if (request.Params.ValueKind != JsonValueKind.Object ||
+                !request.Params.TryGetProperty("heartbeat", out var heartbeatElement) ||
+                heartbeatElement.ValueKind != JsonValueKind.True)
+                return null;
+            return new RequestHeartbeat(request.Id, outbound, interval);
+        }
+
+        /// <summary>
+        /// Cancels the timer and waits for the loop task to finish. Idempotent; safe to await in
+        /// every completion path. On return no further heartbeat frame can be enqueued.
+        /// </summary>
+        public async Task StopAsync()
+        {
+            if (Interlocked.Exchange(ref _stopped, 1) == 0)
+            {
+                try { _cts.Cancel(); } catch (ObjectDisposedException) { }
+            }
+            try { await _loop.ConfigureAwait(false); } catch { }
+            try { _cts.Dispose(); } catch (ObjectDisposedException) { }
+        }
+
+        /// <summary>Synchronous idempotent fallback used by the request loop's finally block.</summary>
+        public void Dispose() => StopAsync().GetAwaiter().GetResult();
     }
 
     private object? CreateArchive(HostRequest request)
@@ -432,7 +711,13 @@ internal sealed class WorkerServer : IDisposable
                 Password = password,
                 EncryptHeaders = parameters.EncryptHeaders,
                 Control = control,
-                Progress = parameters.ReportProgress ? progress => SendProgress(request.Id, progress) : null,
+                // With the host's heartbeat opt-in, progress notifications are also the liveness
+                // signal for a long archive creation even when the caller passed no Progress
+                // handler. Raw protocol clients that did not opt in keep the old behaviour of
+                // receiving no unsolicited progress frames.
+                Progress = parameters.ReportProgress || parameters.Heartbeat
+                    ? progress => SendProgress(request.Id, progress)
+                    : null,
             });
         password = null;
         return new { };
@@ -446,7 +731,9 @@ internal sealed class WorkerServer : IDisposable
         var password = WorkerProtocol.DecodeSecretBase64(parameters.Password);
         RequireEngine().DeleteArchiveItems(
             parameters.Path, parameters.Indices ?? [], control,
-            parameters.ReportProgress ? progress => SendProgress(request.Id, progress) : null,
+            parameters.ReportProgress || parameters.Heartbeat
+                ? progress => SendProgress(request.Id, progress)
+                : null,
             password, parameters.EncryptHeaders);
         password = null;
         return new { };
@@ -460,23 +747,29 @@ internal sealed class WorkerServer : IDisposable
         var password = WorkerProtocol.DecodeSecretBase64(parameters.Password);
         RequireEngine().RenameArchiveItem(
             parameters.Path, parameters.Index, parameters.NewRelativePath, control,
-            parameters.ReportProgress ? progress => SendProgress(request.Id, progress) : null,
+            parameters.ReportProgress || parameters.Heartbeat
+                ? progress => SendProgress(request.Id, progress)
+                : null,
             password, parameters.EncryptHeaders);
         password = null;
         return new { };
     }
 
     private ArchiveCallbacks? CreateCallbacks(
-        long contextId, bool askPassword, bool askOverwrite, bool reportProgress, bool reportFileCommitted)
+        long contextId, bool askPassword, bool askOverwrite, bool reportProgress,
+        Action<string>? fileCommitted, bool heartbeat = false)
     {
-        if (!askPassword && !askOverwrite && !reportProgress && !reportFileCommitted)
+        if (!askPassword && !askOverwrite && !reportProgress && fileCommitted is null && !heartbeat)
             return null;
         return new ArchiveCallbacks
         {
             PasswordProvider = askPassword ? () => RequestPassword(contextId) : null,
-            Progress = reportProgress ? progress => SendProgress(contextId, progress) : null,
+            // Heartbeat notifications are the worker's own liveness signal; when the caller
+            // passed no Progress handler the host has none registered and drops them, so they
+            // never reach user code.
+            Progress = reportProgress || heartbeat ? progress => SendProgress(contextId, progress) : null,
             Overwrite = askOverwrite ? context => RequestOverwrite(contextId, context) : null,
-            FileCommitted = reportFileCommitted ? path => RequestFileCommitted(contextId, path) : null,
+            FileCommitted = fileCommitted,
         };
     }
 
@@ -525,17 +818,35 @@ internal sealed class WorkerServer : IDisposable
         }
     }
 
-    private void RequestFileCommitted(long contextId, string path)
+    /// <summary>
+    /// Synchronously acknowledges one committed file to the host. Returns null on acknowledgement,
+    /// otherwise the failure the caller must record and turn into an operation failure after
+    /// Extract returns (a managed exception thrown inside the native callback would be swallowed
+    /// there). A host handler exception and a callback timeout are both failures.
+    /// </summary>
+    private HelloZipException? RequestFileCommitted(long contextId, string path)
     {
         try
         {
             // Synchronous acknowledgement: the next file is not committed/decoded until the host
             // has processed this callback (for example Zone.Identifier propagation).
-            _ = RequestHostAsync("fileCommitted", contextId, new { path }).GetAwaiter().GetResult();
+            var result = RequestHostAsync("fileCommitted", contextId, new { path }).GetAwaiter().GetResult();
+            if (result.ValueKind == JsonValueKind.Object &&
+                result.TryGetProperty("acknowledged", out var acknowledged) &&
+                acknowledged.ValueKind == JsonValueKind.True)
+                return null;
+            return new HelloZipException(
+                "The host did not acknowledge the committed file callback.",
+                unchecked((int)0x80004005));
         }
-        catch
+        catch (HelloZipException exception)
         {
-            // A disconnected host will terminate the job; native extraction can finish/fail safely.
+            return exception;
+        }
+        catch (Exception exception)
+        {
+            return new HelloZipException(
+                "The host committed-file callback failed.", unchecked((int)0x80004005), exception.Message);
         }
     }
 
@@ -560,6 +871,10 @@ internal sealed class WorkerServer : IDisposable
         }
         catch (OperationCanceledException)
         {
+            // Tell the host that this callback request is no longer awaited, even though its
+            // host handler may still be blocked in UI code. The host releases the pending count
+            // and concurrency slot immediately; a late response is ignored on both sides.
+            _outbound.Writer.TryWrite(new OutboundCallbackAbandoned(id));
             throw new HelloZipException(
                 $"Engine worker host callback '{method}' timed out after {timeout.TotalSeconds:0.#} seconds.",
                 unchecked((int)0x800705B4));
@@ -630,6 +945,24 @@ internal sealed class WorkerServer : IDisposable
                             @params = progress.Progress,
                         };
                         break;
+                    case OutboundCallbackAbandoned abandoned:
+                        frame = new
+                        {
+                            type = "notification",
+                            method = "callbackAbandoned",
+                            contextId = 0,
+                            @params = new { callbackId = abandoned.CallbackId },
+                        };
+                        break;
+                    case OutboundFileCommittedBatch committed:
+                        frame = new
+                        {
+                            type = "notification",
+                            method = "fileCommitted",
+                            contextId = committed.ContextId,
+                            @params = new { paths = committed.Paths },
+                        };
+                        break;
                     default:
                         continue;
                 }
@@ -641,7 +974,9 @@ internal sealed class WorkerServer : IDisposable
                 }
                 catch (Exception exception)
                 {
-                    await FailOversizedItemAsync(item, "响应序列化失败：" + exception.Message).ConfigureAwait(false);
+                    await FailOversizedItemAsync(
+                        item,
+                        CoreText.L("响应序列化失败：", "Response serialization failed: ") + exception.Message).ConfigureAwait(false);
                     continue;
                 }
                 if (bytes.Length <= 0 || bytes.Length > WorkerProtocol.MaxFrameBytes)
@@ -651,7 +986,10 @@ internal sealed class WorkerServer : IDisposable
                     // stay alive for later requests. Notifications/callback requests are dropped.
                     await FailOversizedItemAsync(
                         item,
-                        $"序列化后的帧为 {bytes.Length} 字节，超过单帧 {WorkerProtocol.MaxFrameBytes} 字节的协议上限。").ConfigureAwait(false);
+                        CoreText.F(
+                            "序列化后的帧为 {0} 字节，超过单帧 {1} 字节的协议上限。",
+                            "The serialized frame is {0} bytes, exceeding the {1}-byte single-frame protocol limit.",
+                            bytes.Length, WorkerProtocol.MaxFrameBytes)).ConfigureAwait(false);
                     continue;
                 }
                 await _frames!.WriteSerializedAsync(bytes).ConfigureAwait(false);
@@ -687,7 +1025,11 @@ internal sealed class WorkerServer : IDisposable
                 break;
             case OutboundError error:
                 await WriteFallbackFrameAsync(BuildOversizedResponseFallback(
-                    error.RequestId, $"原始错误 HRESULT=0x{unchecked((uint)error.Hresult):X8}；{detail}")).ConfigureAwait(false);
+                    error.RequestId,
+                    CoreText.F(
+                        "原始错误 HRESULT=0x{0:X8}；{1}",
+                        "Original error HRESULT=0x{0:X8}; {1}",
+                        unchecked((uint)error.Hresult), detail))).ConfigureAwait(false);
                 break;
             case OutboundCallbackRequest callback:
                 if (_callbackWaiters.TryRemove(callback.CallbackId, out var waiter))
@@ -695,6 +1037,14 @@ internal sealed class WorkerServer : IDisposable
                 break;
             case OutboundProgress:
                 // Progress is best-effort; drop the oversized notification.
+                break;
+            case OutboundCallbackAbandoned:
+                // A tiny single-id notification; unreachable unless the protocol changes.
+                break;
+            case OutboundFileCommittedBatch:
+                // Batches are bounded to 256 paths / 512K chars (well under MaxFrameBytes), so
+                // this is unreachable unless that bound changes; drop like progress rather than
+                // stalling the write loop. Host-side callers treat missing paths as not committed.
                 break;
         }
     }
@@ -707,7 +1057,9 @@ internal sealed class WorkerServer : IDisposable
         error = new WorkerError
         {
             Hresult = unchecked((int)0x80070057), // E_INVALIDARG
-            Message = "引擎工作进程生成的响应超过协议单帧 16 MiB 的上限，该请求已失败；工作进程仍可继续处理后续请求。",
+            Message = CoreText.L(
+                "引擎工作进程生成的响应超过协议单帧 16 MiB 的上限，该请求已失败；工作进程仍可继续处理后续请求。",
+                "The engine worker response exceeded the 16 MiB single-frame protocol limit; the request failed while the worker remains available for later requests."),
             NativeDetail = detail,
         },
     };
@@ -792,6 +1144,16 @@ internal sealed class WorkerServer : IDisposable
         if (!values.TryGetValue(key, out var element) || element.ValueKind != JsonValueKind.String) return false;
         value = element.GetString() ?? string.Empty;
         return value.Length > 0;
+    }
+
+    private static bool TryGetBool(Dictionary<string, JsonElement> values, string key, out bool value)
+    {
+        value = false;
+        if (!values.TryGetValue(key, out var element) ||
+            (element.ValueKind != JsonValueKind.True && element.ValueKind != JsonValueKind.False))
+            return false;
+        value = element.GetBoolean();
+        return true;
     }
 
     private static HelloZipException InvalidArgument(string message) =>

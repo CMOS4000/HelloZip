@@ -1,13 +1,15 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 <#
 .SYNOPSIS
 Builds, verifies and packages HelloZip's portable ZIP, MSI installer and Burn EXE bundle.
 
 .DESCRIPTION
-Every version build updates both:
-  1. HelloZip-<version>-x64-portable.zip (+ .sha256) — clean portable build for quick testing
-  2. HelloZip-<version>-x64.msi (+ .sha256)          — per-user Windows Installer package
+Every version build updates:
+  1. HelloZip-<version>-x64-portable.zip (+ .sha256) — clean framework-dependent portable build
+  2. HelloZip-<version>-x64.msi (+ .sha256)          — per-user Windows Installer package (.NET 10 runtime required)
   3. HelloZip-<version>-x64-setup.exe (+ .sha256)    — WiX Burn bundle wrapping the exact same MSI
+  4. HelloZip-<version>-x64-selfcontained.msi (+ .sha256)       — per-user MSI with the .NET 10 runtime bundled
+  5. HelloZip-<version>-x64-selfcontained-setup.exe (+ .sha256) — WiX Burn bundle for the self-contained MSI
 
 The retired PowerShell script installers (Install-HelloZip.ps1 / Uninstall-HelloZip.ps1)
 and HelloZip-<version>-x64-setup.zip are no longer produced or shipped.
@@ -18,11 +20,17 @@ param(
     [switch]$Clean,
     [string]$SignTool = '',
     [string]$CertificateThumbprint = '',
-    [string]$TimestampServer = 'http://timestamp.digicert.com'
+    [string]$TimestampServer = 'http://timestamp.digicert.com',
+    # Test-only escape hatch for a self-signed certificate whose chain is not trusted on
+    # this machine. Never use it for release artifacts; SIGNING.txt is marked UNTRUSTED.
+    [switch]$AllowUntrustedTestCertificate
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$appProj = Join-Path $root 'src\HelloZip\HelloZip.csproj'
+$cliProj = Join-Path $root 'src\HelloZip.Cli\HelloZip.Cli.csproj'
+$workerProj = Join-Path $root 'src\HelloZip.Worker\HelloZip.Worker.csproj'
 $commonModule = Join-Path $PSScriptRoot 'HelloZip.Installer.Common.ps1'
 if (-not (Test-Path -LiteralPath $commonModule -PathType Leaf)) {
     throw "Shared helper module was not found next to this script: $commonModule"
@@ -42,12 +50,16 @@ $disclosureDocs = @(
 )
 $expectedSevenZipSha256 = 'd480e5f7acf03183dc8cd9fe341a06d34e768b3c6606c0db4aec2a7d0eb5098e'
 $expectedOfficialSevenZipSha256 = '500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e'
+$expectedSfxSha256 = '73af2700392aa92bc9342ae63844dfeed157d8d68bd356326a9bddb5e9e312d7'
+$expectedSfxConsoleSha256 = '0aee2fc9478ca520068fc758d6b21854fd9993034a045364a8991e068080706c'
 
 function Assert-HelloZipPinnedEngineFiles {
     param([Parameter(Mandatory = $true)][string]$Directory)
     foreach ($pin in @(
         @{ Relative = 'engine\7z.dll'; Hash = $expectedSevenZipSha256; Label = 'ZS 26.05' },
-        @{ Relative = 'engine\7z-official.dll'; Hash = $expectedOfficialSevenZipSha256; Label = 'official 26.06' }
+        @{ Relative = 'engine\7z-official.dll'; Hash = $expectedOfficialSevenZipSha256; Label = 'official 26.06' },
+        @{ Relative = 'engine\7z.sfx'; Hash = $expectedSfxSha256; Label = 'official 26.06 7z.sfx' },
+        @{ Relative = 'engine\7zCon.sfx'; Hash = $expectedSfxConsoleSha256; Label = 'official 26.06 7zCon.sfx' }
     )) {
         $copy = Join-Path $Directory $pin.Relative
         if (-not (Test-Path -LiteralPath $copy -PathType Leaf)) {
@@ -83,6 +95,153 @@ function Copy-RuntimePayload {
         }
         Copy-Item -LiteralPath $_.FullName -Destination $target -Force
     }
+}
+
+function Publish-SelfContainedProject {
+    param(
+        [Parameter(Mandatory = $true)][string]$ProjectPath,
+        [Parameter(Mandatory = $true)][string]$OutputDirectory,
+        [Parameter(Mandatory = $true)][string]$LogName
+    )
+    if (Test-Path -LiteralPath $OutputDirectory) {
+        Remove-Item -LiteralPath $OutputDirectory -Recurse -Force
+    }
+    $logDir = Join-Path $artifactRoot 'verify\logs'
+    if (-not (Test-Path -LiteralPath $logDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+    }
+    $logPath = Join-Path $logDir $LogName
+    if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+        Remove-Item -LiteralPath $logPath -Force
+    }
+    $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+    $env:DOTNET_NOLOGO = '1'
+    $env:DOTNET_CLI_UI_LANGUAGE = 'en'
+    $publishArgs = @(
+        'publish', $ProjectPath, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
+        '-p:DebugType=None', '-p:DebugSymbols=false', '--nologo', '-v:minimal', '-o', $OutputDirectory
+    )
+    $output = & dotnet @publishArgs 2>&1
+    $exitCode = $LASTEXITCODE
+    $text = ($output | ForEach-Object { $_.ToString() }) -join "`r`n"
+    [System.IO.File]::WriteAllText($logPath, $text + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+    if ($exitCode -ne 0) {
+        throw "Self-contained publish failed for '$ProjectPath' with exit code $exitCode. See $logPath"
+    }
+    if ($text -match '(?i)\bwarning\s+(CS|MSB|NETSDK|LNK|C|CA|NU)\d+') {
+        throw "Self-contained publish emitted warning(s) for '$ProjectPath'. See $logPath"
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $OutputDirectory 'coreclr.dll') -PathType Leaf)) {
+        throw "Self-contained publish did not produce coreclr.dll in '$OutputDirectory'."
+    }
+}
+
+function Copy-SelfContainedPublishFiles {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceDirectory,
+        [Parameter(Mandatory = $true)][string]$DestinationDirectory
+    )
+    $sourceRoot = [System.IO.Path]::GetFullPath($SourceDirectory).TrimEnd('\')
+    foreach ($file in @(Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Force)) {
+        $relative = $file.FullName.Substring($sourceRoot.Length + 1)
+        $extension = [System.IO.Path]::GetExtension($relative).ToLowerInvariant()
+        if ($extension -eq '.pdb' -or $extension -eq '.xml' -or $extension -eq '.log' -or $extension -eq '.ps1') { continue }
+        $target = Join-Path $DestinationDirectory $relative
+        $parent = Split-Path -Parent $target
+        if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
+            New-Item -ItemType Directory -Path $parent -Force | Out-Null
+        }
+        Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+    }
+}
+
+function Assert-SelfContainedRuntimeConfig {
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][string]$Label)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Self-contained payload is missing runtimeconfig: $Path"
+    }
+    $config = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+    $options = $config.runtimeOptions
+    if ($null -eq $options -or $null -eq $options.includedFrameworks) {
+        throw "$Label is not self-contained (runtimeconfig has no includedFrameworks): $Path"
+    }
+    $properties = @($options.PSObject.Properties | ForEach-Object { $_.Name })
+    if ($properties -contains 'framework') {
+        throw "$Label still declares a shared framework dependency: $Path"
+    }
+}
+
+function Write-InstallReadme {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Version,
+        [Parameter(Mandatory = $true)][string]$MsiName,
+        [Parameter(Mandatory = $true)][string]$SetupName,
+        [Parameter(Mandatory = $true)][bool]$SelfContained
+    )
+    $title = if ($SelfContained) {
+        "HelloZip $Version (per-user x64 Windows Installer, self-contained with .NET 10 runtime)"
+    } else {
+        "HelloZip $Version (per-user x64 Windows Installer)"
+    }
+    $prerequisite = if ($SelfContained) {
+        'Prerequisite: Windows 10/11 x64 only. The .NET 10 Desktop Runtime (x64) is bundled in this payload; no separate runtime installation is needed.'
+    } else {
+        'Prerequisite: Windows 10/11 x64 and .NET 10 Desktop Runtime (x64).'
+    }
+    $runtimeNote = if ($SelfContained) {
+        'This self-contained variant carries the .NET 10 runtime next to the application files and does not use the machine-wide .NET installation.'
+    } else {
+        'This framework-dependent variant requires the .NET 10 Desktop Runtime (x64) to be installed; use the self-contained installer variant on machines without it.'
+    }
+    $lines = @(
+        $title,
+        ('=' * $title.Length),
+        '',
+        $prerequisite,
+        $runtimeNote,
+        '',
+        'Install',
+        '-------',
+        "Run $MsiName (or $SetupName, which wraps the same MSI).",
+        'The interactive Simplified Chinese wizard lets you choose a custom install folder',
+        '(default: %LOCALAPPDATA%\Programs\HelloZip; per-user, no elevation, no HKLM writes).',
+        'Upgrades remember your previous install folder and place the shell extension under',
+        'shell\<version>\ so upgrading never asks you to restart Explorer.',
+        '',
+        'Silent install / custom directory example:',
+        "  msiexec /i $MsiName /qn INSTALLFOLDER=""D:\Apps\HelloZip""",
+        '',
+        'Integration',
+        '-----------',
+        '- Creates a Start Menu shortcut (HelloZip).',
+        '- Registers the x64 classic Explorer context menu (Windows 11: "Show more options").',
+        '  The modern Windows 11 top-level menu requires MSIX package identity, which this build does not use.',
+        '- Registers per-user file-association capabilities (HelloZip.Archive ProgIDs and 71 extensions)',
+        '  so Windows Settings can offer HelloZip; existing default associations are never changed silently.',
+        '',
+        'Uninstall',
+        '---------',
+        'Use Settings > Apps > HelloZip, or run:',
+        "  msiexec /x $MsiName",
+        'User settings under HKCU\Software\HelloZip are preserved on uninstall and major upgrade.',
+        'Uninstall removes only HelloZip''s own install folder and its subfolders; shared folders such as',
+        '%LOCALAPPDATA%\Programs are never removed, including for custom INSTALLFOLDER locations.',
+        '',
+        'Notes',
+        '-----',
+        'Password-book entries are protected with Windows DPAPI (CurrentUser) before storage.',
+        'The same Windows user on this machine is required to decrypt them.',
+        'Official 7-Zip 26.06 and ZS 26.05 R1 are both required. CAB/LZX is always handled by the official backend.',
+        'Official 7-Zip 26.06 bare SFX stubs (7z.sfx / 7zCon.sfx) are bundled under engine\ for self-extracting .exe archives.',
+        'The standalone console tool hz.exe is installed next to HelloZip.exe. It is not added to PATH automatically;',
+        'run it by full path, or add the application folder to PATH yourself. Use hz.exe --help for commands.',
+        'Archive parsing and extraction run in the bundled isolated HelloZip.Worker.exe process, never in the GUI process.',
+        'Keep HelloZip.Worker.exe together with its DLL/deps/runtimeconfig files and the engine folder.',
+        'No MSIX, no ARM64, no machine-wide or elevated installation is provided.',
+        'See THIRD_PARTY_NOTICES.md, PROVENANCE.md, third_party\ and licenses/ for third-party notices.'
+    )
+    [System.IO.File]::WriteAllText($Path, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
 }
 
 function Assert-HelloZipPortableZip {
@@ -152,6 +311,7 @@ function Assert-HelloZipPortableZip {
     $required = @(
         'HelloZip.exe', 'HelloZip.dll', 'HelloZip.deps.json', 'HelloZip.runtimeconfig.json',
         'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll',
+        'engine\7z.sfx', 'engine\7zCon.sfx',
         'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json',
         'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json',
         'licenses\7z-LICENSE.txt', 'licenses\7z-LICENSE-official.txt', 'THIRD_PARTY_NOTICES.md', 'PROVENANCE.md',
@@ -255,89 +415,6 @@ function Get-HelloZipSha256Lower {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
-function Resolve-HelloZipSignTool {
-    param([string]$Requested)
-    if (-not [string]::IsNullOrWhiteSpace($Requested)) {
-        if (-not (Test-Path -LiteralPath $Requested -PathType Leaf)) {
-            throw "SignTool was not found at '$Requested'."
-        }
-        return (Resolve-Path -LiteralPath $Requested).Path
-    }
-    $command = Get-Command 'signtool.exe' -ErrorAction SilentlyContinue
-    if ($null -ne $command) { return $command.Source }
-    $kitsRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-    if (Test-Path -LiteralPath $kitsRoot -PathType Container) {
-        $candidates = @(Get-ChildItem -LiteralPath $kitsRoot -Directory -ErrorAction SilentlyContinue |
-            Sort-Object Name -Descending |
-            ForEach-Object { Join-Path $_.FullName 'x64\signtool.exe' } |
-            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
-        if ($candidates.Count -gt 0) { return $candidates[0] }
-    }
-    throw 'signtool.exe was not found. Install the Windows SDK or pass -SignTool <path>.'
-}
-
-function Invoke-HelloZipSignFiles {
-    param(
-        [Parameter(Mandatory = $true)][string[]]$Files,
-        [Parameter(Mandatory = $true)][string]$SignToolPath,
-        [Parameter(Mandatory = $true)][string]$Thumbprint,
-        [Parameter(Mandatory = $true)][string]$Timestamp
-    )
-    foreach ($file in $Files) {
-        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
-            throw "Signing target not found: $file"
-        }
-        & $SignToolPath sign /sha1 $Thumbprint /fd SHA256 /tr $Timestamp /td SHA256 $file
-        if ($LASTEXITCODE -ne 0) {
-            throw "signtool sign failed for '$file' (exit code $LASTEXITCODE)."
-        }
-        $signature = Get-AuthenticodeSignature -LiteralPath $file
-        if ($signature.Status -eq 'NotSigned' -or $null -eq $signature.SignerCertificate) {
-            throw "Signing did not produce an Authenticode signature for '$file'."
-        }
-        if ($signature.SignerCertificate.Thumbprint -ne $Thumbprint) {
-            throw "Signed certificate thumbprint mismatch for '$file': expected $Thumbprint, got $($signature.SignerCertificate.Thumbprint)."
-        }
-        if ($signature.Status -ne 'Valid') {
-            Write-Warning "Signature on '$file' is present but chain status is '$($signature.Status)' (expected for a self-signed test certificate)."
-        }
-    }
-}
-
-function Invoke-HelloZipSignBurnBundle {
-    param(
-        [Parameter(Mandatory = $true)][string]$BundlePath,
-        [Parameter(Mandatory = $true)][string]$WixPath,
-        [Parameter(Mandatory = $true)][string]$SignToolPath,
-        [Parameter(Mandatory = $true)][string]$Thumbprint,
-        [Parameter(Mandatory = $true)][string]$Timestamp
-    )
-    # WiX v5 Burn bundles carry an attached container after the engine; signing the final EXE
-    # directly would move the container and make the engine fail to acquire its payload
-    # (0x80070002). Detach the engine, sign it, reattach it, then sign the whole bundle.
-    $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ("hz-burn-sign-" + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $workDir -Force | Out-Null
-    $enginePath = Join-Path $workDir 'engine.exe'
-    $reattachedPath = Join-Path $workDir 'bundle-reattached.exe'
-    try {
-        & $WixPath burn detach $BundlePath -engine $enginePath
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $enginePath -PathType Leaf)) {
-            throw "wix burn detach failed for '$BundlePath' (exit code $LASTEXITCODE)."
-        }
-        Invoke-HelloZipSignFiles -Files @($enginePath) -SignToolPath $SignToolPath -Thumbprint $Thumbprint -Timestamp $Timestamp
-        & $WixPath burn reattach $BundlePath -engine $enginePath -o $reattachedPath
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $reattachedPath -PathType Leaf)) {
-            throw "wix burn reattach failed for '$BundlePath' (exit code $LASTEXITCODE)."
-        }
-        Copy-Item -LiteralPath $reattachedPath -Destination $BundlePath -Force
-        Invoke-HelloZipSignFiles -Files @($BundlePath) -SignToolPath $SignToolPath -Thumbprint $Thumbprint -Timestamp $Timestamp
-    } finally {
-        if (Test-Path -LiteralPath $workDir) {
-            Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    }
-}
-
 function Write-HelloZipPayloadManifest {
     param(
         [Parameter(Mandatory = $true)][string]$PayloadDirectory,
@@ -379,6 +456,25 @@ function Write-HelloZipSha256Sums {
     Move-Item -LiteralPath $temp -Destination $OutputPath -Force
 }
 
+function Get-HelloZipGitBuildState {
+    # Provenance for SIGNING.txt only. Packaging is intentionally NOT blocked on
+    # a clean tree so audit/experiment builds remain possible; release artifacts
+    # must still be rebuilt from a clean commit (docs\RELEASING.md).
+    $state = @{ Commit = ''; Dirty = $null }
+    try {
+        $git = Get-Command 'git.exe' -ErrorAction SilentlyContinue
+        if ($null -eq $git) { return $state }
+        $commit = (& $git.Source -C $root rev-parse HEAD 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-fA-F]{40}$') { return $state }
+        $state.Commit = $commit.ToLowerInvariant()
+        $status = @(& $git.Source -C $root status --porcelain --untracked-files=normal 2>$null)
+        if ($LASTEXITCODE -eq 0) { $state.Dirty = ($status.Count -gt 0) }
+    } catch {
+        # Git metadata is informational; never fail packaging because of it.
+    }
+    return $state
+}
+
 # Version comes from Directory.Build.props so assembly, MSI, Burn EXE and portable ZIP stay aligned.
 [xml]$buildProps = Get-Content -LiteralPath (Join-Path $root 'Directory.Build.props') -Raw -Encoding UTF8
 $expectedVersion = [string]$buildProps.Project.PropertyGroup.Version
@@ -393,6 +489,23 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') {
 }
 if ($Version -ne $expectedVersion) {
     throw "Requested version '$Version' does not match Directory.Build.props version '$expectedVersion'."
+}
+$buildSource = Get-HelloZipGitBuildState
+
+# A clean package build must not let stale current-version manifests make the
+# pre-build Verify run fail because their generated WiX include is gone (or,
+# worse, validate a new include against an old manifest). Drop only those two
+# derived manifests; the subsequent build regenerates both from the real payload.
+if ($Clean) {
+    foreach ($staleManifestName in @(
+        "HelloZip-$Version-x64-manifest.txt",
+        "HelloZip-$Version-x64-selfcontained-manifest.txt"
+    )) {
+        $staleManifest = Join-Path $packageRoot $staleManifestName
+        if (Test-Path -LiteralPath $staleManifest -PathType Leaf) {
+            Remove-Item -LiteralPath $staleManifest -Force
+        }
+    }
 }
 
 $verifyArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'Verify-HelloZip.ps1'))
@@ -413,12 +526,20 @@ if (-not (Test-Path -LiteralPath $cliExe -PathType Leaf)) {
     throw "Release CLI output not found: $cliDir"
 }
 $productVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($appExe).ProductVersion
-if ([string]::IsNullOrWhiteSpace($productVersion) -or $productVersion.Split('+')[0] -ne $Version) {
-    throw "Built app version '$productVersion' does not match package version '$Version'."
+if ($productVersion -ne $Version) {
+    throw "Built app ProductVersion '$productVersion' must equal package version '$Version' exactly (no source-revision suffix; Directory.Build.props sets IncludeSourceRevisionInInformationalVersion=false). Rebuild after changing Directory.Build.props."
 }
 $cliProductVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($cliExe).ProductVersion
-if ([string]::IsNullOrWhiteSpace($cliProductVersion) -or $cliProductVersion.Split('+')[0] -ne $Version) {
-    throw "Built CLI version '$cliProductVersion' does not match package version '$Version'."
+if ($cliProductVersion -ne $Version) {
+    throw "Built CLI ProductVersion '$cliProductVersion' must equal package version '$Version' exactly (no source-revision suffix). Rebuild after changing Directory.Build.props."
+}
+$buildSourceState = 'unknown'
+if ($buildSource.Dirty -eq $true) {
+    $buildSourceState = 'dirty'
+    Write-Warning "Working tree has uncommitted changes (HEAD $($buildSource.Commit)). This run is NOT a release build: commit everything, tag v$Version on the clean commit, then rebuild with -Clean and re-verify the hashes. SIGNING.txt records the source state."
+} elseif ($buildSource.Dirty -eq $false) {
+    $buildSourceState = 'clean'
+    Write-Host "Build source: clean tree at commit $($buildSource.Commit); app ProductVersion=$productVersion (no commit suffix)."
 }
 
 $shellExtDll = Join-Path $root 'artifacts\native\x64\Release\HelloZip.ShellExtension.dll'
@@ -443,6 +564,9 @@ $signingEnabled = -not [string]::IsNullOrWhiteSpace($CertificateThumbprint)
 if (-not $signingEnabled -and -not [string]::IsNullOrWhiteSpace($SignTool)) {
     throw '-SignTool requires -CertificateThumbprint.'
 }
+if ($AllowUntrustedTestCertificate -and -not $signingEnabled) {
+    throw '-AllowUntrustedTestCertificate requires -CertificateThumbprint (it is a test-only signing option).'
+}
 $signToolPath = ''
 if ($signingEnabled) {
     if ([string]::IsNullOrWhiteSpace($TimestampServer)) {
@@ -450,6 +574,27 @@ if ($signingEnabled) {
     }
     $signToolPath = Resolve-HelloZipSignTool -Requested $SignTool
 }
+
+# Known outputs for this version. They are also the exact allow-list used to roll back a
+# failed packaging run so a half-finished build never mixes new binaries with old
+# checksums/disclosures. Nothing outside this list (sources, other versions, logs) is touched.
+$producedMsiPath = Assert-UnderPackageRoot (Join-Path $packageRoot ("HelloZip-$Version-x64.msi")) 'msi package'
+$producedSetupPath = Assert-UnderPackageRoot (Join-Path $packageRoot ("HelloZip-$Version-x64-setup.exe")) 'setup package'
+$producedSelfMsiPath = Assert-UnderPackageRoot (Join-Path $packageRoot ("HelloZip-$Version-x64-selfcontained.msi")) 'self-contained msi package'
+$producedSelfSetupPath = Assert-UnderPackageRoot (Join-Path $packageRoot ("HelloZip-$Version-x64-selfcontained-setup.exe")) 'self-contained setup package'
+$producedManifestPath = Assert-UnderPackageRoot (Join-Path $packageRoot ("HelloZip-$Version-x64-manifest.txt")) 'payload manifest'
+$producedSelfManifestPath = Assert-UnderPackageRoot (Join-Path $packageRoot ("HelloZip-$Version-x64-selfcontained-manifest.txt")) 'self-contained payload manifest'
+$producedSumsPath = Assert-UnderPackageRoot (Join-Path $packageRoot 'SHA256SUMS.txt') 'checksum summary'
+$producedSigningNotePath = Assert-UnderPackageRoot (Join-Path $packageRoot 'SIGNING.txt') 'signing note'
+$producedArtifacts = @(
+    $zipPath, $hashPath,
+    $producedMsiPath, "$producedMsiPath.sha256",
+    $producedSetupPath, "$producedSetupPath.sha256",
+    $producedSelfMsiPath, "$producedSelfMsiPath.sha256",
+    $producedSelfSetupPath, "$producedSelfSetupPath.sha256",
+    $producedManifestPath, $producedSelfManifestPath,
+    $producedSumsPath, $producedSigningNotePath
+)
 
 try {
     New-Item -ItemType Directory -Path $portableStaging -Force | Out-Null
@@ -474,6 +619,7 @@ try {
     $requiredRuntime = @(
         'HelloZip.exe', 'HelloZip.dll', 'HelloZip.deps.json', 'HelloZip.runtimeconfig.json',
         'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll',
+        'engine\7z.sfx', 'engine\7zCon.sfx',
         'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json',
         'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json',
         'licenses\7z-LICENSE.txt', 'licenses\7z-LICENSE-official.txt',
@@ -518,13 +664,21 @@ try {
         '',
         'SFX Note',
         '--------',
-        'The bundled 7z.dll backends do not ship 7z.sfx. To build self-extracting .exe archives,',
-        'provide a genuine PE 7z.sfx module in Advanced Options or place it at engine\7z.sfx.',
+        'Official 7-Zip 26.06 bare SFX stubs are bundled under engine\ (7z.sfx and 7zCon.sfx, pinned by SHA-256),',
+        'so self-extracting .exe archives work without any manual setup. You may still choose another bare PE',
+        '7z.sfx / 7zCon.sfx module in Advanced Options.',
         '',
         'Command line',
         '------------',
         'hz.exe <command> ...     Standalone console CLI (no WPF dependency; run hz.exe --help).',
-        '  Commands: hz l / t / x / a / h / formats; exit codes 0/1/2/3 are documented in help.',
+        '  Commands: hz l / t / x / a / d / rn / combine / h / formats / diag; exit codes 0/1/2/3 are documented in help.',
+        '  Usage: hz l <archive> [--json] | t <archive> | x <archive> [-o <dir>] [--strip] [--overwrite|--skip|--rename]',
+        '         hz a <output> <inputs...> [-f <fmt>] [-m <method>] [-l <level>] [-d <dict>] [-t <threads>] [-v <vol>] [--append|--overwrite]',
+        '         hz d <archive> <index>... | rn <archive> <index> <newRelativePath> | combine <first.001> [-o <output>]',
+        '         hz h <file> [--algo crc32|crc64|sha1|sha256|blake3|xxhash64] | formats [--json] | diag',
+        '  hz a wraps directories/multiple inputs in TAR first for stream formats (.tar.zst etc.); unknown output extensions default to 7z.',
+        '  Each option may be given at most once (short/long aliases are the same option; repeated options exit 2).',
+        '  Human-readable stdout/stderr escapes control and bidi format characters in file names/paths as \xNN/\uNNNN; --json keeps raw strings.',
         'HelloZip.exe <file-or-folder>',
         'HelloZip.exe --open <file-or-folder>',
         'HelloZip.exe --compress <paths...>',
@@ -554,15 +708,10 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $portableStaging 'portable.mode'), "HelloZip portable profile mode`r`n", $utf8NoBom)
 
     if ($signingEnabled) {
-        Write-Host '==> Signing staged application binaries' -ForegroundColor Cyan
-        Invoke-HelloZipSignFiles -Files @(
-            (Join-Path $portableStaging 'HelloZip.exe'),
-            (Join-Path $portableStaging 'HelloZip.dll'),
-            (Join-Path $portableStaging 'HelloZip.Core.dll'),
-            (Join-Path $portableStaging 'hz.exe'),
-            (Join-Path $portableStaging 'HelloZip.Worker.exe'),
-            (Join-Path $portableStaging 'engine\HelloZip.Engine.dll')
-        ) -SignToolPath $signToolPath -Thumbprint $CertificateThumbprint -Timestamp $TimestampServer
+        Write-Host '==> Signing portable staging application binaries (single shared signable list)' -ForegroundColor Cyan
+        Invoke-HelloZipSignPayload -PayloadDirectory $portableStaging -Version $Version `
+            -SignToolPath $signToolPath -Thumbprint $CertificateThumbprint -Timestamp $TimestampServer `
+            -AllowUntrustedTestCertificate:$AllowUntrustedTestCertificate
     }
 
     Write-HelloZipPortablePackage -StagingDirectory $portableStaging -RootName $folderName -ZipPath $zipPath -HashPath $hashPath
@@ -577,9 +726,6 @@ try {
     $shellVersionDir = Join-Path $installerStaging ("shell\$Version")
     New-Item -ItemType Directory -Path $shellVersionDir -Force | Out-Null
     Copy-Item -LiteralPath $shellExtDll -Destination (Join-Path $shellVersionDir 'HelloZip.ShellExtension.dll') -Force
-    if ($signingEnabled) {
-        Invoke-HelloZipSignFiles -Files @((Join-Path $shellVersionDir 'HelloZip.ShellExtension.dll')) -SignToolPath $signToolPath -Thumbprint $CertificateThumbprint -Timestamp $TimestampServer
-    }
     Assert-HelloZipPinnedEngineFiles -Directory $installerStaging
 
     # Ship per-format .ico files under icons\ for Explorer DefaultIcon ProgIDs (MSI only; portable ZIP stays minimal).
@@ -599,87 +745,158 @@ try {
         Copy-Item -LiteralPath $srcIcon -Destination (Join-Path $formatIconDest ($iconKey + '.ico')) -Force
     }
 
-    $installReadmeLines = @(
-        "HelloZip $Version (per-user x64 Windows Installer)",
-        '==================================================',
-        '',
-        'Prerequisite: Windows 10/11 x64 and .NET 10 Desktop Runtime.',
-        '',
-        'Install',
-        '-------',
-        "Run HelloZip-$Version-x64.msi (or HelloZip-$Version-x64-setup.exe, which wraps the same MSI).",
-        'The interactive Simplified Chinese wizard lets you choose a custom install folder',
-        '(default: %LOCALAPPDATA%\Programs\HelloZip; per-user, no elevation, no HKLM writes).',
-        'Upgrades remember your previous install folder and place the shell extension under',
-        'shell\<version>\ so upgrading never asks you to restart Explorer.',
-        '',
-        'Silent install / custom directory example:',
-        "  msiexec /i HelloZip-$Version-x64.msi /qn INSTALLFOLDER=""D:\Apps\HelloZip""",
-        '',
-        'Integration',
-        '-----------',
-        '- Creates a Start Menu shortcut (HelloZip).',
-        '- Registers the x64 classic Explorer context menu (Windows 11: "Show more options").',
-        '  The modern Windows 11 top-level menu requires MSIX package identity, which this build does not use.',
-        '- Registers per-user file-association capabilities (HelloZip.Archive ProgIDs and 71 extensions)',
-        '  so Windows Settings can offer HelloZip; existing default associations are never changed silently.',
-        '',
-        'Uninstall',
-        '---------',
-        'Use Settings > Apps > HelloZip, or run:',
-        "  msiexec /x HelloZip-$Version-x64.msi",
-        'User settings under HKCU\Software\HelloZip are preserved on uninstall and major upgrade.',
-        'Uninstall removes only HelloZip''s own install folder and its subfolders; shared folders such as',
-        '%LOCALAPPDATA%\Programs are never removed, including for custom INSTALLFOLDER locations.',
-        '',
-        'Notes',
-        '-----',
-        'Password-book entries are protected with Windows DPAPI (CurrentUser) before storage.',
-        'The same Windows user on this machine is required to decrypt them.',
-        'Official 7-Zip 26.06 and ZS 26.05 R1 are both required. CAB/LZX is always handled by the official backend.',
-        'The standalone console tool hz.exe is installed next to HelloZip.exe. It is not added to PATH automatically;',
-        'run it by full path, or add the application folder to PATH yourself. Use hz.exe --help for commands.',
-        'Archive parsing and extraction run in the bundled isolated HelloZip.Worker.exe process, never in the GUI process.',
-        'Keep HelloZip.Worker.exe together with its DLL/deps/runtimeconfig files and the engine folder.',
-        'No MSIX, no ARM64, no machine-wide or elevated installation is provided.',
-        'See THIRD_PARTY_NOTICES.md, PROVENANCE.md, third_party\ and licenses/ for third-party notices.'
-    )
-    [System.IO.File]::WriteAllText(
-        (Join-Path $installerStaging 'README-INSTALL.txt'),
-        (($installReadmeLines -join "`r`n") + "`r`n"),
-        $utf8NoBom)
+    Write-InstallReadme -Path (Join-Path $installerStaging 'README-INSTALL.txt') -Version $Version `
+        -MsiName "HelloZip-$Version-x64.msi" -SetupName "HelloZip-$Version-x64-setup.exe" -SelfContained $false
+
+    if ($signingEnabled) {
+        Write-Host '==> Signing framework-dependent installer staging (application binaries + versioned shell extension) before writing the manifest and MSI' -ForegroundColor Cyan
+        Invoke-HelloZipSignPayload -PayloadDirectory $installerStaging -Version $Version `
+            -SignToolPath $signToolPath -Thumbprint $CertificateThumbprint -Timestamp $TimestampServer `
+            -AllowUntrustedTestCertificate:$AllowUntrustedTestCertificate
+    }
 
     $manifestPath = Assert-UnderPackageRoot (Join-Path $packageRoot ("HelloZip-$Version-x64-manifest.txt")) 'payload manifest'
     Write-HelloZipPayloadManifest -PayloadDirectory $installerStaging -ManifestPath $manifestPath -Version $Version
 
     Write-Host ''
-    Write-Host '==> Building MSI and Burn EXE installers (WiX v5)' -ForegroundColor Cyan
-    & $buildInstallersScript -Version $Version -PayloadDir $installerStaging -OutputDirectory $packageRoot
+    Write-Host '==> Building framework-dependent MSI and Burn EXE installers (WiX v5)' -ForegroundColor Cyan
+    $frameworkBuildArgs = @{ Version = $Version; PayloadDir = $installerStaging; OutputDirectory = $packageRoot }
+    if ($signingEnabled) {
+        # Build-HelloZipInstallers signs the MSI before embedding it into the Burn bundle and
+        # signs the resulting Setup EXE. Package must not modify either MSI afterwards.
+        $frameworkBuildArgs.SignTool = $signToolPath
+        $frameworkBuildArgs.CertificateThumbprint = $CertificateThumbprint
+        $frameworkBuildArgs.TimestampServer = $TimestampServer
+        if ($AllowUntrustedTestCertificate) { $frameworkBuildArgs.AllowUntrustedTestCertificate = $true }
+    }
+    & $buildInstallersScript @frameworkBuildArgs
     Write-Host ''
 
     $msiPath = Assert-UnderPackageRoot (Join-Path $packageRoot ("HelloZip-$Version-x64.msi")) 'msi package'
     $setupPath = Assert-UnderPackageRoot (Join-Path $packageRoot ("HelloZip-$Version-x64-setup.exe")) 'setup package'
-    foreach ($artifact in @($zipPath, $msiPath, $setupPath, $manifestPath)) {
+
+    # --- 3. Self-contained installer variant (bundles the .NET 10 Desktop Runtime) ---
+    Write-Host ''
+    Write-Host '==> Publishing self-contained payload (bundled .NET 10 runtime)' -ForegroundColor Cyan
+    $selfContainedStaging = Assert-UnderPackageRoot (Join-Path $stagingBase ($folderName + '-selfcontained-payload')) 'self-contained payload staging'
+    $selfAppPublish = Join-Path $stagingBase 'sc-publish-app'
+    $selfCliPublish = Join-Path $stagingBase 'sc-publish-cli'
+    $selfWorkerPublish = Join-Path $stagingBase 'sc-publish-worker'
+    New-Item -ItemType Directory -Path $selfContainedStaging -Force | Out-Null
+    Publish-SelfContainedProject -ProjectPath $appProj -OutputDirectory $selfAppPublish -LogName 'publish-selfcontained-app.log'
+    Publish-SelfContainedProject -ProjectPath $cliProj -OutputDirectory $selfCliPublish -LogName 'publish-selfcontained-cli.log'
+    Publish-SelfContainedProject -ProjectPath $workerProj -OutputDirectory $selfWorkerPublish -LogName 'publish-selfcontained-worker.log'
+    Copy-SelfContainedPublishFiles -SourceDirectory $selfAppPublish -DestinationDirectory $selfContainedStaging
+    foreach ($name in @('hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json')) {
+        Copy-Item -LiteralPath (Join-Path $selfCliPublish $name) -Destination (Join-Path $selfContainedStaging $name) -Force
+    }
+    foreach ($name in @('HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json')) {
+        Copy-Item -LiteralPath (Join-Path $selfWorkerPublish $name) -Destination (Join-Path $selfContainedStaging $name) -Force
+    }
+    foreach ($relative in $disclosureDocs) {
+        $destination = Join-Path $selfContainedStaging $relative
+        if (-not (Test-Path -LiteralPath $destination -PathType Leaf)) {
+            $source = Join-Path $root $relative
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+                throw "Required provenance/license file not found in repository: $relative"
+            }
+            $parent = Split-Path -Parent $destination
+            if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
+                New-Item -ItemType Directory -Path $parent -Force | Out-Null
+            }
+            Copy-Item -LiteralPath $source -Destination $destination -Force
+        }
+    }
+    $selfShellVersionDir = Join-Path $selfContainedStaging ("shell\$Version")
+    New-Item -ItemType Directory -Path $selfShellVersionDir -Force | Out-Null
+    Copy-Item -LiteralPath $shellExtDll -Destination (Join-Path $selfShellVersionDir 'HelloZip.ShellExtension.dll') -Force
+    $selfFormatIconDest = Join-Path $selfContainedStaging 'icons'
+    New-Item -ItemType Directory -Path $selfFormatIconDest -Force | Out-Null
+    foreach ($iconKey in $referencedIcons) {
+        Copy-Item -LiteralPath (Join-Path $formatIconSource ($iconKey + '.ico')) -Destination (Join-Path $selfFormatIconDest ($iconKey + '.ico')) -Force
+    }
+    Write-InstallReadme -Path (Join-Path $selfContainedStaging 'README-INSTALL.txt') -Version $Version `
+        -MsiName "HelloZip-$Version-x64-selfcontained.msi" -SetupName "HelloZip-$Version-x64-selfcontained-setup.exe" -SelfContained $true
+
+    if ($signingEnabled) {
+        Write-Host '==> Signing self-contained installer staging (application binaries + versioned shell extension) before writing the manifest and MSI' -ForegroundColor Cyan
+        Invoke-HelloZipSignPayload -PayloadDirectory $selfContainedStaging -Version $Version `
+            -SignToolPath $signToolPath -Thumbprint $CertificateThumbprint -Timestamp $TimestampServer `
+            -AllowUntrustedTestCertificate:$AllowUntrustedTestCertificate
+    }
+
+    foreach ($required in @(
+        'HelloZip.exe', 'HelloZip.dll', 'HelloZip.deps.json', 'HelloZip.runtimeconfig.json',
+        'HelloZip.Core.dll', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'System.Private.CoreLib.dll',
+        'PresentationFramework.dll', 'WindowsBase.dll', 'engine\HelloZip.Engine.dll', 'engine\7z.dll',
+        'engine\7z-official.dll', 'engine\7z.sfx', 'engine\7zCon.sfx',
+        'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json',
+        'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json',
+        "shell\$Version\HelloZip.ShellExtension.dll", 'icons\7z.ico', 'icons\zip.ico', 'README-INSTALL.txt',
+        'THIRD_PARTY_NOTICES.md', 'PROVENANCE.md'
+    )) {
+        if (-not (Test-Path -LiteralPath (Join-Path $selfContainedStaging $required) -PathType Leaf)) {
+            throw "Self-contained payload is missing required file: $required"
+        }
+    }
+    Assert-HelloZipPinnedEngineFiles -Directory $selfContainedStaging
+    Assert-SelfContainedRuntimeConfig -Path (Join-Path $selfContainedStaging 'HelloZip.runtimeconfig.json') -Label 'HelloZip.exe'
+    Assert-SelfContainedRuntimeConfig -Path (Join-Path $selfContainedStaging 'hz.runtimeconfig.json') -Label 'hz.exe'
+    Assert-SelfContainedRuntimeConfig -Path (Join-Path $selfContainedStaging 'HelloZip.Worker.runtimeconfig.json') -Label 'HelloZip.Worker.exe'
+    $selfAppConfig = Get-Content -LiteralPath (Join-Path $selfContainedStaging 'HelloZip.runtimeconfig.json') -Raw -Encoding UTF8
+    if ($selfAppConfig -notmatch 'Microsoft\.WindowsDesktop\.App') {
+        throw 'Self-contained HelloZip.runtimeconfig.json does not declare the bundled Microsoft.WindowsDesktop.App runtime.'
+    }
+    $badSelfFiles = @()
+    foreach ($selfFile in @(Get-ChildItem -LiteralPath $selfContainedStaging -Recurse -File -Force)) {
+        $rel = $selfFile.FullName.Substring($selfContainedStaging.Length + 1)
+        if ($rel -match '\.(pdb|xml|log|ps1)$' -or $rel -match '(^|\\)(portable\.mode|README-PORTABLE\.txt)$' -or $rel -ieq 'HelloZip.ShellExtension.dll') {
+            $badSelfFiles += $rel
+        }
+    }
+    if ($badSelfFiles.Count -gt 0) {
+        throw "Self-contained payload contains forbidden files: $($badSelfFiles -join ', ')"
+    }
+    $selfManifestPath = Assert-UnderPackageRoot (Join-Path $packageRoot ("HelloZip-$Version-x64-selfcontained-manifest.txt")) 'self-contained payload manifest'
+    Write-HelloZipPayloadManifest -PayloadDirectory $selfContainedStaging -ManifestPath $selfManifestPath -Version $Version
+
+    Write-Host ''
+    Write-Host '==> Building self-contained MSI and Burn EXE installers (WiX v5)' -ForegroundColor Cyan
+    $selfContainedBuildArgs = @{ Version = $Version; PayloadDir = $selfContainedStaging; OutputDirectory = $packageRoot; SelfContained = $true }
+    if ($signingEnabled) {
+        $selfContainedBuildArgs.SignTool = $signToolPath
+        $selfContainedBuildArgs.CertificateThumbprint = $CertificateThumbprint
+        $selfContainedBuildArgs.TimestampServer = $TimestampServer
+        if ($AllowUntrustedTestCertificate) { $selfContainedBuildArgs.AllowUntrustedTestCertificate = $true }
+    }
+    & $buildInstallersScript @selfContainedBuildArgs
+    Write-Host ''
+
+    $selfMsiPath = Assert-UnderPackageRoot (Join-Path $packageRoot ("HelloZip-$Version-x64-selfcontained.msi")) 'self-contained msi package'
+    $selfSetupPath = Assert-UnderPackageRoot (Join-Path $packageRoot ("HelloZip-$Version-x64-selfcontained-setup.exe")) 'self-contained setup package'
+    foreach ($artifact in @($zipPath, $msiPath, $setupPath, $manifestPath, $selfMsiPath, $selfSetupPath, $selfManifestPath)) {
         if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) {
             throw "Expected package artifact was not produced: $artifact"
         }
     }
     if ($signingEnabled) {
-        Write-Host '==> Signing MSI and Burn Setup EXE' -ForegroundColor Cyan
-        Invoke-HelloZipSignFiles -Files @($msiPath) -SignToolPath $signToolPath -Thumbprint $CertificateThumbprint -Timestamp $TimestampServer
-        $wixToolPath = Join-Path $PSScriptRoot '.tools\wix\wix.exe'
-        if (-not (Test-Path -LiteralPath $wixToolPath -PathType Leaf)) {
-            throw "WiX tool was not found at '$wixToolPath'; it is required to sign the Burn bundle."
+        # The MSI and Setup EXE were signed by Build-HelloZipInstallers: the MSI is signed
+        # BEFORE it is embedded into the Burn bundle. Never re-sign artifacts here, otherwise
+        # the Setup's embedded MSI would no longer match the standalone signed MSI.
+        Write-Host '==> Verifying Authenticode signatures on both MSI/Setup pairs (signed by Build-HelloZipInstallers before Burn embedding)' -ForegroundColor Cyan
+        foreach ($signedArtifact in @($msiPath, $setupPath, $selfMsiPath, $selfSetupPath)) {
+            Assert-HelloZipSignedFile -Path $signedArtifact -Thumbprint $CertificateThumbprint -AllowUntrustedTestCertificate:$AllowUntrustedTestCertificate
         }
-        Invoke-HelloZipSignBurnBundle -BundlePath $setupPath -WixPath $wixToolPath -SignToolPath $signToolPath -Thumbprint $CertificateThumbprint -Timestamp $TimestampServer
     }
 
     # Recompute every per-artifact .sha256 from final bytes (after optional signing) and write the
-    # single summary SHA256SUMS.txt covering ZIP, MSI, Setup EXE and the installer payload manifest.
+    # single summary SHA256SUMS.txt covering ZIP, both MSI/Setup variants and both payload manifests.
     foreach ($pair in @(
         @{ Path = $zipPath; Hash = "$zipPath.sha256" },
         @{ Path = $msiPath; Hash = "$msiPath.sha256" },
-        @{ Path = $setupPath; Hash = "$setupPath.sha256" }
+        @{ Path = $setupPath; Hash = "$setupPath.sha256" },
+        @{ Path = $selfMsiPath; Hash = "$selfMsiPath.sha256" },
+        @{ Path = $selfSetupPath; Hash = "$selfSetupPath.sha256" }
     )) {
         $hash = Get-HelloZipSha256Lower -Path $pair.Path
         $hashLine = "$hash  $([System.IO.Path]::GetFileName($pair.Path))`r`n"
@@ -690,34 +907,97 @@ try {
         [System.IO.Path]::GetFileName($zipPath),
         [System.IO.Path]::GetFileName($msiPath),
         [System.IO.Path]::GetFileName($setupPath),
-        [System.IO.Path]::GetFileName($manifestPath)
+        [System.IO.Path]::GetFileName($manifestPath),
+        [System.IO.Path]::GetFileName($selfMsiPath),
+        [System.IO.Path]::GetFileName($selfSetupPath),
+        [System.IO.Path]::GetFileName($selfManifestPath)
     ) -OutputPath $sumsPath
 
     $signingNotePath = Assert-UnderPackageRoot (Join-Path $packageRoot 'SIGNING.txt') 'signing note'
+    $sourceDescription = "source commit unknown (git metadata unavailable); app ProductVersion $productVersion"
+    if (-not [string]::IsNullOrWhiteSpace($buildSource.Commit)) {
+        $sourceDescription = "source commit $($buildSource.Commit); working tree $buildSourceState; app ProductVersion $productVersion"
+    }
+    $portableSignedList = ($script:HelloZipSignablePayloadRelativePaths -join ', ')
+    $installerSignedList = (($script:HelloZipSignablePayloadRelativePaths + @("shell\$Version\HelloZip.ShellExtension.dll")) -join ', ')
+    $msiName = [System.IO.Path]::GetFileName($msiPath)
+    $setupName = [System.IO.Path]::GetFileName($setupPath)
+    $selfMsiName = [System.IO.Path]::GetFileName($selfMsiPath)
+    $selfSetupName = [System.IO.Path]::GetFileName($selfSetupPath)
+    $zipName = [System.IO.Path]::GetFileName($zipPath)
+    $frameworkManifestName = [System.IO.Path]::GetFileName($manifestPath)
+    $selfManifestName = [System.IO.Path]::GetFileName($selfManifestPath)
     if ($signingEnabled) {
+        $signedStatus = if ($AllowUntrustedTestCertificate) {
+            "HelloZip $Version Authenticode signing status: SIGNED WITH UNTRUSTED TEST CERTIFICATE - NOT FOR RELEASE"
+        } else {
+            "HelloZip $Version Authenticode signing status: SIGNED"
+        }
         $signingNote = @(
-            "HelloZip $Version Authenticode signing status: SIGNED",
+            $signedStatus,
             "Certificate thumbprint (SHA-1): $CertificateThumbprint",
-            "Digest: SHA256; timestamp server: $TimestampServer",
-            "Signed files: staged HelloZip.exe/HelloZip.dll/HelloZip.Core.dll/hz.exe/HelloZip.Worker.exe/engine\HelloZip.Engine.dll/shell\$Version\HelloZip.ShellExtension.dll, plus $([System.IO.Path]::GetFileName($msiPath)) and $([System.IO.Path]::GetFileName($setupPath)).",
-            'Verify with: Get-AuthenticodeSignature <file> (Status must be Valid on a machine trusting the certificate).'
+            "Digest: SHA256; RFC 3161 timestamp server: $TimestampServer",
+            "Build provenance: $sourceDescription (no source-revision suffix is embedded; Directory.Build.props sets IncludeSourceRevisionInInformationalVersion=false).",
+            "Signed installer containers: $msiName, $setupName, $selfMsiName, $selfSetupName.",
+            "Each Setup EXE embeds the exact signed MSI of its own variant: the MSI is signed before the Burn bundle is built and is not modified afterwards ($msiName is embedded in $setupName; $selfMsiName is embedded in $selfSetupName).",
+            "Signed project binaries in the portable ZIP ($zipName; the ZIP container itself is not Authenticode-signed): $portableSignedList.",
+            "Signed project binaries in the framework-dependent MSI payload ($frameworkManifestName): $installerSignedList.",
+            "Signed project binaries in the self-contained MSI payload ($selfManifestName): $installerSignedList.",
+            "NOT signed by this certificate (outside its signing scope): engine\7z.dll (7-Zip ZS) and engine\7z-official.dll (official 7-Zip), engine\7z.sfx and engine\7zCon.sfx (official bare SFX stubs), and in the self-contained payload the bundled .NET runtime files. Their integrity is covered only by the payload manifest / SHA256SUMS.txt and any upstream signatures they already carry.",
+            'NOT Authenticode-signed: non-PE payload files (JSON configuration, icons, licenses, notices, README files, payload manifests), SHA256SUMS.txt, the per-artifact .sha256 files and this SIGNING.txt.'
         )
+        if ($AllowUntrustedTestCertificate) {
+            $signingNote += 'CERTIFICATE TRUST: UNTRUSTED TEST CERTIFICATE - NOT FOR RELEASE. -AllowUntrustedTestCertificate was explicitly set; the certificate chain is not trusted on this machine and only NotTrusted/UnknownError from that test certificate was accepted. Do not publish or distribute these artifacts. Re-run with a trusted release certificate and WITHOUT -AllowUntrustedTestCertificate.'
+            $signingNote += 'Verify with: Get-AuthenticodeSignature <file>; these test signatures are expected to report NotTrusted/UnknownError (not Valid), which is why this file is explicitly marked UNTRUSTED / NOT FOR RELEASE.'
+        } else {
+            $signingNote += 'Certificate trust: every verified signature had Authenticode Status=Valid (trusted chain, matching file hash and valid certificate) on the build machine.'
+            $signingNote += 'Verify with: Get-AuthenticodeSignature <file> (Status must be Valid on a machine trusting the certificate).'
+        }
     } else {
         $signingNote = @(
             "HelloZip $Version Authenticode signing status: UNSIGNED",
-            'These artifacts were built from source without Authenticode code signing.',
+            "These artifacts ($zipName, $msiName, $setupName, $selfMsiName, $selfSetupName) were built from source without Authenticode code signing.",
+            ('No project-owned payload binary was signed either: HelloZip.exe, HelloZip.dll, HelloZip.Core.dll, hz.exe, hz.dll, HelloZip.Worker.exe, HelloZip.Worker.dll, engine\HelloZip.Engine.dll and shell\' + $Version + '\HelloZip.ShellExtension.dll (installer payloads only).'),
+            'Third-party engine files (engine\7z.dll, engine\7z-official.dll, engine\7z.sfx, engine\7zCon.sfx) and bundled .NET runtime files were not signed by this build. The portable ZIP container, manifests and checksum texts are not Authenticode-signed.',
+            "Build provenance: $sourceDescription (no source-revision suffix is embedded; IncludeSourceRevisionInInformationalVersion=false).",
             'Verify integrity with SHA256SUMS.txt (and the per-artifact .sha256 files) before running.',
             'Maintainers: re-run tools\Package-HelloZip.ps1 with -CertificateThumbprint <sha1> (and optional -SignTool/-TimestampServer) to produce signed artifacts.'
         )
     }
     [System.IO.File]::WriteAllText($signingNotePath, (($signingNote -join "`r`n") + "`r`n"), $utf8NoBom)
     if ($signingEnabled) {
-        Write-Host "Signing: signed with certificate $CertificateThumbprint (SHA256 + timestamp)" -ForegroundColor Green
+        if ($AllowUntrustedTestCertificate) {
+            Write-Warning "Signing: UNTRUSTED TEST CERTIFICATE $CertificateThumbprint - NOT FOR RELEASE (recorded in SIGNING.txt). Use a trusted release certificate without -AllowUntrustedTestCertificate."
+        } else {
+            Write-Host "Signing: signed with certificate $CertificateThumbprint (SHA256 + timestamp; all signatures Valid)" -ForegroundColor Green
+        }
     } else {
         Write-Host 'Signing: UNSIGNED (disclosed in SIGNING.txt; SHA-256 published in SHA256SUMS.txt)' -ForegroundColor Yellow
     }
     Write-Host "Checksum summary: $sumsPath"
-    Write-Host "Payload manifest: $manifestPath"
+    Write-Host "Payload manifest (framework-dependent): $manifestPath"
+    Write-Host "Payload manifest (self-contained): $selfManifestPath"
+} catch {
+    # Failure atomicity: never leave a partial package (new ZIP/MSI/Setup beside old
+    # checksums/manifests/SIGNING.txt) for this version. Remove only the explicit
+    # current-version outputs listed in $producedArtifacts; never touch sources, logs,
+    # other versions or unrelated files. The original exception is rethrown below.
+    $cleanupFailures = New-Object System.Collections.ArrayList
+    foreach ($artifactPath in @($producedArtifacts)) {
+        if (Test-Path -LiteralPath $artifactPath -PathType Leaf) {
+            try {
+                Remove-Item -LiteralPath $artifactPath -Force -ErrorAction Stop
+            } catch {
+                [void]$cleanupFailures.Add("$([System.IO.Path]::GetFileName($artifactPath)): $($_.Exception.Message)")
+            }
+        }
+    }
+    if ($cleanupFailures.Count -gt 0) {
+        Write-Warning ("Packaging failed, and some current-version outputs could not be removed: " + ($cleanupFailures -join '; '))
+    } else {
+        Write-Warning 'Packaging failed; removed current-version package outputs (.zip/.msi/.exe/.sha256/manifests/SHA256SUMS.txt/SIGNING.txt). Fix the error and re-run Package-HelloZip.ps1; no partial package remains for this version.'
+    }
+    throw
 } finally {
     if (Test-Path -LiteralPath $stagingBase) {
         $resolvedStaging = (Resolve-Path -LiteralPath $stagingBase).Path

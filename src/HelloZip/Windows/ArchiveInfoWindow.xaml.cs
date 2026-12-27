@@ -13,6 +13,8 @@ public partial class ArchiveInfoWindow : Window
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        // The info card scrolls in the star row; the Close button stays fixed in the footer.
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         Owner = owner;
         PathText.Text = path;
         FormatText.Text = formatName;

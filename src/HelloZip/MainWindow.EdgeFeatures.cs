@@ -439,13 +439,17 @@ public partial class MainWindow
             return string.IsNullOrEmpty(_sessionController.ArchivePassword) ? null : _sessionController.ArchivePassword;
         if (!string.IsNullOrEmpty(_sessionController.ArchivePassword))
             return _sessionController.ArchivePassword;
-        var entered = TextInputDialog.Prompt(
-            DialogOwner, LocalizationService.T("Common.PasswordRequiredTitle", "需要密码"),
-            LocalizationService.F("Msg.ArchiveNeedsPasswordModify", "压缩包“{0}”包含加密内容，请输入密码以继续修改：", Path.GetFileName(_sessionController.ArchivePath)),
-            isPassword: true);
+        var title = LocalizationService.T("Common.PasswordRequiredTitle", "需要密码");
+        var message = LocalizationService.F("Msg.ArchiveNeedsPasswordModify", "压缩包“{0}”包含加密内容，请输入密码以继续修改：", Path.GetFileName(_sessionController.ArchivePath));
+        var entered = PasswordPromptOverride is { } prompt
+            ? prompt(title, message)
+            : TextInputDialog.Prompt(DialogOwner, title, message, isPassword: true);
         if (entered is null)
             return string.Empty; // cancelled sentinel distinct from null (no password needed)
-        _sessionController.ArchivePassword = entered;
+        // Deliberately NOT cached here. The mutation may still reject this password (data-only
+        // encrypted archives reopen for listing without one, so a successful reopen is not proof).
+        // Every caller feeds the value through SelectPasswordForReopenAfterMutation: only a
+        // successful mutation/reopen writes it into ArchivePassword; a failure clears it.
         return entered;
     }
 
@@ -469,6 +473,21 @@ public partial class MainWindow
             return string.Empty; // cancelled sentinel distinct from null (no password needed)
         _sessionController.ArchivePassword = entered;
         return entered;
+    }
+
+    /// <summary>
+    /// Throws a clear IOException after Extract returns when one or more synchronous
+    /// FileCommitted callbacks failed to write the archive's Zone.Identifier stream. The counter
+    /// is checked after the engine call because the native bridge is not guaranteed to propagate
+    /// an exception thrown inside a callback (Worker-03 fixed the host path, but a local count is
+    /// reliable for the in-process engine as well and never loses a failure).
+    /// </summary>
+    internal static void ThrowIfZonePropagationFailed(int failedCount)
+    {
+        if (failedCount > 0)
+            throw new IOException(LocalizationService.F(
+                "Zone.PropagationFailed",
+                "有 {0} 个已解压文件未能写入来源区域标记（Zone.Identifier），操作已中止。", failedCount));
     }
 
     private void FileList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -622,6 +641,7 @@ public partial class MainWindow
                     var pwdProvider = string.IsNullOrEmpty(password) ? null : new Func<string?>(() => password);
                     var committed = new List<string>();
                     var committedLock = new object();
+                    var zoneFailures = 0;
                     try
                     {
                         using (var arc = engine.OpenArchive(archivePath, pwdProvider))
@@ -636,11 +656,17 @@ public partial class MainWindow
                                     {
                                         lock (committedLock)
                                             committed.Add(path);
-                                        zonePropagator.Propagate(path);
+                                        var failed = zonePropagator.Propagate(path);
+                                        if (failed > 0)
+                                            Interlocked.Add(ref zoneFailures, failed);
                                     },
                                 },
+                                FileCommittedSynchronous = zonePropagator.IsActive,
                             });
                         }
+                        // Checked after Extract returns: the native bridge may swallow callback
+                        // exceptions, but the synchronous callback's failure count cannot be lost.
+                        ThrowIfZonePropagationFailed(Volatile.Read(ref zoneFailures));
                         string extractedPath;
                         lock (committedLock)
                             extractedPath = committed.FirstOrDefault() ?? Path.Combine(tempRoot, rel);
@@ -708,7 +734,9 @@ public partial class MainWindow
                     else
                         files.Add((entry, displayRel));
                 }
-                foreach (var folder in folders.OrderBy(f => f.Name.Count(c => c == '\\')))
+                foreach (var folder in folders
+                             .OrderBy(f => f.Name.Count(c => c == '/'))
+                             .ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
                     AddDirectory(folder.Name, folder.Modified);
                 foreach (var file in files)
                     AddEntry(file.Entry, file.Name);
@@ -740,13 +768,17 @@ public partial class MainWindow
     {
         if (_splitMenuItem is not null && _combineMenuItem is not null)
         {
-            var fs = _sessionController.Mode == ViewMode.FileSystem;
+            var mode = _sessionController.Mode;
+            var fs = mode == ViewMode.FileSystem;
             var singleFile = fs && selected.Count == 1 && !selected[0].IsDirectory;
-            var isFirstVolume = singleFile && selected[0].Name.EndsWith(".001", StringComparison.OrdinalIgnoreCase);
+            var isFirstVolume = singleFile && FileSelectionRules.IsFirstVolume(selected[0].Name);
+            var infos = SelectionInfos(selected);
+            var canSplit = FileSelectionRules.CanSplit(mode, infos, singleFile ? selected[0].Name : null);
+            var canCombine = FileSelectionRules.CanCombine(mode, infos, singleFile ? selected[0].Name : null);
             _splitMenuItem.Visibility = singleFile && !isFirstVolume ? Visibility.Visible : Visibility.Collapsed;
-            _splitMenuItem.IsEnabled = singleFile && !isFirstVolume;
+            _splitMenuItem.IsEnabled = canSplit && singleFile && !isFirstVolume;
             _combineMenuItem.Visibility = isFirstVolume ? Visibility.Visible : Visibility.Collapsed;
-            _combineMenuItem.IsEnabled = isFirstVolume;
+            _combineMenuItem.IsEnabled = canCombine;
         }
         if (_externalEditMenuItem is null || _externalDiffMenuItem is null || _externalToolsSeparator is null)
             return;
@@ -788,7 +820,8 @@ public partial class MainWindow
             var passwordProvider = string.IsNullOrEmpty(attemptPassword) ? null : new Func<string?>(() => attemptPassword);
             var committed = new List<string>();
             var committedLock = new object();
-            var progress = new ProgressWindow(
+            var zoneFailures = 0;
+            var progress = CreateEngineProgressWindow(
                 this, LocalizationService.T("Tool.PreparingTitle", "正在准备文件"), item.Name,
                 ctx =>
                 {
@@ -805,10 +838,14 @@ public partial class MainWindow
                             {
                                 lock (committedLock)
                                     committed.Add(path);
-                                zonePropagator.Propagate(path);
+                                var failed = zonePropagator.Propagate(path);
+                                if (failed > 0)
+                                    Interlocked.Add(ref zoneFailures, failed);
                             },
                         },
+                        FileCommittedSynchronous = zonePropagator.IsActive,
                     });
+                    ThrowIfZonePropagationFailed(Volatile.Read(ref zoneFailures));
                     return Task.CompletedTask;
                 });
             if (progress.Run())
@@ -1017,6 +1054,9 @@ public partial class MainWindow
                 : LocalizationService.T("Main.ModeFileBrowse", "文件浏览");
         }
         UpdateSortHeaders();
+        // The properties action is labelled "Archive info" while browsing an archive; re-apply
+        // that context-sensitive header after a language/theme refresh.
+        UpdateMenuStates();
     }
 
     private void UpdateMoreMenuLabels()

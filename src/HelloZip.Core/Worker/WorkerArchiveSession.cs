@@ -59,14 +59,17 @@ internal sealed class WorkerArchiveSession : IArchiveSession
                 count = WorkerProtocol.EntryBatchSize,
             }, null));
             var batch = batchElement.Deserialize<WorkerEntryBatch>(WorkerProtocol.JsonOptions)
-                ?? throw new HelloZipException("引擎工作进程返回了无效的条目批次。", unchecked((int)0x80004005));
+                ?? throw new HelloZipException(CoreText.L("引擎工作进程返回了无效的条目批次。", "The engine worker returned an invalid entry batch."), unchecked((int)0x80004005));
             if (batch.Entries.Count == 0) break;
             result.AddRange(batch.Entries);
             if (batch.Total > 0 && result.Count >= batch.Total) break;
         }
         if (result.Count != _count)
             throw new HelloZipException(
-                $"引擎工作进程返回的条目数量不一致（期望 {_count}，实际 {result.Count}）。",
+                CoreText.F(
+                    "引擎工作进程返回的条目数量不一致（期望 {0}，实际 {1}）。",
+                    "The engine worker returned an inconsistent entry count (expected {0}, got {1}).",
+                    _count, result.Count),
                 unchecked((int)0x80004005));
         return result;
     }
@@ -90,6 +93,7 @@ internal sealed class WorkerArchiveSession : IArchiveSession
         var initialPaused = control?.IsPaused == true;
         var initialCanceled = control?.IsCancellationRequested == true;
         var callbacks = CreateCallbacks(options.Callbacks);
+        var hasCommittedCallback = options.Callbacks?.FileCommitted is not null;
         Run(engine.SendOperationAsync(
             control, controlId, initialPaused, initialCanceled, "extract",
             new
@@ -105,7 +109,9 @@ internal sealed class WorkerArchiveSession : IArchiveSession
                 askPassword = options.Callbacks?.PasswordProvider is not null,
                 askOverwrite = options.Callbacks?.Overwrite is not null,
                 reportProgress = options.Callbacks?.Progress is not null,
-                reportFileCommitted = options.Callbacks?.FileCommitted is not null,
+                reportFileCommitted = hasCommittedCallback && options.FileCommittedSynchronous,
+                batchFileCommitted = hasCommittedCallback && !options.FileCommittedSynchronous,
+                heartbeat = true,
             },
             callbacks));
     }
@@ -138,6 +144,7 @@ internal sealed class WorkerArchiveSession : IArchiveSession
                 askOverwrite = options.Callbacks?.Overwrite is not null,
                 reportProgress = options.Callbacks?.Progress is not null,
                 reportFileCommitted = false,
+                heartbeat = true,
             },
             callbacks));
     }
@@ -157,7 +164,9 @@ internal sealed class WorkerArchiveSession : IArchiveSession
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0 || engine is null, nameof(WorkerArchiveSession));
         if (!engine!.IsGenerationAlive(_connectionGeneration))
             throw new HelloZipException(
-                "归档会话已失效：引擎工作进程已重启，请重新打开归档。",
+                CoreText.L(
+                    "归档会话已失效：引擎工作进程已重启，请重新打开归档。",
+                    "The archive session is no longer valid: the engine worker restarted; reopen the archive."),
                 unchecked((int)0x80070006));
         return engine;
     }

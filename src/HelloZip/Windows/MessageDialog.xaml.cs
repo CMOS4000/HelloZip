@@ -11,6 +11,7 @@ public partial class MessageDialog : Window
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         Title = title;
         TitleText.Text = title;
         MessageText.Text = message;
@@ -28,6 +29,7 @@ public partial class MessageDialog : Window
         {
             CancelButton.Content = cancelText;
         }
+        Loaded += (_, _) => PrimaryButton.Focus();
     }
 
     /// <summary>Supplies the diagnostic text shown by the "copy diagnostics" button on error dialogs.</summary>

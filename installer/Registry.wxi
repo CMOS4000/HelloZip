@@ -5,84 +5,12 @@
       <Component Id="InstallLocationState" Guid="{A1B66D9E-3E84-49C5-B2D7-48D3C27A9E11}">
         <RegistryValue Root="HKCU" Key="Software\HelloZip\InstallerState" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string" KeyPath="yes" />
       </Component>
-      <Component Id="ShellIntegration" Guid="{98E138CA-B634-4709-8212-5DCD002D33FF}">
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551001}" Value="HelloZip Root Menu" Type="string" KeyPath="yes" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551001}\InprocServer32" Value="[INSTALLFOLDER]shell\$(var.Version)\HelloZip.ShellExtension.dll" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551001}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551002}" Value="HelloZip Open" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551002}\InprocServer32" Value="[INSTALLFOLDER]shell\$(var.Version)\HelloZip.ShellExtension.dll" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551002}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551003}" Value="HelloZip Test" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551003}\InprocServer32" Value="[INSTALLFOLDER]shell\$(var.Version)\HelloZip.ShellExtension.dll" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551003}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551004}" Value="HelloZip Smart Extract" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551004}\InprocServer32" Value="[INSTALLFOLDER]shell\$(var.Version)\HelloZip.ShellExtension.dll" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551004}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551005}" Value="HelloZip Smart Extract To Folder" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551005}\InprocServer32" Value="[INSTALLFOLDER]shell\$(var.Version)\HelloZip.ShellExtension.dll" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551005}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551006}" Value="HelloZip Compress" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551006}\InprocServer32" Value="[INSTALLFOLDER]shell\$(var.Version)\HelloZip.ShellExtension.dll" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551006}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551007}" Value="HelloZip Hash" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551007}\InprocServer32" Value="[INSTALLFOLDER]shell\$(var.Version)\HelloZip.ShellExtension.dll" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551007}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip" Value="HelloZip" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip" Name="MUIVerb" Value="HelloZip" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551001}" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip" Name="MultiSelectModel" Value="Player" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.01.Open" Value="HelloZip Open" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.01.Open" Name="MUIVerb" Value="HelloZip Open" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.01.Open" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551002}" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.01.Open" Name="MultiSelectModel" Value="Player" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.02.Test" Value="HelloZip Test" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.02.Test" Name="MUIVerb" Value="HelloZip Test" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.02.Test" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551003}" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.02.Test" Name="MultiSelectModel" Value="Player" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.03.SmartExtract" Value="HelloZip Smart Extract" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.03.SmartExtract" Name="MUIVerb" Value="HelloZip Smart Extract" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.03.SmartExtract" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551004}" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.03.SmartExtract" Name="MultiSelectModel" Value="Player" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.04.SmartExtractToFolder" Value="HelloZip Smart Extract To Folder" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.04.SmartExtractToFolder" Name="MUIVerb" Value="HelloZip Smart Extract To Folder" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.04.SmartExtractToFolder" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551005}" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.04.SmartExtractToFolder" Name="MultiSelectModel" Value="Player" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.05.Compress" Value="HelloZip Compress" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.05.Compress" Name="MUIVerb" Value="HelloZip Compress" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.05.Compress" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551006}" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.05.Compress" Name="MultiSelectModel" Value="Player" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.06.Hash" Value="HelloZip Hash" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.06.Hash" Name="MUIVerb" Value="HelloZip Hash" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.06.Hash" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551007}" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\HelloZip.06.Hash" Name="MultiSelectModel" Value="Player" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip" Value="HelloZip" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip" Name="MUIVerb" Value="HelloZip" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551001}" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip" Name="MultiSelectModel" Value="Player" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.01.Open" Value="HelloZip Open" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.01.Open" Name="MUIVerb" Value="HelloZip Open" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.01.Open" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551002}" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.01.Open" Name="MultiSelectModel" Value="Player" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.02.Test" Value="HelloZip Test" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.02.Test" Name="MUIVerb" Value="HelloZip Test" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.02.Test" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551003}" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.02.Test" Name="MultiSelectModel" Value="Player" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.03.SmartExtract" Value="HelloZip Smart Extract" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.03.SmartExtract" Name="MUIVerb" Value="HelloZip Smart Extract" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.03.SmartExtract" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551004}" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.03.SmartExtract" Name="MultiSelectModel" Value="Player" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.04.SmartExtractToFolder" Value="HelloZip Smart Extract To Folder" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.04.SmartExtractToFolder" Name="MUIVerb" Value="HelloZip Smart Extract To Folder" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.04.SmartExtractToFolder" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551005}" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.04.SmartExtractToFolder" Name="MultiSelectModel" Value="Player" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.05.Compress" Value="HelloZip Compress" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.05.Compress" Name="MUIVerb" Value="HelloZip Compress" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.05.Compress" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551006}" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.05.Compress" Name="MultiSelectModel" Value="Player" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.06.Hash" Value="HelloZip Hash" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.06.Hash" Name="MUIVerb" Value="HelloZip Hash" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.06.Hash" Name="ExplorerCommandHandler" Value="{6f2d8c10-3a41-4b9e-9c11-417209551007}" Type="string" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\HelloZip.06.Hash" Name="MultiSelectModel" Value="Player" Type="string" />
+      <Component Id="ShellContextMenu" Guid="{6C1F9B42-2E7A-4D5B-A3C9-7F0E5A8B1D24}">
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551008}" Value="HelloZip Context Menu" Type="string" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551008}\InprocServer32" Value="[INSTALLFOLDER]shell\$(var.Version)\HelloZip.ShellExtension.dll" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551008}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shellex\ContextMenuHandlers\HelloZip" Value="{6f2d8c10-3a41-4b9e-9c11-417209551008}" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shellex\ContextMenuHandlers\HelloZip" Value="{6f2d8c10-3a41-4b9e-9c11-417209551008}" Type="string" />
       </Component>
       <Component Id="FileAssociations" Guid="{CAEBE343-9D1B-43AD-AC1D-FA339632051F}">
         <RegistryValue Root="HKCU" Key="Software\Classes\HelloZip.Archive" Value="HelloZip Archive" Type="string" KeyPath="yes" />

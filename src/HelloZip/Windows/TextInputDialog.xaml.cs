@@ -12,6 +12,9 @@ public partial class TextInputDialog : Window
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        // Small confirmation dialog: its prompt scrolls only when a large font/short work area
+        // needs it; OK/Cancel stay fixed in the footer.
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         _isPassword = isPassword;
         _allowEmpty = allowEmpty;
         Title = title;
@@ -43,6 +46,18 @@ public partial class TextInputDialog : Window
 
     public string Value => _isPassword ? PasswordInput.Password : InputBox.Text.Trim();
 
+    /// <summary>
+    /// Name fields must not be blank. Passwords are taken verbatim (the same values the Create
+    /// dialog accepts), so a password made only of spaces is valid; only a truly empty password
+    /// is rejected when the caller did not allow an empty value.
+    /// </summary>
+    internal static bool IsAcceptedInput(string? value, bool isPassword, bool allowEmpty)
+    {
+        if (allowEmpty)
+            return true;
+        return isPassword ? !string.IsNullOrEmpty(value) : !string.IsNullOrWhiteSpace(value);
+    }
+
     public static string? Prompt(
         Window? owner, string title, string label, string initialValue = "",
         bool isPassword = false, bool allowEmpty = false)
@@ -55,7 +70,7 @@ public partial class TextInputDialog : Window
     private void Primary_Click(object sender, RoutedEventArgs e)
     {
         // Validate before setting DialogResult: a closed WPF window cannot be shown again.
-        if (!_allowEmpty && string.IsNullOrWhiteSpace(Value))
+        if (!IsAcceptedInput(Value, _isPassword, _allowEmpty))
         {
             MessageDialog.Error(this, LocalizationService.T("Common.EmptyNotAllowed", "内容不能为空。"), Title);
             return;

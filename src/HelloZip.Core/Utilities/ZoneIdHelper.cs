@@ -82,7 +82,18 @@ public static class ZoneIdHelper
     public const int MaxZoneStreamBytes = 64 * 1024;
     private const int ErrorFileNotFound = 2;
     private const int ErrorPathNotFound = 3;
+    private const int ErrorInvalidFunction = 1;
     private const int ErrorNotSupported = 50;
+    private const int ErrorInvalidName = 123;
+
+    /// <summary>
+    /// True when opening "&lt;file&gt;:Zone.Identifier" failed because no such stream exists (or the
+    /// volume does not support alternate data streams at all), as opposed to a real read error.
+    /// FAT32/exFAT reject the ADS path with ERROR_INVALID_NAME (123); some redirectors use
+    /// ERROR_NOT_SUPPORTED (50) or ERROR_INVALID_FUNCTION (1). Everything else stays reportable.
+    /// </summary>
+    internal static bool IsMissingZoneStreamError(int error)
+        => error is ErrorFileNotFound or ErrorPathNotFound or ErrorNotSupported or ErrorInvalidFunction or ErrorInvalidName;
 
     /// <summary>
     /// Reads the file's Zone.Identifier stream. Returns null when the stream does not exist
@@ -99,9 +110,11 @@ public static class ZoneIdHelper
         if (handle == InvalidHandle || handle == 0)
         {
             var error = Marshal.GetLastWin32Error();
-            if (error is ErrorFileNotFound or ErrorPathNotFound or ErrorNotSupported)
+            if (IsMissingZoneStreamError(error))
                 return null;
-            throw new IOException($"无法读取 Zone.Identifier 流（Win32 错误 {error}）：{filePath}");
+            throw new IOException(CoreText.F(
+                "无法读取 Zone.Identifier 流（Win32 错误 {0}）：{1}",
+                "Could not read the Zone.Identifier stream (Win32 error {0}): {1}", error, filePath));
         }
         try
         {
@@ -112,7 +125,9 @@ public static class ZoneIdHelper
                 if (!ReadFile(handle, buffer, (uint)buffer.Length, out var read, 0))
                 {
                     var error = Marshal.GetLastWin32Error();
-                    throw new IOException($"读取 Zone.Identifier 流失败（Win32 错误 {error}）：{filePath}");
+                    throw new IOException(CoreText.F(
+                        "读取 Zone.Identifier 流失败（Win32 错误 {0}）：{1}",
+                        "Reading the Zone.Identifier stream failed (Win32 error {0}): {1}", error, filePath));
                 }
                 if (read == 0)
                     break;
@@ -300,6 +315,13 @@ public sealed class ZoneIdPropagator
     }
 
     /// <summary>
+    /// True when <see cref="Propagate"/> can actually mark files: an archive zone stream was
+    /// found, or reading it failed and every file must report a failure. False means the
+    /// propagator is a pure no-op, so callers can skip per-file callbacks entirely.
+    /// </summary>
+    public bool IsActive => _mode != 0 && (_zoneReadFailed || _zoneBytes is not null);
+
+    /// <summary>
     /// Propagates the cached zone bytes to one committed file. Returns 0 when the file was marked,
     /// skipped (mode 0, no zone stream, filtered extension, directory, or a duplicate path seen
     /// earlier on this instance), and 1 when marking failed (invalid/missing path, reparse point,
@@ -309,27 +331,32 @@ public sealed class ZoneIdPropagator
     {
         if (_mode == 0)
             return 0;
+
+        string? fullPath = null;
+        if (!string.IsNullOrWhiteSpace(filePath))
+        {
+            try { fullPath = Path.GetFullPath(filePath); }
+            catch { fullPath = null; }
+        }
+        // Mode 2 only marks eligible extensions. Apply that filter before looking at the
+        // archive's stream-read state, so a plain .txt is never counted as a failure merely
+        // because the archive's volume has no ADS (or the archive stream could not be read).
+        if (_mode == 2 && (fullPath is null || !ZoneIdHelper.IsMode2Extension(Path.GetExtension(fullPath))))
+            return 0;
+        // Pure no-op (no zone stream to propagate and no read failure): nothing is counted and
+        // nothing needs to be remembered.
+        if (_zoneBytes is null && !_zoneReadFailed)
+            return 0;
+        // Dedupe before counting a failure: submitting the same path again must not add a
+        // second failure when the archive's zone stream could not be read.
+        if (fullPath is not null && !_seen.TryAdd(fullPath, 0))
+            return 0;
         if (_zoneReadFailed)
             return 1;
         if (_zoneBytes is null)
-            return 0;
-        if (string.IsNullOrWhiteSpace(filePath))
+            return 0; // defensive: unreachable after the no-op check above
+        if (fullPath is null)
             return 1;
-
-        string fullPath;
-        try
-        {
-            fullPath = Path.GetFullPath(filePath);
-        }
-        catch
-        {
-            return 1;
-        }
-        if (!_seen.TryAdd(fullPath, 0))
-            return 0;
-
-        if (_mode == 2 && !ZoneIdHelper.IsMode2Extension(Path.GetExtension(fullPath)))
-            return 0;
 
         try
         {

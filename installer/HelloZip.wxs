@@ -10,8 +10,10 @@
            Language="2052"
            Compressed="yes"
            InstallerVersion="500">
-    <!-- HelloZip is framework-dependent: refuse to install on machines without the
-         .NET 10 Desktop Runtime (x64) and point the user at the official download page. -->
+    <!-- The framework-dependent variant refuses to install on machines without the
+         .NET 10 Desktop Runtime (x64) and points the user at the official download page.
+         The self-contained variant bundles the runtime and skips this prerequisite. -->
+    <?if $(var.SelfContained) = "0" ?>
     <netfx:DotNetCompatibilityCheck Property="DOTNETDESKTOPRUNTIME"
                                     RuntimeType="desktop"
                                     Platform="x64"
@@ -19,6 +21,7 @@
                                     RollForward="major" />
     <Launch Condition="DOTNETDESKTOPRUNTIME = 0 OR Installed"
             Message="HelloZip 需要 .NET 10 Desktop Runtime（x64）。请先安装后重试：https://dotnet.microsoft.com/download/dotnet/10.0" />
+    <?endif ?>
     <!-- Install new files (including versioned shell\<version>\HelloZip.ShellExtension.dll)
          BEFORE removing the previous version, so Explorer locking an old shell DLL never
          blocks upgrading or forces an Explorer restart prompt. -->
@@ -56,7 +59,7 @@
     <Feature Id="ProductFeature" Title="HelloZip" Level="1">
       <ComponentGroupRef Id="PayloadComponents" />
       <ComponentRef Id="InstallLocationState" />
-      <ComponentRef Id="ShellIntegration" />
+      <ComponentRef Id="ShellContextMenu" />
       <ComponentRef Id="FileAssociations" />
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>

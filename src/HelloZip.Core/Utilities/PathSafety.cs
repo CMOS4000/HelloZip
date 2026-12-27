@@ -39,38 +39,34 @@ public static class PathSafety
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandle(IntPtr fileHandle, out ByHandleFileInformation info);
 
-    private static bool SameFileIdentity(string first, string second)
+    /// <summary>Volume serial plus NTFS file index, used to recognize hard-link aliases.</summary>
+    internal readonly record struct FileIdentity(uint VolumeSerialNumber, uint FileIndexHigh, uint FileIndexLow);
+
+    /// <summary>
+    /// Reads the identity of an existing file/directory without following a final name swap
+    /// between two separate opens. Returns false for missing/inaccessible paths.
+    /// </summary>
+    internal static bool TryGetFileIdentity(string? path, out FileIdentity identity)
     {
+        identity = default;
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
         try
         {
-            if ((!File.Exists(first) && !Directory.Exists(first)) ||
-                (!File.Exists(second) && !Directory.Exists(second)))
-                return false;
-            var one = CreateFileW(first, FileReadAttributes, FileShareAll, IntPtr.Zero, OpenExisting,
+            var handle = CreateFileW(path, FileReadAttributes, FileShareAll, IntPtr.Zero, OpenExisting,
                 FileFlagBackupSemantics, IntPtr.Zero);
-            if (one == IntPtr.Zero || one == new IntPtr(-1))
+            if (handle == IntPtr.Zero || handle == new IntPtr(-1))
                 return false;
             try
             {
-                var two = CreateFileW(second, FileReadAttributes, FileShareAll, IntPtr.Zero, OpenExisting,
-                    FileFlagBackupSemantics, IntPtr.Zero);
-                if (two == IntPtr.Zero || two == new IntPtr(-1))
+                if (!GetFileInformationByHandle(handle, out var info))
                     return false;
-                try
-                {
-                    return GetFileInformationByHandle(one, out var a) &&
-                           GetFileInformationByHandle(two, out var b) &&
-                           a.VolumeSerialNumber == b.VolumeSerialNumber &&
-                           a.FileIndexHigh == b.FileIndexHigh && a.FileIndexLow == b.FileIndexLow;
-                }
-                finally
-                {
-                    CloseHandle(two);
-                }
+                identity = new FileIdentity(info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow);
+                return true;
             }
             finally
             {
-                CloseHandle(one);
+                CloseHandle(handle);
             }
         }
         catch
@@ -78,6 +74,11 @@ public static class PathSafety
             return false;
         }
     }
+
+    private static bool SameFileIdentity(string first, string second)
+        => TryGetFileIdentity(first, out var one) &&
+           TryGetFileIdentity(second, out var two) &&
+           one == two;
 
     /// <summary>
     /// Returns true when <paramref name="candidate"/> is <paramref name="root"/> itself or lies below it.

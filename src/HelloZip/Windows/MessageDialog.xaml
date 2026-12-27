@@ -23,15 +23,25 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <StackPanel Grid.Row="0" Margin="24,20,24,20">
-            <TextBlock x:Name="TitleText" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
-            <TextBlock x:Name="MessageText" LineHeight="21" TextWrapping="Wrap" Foreground="{StaticResource TextPrimaryBrush}" />
-        </StackPanel>
+        <!-- The body scrolls inside the star row. The window is capped to the monitor work area by
+             WindowAppearanceHelper.ConstrainToWorkArea, so arbitrarily long error lists keep the
+             footer and its buttons visible instead of growing past the screen. -->
+        <ScrollViewer x:Name="MessageScrollViewer"
+                      Grid.Row="0"
+                      Margin="24,20,24,20"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False">
+            <StackPanel>
+                <TextBlock x:Name="TitleText" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
+                <TextBlock x:Name="MessageText" LineHeight="21" TextWrapping="Wrap" Foreground="{StaticResource TextPrimaryBrush}" />
+            </StackPanel>
+        </ScrollViewer>
 
         <Border Grid.Row="1" Style="{StaticResource DialogFooterStyle}">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button x:Name="CopyDiagnosticsButton" Content="{DynamicResource Loc.Common.CopyDiagnostics}" MinWidth="104" Margin="0,0,8,0" Click="CopyDiagnostics_Click" Visibility="Collapsed" />
-                <Button x:Name="PrimaryButton" Content="{DynamicResource Loc.Common.Ok}" Style="{StaticResource PrimaryButtonStyle}" MinWidth="92" Margin="0,0,8,0" Click="Primary_Click" />
+                <Button x:Name="PrimaryButton" Content="{DynamicResource Loc.Common.Ok}" Style="{StaticResource PrimaryButtonStyle}" MinWidth="92" Margin="0,0,8,0" IsDefault="True" Click="Primary_Click" />
                 <Button x:Name="SecondaryButton" Content="{DynamicResource Loc.Common.Fallback}" MinWidth="92" Margin="0,0,8,0" Click="Secondary_Click" Visibility="Collapsed" />
                 <Button x:Name="CancelButton" Content="{DynamicResource Loc.Common.Cancel}" IsCancel="True" MinWidth="92" Click="Cancel_Click" />
             </StackPanel>

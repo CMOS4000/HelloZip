@@ -19,6 +19,9 @@ public partial class HashWindow : Window
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        // ResultsList is the star-sized row and the footer is outside it, so capping the window
+        // height only shrinks the result area on a short/high-DPI work area.
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         WindowAppearanceHelper.ApplyDialogOwner(this, owner);
         if (!string.IsNullOrWhiteSpace(initialPath))
             FilePathBox.Text = initialPath;
@@ -109,16 +112,9 @@ public partial class HashWindow : Window
         SetBusy(true);
         try
         {
-            var results = await Task.Run(() =>
-            {
-                var computed = new List<HashResult>(kinds.Count);
-                foreach (var kind in kinds)
-                {
-                    token.ThrowIfCancellationRequested();
-                    computed.Add(FileHasher.ComputeFile(path, kind, token));
-                }
-                return computed;
-            }, token);
+            var progressReporter = new Progress<HashProgress>(ReportProgress);
+            var results = await Task.Run(
+                () => FileHasher.ComputeFile(path, kinds, progressReporter, token), token);
 
             if (_closed || token.IsCancellationRequested)
                 return;
@@ -152,6 +148,40 @@ public partial class HashWindow : Window
         BusyBar.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         ResultsList.IsEnabled = !busy;
         CopyButton.IsEnabled = !busy && ResultsList.SelectedItem is HashRow;
+        ProgressText.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        if (busy)
+        {
+            // The app's progress-bar template has no indeterminate animation, so an
+            // IsIndeterminate bar would look like an empty track. Stay determinate at 0% while
+            // the total is unknown and show the pending text instead; once a real total arrives
+            // ReportProgress fills the bar normally.
+            BusyBar.IsIndeterminate = false;
+            BusyBar.Value = 0;
+            ProgressText.Text = LocalizationService.T("Hash.ProgressPending", "正在计算哈希…");
+        }
+    }
+
+    private void ReportProgress(HashProgress progress)
+    {
+        if (_closed || !_busy)
+            return;
+        var total = Math.Max(0, progress.TotalBytes);
+        var processed = Math.Clamp(progress.BytesProcessed, 0, total > 0 ? total : long.MaxValue);
+        var percent = total > 0 ? Math.Clamp(processed * 100.0 / total, 0, 100) : 0;
+        BusyBar.IsIndeterminate = false;
+        BusyBar.Value = total > 0 ? percent : 0;
+        if (total <= 0)
+        {
+            ProgressText.Text = LocalizationService.T("Hash.ProgressPending", "正在计算哈希…");
+            return;
+        }
+        var unit = total >= 1073741824L ? 3u : total >= 1048576L ? 2u : 1u;
+        ProgressText.Text = LocalizationService.F(
+            "Hash.Progress",
+            "正在计算哈希：{0}%（{1} / {2}）",
+            ((int)percent).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            FileSizeFormatter.Format(processed, unit),
+            FileSizeFormatter.Format(total, unit));
     }
 
     private void ResultsList_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)

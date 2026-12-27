@@ -39,6 +39,20 @@ public interface IArchiveEngine : IDisposable
     string ComputeFileHash(string filePath, HashKind kind);
 }
 
+/// <summary>
+/// Optional capability for engines that execute archive work in a separate OS process whose
+/// scheduling priority can be lowered while a GUI operation runs in background mode.
+/// </summary>
+public interface IBackgroundPriorityControl
+{
+    /// <summary>
+    /// Lowers or restores the priority class of the process performing archive work.
+    /// Returns false when the change was rejected; a request made while no worker process is
+    /// alive is remembered and applied when the next worker starts.
+    /// </summary>
+    bool SetBackgroundPriority(bool background);
+}
+
 /// <summary>An open archive session transported by an <see cref="IArchiveEngine"/>.</summary>
 public interface IArchiveSession : IDisposable
 {

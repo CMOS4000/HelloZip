@@ -29,7 +29,14 @@
             <TextBlock x:Name="PathText" Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
         </StackPanel>
 
-        <Border Grid.Row="1" Style="{StaticResource CardStyle}" Margin="24,0,24,16" Padding="18,14">
+        <!-- The info card scrolls in the star row; the footer Close button stays outside. -->
+        <ScrollViewer x:Name="BodyScrollViewer"
+                      Grid.Row="1"
+                      Margin="24,0,24,16"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False">
+        <Border Style="{StaticResource CardStyle}" Padding="18,14">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -60,6 +67,7 @@
                 <TextBlock Grid.Row="6" Grid.Column="1" x:Name="ModifiedText" Typography.NumeralAlignment="Tabular" />
             </Grid>
         </Border>
+        </ScrollViewer>
 
         <Border Grid.Row="2" Style="{StaticResource DialogFooterStyle}">
             <Button Content="{DynamicResource Loc.Common.Close}" Style="{StaticResource PrimaryButtonStyle}" HorizontalAlignment="Right"

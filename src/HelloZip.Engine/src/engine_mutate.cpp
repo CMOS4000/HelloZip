@@ -320,55 +320,70 @@ HZ_EXPORT_TRY
     // a file-as-ancestor conflict (e.g. a file 'a' plus 'a\b.txt') can still have
     // unrelated entries renamed, and renaming the conflicting file itself is
     // allowed because it does not create a new conflict.
+    //
+    // This runs in O(n) expected time (one map lookup per entry / ancestor prefix). The
+    // previous implementation kept a vector per resulting key and compared every pair in
+    // it, which was O(k^2) for k entries sharing one name (for example 200k duplicate
+    // names: minutes of CPU before the archive was even touched).
     {
-        std::unordered_map<std::wstring, std::vector<size_t>> byKey;
+        struct NewKeySummary
+        {
+            size_t oldKeyRepresentative = 0; // first entry seen with this resulting key
+            size_t fileRepresentative = 0;   // first non-directory entry with this key
+            bool hasFile = false;
+        };
+        std::unordered_map<std::wstring, NewKeySummary> byKey;
         byKey.reserve(items.size() * 2 + 1);
-        for (size_t i = 0; i < items.size(); ++i)
-            byKey[newKeys[i]].push_back(i);
 
-        // 1) New duplicates: two entries with the same resulting key that did
-        //    not already share that key before the rename.
-        for (const auto& bucket : byKey) {
-            const auto& list = bucket.second;
-            if (list.size() < 2)
+        // 1) New duplicates: two entries with the same resulting key that did not already
+        //    share that key before the rename. Entries with the same resulting key and the
+        //    same old key are a pre-existing duplicate and stay allowed. Comparing each
+        //    entry with the bucket's first old key detects any differing pair in one pass;
+        //    the first conflicting entry (in archive order) decides the error.
+        for (size_t i = 0; i < items.size(); ++i) {
+            const auto inserted = byKey.emplace(
+                newKeys[i], NewKeySummary{i, i, !items[i].isDir});
+            if (inserted.second)
                 continue;
-            for (size_t a = 0; a < list.size(); ++a) {
-                for (size_t b = a + 1; b < list.size(); ++b) {
-                    if (oldKeys[list[a]] != oldKeys[list[b]]) {
-                        return FailEngine(
-                            engine, HRESULT_FROM_WIN32(ERROR_DUP_NAME),
-                            L"Target path '%s' collides with existing entry '%s'; the archive was not modified",
-                            items[list[a]].archivePath.c_str(), items[list[b]].archivePath.c_str());
-                    }
-                }
+            NewKeySummary& summary = inserted.first->second;
+            if (oldKeys[summary.oldKeyRepresentative] != oldKeys[i]) {
+                return FailEngine(
+                    engine, HRESULT_FROM_WIN32(ERROR_DUP_NAME),
+                    L"Target path '%s' collides with existing entry '%s'; the archive was not modified",
+                    items[summary.oldKeyRepresentative].archivePath.c_str(),
+                    items[i].archivePath.c_str());
+            }
+            if (!items[i].isDir && !summary.hasFile) {
+                summary.hasFile = true;
+                summary.fileRepresentative = i;
             }
         }
 
-        // 2) New file-as-ancestor conflicts: a non-directory entry may not have
-        //    any other entry below it (even when the intermediate directory is
-        //    only implicit). Walk each entry's strict ancestors in the new set
-        //    and ignore a pair that was already in the same relationship before
-        //    the rename.
+        // 2) New file-as-ancestor conflicts: a non-directory entry may not have any other
+        //    entry below it (even when the intermediate directory is only implicit). Walk
+        //    each entry's strict ancestors in the new set. Every surviving bucket has one
+        //    common old key (step 1), so one non-directory representative per resulting key
+        //    is equivalent to checking every p in the old per-key list; the first ancestor
+        //    that yields a new conflict (in entry order) is returned without scanning the
+        //    rest. A pair already in the same file-as-ancestor relationship before the
+        //    rename (oldKeys[q] strictly below oldKeys[p] + '/') is ignored as before.
         for (size_t q = 0; q < items.size(); ++q) {
             const std::wstring& key = newKeys[q];
             for (size_t slash = key.find(L'/'); slash != std::wstring::npos;
                  slash = key.find(L'/', slash + 1)) {
                 const auto found = byKey.find(key.substr(0, slash));
-                if (found == byKey.end())
+                if (found == byKey.end() || !found->second.hasFile)
                     continue;
-                for (size_t p : found->second) {
-                    if (p == q || items[p].isDir)
-                        continue;
-                    const std::wstring oldPrefix = oldKeys[p] + L"/";
-                    const bool preexisting = oldKeys[q].size() > oldPrefix.size() &&
-                        oldKeys[q].compare(0, oldPrefix.size(), oldPrefix) == 0;
-                    if (preexisting)
-                        continue;
-                    return FailEngine(
-                        engine, E_INVALIDARG,
-                        L"Renaming would place '%s' below file entry '%s'; the archive was not modified",
-                        items[q].archivePath.c_str(), items[p].archivePath.c_str());
-                }
+                const size_t p = found->second.fileRepresentative;
+                const std::wstring oldPrefix = oldKeys[p] + L"/";
+                const bool preexisting = oldKeys[q].size() > oldPrefix.size() &&
+                    oldKeys[q].compare(0, oldPrefix.size(), oldPrefix) == 0;
+                if (preexisting)
+                    continue;
+                return FailEngine(
+                    engine, E_INVALIDARG,
+                    L"Renaming would place '%s' below file entry '%s'; the archive was not modified",
+                    items[q].archivePath.c_str(), items[p].archivePath.c_str());
             }
         }
     }

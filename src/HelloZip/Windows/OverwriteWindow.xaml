@@ -23,7 +23,15 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <StackPanel Grid.Row="0" Margin="24,18,24,16">
+        <!-- The comparison body scrolls in the star row; all overwrite decisions in the footer
+             remain outside the ScrollViewer and reachable on a short/high-DPI work area. -->
+        <ScrollViewer x:Name="BodyScrollViewer"
+                      Grid.Row="0"
+                      Margin="24,18,24,16"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False">
+        <StackPanel>
             <TextBlock Text="{DynamicResource Loc.Overwrite.Title}" Style="{StaticResource DialogTitleStyle}" Margin="0,0,0,8" />
             <TextBlock Text="{DynamicResource Loc.Overwrite.Header}" FontWeight="SemiBold" Margin="0,0,0,8" />
             <TextBlock x:Name="PathText" TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,12" />
@@ -58,6 +66,7 @@
                 </Grid>
             </Border>
         </StackPanel>
+        </ScrollViewer>
 
         <Border Grid.Row="1" Style="{StaticResource DialogFooterStyle}">
             <StackPanel>

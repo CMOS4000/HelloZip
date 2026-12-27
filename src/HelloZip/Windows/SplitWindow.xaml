@@ -27,7 +27,15 @@
 
         <TextBlock x:Name="TitleText" Grid.Row="0" Text="{DynamicResource Loc.Split.TitleSplit}" Style="{StaticResource DialogTitleStyle}" Margin="24,14,24,12" />
 
-        <StackPanel Grid.Row="1" Margin="24,0,24,18">
+        <!-- The form (including validation ErrorText) scrolls in the star row; OK/Cancel stay
+             fixed in the footer outside the ScrollViewer. -->
+        <ScrollViewer x:Name="BodyScrollViewer"
+                      Grid.Row="1"
+                      Margin="24,0,24,18"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False">
+        <StackPanel>
             <TextBlock x:Name="SourceSummaryText" Style="{StaticResource CaptionTextStyle}" TextTrimming="CharacterEllipsis" Margin="0,0,0,12" />
 
             <TextBlock x:Name="DestLabelText" Text="{DynamicResource Loc.Split.DestSplit}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5" />
@@ -49,6 +57,7 @@
 
             <TextBlock x:Name="ErrorText" Foreground="{StaticResource DangerBrush}" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed" />
         </StackPanel>
+        </ScrollViewer>
 
         <Border Grid.Row="2" Style="{StaticResource DialogFooterStyle}">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

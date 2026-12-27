@@ -18,6 +18,8 @@ public partial class SmartExtractStrategyWindow : Window
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        // The strategy options scroll inside the star row when the work area is very short.
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         Owner = owner;
         _onChanged = onChanged;
 
@@ -62,4 +64,10 @@ public partial class SmartExtractStrategyWindow : Window
         if (e.Key == Key.Escape && !e.Handled)
             Close();
     }
+
+    private void GroupHelp_Click(object sender, RoutedEventArgs e)
+        => MessageDialog.Info(
+            this,
+            LocalizationService.T("SmartStrategy.GroupTooltip", "勾选后，多个压缩包会先解压到同一个新建文件夹中，而不是各自新建文件夹。"),
+            LocalizationService.T("SmartStrategy.GroupHelpName", "分组选项说明"));
 }

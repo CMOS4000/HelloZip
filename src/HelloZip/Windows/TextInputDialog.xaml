@@ -24,12 +24,21 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <StackPanel Grid.Row="0" Margin="24,18,24,20">
+        <!-- A small confirmation-style dialog; its prompt scrolls if a large UI font or short
+             work area would otherwise clip it. OK/Cancel stay fixed in the footer. -->
+        <ScrollViewer x:Name="BodyScrollViewer"
+                      Grid.Row="0"
+                      Margin="24,18,24,20"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False">
+        <StackPanel>
             <TextBlock x:Name="TitleText" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,12" />
             <TextBlock x:Name="LabelText" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6" />
             <TextBox x:Name="InputBox" Style="{StaticResource FlatTextBoxStyle}" svc:InputAssist.ShowClearButton="True" />
             <PasswordBox x:Name="PasswordInput" Style="{StaticResource FlatPasswordBoxStyle}" MaxLength="4096" Visibility="Collapsed" />
         </StackPanel>
+        </ScrollViewer>
 
         <Border Grid.Row="1" Style="{StaticResource DialogFooterStyle}">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

@@ -17,6 +17,8 @@ public partial class SplitWindow : Window
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        // The split form scrolls; OK/Cancel stay outside the ScrollViewer in the footer.
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         Owner = owner;
         _sourcePath = sourcePath;
         _combineMode = combineMode;

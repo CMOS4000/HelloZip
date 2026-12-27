@@ -17,6 +17,9 @@ constexpr PROPID kPidMTime = 12;
 constexpr PROPID kPidEncrypted = 15;
 constexpr PROPID kPidCRC = 19;
 constexpr PROPID kPidIsAnti = 21;
+// 7-Zip 26.x property ids used by the TAR handler for link entries (VT_BSTR targets).
+constexpr PROPID kPidSymLink = 54;
+constexpr PROPID kPidHardLink = 90;
 
 // Resource limits and buffer sizes shared across the engine live in internal.h.
 

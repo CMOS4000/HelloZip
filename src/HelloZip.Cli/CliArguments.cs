@@ -18,6 +18,7 @@ internal sealed class CliCredentialException : Exception
 internal sealed class CliArguments
 {
     private readonly Dictionary<string, string> _values = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
 
     public List<string> Positionals { get; } = [];
 
@@ -29,6 +30,9 @@ internal sealed class CliArguments
     /// <summary>
     /// Parses options until the first standalone "--"; after that every token is positional.
     /// Option values are consumed literally (so a value beginning with '-' needs no escape).
+    /// Every option may be given at most once: aliases share one canonical name (for example
+    /// -o and --output, or -p and --password), so repeating any spelling is a usage error
+    /// instead of silently overwriting the earlier value. Tokens after "--" are never options.
     /// </summary>
     public static CliArguments Parse(
         IReadOnlyList<string> tokens,
@@ -51,6 +55,10 @@ internal sealed class CliArguments
             }
             if (!specs.TryGetValue(token, out var spec))
                 throw new UsageException(CliText.L($"未知选项 '{token}'。", $"Unknown option '{token}'."));
+            if (!result._seen.Add(spec.Canonical))
+                throw new UsageException(CliText.L(
+                    $"选项 '{token}' 重复给出；每个选项最多只能指定一次（短/长别名视为同一选项，重复值不会被静默覆盖）。",
+                    $"Option '{token}' was specified more than once; each option may be given at most once (short and long aliases are the same option, and a repeated value is never silently overwritten)."));
             if (spec.TakesValue)
             {
                 if (i + 1 >= tokens.Count)

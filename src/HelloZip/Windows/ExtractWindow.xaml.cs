@@ -43,6 +43,9 @@ public partial class ExtractWindow : Window
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        // BodyScrollViewer keeps OK/Cancel in the footer reachable; the window grows back to its
+        // content height when moved to a larger work area (declared Width/Height are untouched).
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         WindowAppearanceHelper.ApplyDialogOwner(this, owner);
         _session = session;
         _archivePath = archivePath;

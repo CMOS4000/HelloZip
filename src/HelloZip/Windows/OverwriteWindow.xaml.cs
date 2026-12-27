@@ -11,6 +11,8 @@ public partial class OverwriteWindow : Window
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        // The comparison body scrolls; the six overwrite decisions in the footer stay reachable.
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         WindowAppearanceHelper.ApplyDialogOwner(this, owner);
         PathText.Text = context.DestinationPath;
         ExistInfoText.Text = $"{FileSizeFormatter.Format(context.ExistingSize, fileSizeUnit)}  ·  {FormatTime(context.ExistingTimeUtc)}";

@@ -11,6 +11,11 @@ and uninstall identically. No PowerShell install/uninstall scripts are shipped.
 
 Requires WiX Toolset v5 (local tool under tools\.tools\wix) and the
 WixToolset.BootstrapperApplications.wixext extension (cached under .wix).
+
+The generated payload include is written to artifacts\obj\installer\Payload.wxi
+(never to installer\ or any tracked path). With -CertificateThumbprint the
+MSI is signed before it is embedded into the Burn bundle, then the Setup EXE
+is signed; the signing helpers live in HelloZip.Installer.Common.ps1.
 #>
 [CmdletBinding()]
 param(
@@ -18,11 +23,22 @@ param(
     [Parameter(Mandatory = $true)][string]$PayloadDir,
     [Parameter(Mandatory = $true)][string]$OutputDirectory,
     [string]$WixPath = '',
-    [string]$IconFile = ''
+    [string]$IconFile = '',
+    [string]$SignTool = '',
+    [string]$CertificateThumbprint = '',
+    [string]$TimestampServer = 'http://timestamp.digicert.com',
+    # Test-only: accept an untrusted self-signed certificate (NotTrusted/UnknownError only).
+    [switch]$AllowUntrustedTestCertificate,
+    [switch]$SelfContained
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$commonModule = Join-Path $PSScriptRoot 'HelloZip.Installer.Common.ps1'
+if (-not (Test-Path -LiteralPath $commonModule -PathType Leaf)) {
+    throw "Shared helper module was not found next to this script: $commonModule"
+}
+. $commonModule
 $expectedWixVersion = '5.0.2'
 $expectedWixPackageSha512 = 'z+fu1deTcaV+TRCo4+6HrJ48Sdnj+yeQjjMStTI3GW7NxFEPaknYCdxrf0qEvgdXrjYdjLnkZKCsNSqTTOo2OA=='
 $usingLocalWixTool = [string]::IsNullOrWhiteSpace($WixPath)
@@ -79,8 +95,51 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') {
     throw "Version must be a three-part numeric version for MSI: '$Version'"
 }
 
+$signingEnabled = -not [string]::IsNullOrWhiteSpace($CertificateThumbprint)
+if (-not $signingEnabled -and -not [string]::IsNullOrWhiteSpace($SignTool)) {
+    throw '-SignTool requires -CertificateThumbprint.'
+}
+if ($AllowUntrustedTestCertificate -and -not $signingEnabled) {
+    throw '-AllowUntrustedTestCertificate requires -CertificateThumbprint (it is a test-only signing option).'
+}
+$signToolPath = ''
+if ($signingEnabled) {
+    if ([string]::IsNullOrWhiteSpace($TimestampServer)) {
+        throw 'TimestampServer must not be empty when signing is enabled.'
+    }
+    $signToolPath = Resolve-HelloZipSignTool -Requested $SignTool
+}
+
+# SHA-256 of the WiX 5.0.2 extension assemblies that are executed as build tools.
+# The package version is already pinned by path (<id>\5.0.2) and wix.exe by its
+# nupkg.sha512; these hashes additionally reject a tampered or partially
+# extracted extension cache. Update them only together with expectedWixVersion.
+$extensionPins = @(
+    @{ Id = 'WixToolset.UI.wixext'; Dll = '5ce7f958b6a2b57bcb98c19615c5a3da46976a6e78a6af055fdef99e9e9e8f06' },
+    @{ Id = 'WixToolset.Netfx.wixext'; Dll = 'e1cb1545c9d31ca9cd9a43ebcea0e88266b40ebb48230869990914038dff4c1e' },
+    @{ Id = 'WixToolset.BootstrapperApplications.wixext'; Dll = 'e542eec71f8e97a3d355b7ac050cafff0822fc8d20ddeabf55c5c40c1e961827' }
+)
+function Assert-HelloZipWixExtension {
+    param([string]$Id, [string]$DllSha256)
+    $dll = Join-Path $root ".wix\extensions\$Id\$expectedWixVersion\wixext5\$Id.dll"
+    if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
+        throw "WiX extension $Id $expectedWixVersion is not cached at '$dll'. Install it with: & tools\.tools\wix\wix.exe extension add $Id/$expectedWixVersion"
+    }
+    $actual = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $DllSha256) {
+        throw "WiX extension $Id $expectedWixVersion hash mismatch. Expected $DllSha256, got $actual. Remove '$dll' and reinstall the extension: & tools\.tools\wix\wix.exe extension add $Id/$expectedWixVersion"
+    }
+}
+
 $installerDir = Join-Path $root 'installer'
-$payloadWxi = Join-Path $installerDir 'Payload.wxi'
+$payloadIncludeDir = Join-Path $root 'artifacts\obj\installer'
+if (Test-Path -LiteralPath (Join-Path $installerDir 'Payload.wxi')) {
+    throw "A static installer\Payload.wxi exists but must not: Payload.wxi is generated into artifacts\obj\installer and located with -i (include path). Delete the stale tracked file so WiX cannot resolve the wrong include."
+}
+if (-not (Test-Path -LiteralPath $payloadIncludeDir -PathType Container)) {
+    New-Item -ItemType Directory -Path $payloadIncludeDir -Force | Out-Null
+}
+$payloadWxi = Join-Path $payloadIncludeDir 'Payload.wxi'
 $msiSource = Join-Path $installerDir 'HelloZip.wxs'
 $bundleSource = Join-Path $installerDir 'Bundle.wxs'
 $registryWxi = Join-Path $installerDir 'Registry.wxi'
@@ -105,7 +164,7 @@ foreach ($file in $payloadFiles) {
         throw "Installer payload contains a forbidden file type: $relative"
     }
 }
-foreach ($required in @('HelloZip.exe', 'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json', 'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json', "shell\$Version\HelloZip.ShellExtension.dll", 'icons\7z.ico', 'icons\zip.ico', 'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll', 'README-INSTALL.txt', 'THIRD_PARTY_NOTICES.md', 'PROVENANCE.md')) {
+foreach ($required in @('HelloZip.exe', 'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json', 'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json', "shell\$Version\HelloZip.ShellExtension.dll", 'icons\7z.ico', 'icons\zip.ico', 'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll', 'engine\7z.sfx', 'engine\7zCon.sfx', 'README-INSTALL.txt', 'THIRD_PARTY_NOTICES.md', 'PROVENANCE.md')) {
     if (-not (Test-Path -LiteralPath (Join-Path $PayloadDir $required) -PathType Leaf)) {
         throw "Installer payload is missing required file: $required"
     }
@@ -147,10 +206,12 @@ function ConvertTo-XmlText([string]$text) {
     return $text.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;').Replace('"', '&quot;')
 }
 
-# Generate installer/Payload.wxi from the exact staged payload. Component GUIDs,
-# component/file IDs and per-file HKCU KeyPath names are all deterministically
-# derived from the normalized relative path, so adding/removing files in later
-# versions never shifts IDs or KeyPath names across unrelated components.
+# Generate artifacts\obj\installer\Payload.wxi from the exact staged payload.
+# This file is an untracked build output (artifacts/ is ignored); it is never
+# written into installer/ and is found by HelloZip.wxs via the -i include path.
+# Component GUIDs, component/file IDs and per-file HKCU KeyPath names are all
+# deterministically derived from the normalized relative path, so adding/removing
+# files in later versions never shifts IDs or KeyPath names across unrelated components.
 $rootNode = New-DirNode 'INSTALLFOLDER' 'HelloZip'
 $seenTokens = @{}
 foreach ($file in $payloadFiles) {
@@ -246,16 +307,18 @@ if ($payloadWxiText -match 'RemoveFolder[^>]*Directory="ProgramsFolder"') {
     throw 'Payload cleanup must not remove the shared ProgramsFolder; only INSTALLFOLDER and product-owned subdirectories may be cleaned.'
 }
 [System.IO.File]::WriteAllText($payloadWxi, $payloadWxiText, (New-Object System.Text.UTF8Encoding($false)))
-Write-Host "Generated Payload.wxi from $($payloadFiles.Count) files / $($allDirIds.Count) directories"
+Write-Host "Generated $payloadWxi from $($payloadFiles.Count) files / $($allDirIds.Count) directories"
 
-$msiPath = Join-Path $OutputDirectory ("HelloZip-$Version-x64.msi")
-$exePath = Join-Path $OutputDirectory ("HelloZip-$Version-x64-setup.exe")
+$variantSuffix = if ($SelfContained) { '-selfcontained' } else { '' }
+$selfContainedValue = if ($SelfContained) { '1' } else { '0' }
+$msiPath = Join-Path $OutputDirectory ("HelloZip-$Version-x64$variantSuffix.msi")
+$exePath = Join-Path $OutputDirectory ("HelloZip-$Version-x64$variantSuffix-setup.exe")
 $msiHashPath = "$msiPath.sha256"
 $exeHashPath = "$exePath.sha256"
 $stamp = [guid]::NewGuid().ToString('N')
-$tempMsi = Join-Path $OutputDirectory ("HelloZip-$Version-x64.$stamp.tmp.msi")
-$tempExe = Join-Path $OutputDirectory ("HelloZip-$Version-x64-setup.$stamp.tmp.exe")
-$extractDir = Join-Path $OutputDirectory ("HelloZip-$Version-x64-bundle.$stamp.tmp")
+$tempMsi = Join-Path $OutputDirectory ("HelloZip-$Version-x64$variantSuffix.$stamp.tmp.msi")
+$tempExe = Join-Path $OutputDirectory ("HelloZip-$Version-x64$variantSuffix-setup.$stamp.tmp.exe")
+$extractDir = Join-Path $OutputDirectory ("HelloZip-$Version-x64$variantSuffix-bundle.$stamp.tmp")
 $tempMsiHash = "$msiHashPath.$stamp.tmp"
 $tempExeHash = "$exeHashPath.$stamp.tmp"
 
@@ -279,12 +342,20 @@ try {
         if (-not (Test-Path -LiteralPath $netfxExtensionRoot -PathType Container)) {
             Invoke-Wix @('extension', 'add', 'WixToolset.Netfx.wixext/5.0.2') 'WiX Netfx extension add'
         }
+        foreach ($pin in $extensionPins) {
+            if ($pin.Id -ne 'WixToolset.BootstrapperApplications.wixext') {
+                Assert-HelloZipWixExtension -Id $pin.Id -DllSha256 $pin.Dll
+            }
+        }
         $msiArgs = @(
             'build', '-arch', 'x64', '-pdbtype', 'none',
             '-ext', 'WixToolset.UI.wixext',
             '-ext', 'WixToolset.Netfx.wixext',
+            # Payload.wxi is a generated, untracked include under artifacts\obj\installer.
+            '-i', $payloadIncludeDir,
             '-culture', 'zh-CN',
             '-d', "Version=$Version", '-d', "PayloadDir=$PayloadDir", '-d', "IconFile=$IconFile",
+            '-d', "SelfContained=$selfContainedValue",
             '-o', $tempMsi, $msiSource
         )
         Invoke-Wix $msiArgs 'MSI build'
@@ -298,17 +369,29 @@ try {
         if (-not (Test-Path -LiteralPath $tempMsi -PathType Leaf)) {
             throw "MSI build did not produce '$tempMsi'."
         }
+        if ($signingEnabled) {
+            # Sign the MSI before it is embedded: the Burn bundle then carries the
+            # exact same signed MSI bytes as the standalone .msi artifact.
+            Write-Host '==> Signing the MSI before embedding it into the Burn bundle' -ForegroundColor Cyan
+            Invoke-HelloZipSignFiles -Files @($tempMsi) -SignToolPath $signToolPath -Thumbprint $CertificateThumbprint -Timestamp $TimestampServer -AllowUntrustedTestCertificate:$AllowUntrustedTestCertificate
+        }
 
         # The bootstrapper extension must be available in the local .wix cache.
         $extensionRoot = Join-Path $root '.wix\extensions\WixToolset.BootstrapperApplications.wixext\5.0.2'
         if (-not (Test-Path -LiteralPath $extensionRoot -PathType Container)) {
             Invoke-Wix @('extension', 'add', 'WixToolset.BootstrapperApplications.wixext/5.0.2') 'WiX extension add'
         }
+        foreach ($pin in $extensionPins) {
+            if ($pin.Id -eq 'WixToolset.BootstrapperApplications.wixext') {
+                Assert-HelloZipWixExtension -Id $pin.Id -DllSha256 $pin.Dll
+            }
+        }
         $bundleArgs = @(
             'build', '-arch', 'x64', '-pdbtype', 'none',
             '-ext', 'WixToolset.BootstrapperApplications.wixext',
             '-ext', 'WixToolset.Netfx.wixext',
             '-d', "Version=$Version", '-d', "MsiPath=$tempMsi", '-d', "IconFile=$IconFile",
+            '-d', "SelfContained=$selfContainedValue",
             '-o', $tempExe, $bundleSource
         )
         Invoke-Wix $bundleArgs 'EXE bundle build'
@@ -334,6 +417,32 @@ try {
         }
 
         $msiHash = $expectedMsiHash
+        if ($signingEnabled) {
+            # Sign the Burn bundle itself (engine detach/reattach, then the whole EXE).
+            # This changes only the Setup EXE, never the already-signed MSI.
+            Write-Host '==> Signing the Burn Setup EXE (engine detach -> sign -> reattach -> sign bundle)' -ForegroundColor Cyan
+            Invoke-HelloZipSignBurnBundle -BundlePath $tempExe -WixPath $WixPath -SignToolPath $signToolPath -Thumbprint $CertificateThumbprint -Timestamp $TimestampServer -AllowUntrustedTestCertificate:$AllowUntrustedTestCertificate
+            Assert-HelloZipSignedFile -Path $tempExe -Thumbprint $CertificateThumbprint -AllowUntrustedTestCertificate:$AllowUntrustedTestCertificate
+            # Re-extract the now-signed Setup EXE: detach/reattach must have preserved the
+            # embedded (already signed) MSI byte-for-byte, so the final Setup and the
+            # standalone MSI still match after all signing steps.
+            if (Test-Path -LiteralPath $extractDir) {
+                Remove-Item -LiteralPath $extractDir -Recurse -Force
+            }
+            New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+            Invoke-Wix @('burn', 'extract', $tempExe, '-o', $extractDir) 'signed EXE bundle extract self-check'
+            $signedEmbedded = @(Get-ChildItem -LiteralPath $extractDir -Recurse -File -Force | Where-Object { $_.Length -eq $expectedSize })
+            $signedEmbeddedOk = $false
+            foreach ($candidate in $signedEmbedded) {
+                if ((Get-FileHash -LiteralPath $candidate.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -eq $expectedMsiHash) {
+                    $signedEmbeddedOk = $true
+                    break
+                }
+            }
+            if (-not $signedEmbeddedOk) {
+                throw 'Signed EXE bundle does not contain the exact signed MSI payload.'
+            }
+        }
         $exeHash = (Get-FileHash -LiteralPath $tempExe -Algorithm SHA256).Hash.ToLowerInvariant()
         $msiSize = $expectedSize
         $exeSize = (Get-Item -LiteralPath $tempExe).Length

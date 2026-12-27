@@ -110,9 +110,11 @@ public static class ArchiveWorkflowHelper
         if ((File.Exists(outputArchivePath) || Directory.Exists(outputArchivePath)) &&
             IsInsideAnyInputTree(outputArchivePath, inputs))
         {
-            throw new InvalidOperationException(
+            throw new InvalidOperationException(CoreText.L(
                 "输出归档路径 \"" + outputArchivePath + "\" 已存在且位于待压缩的输入目录内，TAR 打包会将旧输出包含进新归档。" +
-                "请将输出路径移到输入目录之外，或先移除旧文件。");
+                "请将输出路径移到输入目录之外，或先移除旧文件。",
+                "The output archive \"" + outputArchivePath + "\" already exists inside an input directory; TAR wrapping would embed the old output into the new archive. " +
+                "Move the output outside the input tree or remove the old file first."));
         }
         // R2-09: the temporary directory must never be created inside an input tree, otherwise
         // the engine's input scan picks the empty .hz-tar-* directory up as an archive member.
@@ -162,9 +164,11 @@ public static class ArchiveWorkflowHelper
         var safeRoot = Path.Combine(Path.GetTempPath(), "HelloZip", "Tar");
         if (!IsInsideAnyInputTree(safeRoot, inputs))
             return safeRoot;
-        throw new InvalidOperationException(
+        throw new InvalidOperationException(CoreText.L(
             "无法安全创建 tar 包装临时目录：临时目录 \"" + safeRoot + "\" 位于待压缩输入树内，继续操作会把临时目录写进归档。" +
-            "请更改输出位置，或不要将包含系统临时目录的路径整体作为输入。");
+            "请更改输出位置，或不要将包含系统临时目录的路径整体作为输入。",
+            "Could not create a safe temporary directory for TAR wrapping: \"" + safeRoot + "\" lies inside the input tree, and continuing would include the temporary directory in the archive. " +
+            "Change the output location or avoid using a path that contains the system temporary directory as the entire input."));
     }
 
     private static bool IsInsideAnyInputTree(string? directory, IReadOnlyList<string> inputs)
@@ -172,6 +176,26 @@ public static class ArchiveWorkflowHelper
         var candidate = PathSafety.Normalize(directory);
         if (candidate is null)
             return true; // unusable path: never choose it as a temp parent
+        // An existing output can be a hard-link alias whose *path* is outside every input
+        // tree while its file identity is one of the files the directory scan will read.
+        // Overwriting that alias would still feed the old archive back into the new one.
+        // Directory enumeration is only done for an existing file output; hard links always
+        // share the exact length, so the identity check is limited to same-sized entries.
+        PathSafety.FileIdentity candidateIdentity = default;
+        var candidateIdentityKnown = false;
+        long candidateLength = -1;
+        if (File.Exists(candidate))
+        {
+            try
+            {
+                candidateLength = new FileInfo(candidate).Length;
+                candidateIdentityKnown = PathSafety.TryGetFileIdentity(candidate, out candidateIdentity);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return true; // cannot inspect the existing output: fail closed
+            }
+        }
         foreach (var input in inputs)
         {
             if (string.IsNullOrWhiteSpace(input))
@@ -194,6 +218,25 @@ public static class ArchiveWorkflowHelper
             var treeRoot = Path.TrimEndingDirectorySeparator(full);
             if (PathSafety.IsSameOrDescendant(candidate, treeRoot))
                 return true;
+            if (!candidateIdentityKnown)
+                continue;
+            try
+            {
+                foreach (var entry in Directory.EnumerateFiles(treeRoot, "*", SearchOption.AllDirectories))
+                {
+                    var info = new FileInfo(entry);
+                    if (info.Length != candidateLength)
+                        continue;
+                    if (PathSafety.TryGetFileIdentity(entry, out var entryIdentity) &&
+                        entryIdentity == candidateIdentity)
+                        return true;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // An input tree that cannot be fully inspected cannot be proven alias-free.
+                return true;
+            }
         }
         return false;
     }

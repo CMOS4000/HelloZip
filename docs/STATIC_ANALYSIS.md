@@ -69,7 +69,23 @@
 
 原生代码不加入默认 Verify 门禁（避免工具集差异导致阻塞），但发布前（P1）与修改原生代码后按下列命令手工复核并记录结果。
 
-### 2.1 命令
+### 2.1 先清理重复的代理环境变量（照抄命令前必做）
+
+本机若同时存在大写与小写的代理变量（例如 `HTTP_PROXY` 与 `http_proxy`，以及 `HTTPS_PROXY`/`https_proxy`、`ALL_PROXY`/`all_proxy`、`NO_PROXY`/`no_proxy`），MSBuild 在合并进程环境时会因大小写不敏感的关键字冲突失败：`MSB6001 ... 字典中的关键字“HTTP_PROXY”所添加的关键字:“http_proxy”`。该失败发生在 C++ 编译/代码分析任务启动前，**不是源码告警**，因此文档里的原始 MSBuild 命令不能直接在“双份代理变量”的终端中照抄。`tools\Verify-HelloZip.ps1` 在启动两个原生构建的子 `cmd.exe` 中先清除两套变量（`set "HTTP_PROXY=" ... set "http_proxy=" ...`）以规避该问题。
+
+直接运行 `/analyze` 前，先在同一个 PowerShell 会话中清除这些变量（只影响当前进程及其子进程；若确实需要代理访问网络，分析结束后重开终端或恢复原值）：
+
+```powershell
+foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY')) {
+    foreach ($variant in @($name, $name.ToLowerInvariant())) {
+        [Environment]::SetEnvironmentVariable($variant, $null, 'Process')
+    }
+}
+```
+
+确认 `[Environment]::GetEnvironmentVariable('HTTP_PROXY')` 与 `http_proxy` 均为空后，再执行 2.2 的两条 MSBuild 命令；这样即与 `Verify-HelloZip.ps1` 的原生构建环境一致，可复现本机清理后 0 warning / 0 error 的结果（证据日志见审计记录 `artifacts/audit-20261227/msvc-analyze-*-cleanenv.log`）。
+
+### 2.2 命令
 
 ```powershell
 & 'C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe' `
@@ -81,7 +97,7 @@
   /p:RunCodeAnalysis=true /p:EnableMicrosoftCodeAnalysis=true /p:CodeAnalysisRuleSet=NativeRecommendedRules.ruleset /nologo /v:minimal
 ```
 
-### 2.2 首次结果与处理（2026-12-26，MSVC v145 / Windows SDK 10.0.26100.0）
+### 2.3 首次结果与处理（2026-12-26，MSVC v145 / Windows SDK 10.0.26100.0）
 
 | 位置 | 告警 | 处理 |
 |---|---|---|
@@ -89,6 +105,7 @@
 | `engine_update_lock.cpp(37,38)` | `C6031`：忽略 `BCryptHashData` / `BCryptFinishHash` 返回值 | 已修复：检查两个返回值，失败时把摘要清零并保持锁文件名确定性；`BCryptDestroyHash` 仍执行。 |
 | `engine_hash.cpp(19,34)` | `C28020`：CRC32/CRC64 查表循环的 SAL 边界误报 | 已修复：查表循环改为范围 `for (auto& entry : result)`，告警消失且表内容不变。 |
 | `ShellExtension.cpp(690,695)` | `C28251`：`DllCanUnloadNow` / `DllGetClassObject` 与 `combaseapi.h` 的 SAL 批注不一致 | 已修复：补上 `__control_entrypoint(DllExport)`、`_Check_return_`、`_In_`、`_Outptr_` 批注，与系统头文件一致。 |
+| `ShellExtension.cpp(178)`（2026-12-27 `IContextMenu` 重写后） | `C26813`：用 `==` 比较 `STGMEDIUM.tymed` 标志位 | 已修复：改为 `(medium.tymed & TYMED_HGLOBAL) != 0`；复核 ShellExtension `/analyze` 0 告警 0 错误。 |
 
 处理后在相同命令下两个原生项目均为 **0 告警 0 错误**。`NativeRecommendedRules.ruleset` 之外的规则（例如 `/analyze:all`）未作为门禁，如需更严格审计可手动追加。
 

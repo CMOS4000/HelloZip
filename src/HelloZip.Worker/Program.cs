@@ -19,6 +19,9 @@ internal static class Program
             var token = Environment.GetEnvironmentVariable("HELLOZIP_WORKER_TOKEN") ?? string.Empty;
             Environment.SetEnvironmentVariable("HELLOZIP_WORKER_TOKEN", null);
             Environment.SetEnvironmentVariable("HELLOZIP_WORKER_PARENT_PID", null);
+            HelloZip.Core.CoreText.IsEnglish = string.Equals(
+                Environment.GetEnvironmentVariable("HELLOZIP_LANG"), "en", StringComparison.OrdinalIgnoreCase);
+            Environment.SetEnvironmentVariable("HELLOZIP_LANG", null);
             if (string.IsNullOrWhiteSpace(pipeName) || token.Length != 64)
             {
                 Console.Error.WriteLine("HelloZip.Worker requires a private pipe name and handshake token from the host.");

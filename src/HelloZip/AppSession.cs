@@ -24,6 +24,7 @@ public sealed class AppSession : IDisposable
         PasswordBook = new PasswordBookStore(backend);
         Settings = SettingsStore.Load();
         Localization = new LocalizationService(baseDirectory: null, initialLocale: Settings.Language, uiOnly: true);
+        HelloZip.Core.CoreText.IsEnglish = Localization.IsEnglish;
         // Security: old HelloZip builds left readable passwords in profile.json or
         // HKCU\Software\HelloZip\PasswordBook\Entries. Migrate them to DPAPI as soon
         // as the session starts, without failing startup when the backend is read-only.
@@ -81,6 +82,7 @@ public sealed class AppSession : IDisposable
     public void ApplyResources()
     {
         Localization.ApplyUi(Settings.Language);
+        HelloZip.Core.CoreText.IsEnglish = Localization.IsEnglish;
         Localization.ApplyToResources(Application.Current.Resources);
         FontHelper.ApplyToResources(Application.Current.Resources, Settings.FontFamily, Settings.FontSizeTenths);
     }

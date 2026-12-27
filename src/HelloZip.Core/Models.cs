@@ -87,6 +87,15 @@ public sealed class ExtractOptions
     public bool StripSingleTopFolder { get; init; }
     public ArchiveControl? Control { get; init; }
     public ArchiveCallbacks? Callbacks { get; init; }
+
+    /// <summary>
+    /// True (default) keeps <see cref="ArchiveCallbacks.FileCommitted"/> synchronous: the engine
+    /// invokes it while the file's parent directories are still pinned, which is required for
+    /// Zone.Identifier writes. Callers that only collect paths/counts (and whose zone propagator
+    /// is a no-op) can set this to false; the worker then delivers batched notifications before
+    /// the extract response and avoids one host round trip per extracted file.
+    /// </summary>
+    public bool FileCommittedSynchronous { get; init; } = true;
 }
 
 public sealed class CreateArchiveOptions

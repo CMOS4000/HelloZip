@@ -36,6 +36,7 @@ public partial class OperationCompleteDialog : Window
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         WindowAppearanceHelper.ApplyDialogOwner(this, owner);
         _options = options;
         _deleteState = new OperationDeleteState(options.DeleteItemCount);

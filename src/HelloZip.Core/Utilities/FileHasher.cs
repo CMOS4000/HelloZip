@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -19,18 +20,91 @@ public enum HashKind
 
 public sealed record HashResult(string Algorithm, string Hex);
 
+/// <summary>Progress snapshot for file hashing (bytes processed / total file bytes).</summary>
+public sealed record HashProgress(long BytesProcessed, long TotalBytes);
+
 public static class FileHasher
 {
     public static HashResult ComputeFile(string path, HashKind kind, CancellationToken cancellationToken = default)
+        => ComputeFile(path, new[] { kind }, progress: null, cancellationToken)[0];
+
+    /// <summary>
+    /// Computes every selected algorithm in a single read pass over the file and reports throttled
+    /// byte progress. The file's size and timestamps are read before and after hashing and compared;
+    /// a mismatch throws <see cref="IOException"/> before the final 100% progress or any digest is
+    /// reported. This comparison is a best-effort consistency check, not a guarantee: an in-place
+    /// rewrite that keeps the same size and timestamps (for example on FAT with coarse timestamps),
+    /// or a path replaced by a different file, cannot be detected. Cancellation is observed after
+    /// the last read, after the final progress callback and before any digest is produced.
+    /// </summary>
+    public static IReadOnlyList<HashResult> ComputeFile(
+        string path, IReadOnlyList<HashKind> kinds, IProgress<HashProgress>? progress = null,
+        CancellationToken cancellationToken = default)
     {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        ArgumentNullException.ThrowIfNull(kinds);
+        if (kinds.Count == 0)
+            throw new ArgumentException("At least one hash algorithm is required.", nameof(kinds));
+        var selected = new List<HashKind>(kinds.Count);
+        foreach (var kind in kinds)
+        {
+            if (!Enum.IsDefined(kind))
+                throw new ArgumentOutOfRangeException(nameof(kinds), kind, "Unknown hash algorithm.");
+            if (!selected.Contains(kind))
+                selected.Add(kind);
+        }
+
         using var stream = new FileStream(
             path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
             bufferSize: 1 << 20, FileOptions.SequentialScan);
         if (!GetFileInformationByHandle(stream.SafeFileHandle, out var before))
-            throw new IOException("无法读取文件信息以校验哈希计算期间的一致性，请重试。");
-        var value = Compute(stream, kind, cancellationToken);
+            throw new IOException(CoreText.L(
+                "无法读取文件信息以校验哈希计算期间的一致性，请重试。",
+                "Could not read file information to verify consistency during hashing; please retry."));
+        var totalBytes = (long)(((ulong)before.FileSizeHigh << 32) | before.FileSizeLow);
+        cancellationToken.ThrowIfCancellationRequested();
+        progress?.Report(new HashProgress(0, totalBytes));
+        cancellationToken.ThrowIfCancellationRequested();
+        using var engine = new HashEngine(selected);
+        var buffer = ArrayPool<byte>.Shared.Rent(1 << 20);
+        long processed = 0;
+        long lastReportTick = 0;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int read;
+            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                engine.Update(buffer.AsSpan(0, read));
+                processed += read;
+                if (progress is not null)
+                {
+                    var now = Environment.TickCount64;
+                    // Do not report 100% from inside the read loop: the completion snapshot is
+                    // reported only after the after-hash consistency check has succeeded.
+                    if (now - lastReportTick >= 100 && processed < totalBytes)
+                    {
+                        lastReportTick = now;
+                        progress.Report(new HashProgress(processed, totalBytes));
+                        // A synchronous progress handler may cancel while the last block has
+                        // already been read; observe it before the loop can exit.
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+                }
+            }
+            // The loop exits after its final Read; there is no next loop-head cancellation check,
+            // so a cancellation requested while hashing the last block must be observed here.
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
         if (!GetFileInformationByHandle(stream.SafeFileHandle, out var after))
-            throw new IOException("无法确认文件在计算哈希期间是否被修改，请重试。");
+            throw new IOException(CoreText.L(
+                "无法确认文件在计算哈希期间是否被修改，请重试。",
+                "Could not confirm whether the file changed while hashing; please retry."));
         var unchanged =
             before.FileSizeHigh == after.FileSizeHigh &&
             before.FileSizeLow == after.FileSizeLow &&
@@ -39,8 +113,21 @@ public static class FileHasher
             before.LastWriteTime.dwHighDateTime == after.LastWriteTime.dwHighDateTime &&
             before.LastWriteTime.dwLowDateTime == after.LastWriteTime.dwLowDateTime;
         if (!unchanged)
-            throw new IOException("文件在计算哈希期间被修改，结果不可靠，请重试。");
-        return new HashResult(kind.ToString(), value);
+            throw new IOException(CoreText.L(
+                "文件在计算哈希期间被修改，结果不可靠，请重试。",
+                "The file was modified while hashing; the result is unreliable, please retry."));
+        cancellationToken.ThrowIfCancellationRequested();
+        progress?.Report(new HashProgress(processed, totalBytes));
+        // The final progress callback itself may cancel: observe that before producing a digest.
+        cancellationToken.ThrowIfCancellationRequested();
+        var results = new List<HashResult>(selected.Count);
+        foreach (var kind in selected)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            results.Add(new HashResult(kind.ToString(), engine.Finish(kind)));
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return results;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -66,86 +153,211 @@ public static class FileHasher
     public static string Compute(Stream stream, HashKind kind, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        uint crc32 = 0xFFFFFFFFu;
-        ulong crc64 = ulong.MaxValue;
-        var xxHash = new XxHash64Streaming();
-        var blake3 = new Blake3Hasher();
-        using var incremental = kind switch
-        {
-            HashKind.Sha1 => IncrementalHash.CreateHash(HashAlgorithmName.SHA1),
-            HashKind.Sha256 => IncrementalHash.CreateHash(HashAlgorithmName.SHA256),
-            _ => null,
-        };
-        var buffer = new byte[1 << 20];
-        cancellationToken.ThrowIfCancellationRequested();
-        int read;
-        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        if (!Enum.IsDefined(kind))
+            throw new ArgumentOutOfRangeException(nameof(kind));
+        using var engine = new HashEngine(new[] { kind });
+        var buffer = ArrayPool<byte>.Shared.Rent(1 << 20);
+        try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var span = buffer.AsSpan(0, read);
-            switch (kind)
+            int read;
+            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
             {
-                case HashKind.Sha1:
-                case HashKind.Sha256:
-                    incremental!.AppendData(buffer, 0, read);
-                    break;
-                case HashKind.Crc32:
-                    foreach (var b in span)
-                        crc32 = (crc32 >> 8) ^ Crc32Table[(crc32 ^ b) & 0xFF];
-                    break;
-                case HashKind.Crc64:
-                    foreach (var b in span)
-                        crc64 = (crc64 >> 8) ^ Crc64Table[(crc64 ^ b) & 0xFF];
-                    break;
-                case HashKind.XxHash64:
-                    xxHash.Update(span);
-                    break;
-                case HashKind.Blake3:
-                    blake3.Update(span);
-                    break;
-                default:
-                    throw new ArgumentOutOfRangeException(nameof(kind));
+                cancellationToken.ThrowIfCancellationRequested();
+                engine.Update(buffer.AsSpan(0, read));
+            }
+            // Observe cancellation requested while/after the last block was read, before Finish.
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return engine.Finish(kind);
+    }
+
+    /// <summary>Streaming state for the selected algorithms; one buffer feeds every hasher.</summary>
+    private sealed class HashEngine : IDisposable
+    {
+        private readonly bool _crc32;
+        private readonly bool _crc64;
+        private readonly bool _sha1;
+        private readonly bool _sha256;
+        private readonly bool _xxHash64;
+        private readonly bool _blake3;
+        private uint _crc32Value = 0xFFFFFFFFu;
+        private ulong _crc64Value = ulong.MaxValue;
+        private readonly IncrementalHash? _sha1Hash;
+        private readonly IncrementalHash? _sha256Hash;
+        private readonly XxHash64Streaming? _xxHash;
+        private readonly Blake3Hasher? _blake3Hasher;
+
+        public HashEngine(IReadOnlyList<HashKind> kinds)
+        {
+            foreach (var kind in kinds)
+            {
+                switch (kind)
+                {
+                    case HashKind.Crc32:
+                        _crc32 = true;
+                        break;
+                    case HashKind.Crc64:
+                        _crc64 = true;
+                        break;
+                    case HashKind.Sha1:
+                        _sha1 = true;
+                        _sha1Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+                        break;
+                    case HashKind.Sha256:
+                        _sha256 = true;
+                        _sha256Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                        break;
+                    case HashKind.XxHash64:
+                        _xxHash64 = true;
+                        _xxHash = new XxHash64Streaming();
+                        break;
+                    case HashKind.Blake3:
+                        _blake3 = true;
+                        _blake3Hasher = new Blake3Hasher();
+                        break;
+                    default:
+                        throw new ArgumentOutOfRangeException(nameof(kinds));
+                }
             }
         }
 
-        return kind switch
+        public void Update(ReadOnlySpan<byte> data)
         {
-            HashKind.Crc32 => (crc32 ^ 0xFFFFFFFFu).ToString("x8", CultureInfo.InvariantCulture),
-            HashKind.Crc64 => (crc64 ^ ulong.MaxValue).ToString("x16", CultureInfo.InvariantCulture),
-            HashKind.Sha1 or HashKind.Sha256 => Convert.ToHexString(incremental!.GetHashAndReset()).ToLowerInvariant(),
-            HashKind.XxHash64 => xxHash.Finish().ToString("x16", CultureInfo.InvariantCulture),
-            HashKind.Blake3 => Convert.ToHexString(blake3.Finalize(32)).ToLowerInvariant(),
+            if (_sha1)
+                _sha1Hash!.AppendData(data);
+            if (_sha256)
+                _sha256Hash!.AppendData(data);
+            if (_crc32)
+                _crc32Value = UpdateCrc32(_crc32Value, data);
+            if (_crc64)
+                _crc64Value = UpdateCrc64(_crc64Value, data);
+            if (_xxHash64)
+                _xxHash!.Update(data);
+            if (_blake3)
+                _blake3Hasher!.Update(data);
+        }
+
+        public string Finish(HashKind kind) => kind switch
+        {
+            HashKind.Crc32 => (_crc32Value ^ 0xFFFFFFFFu).ToString("x8", CultureInfo.InvariantCulture),
+            HashKind.Crc64 => (_crc64Value ^ ulong.MaxValue).ToString("x16", CultureInfo.InvariantCulture),
+            HashKind.Sha1 => Convert.ToHexString(_sha1Hash!.GetHashAndReset()).ToLowerInvariant(),
+            HashKind.Sha256 => Convert.ToHexString(_sha256Hash!.GetHashAndReset()).ToLowerInvariant(),
+            HashKind.XxHash64 => _xxHash!.Finish().ToString("x16", CultureInfo.InvariantCulture),
+            HashKind.Blake3 => Convert.ToHexString(_blake3Hasher!.Finalize(32)).ToLowerInvariant(),
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
+
+        public void Dispose()
+        {
+            _sha1Hash?.Dispose();
+            _sha256Hash?.Dispose();
+        }
     }
 
-    private static readonly uint[] Crc32Table = BuildCrc32Table();
-    private static readonly ulong[] Crc64Table = BuildCrc64Table();
-
-    private static uint[] BuildCrc32Table()
+    // Slicing-by-8 tables for the reflected CRC32/CRC64 polynomials used by the original
+    // byte-at-a-time loops. Eight bytes are consumed per iteration; results are identical.
+    private static uint UpdateCrc32(uint crc, ReadOnlySpan<byte> data)
     {
-        var table = new uint[256];
-        for (uint i = 0; i < table.Length; i++)
+        var tables = Crc32Slices;
+        while (data.Length >= 8)
+        {
+            crc ^= BinaryPrimitives.ReadUInt32LittleEndian(data);
+            crc = tables[7][crc & 0xFF] ^
+                  tables[6][(crc >> 8) & 0xFF] ^
+                  tables[5][(crc >> 16) & 0xFF] ^
+                  tables[4][(crc >> 24) & 0xFF] ^
+                  tables[3][data[4]] ^
+                  tables[2][data[5]] ^
+                  tables[1][data[6]] ^
+                  tables[0][data[7]];
+            data = data[8..];
+        }
+        foreach (var b in data)
+            crc = (crc >> 8) ^ tables[0][(crc ^ b) & 0xFF];
+        return crc;
+    }
+
+    private static ulong UpdateCrc64(ulong crc, ReadOnlySpan<byte> data)
+    {
+        var tables = Crc64Slices;
+        while (data.Length >= 8)
+        {
+            crc ^= BinaryPrimitives.ReadUInt64LittleEndian(data);
+            crc = tables[7][crc & 0xFF] ^
+                  tables[6][(crc >> 8) & 0xFF] ^
+                  tables[5][(crc >> 16) & 0xFF] ^
+                  tables[4][(crc >> 24) & 0xFF] ^
+                  tables[3][(crc >> 32) & 0xFF] ^
+                  tables[2][(crc >> 40) & 0xFF] ^
+                  tables[1][(crc >> 48) & 0xFF] ^
+                  tables[0][(crc >> 56) & 0xFF];
+            data = data[8..];
+        }
+        foreach (var b in data)
+            crc = (crc >> 8) ^ tables[0][(crc ^ b) & 0xFF];
+        return crc;
+    }
+
+    private static readonly uint[][] Crc32Slices = BuildCrc32Slices();
+    private static readonly ulong[][] Crc64Slices = BuildCrc64Slices();
+
+    private static uint[][] BuildCrc32Slices()
+    {
+        var tables = new uint[8][];
+        var table0 = new uint[256];
+        for (uint i = 0; i < table0.Length; i++)
         {
             var value = i;
             for (var bit = 0; bit < 8; bit++)
                 value = (value & 1) != 0 ? (value >> 1) ^ 0xEDB88320u : value >> 1;
-            table[i] = value;
+            table0[i] = value;
         }
-        return table;
+        tables[0] = table0;
+        for (var slice = 1; slice < tables.Length; slice++)
+        {
+            var previous = tables[slice - 1];
+            var table = new uint[256];
+            for (var i = 0; i < table.Length; i++)
+            {
+                var value = previous[i];
+                table[i] = (value >> 8) ^ table0[value & 0xFF];
+            }
+            tables[slice] = table;
+        }
+        return tables;
     }
 
-    private static ulong[] BuildCrc64Table()
+    private static ulong[][] BuildCrc64Slices()
     {
-        var table = new ulong[256];
-        for (ulong i = 0; i < (ulong)table.Length; i++)
+        var tables = new ulong[8][];
+        var table0 = new ulong[256];
+        for (ulong i = 0; i < (ulong)table0.Length; i++)
         {
             var value = i;
             for (var bit = 0; bit < 8; bit++)
                 value = (value & 1) != 0 ? (value >> 1) ^ 0xC96C5795D7870F42ul : value >> 1;
-            table[i] = value;
+            table0[i] = value;
         }
-        return table;
+        tables[0] = table0;
+        for (var slice = 1; slice < tables.Length; slice++)
+        {
+            var previous = tables[slice - 1];
+            var table = new ulong[256];
+            for (var i = 0; i < table.Length; i++)
+            {
+                var value = previous[i];
+                table[i] = (value >> 8) ^ table0[value & 0xFF];
+            }
+            tables[slice] = table;
+        }
+        return tables;
     }
 }
 

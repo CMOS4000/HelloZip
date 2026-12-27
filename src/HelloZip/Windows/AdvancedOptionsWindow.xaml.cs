@@ -36,6 +36,8 @@ public partial class AdvancedOptionsWindow : Window
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        // BodyScrollViewer scrolls the option cards; OK/Cancel stay outside it and reachable.
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         Owner = owner;
         _format = format.ToLowerInvariant();
         _result = current.Clone();

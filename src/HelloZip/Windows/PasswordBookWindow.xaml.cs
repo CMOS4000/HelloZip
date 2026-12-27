@@ -16,6 +16,8 @@ public partial class PasswordBookWindow : Window
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        // EntriesList scrolls in the star-sized row; the footer stays outside it.
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         Owner = owner;
         _session = session;
         _entries = session.PasswordBook.Load().ToList();

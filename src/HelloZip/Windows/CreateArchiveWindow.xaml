@@ -154,8 +154,23 @@
                    Style="{StaticResource DialogTitleStyle}"
                    Margin="24,14,24,12" />
 
-        <!-- Two-pane main area (aligned top & bottom) -->
-        <Grid Grid.Row="1" Margin="24,0,24,16">
+        <!-- Two-pane main area (aligned top & bottom). This pane scrolls as a whole when the window
+             is smaller than its content (small screen, high DPI or a large UI font) while the
+             footer with Advanced/OK/Cancel stays outside the scroll viewer. At the normal size the
+             bound width/height equal the viewport, so the preview list fills the remaining space
+             exactly as before; MainScrollViewer_ScrollChanged caps its height so the list keeps its
+             own scrollbar instead of stretching the outer page. -->
+        <ScrollViewer x:Name="MainScrollViewer"
+                      Grid.Row="1"
+                      Margin="24,0,24,16"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Auto"
+                      Focusable="False"
+                      ScrollChanged="MainScrollViewer_ScrollChanged">
+            <Grid x:Name="MainContentGrid"
+                  Width="{Binding ViewportWidth, ElementName=MainScrollViewer}"
+                  MinWidth="720"
+                  MinHeight="{Binding ViewportHeight, ElementName=MainScrollViewer}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="16" />
@@ -163,7 +178,7 @@
             </Grid.ColumnDefinitions>
 
             <!-- Left Pane: File Preview Table + Output + Two Balanced Option Columns -->
-            <Grid Grid.Column="0">
+            <Grid x:Name="LeftPaneGrid" Grid.Column="0">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="*" MinHeight="140" />
                     <RowDefinition Height="Auto" />
@@ -171,7 +186,8 @@
                 </Grid.RowDefinitions>
 
                 <!-- Archive contents preview (inner header uses matching top CornerRadius so background never bleeds) -->
-                <Border Grid.Row="0"
+                <Border x:Name="PreviewCard"
+                        Grid.Row="0"
                         Background="{StaticResource SurfaceBaseBrush}"
                         BorderBrush="{StaticResource BorderBrushSoft}"
                         BorderThickness="1"
@@ -182,7 +198,8 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
-                        <Border Grid.Row="0"
+                        <Border x:Name="PreviewHeader"
+                                Grid.Row="0"
                                 Background="{StaticResource HeaderBackgroundBrush}"
                                 BorderBrush="{StaticResource DividerBrush}"
                                 BorderThickness="0,0,0,1"
@@ -204,6 +221,7 @@
                                   Margin="0,0,0,4"
                                   BorderThickness="0"
                                   Background="Transparent"
+                                  AutomationProperties.Name="{DynamicResource Loc.Create.PreviewAccessibleName}"
                                   ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                             <ListView.ItemContainerStyle>
                                 <Style TargetType="ListViewItem">
@@ -264,10 +282,11 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.SaveTo}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                        <TextBlock x:Name="SaveToLabel" Grid.Column="0" Text="{DynamicResource Loc.Create.SaveTo}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
                         <TextBox x:Name="TargetFolderBox"
                                  Grid.Column="1"
                                  Style="{StaticResource FlatTextBoxStyle}"
+                                 AutomationProperties.LabeledBy="{Binding ElementName=SaveToLabel}"
                                  svc:InputAssist.CornerRadius="4,0,0,4"
                                  svc:InputAssist.ShowClearButton="True"
                                  TextChanged="TargetFolderBox_TextChanged" />
@@ -287,10 +306,11 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.FileName}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                        <TextBlock x:Name="FileNameLabel" Grid.Column="0" Text="{DynamicResource Loc.Create.FileName}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
                         <TextBox x:Name="NameBox"
                                  Grid.Column="1"
                                  Style="{StaticResource FlatTextBoxStyle}"
+                                 AutomationProperties.LabeledBy="{Binding ElementName=FileNameLabel}"
                                  svc:InputAssist.CornerRadius="4,0,0,4"
                                  svc:InputAssist.ShowClearButton="True"
                                  TextChanged="NameBox_TextChanged" />
@@ -327,8 +347,8 @@
                                     <ColumnDefinition Width="Auto" SharedSizeGroup="CreateLeftLabel" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.Format}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                                <ComboBox x:Name="FormatCombo" Grid.Column="1" SelectionChanged="FormatCombo_SelectionChanged" />
+                                <TextBlock x:Name="FormatLabel" Grid.Column="0" Text="{DynamicResource Loc.Create.Format}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                                <ComboBox x:Name="FormatCombo" Grid.Column="1" AutomationProperties.LabeledBy="{Binding ElementName=FormatLabel}" SelectionChanged="FormatCombo_SelectionChanged" />
                             </Grid>
 
                             <Grid>
@@ -336,8 +356,8 @@
                                     <ColumnDefinition Width="Auto" SharedSizeGroup="CreateLeftLabel" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.Level}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                                <ComboBox x:Name="LevelCombo" Grid.Column="1" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
+                                <TextBlock x:Name="LevelLabel" Grid.Column="0" Text="{DynamicResource Loc.Create.Level}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                                <ComboBox x:Name="LevelCombo" Grid.Column="1" AutomationProperties.LabeledBy="{Binding ElementName=LevelLabel}" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
                             </Grid>
                         </StackPanel>
 
@@ -348,8 +368,8 @@
                                     <ColumnDefinition Width="Auto" SharedSizeGroup="CreateRightLabel" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.VolumeSize}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                                <ComboBox x:Name="VolumeCombo" Grid.Column="1" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
+                                <TextBlock x:Name="VolumeSizeLabel" Grid.Column="0" Text="{DynamicResource Loc.Create.VolumeSize}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                                <ComboBox x:Name="VolumeCombo" Grid.Column="1" AutomationProperties.LabeledBy="{Binding ElementName=VolumeSizeLabel}" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
                             </Grid>
 
                             <Grid>
@@ -358,7 +378,7 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.Password}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                                <TextBlock x:Name="PasswordLabel" Grid.Column="0" Text="{DynamicResource Loc.Create.Password}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
                                 <Border x:Name="PasswordComboBorder" Grid.Column="1" Style="{StaticResource PasswordComboBorderStyle}">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
@@ -368,6 +388,7 @@
                                         <PasswordBox x:Name="PasswordInput"
                                                      Grid.Column="0"
                                                      Style="{StaticResource PasswordInputStyle}"
+                                                     AutomationProperties.LabeledBy="{Binding ElementName=PasswordLabel}"
                                                      BorderThickness="0"
                                                      Background="Transparent"
                                                      MaxLength="4096"
@@ -375,6 +396,7 @@
                                         <TextBox x:Name="PasswordPlain"
                                                  Grid.Column="0"
                                                  Style="{StaticResource FlatTextBoxStyle}"
+                                                 AutomationProperties.LabeledBy="{Binding ElementName=PasswordLabel}"
                                                  BorderThickness="0"
                                                  Background="Transparent"
                                                  MaxLength="4096"
@@ -392,21 +414,6 @@
                                     </Grid>
                                 </Border>
                                 <Button Grid.Column="2" Content="{DynamicResource Loc.Common.PasswordBookButton}" MinWidth="78" Margin="8,0,0,0" Click="PasswordBook_Click" />
-                            </Grid>
-
-                            <Grid x:Name="ConfirmPasswordRow" Margin="0,8,0,0" Visibility="Collapsed">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" SharedSizeGroup="CreateRightLabel" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.ConfirmPassword}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                                <Border Grid.Column="1" Style="{StaticResource PasswordComboBorderStyle}">
-                                    <PasswordBox x:Name="ConfirmPasswordInput"
-                                                 Style="{StaticResource PasswordInputStyle}"
-                                                 BorderThickness="0"
-                                                 Background="Transparent"
-                                                 MaxLength="4096" />
-                                </Border>
                             </Grid>
                         </StackPanel>
                     </Grid>
@@ -465,7 +472,7 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <TextBlock x:Name="MethodLabel" Grid.Column="0" Text="{DynamicResource Loc.Create.MethodLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                            <ComboBox x:Name="MethodCombo" Grid.Column="1" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
+                            <ComboBox x:Name="MethodCombo" Grid.Column="1" AutomationProperties.LabeledBy="{Binding ElementName=MethodLabel}" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
                         </Grid>
 
                         <Grid Margin="0,0,0,12">
@@ -473,8 +480,8 @@
                                 <ColumnDefinition Width="Auto" SharedSizeGroup="RightLabel" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.DictSize}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                            <ComboBox x:Name="DictCombo" Grid.Column="1" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
+                            <TextBlock x:Name="DictSizeLabel" Grid.Column="0" Text="{DynamicResource Loc.Create.DictSize}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                            <ComboBox x:Name="DictCombo" Grid.Column="1" AutomationProperties.LabeledBy="{Binding ElementName=DictSizeLabel}" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
                         </Grid>
 
                         <Grid Margin="0,0,0,12">
@@ -482,8 +489,8 @@
                                 <ColumnDefinition Width="Auto" SharedSizeGroup="RightLabel" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.Solid}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                            <ComboBox x:Name="SolidCombo" Grid.Column="1" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
+                            <TextBlock x:Name="SolidLabel" Grid.Column="0" Text="{DynamicResource Loc.Create.Solid}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                            <ComboBox x:Name="SolidCombo" Grid.Column="1" AutomationProperties.LabeledBy="{Binding ElementName=SolidLabel}" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
                         </Grid>
 
                         <Grid>
@@ -491,8 +498,8 @@
                                 <ColumnDefinition Width="Auto" SharedSizeGroup="RightLabel" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.Threads}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                            <ComboBox x:Name="ThreadsCombo" Grid.Column="1" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
+                            <TextBlock x:Name="ThreadsLabel" Grid.Column="0" Text="{DynamicResource Loc.Create.Threads}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                            <ComboBox x:Name="ThreadsCombo" Grid.Column="1" AutomationProperties.LabeledBy="{Binding ElementName=ThreadsLabel}" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
                         </Grid>
 
                         <TextBlock x:Name="StreamHintText"
@@ -520,7 +527,8 @@
                     </StackPanel>
                 </Grid>
             </Border>
-        </Grid>
+            </Grid>
+        </ScrollViewer>
 
         <!-- Full-bleed dialog footer -->
         <Border Grid.Row="2" Style="{StaticResource DialogFooterStyle}">

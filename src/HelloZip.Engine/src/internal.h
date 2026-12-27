@@ -467,6 +467,12 @@ std::wstring ToExtendedPath(const std::wstring& absolutePath);
 bool EnsureDirectoryRecursive(const std::wstring& absolutePath);
 HRESULT OpenInFileStream(
     const std::wstring& path, bool randomAccess, hz::IInStream** outStream);
+// Wraps an already-open input file handle in a seekable IInStream. The stream takes
+// ownership of the handle on success and reads exclusively through it; it never
+// re-resolves a path, so a link/junction swapped in after the handle was validated
+// cannot redirect the read. On failure the caller still owns the handle.
+HRESULT CreateInFileStreamFromHandle(
+    HANDLE fileHandle, hz::IInStream** outStream);
 HRESULT OpenVolumeSetStream(const std::wstring& baseArchivePath, hz::IInStream** outStream);
 
 // ---- Handle-relative output I/O (engine_streams.cpp) ----
@@ -513,15 +519,62 @@ long OpenLockFileRelative(
     HANDLE parentDirectory, const std::wstring& leafName, bool createNew,
     HANDLE* outHandle) noexcept;
 HRESULT HResultFromNtStatus(long status) noexcept;
+// FlushFileBuffers before the rename makes the published file durable (used for archive
+// creates/updates and volume publishing). Extraction passes false: per-file write-through
+// costs ~1.5 ms per file on NTFS while extracted files can always be recreated from the
+// archive, and skipping it does not weaken the handle-relative rename guarantees.
 HRESULT RenameOutFileStreamHandle(
     HANDLE fileHandle, HANDLE parentDirectory, const std::wstring& leafName,
-    bool replace) noexcept;
+    bool replace, bool flushData = true) noexcept;
+// Marks the open object for deletion on its last handle close (FileDispositionInfo;
+// falls back to FileDispositionInfoEx with IGNORE_READONLY_ATTRIBUTE so a temporary
+// hard link that inherited READONLY from its target can be removed without changing
+// the READONLY bit on the shared inode).
 HRESULT DeleteFileByHandle(HANDLE fileHandle) noexcept;
+// Removes the leaf with the given name below an already-guarded parent directory
+// handle. The leaf is opened relative to that handle without following reparse
+// points (OBJ_DONT_REPARSE + FILE_OPEN_REPARSE_POINT) and deleted through the opened
+// handle, never through a re-resolved path. Used only to roll back a random temporary
+// hard-link name that this module created; a directory at the name is never deleted.
+HRESULT DeleteRegularFileRelative(
+    HANDLE parentDirectory, const std::wstring& leafName) noexcept;
+// Opens an existing regular-file leaf relative to a guarded parent directory handle
+// using the supplied access mask and share mode (FILE_OPEN_REPARSE_POINT +
+// OBJ_DONT_REPARSE). Directories and reparse points (including symbolic links) are
+// rejected without being modified. Passing a share mode without FILE_SHARE_DELETE
+// pins the leaf: it cannot be renamed, deleted or replaced until the handle is closed.
+HRESULT OpenRegularFileRelativeValidated(
+    HANDLE parentDirectory, const std::wstring& leafName, ACCESS_MASK access,
+    HANDLE* outHandle,
+    ULONG share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE) noexcept;
+// Opens a leaf relative to a validated directory handle without following it. With
+// FILE_OPEN_REPARSE_POINT + OBJ_DONT_REPARSE a symbolic link or junction is opened as
+// the reparse object itself (the supplied access must be valid for that object), so the
+// caller can inspect FileAttributeTagInfo and FSCTL_GET_REPARSE_POINT; ordinary files
+// and directories open normally. No FILE_NON_DIRECTORY_FILE option is applied. The
+// supplied share mode applies: pass READ|WRITE without DELETE to pin the leaf name
+// while the handle is held. Used to re-verify the actual on-disk link object of a
+// trusted chain hop before following the target recorded for it.
+HRESULT OpenLeafObjectRelative(
+    HANDLE parentDirectory, const std::wstring& leafName, ACCESS_MASK access,
+    ULONG share, HANDLE* outHandle) noexcept;
+// Creates a relative symbolic link leaf below a guarded parent directory handle. The
+// placeholder file and the reparse data are created handle-relative; the caller promotes
+// the returned handle to its final name with RenameOutFileStreamHandle.
+HRESULT CreateSymbolicLinkHandleRelative(
+    HANDLE parentDirectory, const std::wstring& leafName,
+    const std::wstring& relativeTarget, HANDLE* outHandle) noexcept;
+// Creates a hard link leaf in parentDirectory pointing at the object behind
+// existingFileHandle (NtSetInformationFile FileLinkInformation with RootDirectory).
+HRESULT SetHardLinkRelative(
+    HANDLE existingFileHandle, HANDLE parentDirectory, const std::wstring& leafName,
+    bool replaceIfExists) noexcept;
 // Toggles only FILE_ATTRIBUTE_READONLY on a regular-file leaf that is opened
 // relative to the guarded parent directory handle. The leaf is opened with
 // FILE_OPEN_REPARSE_POINT | OBJ_DONT_REPARSE, so a symbolic link/junction is
-// never followed; directories and reparse points are rejected without being
-// modified. *outChanged is true only when the attribute actually changed.
+// never followed; directories, reparse points and files with more than one hard link
+// (a shared inode whose other names would be modified too) are rejected without
+// being modified. *outChanged is true only when the attribute actually changed.
 HRESULT SetReadOnlyAttributeRelative(
     HANDLE parentDirectory, const std::wstring& leafName, bool readOnly,
     bool* outChanged) noexcept;

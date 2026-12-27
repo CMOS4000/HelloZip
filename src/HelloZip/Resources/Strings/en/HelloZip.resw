@@ -8,6 +8,7 @@
   <data name="Toolbar.Options" xml:space="preserve"><value>Options</value></data>
   <data name="Toolbar.Hash" xml:space="preserve"><value>Hash</value></data>
   <data name="FileList.Empty" xml:space="preserve"><value>This folder is empty</value></data>
+  <data name="FileList.AccessibleName" xml:space="preserve"><value>File list</value></data>
   <data name="FileList.NameHeader" xml:space="preserve"><value>Name</value></data>
   <data name="FileList.SizeHeader" xml:space="preserve"><value>Size</value></data>
   <data name="FileList.TypeHeader" xml:space="preserve"><value>Type</value></data>
@@ -57,9 +58,12 @@
   <!-- Main window -->
   <data name="Main.UpTooltip" xml:space="preserve"><value>Up one level (Backspace)</value></data>
   <data name="Main.AddressTooltip" xml:space="preserve"><value>Type a path and press Enter to go, Esc to revert</value></data>
+  <data name="Main.AddressAccessibleName" xml:space="preserve"><value>Address bar</value></data>
   <data name="Main.HistoryTooltip" xml:space="preserve"><value>Recent locations</value></data>
   <data name="Main.NoHistory" xml:space="preserve"><value>No history yet</value></data>
   <data name="Main.RenameLabel" xml:space="preserve"><value>Rename:</value></data>
+  <data name="Main.RenameAccessibleName" xml:space="preserve"><value>Rename name</value></data>
+  <data name="Cmd.RenameSingleOnly" xml:space="preserve"><value>Only one item can be renamed at a time. Select a single item.</value></data>
   <data name="Main.ColumnLayoutTooltip" xml:space="preserve"><value>Columns and view</value></data>
   <data name="Main.ViewDetails" xml:space="preserve"><value>Details</value></data>
   <data name="Main.ViewLargeIcons" xml:space="preserve"><value>Large icons</value></data>
@@ -95,6 +99,7 @@
   <data name="Main.MorePaste" xml:space="preserve"><value>Paste</value></data>
   <data name="Main.MoreHash" xml:space="preserve"><value>File hashes...</value></data>
   <data name="Main.MoreProperties" xml:space="preserve"><value>Properties</value></data>
+  <data name="Main.MoreArchiveInfo" xml:space="preserve"><value>Archive info</value></data>
   <data name="Main.MoreSplit" xml:space="preserve"><value>Split file...</value></data>
   <data name="Main.MoreCombine" xml:space="preserve"><value>Combine volumes...</value></data>
   <data name="Main.MoreShortcuts" xml:space="preserve"><value>Keyboard shortcuts</value></data>
@@ -127,6 +132,7 @@ Alt+Right / mouse side button / browser Forward key  Go forward</value></data>
   <data name="Msg.ArchiveNeedsPassword" xml:space="preserve"><value>Archive "{0}" requires a password:</value></data>
   <data name="Msg.ArchiveRetryPassword" xml:space="preserve"><value>Unable to open "{0}". Please try the password again:</value></data>
   <data name="Msg.ArchiveNeedsPasswordModify" xml:space="preserve"><value>Archive "{0}" contains encrypted items. Enter the password to modify it:</value></data>
+  <data name="Msg.ArchiveFolderNotFound" xml:space="preserve"><value>The archive does not contain the folder: {0}</value></data>
   <data name="Msg.ArchiveNeedsPasswordRead" xml:space="preserve"><value>Archive "{0}" is encrypted. Enter the password to continue:</value></data>
   <data name="Msg.DragDropTitle" xml:space="preserve"><value>Drag &amp; drop</value></data>
   <data name="Msg.DragAppendTitle" xml:space="preserve"><value>Append to archive</value></data>
@@ -215,6 +221,7 @@ The following source items could not be deleted (they remain on disk):
 <data name="Cmd.EachDeleteFailedItem" xml:space="preserve"><value>{0} ({1})</value></data>
 
   <data name="Cmd.ExtractSelectFirst" xml:space="preserve"><value>Open an archive or select an archive file to extract.</value></data>
+  <data name="Cmd.ExtractSingleOnly" xml:space="preserve"><value>Only one archive can be extracted at a time. Select a single archive, or open the archive first.</value></data>
   <data name="Cmd.NoExtractableItems" xml:space="preserve"><value>The selected items contain no extractable files.</value></data>
   <data name="Cmd.ExtractTitle" xml:space="preserve"><value>Extract</value></data>
   <data name="Cmd.CreateDestFailed" xml:space="preserve"><value>Unable to create destination folder: {0}</value></data>
@@ -225,6 +232,7 @@ The following source items could not be deleted (they remain on disk):
 
 Could not apply the Zone.Identifier mark to {0} extracted files.</value></data>
   <data name="Cmd.ExtractFailedTitle" xml:space="preserve"><value>Extraction failed</value></data>
+  <data name="Zone.PropagationFailed" xml:space="preserve"><value>Could not apply the Zone.Identifier mark to {0} extracted files; the operation was aborted.</value></data>
   <data name="Cmd.ExtractHereTitle" xml:space="preserve"><value>Extract here</value></data>
 
   <data name="Cmd.SmartExtractTitle" xml:space="preserve"><value>Smart extract</value></data>
@@ -233,6 +241,7 @@ Could not apply the Zone.Identifier mark to {0} extracted files.</value></data>
   <data name="Cmd.SmartExtractPickFolder" xml:space="preserve"><value>Choose destination folder for smart extract</value></data>
 
   <data name="Cmd.TestSelectFirst" xml:space="preserve"><value>Open an archive or select an archive file to test.</value></data>
+  <data name="Cmd.TestSingleOnly" xml:space="preserve"><value>Only one archive can be tested at a time. Select a single archive, or open the archive first.</value></data>
   <data name="Cmd.TestingTitle" xml:space="preserve"><value>Testing</value></data>
   <data name="Cmd.TestingDesc" xml:space="preserve"><value>Verifying archive integrity and password: {0}</value></data>
   <data name="Cmd.TestDoneStatus" xml:space="preserve"><value>Test complete</value></data>
@@ -253,7 +262,7 @@ Please re-enter the password:</value></data>
   <data name="Cmd.DeletePartialFailed" xml:space="preserve"><value>Some items could not be deleted:
 {0}</value></data>
 
-  <data name="Cmd.RenameVirtualMissing" xml:space="preserve"><value>Could not locate the archive entry for this virtual folder.</value></data>
+  <data name="Cmd.RenameVirtualMissing" xml:space="preserve"><value>This folder is implied by the archive's file paths and has no separate directory entry, so it cannot be renamed.</value></data>
   <data name="Cmd.RenamingTitle" xml:space="preserve"><value>Renaming entry</value></data>
   <data name="Cmd.RenameFailedTitle" xml:space="preserve"><value>Rename failed</value></data>
   <data name="Cmd.ItemExists" xml:space="preserve"><value>An item with the same name already exists.</value></data>
@@ -264,6 +273,7 @@ Move the output outside the input folder or remove the old file first.</value></
   <data name="Cmd.NewFolderTitle" xml:space="preserve"><value>New folder</value></data>
   <data name="Cmd.NewFolderLabel" xml:space="preserve"><value>Folder name:</value></data>
   <data name="Cmd.NewFolderDefault" xml:space="preserve"><value>New Folder</value></data>
+  <data name="Cmd.NewFolderExists" xml:space="preserve"><value>A file or folder with the same name already exists. Choose a different name.</value></data>
   <data name="Cmd.NewFolderFailed" xml:space="preserve"><value>Unable to create folder: {0}</value></data>
 
   <data name="Cmd.ClipboardTitle" xml:space="preserve"><value>Clipboard</value></data>
@@ -288,12 +298,14 @@ Please re-enter the password:</value></data>
   <data name="Cmd.OpenExtractedFailed" xml:space="preserve"><value>Unable to open the extracted item: {0}</value></data>
 
   <data name="Cmd.SplitPickFile" xml:space="preserve"><value>Select a file to split</value></data>
+  <data name="Cmd.SplitSingleSelection" xml:space="preserve"><value>Splitting works on one file at a time. Select a single file that is not a .001 volume, or clear the selection to choose a file.</value></data>
   <data name="Cmd.SplittingTitle" xml:space="preserve"><value>Splitting file</value></data>
   <data name="Cmd.SplitDoneTitle" xml:space="preserve"><value>Split complete</value></data>
   <data name="Cmd.SplitDoneMsg" xml:space="preserve"><value>Created {0} volumes in:
 {1}</value></data>
   <data name="Cmd.SplitFailedTitle" xml:space="preserve"><value>Split failed</value></data>
   <data name="Cmd.CombinePickFile" xml:space="preserve"><value>Select the first volume (.001)</value></data>
+  <data name="Cmd.CombineSingleSelection" xml:space="preserve"><value>Combining works on one .001 first volume at a time. Select a single .001 file, or clear the selection to choose a file.</value></data>
   <data name="Cmd.CombineFilter" xml:space="preserve"><value>Volume files (*.001)|*.001|All files (*.*)|*.*</value></data>
   <data name="Cmd.CombiningTitle" xml:space="preserve"><value>Combining volumes</value></data>
   <data name="Cmd.CombineDoneTitle" xml:space="preserve"><value>Combine complete</value></data>
@@ -400,7 +412,7 @@ Continue?</value></data>
   <data name="Settings.PickWorkFolder" xml:space="preserve"><value>Choose work folder</value></data>
   <data name="Settings.OpenSecurityTitle" xml:space="preserve"><value>Open &amp; security</value></data>
   <data name="Settings.ExtractOnOpen" xml:space="preserve"><value>Extract archives directly on open (hold Shift to browse)</value></data>
-  <data name="Settings.ZoneIdTitle" xml:space="preserve"><value>Propagate Zone.Id</value></data>
+  <data name="Settings.ZoneIdTitle" xml:space="preserve"><value>Propagate Zone.Identifier</value></data>
   <data name="Settings.ZoneIdDesc" xml:space="preserve"><value>Preserve download source mark on extracted files</value></data>
   <data name="Settings.ZoneNo" xml:space="preserve"><value>No</value></data>
   <data name="Settings.ZoneYes" xml:space="preserve"><value>Yes</value></data>
@@ -438,6 +450,7 @@ This resets font, appearance, menus, extraction strategy, work folder, and exter
   <data name="SmartStrategy.AllDirect" xml:space="preserve"><value>Extract all directly</value></data>
   <data name="SmartStrategy.GroupCheck" xml:space="preserve"><value>Group results from multiple archives into one folder</value></data>
   <data name="SmartStrategy.GroupTooltip" xml:space="preserve"><value>When enabled, all extracted results are placed inside a new folder named after the target directory.</value></data>
+  <data name="SmartStrategy.GroupHelpName" xml:space="preserve"><value>Grouping option help</value></data>
 
   <!-- Archive info window -->
   <data name="ArchiveInfo.Title" xml:space="preserve"><value>Archive info</value></data>
@@ -458,6 +471,7 @@ This resets font, appearance, menus, extraction strategy, work folder, and exter
   <data name="Create.SummaryWithSize" xml:space="preserve"><value>{0} items, total size: {1}</value></data>
   <data name="Create.SummaryNoSize" xml:space="preserve"><value>{0} items</value></data>
   <data name="Create.SaveTo" xml:space="preserve"><value>Save to:</value></data>
+  <data name="Create.PreviewAccessibleName" xml:space="preserve"><value>Archive contents preview</value></data>
   <data name="Create.PickFolderTooltip" xml:space="preserve"><value>Choose destination folder</value></data>
   <data name="Create.FileName" xml:space="preserve"><value>File name:</value></data>
   <data name="Create.Format" xml:space="preserve"><value>Format:</value></data>
@@ -471,8 +485,6 @@ This resets font, appearance, menus, extraction strategy, work folder, and exter
   <data name="Create.VolumeSize" xml:space="preserve"><value>Split size:</value></data>
   <data name="Create.NoSplit" xml:space="preserve"><value>No split</value></data>
   <data name="Create.Password" xml:space="preserve"><value>Password:</value></data>
-  <data name="Create.ConfirmPassword" xml:space="preserve"><value>Confirm:</value></data>
-  <data name="Create.PasswordMismatch" xml:space="preserve"><value>The two passwords do not match.</value></data>
   <data name="Create.EncryptHeaders" xml:space="preserve"><value>Encrypt file names</value></data>
   <data name="Create.CreateSfx" xml:space="preserve"><value>Create SFX archive</value></data>
   <data name="Create.CreateSfxTooltip" xml:space="preserve"><value>Creates a self-extracting .exe archive (requires external 7z.sfx / 7zCon.sfx)</value></data>
@@ -563,6 +575,7 @@ Choose another location or uncheck "Delete sources after compressing".</value></
   <data name="Extract.ModeRename" xml:space="preserve"><value>Auto-rename existing files</value></data>
   <data name="Extract.PasswordLabel" xml:space="preserve"><value>Password:</value></data>
   <data name="Extract.SubfolderCheck" xml:space="preserve"><value>Extract to a subfolder:</value></data>
+  <data name="Extract.SubfolderNameAccessibleName" xml:space="preserve"><value>Extraction folder name</value></data>
   <data name="Extract.StripFolder" xml:space="preserve"><value>Remove duplicate top-level folder</value></data>
   <data name="Extract.OpenAfter" xml:space="preserve"><value>Open folder when done</value></data>
   <data name="Extract.HintSingleTop" xml:space="preserve"><value>This archive has a single top-level folder. Checking "Remove duplicate top-level folder" extracts its contents directly to the destination.</value></data>
@@ -583,6 +596,9 @@ Choose another location or uncheck "Delete sources after compressing".</value></
   <data name="Hash.ErrNoAlgo" xml:space="preserve"><value>Select at least one hash algorithm.</value></data>
   <data name="Hash.ErrFailed" xml:space="preserve"><value>Calculation failed: {0}</value></data>
   <data name="Hash.ErrClipboard" xml:space="preserve"><value>Unable to access the clipboard.</value></data>
+  <data name="Hash.Progress" xml:space="preserve"><value>Computing hashes: {0}% ({1} / {2})</value></data>
+  <data name="Hash.ProgressPending" xml:space="preserve"><value>Computing hashes…</value></data>
+  <data name="Cmd.HashSingleOnly" xml:space="preserve"><value>Only one file can be hashed at a time. Select a single file.</value></data>
 
   <!-- Progress window -->
   <data name="Progress.Elapsed" xml:space="preserve"><value>Elapsed</value></data>

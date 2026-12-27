@@ -13,7 +13,7 @@ internal sealed class WorkerCallbackContext
 }
 
 /// <summary>Default isolated engine implementation backed by HelloZip.Worker.exe.</summary>
-public sealed class WorkerEngine : IArchiveEngine
+public sealed class WorkerEngine : IArchiveEngine, IBackgroundPriorityControl
 {
     private readonly string _workerPath;
     private readonly string _zsPath;
@@ -26,6 +26,7 @@ public sealed class WorkerEngine : IArchiveEngine
     private int _nextControlId;
     private int _nextArchiveId = 100;
     private int _workerStartCount;
+    private bool _backgroundPriority;
     private long _connectionGeneration;
     private string _lastWorkerStderrTail = string.Empty;
 
@@ -75,6 +76,23 @@ public sealed class WorkerEngine : IArchiveEngine
         }
     }
 
+    /// <summary>
+    /// Lowers the isolated worker process to BelowNormal for background mode, or restores the
+    /// priority class it had before the first change. The preference is remembered across worker
+    /// restarts so a replacement worker keeps the requested mode.
+    /// </summary>
+    public bool SetBackgroundPriority(bool background)
+    {
+        WorkerConnection? connection;
+        lock (_sync)
+        {
+            _backgroundPriority = background;
+            connection = _connection is { IsAlive: true } ? _connection : null;
+        }
+        // No live worker yet (still warming up or restarting): the next connection applies the flag.
+        return connection is null || connection.TrySetBackgroundPriority(background);
+    }
+
     /// <summary>Number of worker processes started by this engine instance (first start included).</summary>
     public int WorkerStartCount => Volatile.Read(ref _workerStartCount);
 
@@ -121,11 +139,11 @@ public sealed class WorkerEngine : IArchiveEngine
         long generation;
         lock (_sync)
             generation = ReferenceEquals(_connection, connection) ? _connectionGeneration : -1;
-        var result = Run(connection.SendRequestAsync(
-            "openArchive", new { path = archivePath, askPassword, archiveId },
+        var result = Run(SendRequestOnConnectionAsync(
+            connection, "openArchive", new { path = archivePath, askPassword, archiveId },
             askPassword ? context : null));
         var open = result.Deserialize<WorkerOpenResult>(WorkerProtocol.JsonOptions)
-            ?? throw new HelloZipException("引擎工作进程返回了无效的归档信息。", unchecked((int)0x80004005));
+            ?? throw new HelloZipException(CoreText.L("引擎工作进程返回了无效的归档信息。", "The engine worker returned invalid archive information."), unchecked((int)0x80004005));
         return new WorkerArchiveSession(
             this, open.ArchiveId, open.Format, open.Backend, open.Count, open.HeadersEncrypted, generation);
     }
@@ -173,6 +191,7 @@ public sealed class WorkerEngine : IArchiveEngine
                 paused = initialPaused,
                 canceled = initialCanceled,
                 reportProgress = options?.Progress is not null,
+                heartbeat = true,
             },
             callbacks));
     }
@@ -206,6 +225,7 @@ public sealed class WorkerEngine : IArchiveEngine
                 paused = initialPaused,
                 canceled = initialCanceled,
                 reportProgress = progress is not null,
+                heartbeat = true,
             },
             callbacks));
     }
@@ -239,6 +259,7 @@ public sealed class WorkerEngine : IArchiveEngine
                 paused = initialPaused,
                 canceled = initialCanceled,
                 reportProgress = progress is not null,
+                heartbeat = true,
             },
             callbacks));
     }
@@ -264,7 +285,8 @@ public sealed class WorkerEngine : IArchiveEngine
         string method, object? parameters, WorkerCallbackContext? callbacks, CancellationToken cancellationToken = default)
     {
         var connection = await GetConnectionAsync(cancellationToken).ConfigureAwait(false);
-        return await connection.SendRequestAsync(method, parameters, callbacks, cancellationToken).ConfigureAwait(false);
+        return await SendRequestOnConnectionAsync(connection, method, parameters, callbacks, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     internal async Task<JsonElement> SendOperationAsync(
@@ -274,10 +296,41 @@ public sealed class WorkerEngine : IArchiveEngine
     {
         var connection = await GetConnectionAsync(cancellationToken).ConfigureAwait(false);
         if (control is null || controlId is null)
-            return await connection.SendRequestAsync(method, parameters, callbacks, cancellationToken).ConfigureAwait(false);
+            return await SendRequestOnConnectionAsync(connection, method, parameters, callbacks, cancellationToken)
+                .ConfigureAwait(false);
+        await SyncLanguageAsync(connection, cancellationToken).ConfigureAwait(false);
         return await connection.SendWithControlAsync(
             controlId.Value, method, parameters, control, initialPaused, initialCanceled,
             callbacks, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<JsonElement> SendRequestOnConnectionAsync(
+        WorkerConnection connection, string method, object? parameters, WorkerCallbackContext? callbacks,
+        CancellationToken cancellationToken = default)
+    {
+        await SyncLanguageAsync(connection, cancellationToken).ConfigureAwait(false);
+        return await connection.SendRequestAsync(method, parameters, callbacks, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Pushes a language change made in the host (for example after changing the GUI or CLI
+    /// language) to an already running worker so its user-visible errors follow the same locale.
+    /// Best-effort: a failed sync is retried on the next request and never masks the real call.
+    /// </summary>
+    private static async Task SyncLanguageAsync(WorkerConnection connection, CancellationToken cancellationToken)
+    {
+        var english = CoreText.IsEnglish;
+        if (connection.LanguageEnglish == english)
+            return;
+        try
+        {
+            await connection.SendRequestAsync("setLanguage", new { english }, null, cancellationToken)
+                .ConfigureAwait(false);
+            connection.LanguageEnglish = english;
+        }
+        catch (Exception exception) when (exception is HelloZipException or IOException or ObjectDisposedException or OperationCanceledException)
+        {
+        }
     }
 
     internal int NextControlId() => Interlocked.Increment(ref _nextControlId);
@@ -366,16 +419,28 @@ public sealed class WorkerEngine : IArchiveEngine
                 old.Dispose();
             }
             var created = await WorkerConnection.StartAsync(_workerPath, _zsPath, _officialPath, this).ConfigureAwait(false);
+            var discarded = false;
             lock (_sync)
             {
                 if (Volatile.Read(ref _disposed) != 0)
                 {
-                    created.Dispose();
-                    throw new ObjectDisposedException(nameof(WorkerEngine));
+                    discarded = true;
                 }
-                _connection = created;
-                _connectionGeneration++;
-                _workerStartCount++;
+                else
+                {
+                    _connection = created;
+                    _connectionGeneration++;
+                    _workerStartCount++;
+                    if (_backgroundPriority)
+                        created.TrySetBackgroundPriority(true);
+                }
+            }
+            if (discarded)
+            {
+                // Dispose outside _sync: tearing a connection down can wait up to ~1.5 s for the
+                // worker process, and holding the engine lock that long stalls Dispose/diagnostics.
+                created.Dispose();
+                throw new ObjectDisposedException(nameof(WorkerEngine));
             }
             return created;
         }
@@ -412,6 +477,23 @@ public sealed class WorkerEngine : IArchiveEngine
         catch
         {
             // Managed progress exceptions must not corrupt the protocol reader.
+        }
+    }
+
+    internal void HandleCommittedFiles(long contextId, IReadOnlyList<string> paths)
+    {
+        var context = FindContext(contextId);
+        if (context?.FileCommitted is not { } handler) return;
+        foreach (var path in paths)
+        {
+            try
+            {
+                handler(path);
+            }
+            catch
+            {
+                // Callback exceptions are swallowed by the native bridge on the sync path too.
+            }
         }
     }
 
@@ -467,12 +549,24 @@ public sealed class WorkerEngine : IArchiveEngine
                 {
                     var path = parameters.TryGetProperty("path", out var pathElement)
                         ? pathElement.GetString() ?? string.Empty : string.Empty;
-                    if (!string.IsNullOrEmpty(path)) context?.FileCommitted?.Invoke(path);
+                    // A synchronous commit notification must be acknowledged by the handler that
+                    // was registered for this very request. Missing context (the request already
+                    // completed/timed out) or a handler exception is a failure, never a silent
+                    // "acknowledged" that would let the worker report a false success.
+                    if (context?.FileCommitted is not { } handler)
+                        throw new HelloZipException(
+                            CoreText.L(
+                                "当前请求没有已注册的文件提交回调，无法确认文件已提交。",
+                                "No committed-file handler is registered for this request; the commit cannot be acknowledged."),
+                            unchecked((int)0x80004001));
+                    if (!string.IsNullOrEmpty(path)) handler(path);
                     return new { acknowledged = true };
                 }
             default:
                 await Task.CompletedTask.ConfigureAwait(false);
-                throw new HelloZipException($"未知的工作进程回调：'{method}'。", unchecked((int)0x80004001));
+                throw new HelloZipException(
+                    CoreText.F("未知的工作进程回调：'{0}'。", "Unknown worker callback: '{0}'.", method),
+                    unchecked((int)0x80004001));
         }
     }
 

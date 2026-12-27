@@ -1,4 +1,5 @@
 using HelloZip.Core.Utilities;
+using System.Text.Json.Serialization;
 
 namespace HelloZip.Core.Worker;
 
@@ -35,6 +36,15 @@ public sealed class WorkerProgressParams
     public ulong Total { get; set; }
     public string? CurrentPath { get; set; }
     public ulong PackedBytes { get; set; }
+
+    /// <summary>
+    /// True for the worker's background keep-alive frame (independent timer for heartbeat
+    /// requests). Such a frame only refreshes the host's liveness state and is never forwarded
+    /// to a user Progress handler. Omitted from the wire when false, so ordinary native progress
+    /// frames stay byte-identical.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Heartbeat { get; set; }
 }
 
 public sealed class WorkerOverwriteParams
@@ -86,6 +96,8 @@ public sealed class WorkerCreateParams
     public bool Paused { get; set; }
     public bool Canceled { get; set; }
     public bool ReportProgress { get; set; }
+    /// <summary>Host opts in to the worker's internal progress notifications as a liveness heartbeat.</summary>
+    public bool Heartbeat { get; set; }
 }
 
 public sealed class WorkerExtractParams
@@ -102,6 +114,9 @@ public sealed class WorkerExtractParams
     public bool AskOverwrite { get; set; }
     public bool ReportProgress { get; set; }
     public bool ReportFileCommitted { get; set; }
+    public bool BatchFileCommitted { get; set; }
+    /// <summary>Host opts in to the worker's internal progress notifications as a liveness heartbeat.</summary>
+    public bool Heartbeat { get; set; }
 }
 
 public sealed class WorkerDeleteParams
@@ -114,6 +129,8 @@ public sealed class WorkerDeleteParams
     public bool Paused { get; set; }
     public bool Canceled { get; set; }
     public bool ReportProgress { get; set; }
+    /// <summary>Host opts in to the worker's internal progress notifications as a liveness heartbeat.</summary>
+    public bool Heartbeat { get; set; }
 }
 
 public sealed class WorkerRenameParams
@@ -127,6 +144,8 @@ public sealed class WorkerRenameParams
     public bool Paused { get; set; }
     public bool Canceled { get; set; }
     public bool ReportProgress { get; set; }
+    /// <summary>Host opts in to the worker's internal progress notifications as a liveness heartbeat.</summary>
+    public bool Heartbeat { get; set; }
 }
 
 public sealed class WorkerOpenParams

@@ -1,6 +1,6 @@
 # HelloZip 发布验收清单（Release Checklist）
 
-- 适用版本：`0.1.0`（基线 `0.0.1`）；每次发布复制本清单填写并随发布记录归档。
+- 适用版本：`0.1.3`（基线 `0.1.2`）；每次发布复制本清单填写并随发布记录归档。
 - 记录人 / 日期 / 提交哈希 / 构建机环境：
 - 产物目录：`artifacts\package\`
 - 使用说明：每项在“结果”列勾选 `PASS` 或 `FAIL`；“实际结果”记录关键输出、耗时、日志/截图路径。`FAIL` 必须写明现象与处理结论（修复 / 接受 / 阻塞发布）。标注“人工确认”的步骤无法完全自动化，需在真实桌面会话中执行。命令默认在仓库根目录运行；`<ver>` 替换为当前版本号（如 `0.1.0`）。
@@ -11,12 +11,12 @@
 
 | 编号 | 检查项 | 操作步骤 | 预期结果 | 实际结果 | 结果 |
 |---|---|---|---|---|---|
-| 1.1 | Clean 全量验证 | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\Verify-HelloZip.ps1 -Clean` | 退出码 0；原生与托管 0 警告 0 错误；5 个测试套件全部通过（Engine 143 / Core 47 / App 60 / CLI 21 / ShellExtension 9）；WPF 自检 `status=OK`、`window_visible=True`、`dialogs_ok=True`、`workflow_ok=True`、`abi=3`、`screenshot_ok=True` | | ☐ PASS ☐ FAIL |
+| 1.1 | Clean 全量验证 | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\Verify-HelloZip.ps1 -Clean` | 退出码 0；原生与托管 0 警告 0 错误；5 个测试套件全部通过（当前实测 Engine 148 / Core 61 / App 78 / CLI 22 / ShellExtension 8 = 317 次执行 / 251 个用例；阈值同步为 148/61/78/22/8）；WPF 自检 `status=OK`、`window_visible=True`、`dialogs_ok=True`、`workflow_ok=True`、`abi=3`、`screenshot_ok=True`；最终数字以主审收口后的 Clean Verify 记录为准 | | ☐ PASS ☐ FAIL |
 | 1.2 | 安装脚本静态检查 | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\Test-InstallerScripts.ps1` | 退出码 0，输出 `PASS  Build/packaging/WiX checks...` | | ☐ PASS ☐ FAIL |
-| 1.3 | 模糊测试（默认，三种模式） | 先完成 1.1 构建 `hz.exe`，依次运行 `python tools\fuzz_archives.py --mode t`、`--mode l`、`--mode x` | 每种模式均 `seeds=14 expected=14`、`mutants=504`、`anomalies=0`、退出码 0 | | ☐ PASS ☐ FAIL |
+| 1.3 | 模糊测试（默认，三种模式） | 先完成 1.1 构建 `hz.exe`，依次运行 `python tools\fuzz_archives.py --mode t`、`--mode l`、`--mode x` | 每种模式均 `seeds=14 expected=14`、`mutants=504`、`anomalies=0`、退出码 0；退出后默认临时根已删除（若清理失败脚本打印 `ERROR: could not fully remove fuzz temp root` 并退出码 1；`HZ_FUZZ_KEEP=1` 排障时仅打印 `KEEP_BASE=` 并保留） | | ☐ PASS ☐ FAIL |
 | 1.4 | 模糊测试（加量，可选） | `$env:HZ_FUZZ_PER_SEED=144; python tools\fuzz_archives.py --mode t` 与 `--mode l`（夜间任务或按需） | `anomalies=0`；记录样本数、耗时与环境 | | ☐ PASS ☐ FAIL |
 | 1.5 | 版本号一致 | 运行 `src\HelloZip.Cli\bin\Release\net10.0-windows\hz.exe --version`；核对 `Directory.Build.props` 的 `<Version>` 与 `artifacts\package\` 产物文件名 | 输出 `hz <ver>`，与 `Directory.Build.props`、产物文件名一致 | | ☐ PASS ☐ FAIL |
-| 1.6 | 打包与校验和 | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\Package-HelloZip.ps1 -Clean` | 退出码 0；生成 Portable ZIP / MSI / Setup EXE 及校验和文件；MSI ICE 校验通过；Burn 内嵌 MSI 与产物 SHA-256 一致 | | ☐ PASS ☐ FAIL |
+| 1.6 | 打包与校验和 | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\Package-HelloZip.ps1 -Clean` | 退出码 0；生成 Portable ZIP、框架依赖版 MSI / Setup EXE、自包含版 MSI / Setup EXE、两个 payload 清单及 `.sha256` / `SHA256SUMS.txt` / `SIGNING.txt`；自包含 payload 校验 `coreclr.dll` 等运行时文件与三份 `includedFrameworks` runtimeconfig；MSI ICE 校验通过；Burn 内嵌 MSI 与产物 SHA-256 一致 | | ☐ PASS ☐ FAIL |
 | 1.7 | 可复现构建（可选） | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\Test-ReproducibleBuild.ps1` | 退出码 0；12 个关键二进制在连续两次 Clean 构建中全部 `MATCH`；日志见 `artifacts\verify\reproducible-build.log` | | ☐ PASS ☐ FAIL |
 | 1.8 | 原生静态分析（可选） | 按 `docs/STATIC_ANALYSIS.md` 第 2 节命令对 Engine 与 ShellExtension 运行 MSVC `/analyze` | 0 告警 0 错误（或记录告警与处理结论） | | ☐ PASS ☐ FAIL |
 
@@ -60,8 +60,8 @@
 
 | 编号 | 检查项 | 操作步骤 | 预期结果 | 实际结果 | 结果 |
 |---|---|---|---|---|---|
-| 2.5.1 | 生成并运行 SFX | 在高级选项提供真实 `7z.sfx` 模块（或放置 `engine\7z.sfx`）→ 新建 SFX `.exe` → 运行生成的 EXE | 能自解压出完整内容 | | ☐ PASS ☐ FAIL |
-| 2.5.2 | 无 SFX 模块 | 不提供 `7z.sfx` 时尝试生成 SFX | 明确提示缺少模块，不生成损坏 EXE | | ☐ PASS ☐ FAIL |
+| 2.5.1 | 生成并运行 SFX | 使用随包 `engine\7z.sfx`（或 `7zCon.sfx`）→ 新建 SFX `.exe` → 运行生成的 EXE（Engine 测试已用 `7zCon.sfx` 自动生成并自解压验证） | 能自解压出完整内容；默认模块查找与固定哈希校验通过 | | ☐ PASS ☐ FAIL |
+| 2.5.2 | 无 SFX 模块 | 在高级选项指定不存在/非法的模块时尝试生成 SFX | 明确提示模块无效/缺失，不生成损坏 EXE | | ☐ PASS ☐ FAIL |
 
 ### 2.6 长路径与特殊文件名
 
@@ -101,7 +101,7 @@
 
 ## 3. 安装链路
 
-> 半自动脚本：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\Test-InstallFlow.ps1` 会自动执行 MSI 静默安装、文件/CLI/注册表校验、同版本重装、MSI 卸载清理，以及 Burn Setup EXE 的静默安装/卸载（可用 `-SkipBurn` 跳过），并核对 `SHA256SUMS.txt`；脚本拒绝在已安装 HelloZip 的机器上运行，并在结束时保证卸载（除非 `-KeepInstalled`）。以下 3.1–3.5 为对应的人工/脚本核对项；Explorer 菜单可见性（3.5.2–3.5.4）仍需人工确认。
+> 半自动脚本：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\Test-InstallFlow.ps1` 会自动执行框架依赖版与自包含版的 MSI 静默安装、文件/CLI/注册表校验、同版本重装、MSI 卸载清理，以及两套 Burn Setup EXE 的静默安装/卸载（可用 `-SkipBurn` / `-SkipSelfContained` 跳过单项），并核对 `SHA256SUMS.txt`；自包含版还会断言 `coreclr.dll` 等运行时文件与 `includedFrameworks` 配置，并对已安装 `HelloZip.exe` 运行 `--self-test`。脚本拒绝在已安装 HelloZip 的机器上运行，并在结束时保证卸载（除非 `-KeepInstalled`）。以下 3.1–3.6 为对应的人工/脚本核对项；Explorer 菜单可见性（3.5.2–3.5.4）仍需人工确认。
 
 ### 3.1 静默安装 MSI
 
@@ -122,7 +122,7 @@
 
 | 编号 | 检查项 | 操作步骤 | 预期结果 | 实际结果 | 结果 |
 |---|---|---|---|---|---|
-| 3.3.1 | 跨版本升级 | 先安装旧版（如 `0.0.1`），再安装新版（如 `0.1.0`）MSI | 退出码 0；文件版本/大小更新；旧版 `shell\<oldver>\` 下 DLL 按 MajorUpgrade 规则处理、无残留旧文件；`InstallDir` 保留原安装目录；不强制重启 Explorer | | ☐ PASS ☐ FAIL |
+| 3.3.1 | 跨版本升级 | 先安装旧版（如 `0.1.2`），再安装新版（如 `0.1.3`）MSI | 退出码 0；文件版本/大小更新；旧版 `shell\<oldver>\` 下 DLL 按 MajorUpgrade 规则处理、无残留旧文件；`InstallDir` 保留原安装目录；不强制重启 Explorer | | ☐ PASS ☐ FAIL |
 | 3.3.2 | 同版本重装 | 对同一版本再次执行 MSI 安装（`AllowSameVersionUpgrades`） | 安装成功且文件一致 | | ☐ PASS ☐ FAIL |
 
 ### 3.4 卸载与残留
@@ -130,17 +130,24 @@
 | 编号 | 检查项 | 操作步骤 | 预期结果 | 实际结果 | 结果 |
 |---|---|---|---|---|---|
 | 3.4.1 | 静默卸载 | 使用与已安装版本对应的 MSI 执行 `msiexec /x artifacts\package\HelloZip-<ver>-x64.msi /qn`（或“设置 > 应用”） | 退出码 0；`INSTALLFOLDER` 及产品自有子目录被删除；共享的 `%LOCALAPPDATA%\Programs` 保留 | | ☐ PASS ☐ FAIL |
-| 3.4.2 | 注册表清理 | 卸载后检查 `HKCU\Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551001..007}`、`HKCU\Software\Classes\*\shell\HelloZip*`、`HKCU\Software\Classes\Directory\shell\HelloZip*`、`HKCU\Software\Classes\HelloZip.Archive.*`、`HKCU\Software\HelloZip\InstallerState\Files` | 安装写入项被清理；`HKCU\Software\HelloZip` 下用户设置按设计保留 | | ☐ PASS ☐ FAIL |
+| 3.4.2 | 注册表清理 | 卸载后检查 `HKCU\Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551008}`、`HKCU\Software\Classes\*\shellex\ContextMenuHandlers\HelloZip`、`HKCU\Software\Classes\Directory\shellex\ContextMenuHandlers\HelloZip`、旧版 `{...1001..007}` 与 `\*\shell\HelloZip*`/`Directory\shell\HelloZip*` 旧动词、`HKCU\Software\Classes\HelloZip.Archive.*`、`HKCU\Software\HelloZip\InstallerState\Files` | 安装写入项被清理；旧版注册项在升级时已移除；`HKCU\Software\HelloZip` 下用户设置按设计保留 | | ☐ PASS ☐ FAIL |
 | 3.4.3 | 用户配置保留 | 卸载后检查设置与密码本（默认注册表/`--data-dir`/便携 `data\profile.json`） | 用户设置与密码本未被卸载删除 | | ☐ PASS ☐ FAIL |
 
 ### 3.5 Shell 扩展注册与 Explorer 可见性（人工确认）
 
 | 编号 | 检查项 | 操作步骤 | 预期结果 | 实际结果 | 结果 |
 |---|---|---|---|---|---|
-| 3.5.1 | 注册表检查 | 检查 `HKCU\Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551001..007}\InprocServer32` 与 `ExplorerCommandHandler` 值 | `InprocServer32` 指向 `[INSTALLFOLDER]shell\<ver>\HelloZip.ShellExtension.dll`；`ExplorerCommandHandler` 与 CLSID 对应 | | ☐ PASS ☐ FAIL |
-| 3.5.2 | Explorer 右键菜单 | 新开 Explorer 窗口（必要时重启 Explorer）→ 分别右键普通文件、文件夹、多选文件 | 出现 HelloZip 级联菜单及适用子项（打开/测试/智能解压/压缩/哈希）；Windows 11 在“显示更多选项”中可见 | | ☐ PASS ☐ FAIL |
+| 3.5.1 | 注册表检查 | 检查 `HKCU\Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551008}\InprocServer32` 与 `HKCU\Software\Classes\{*,Directory}\shellex\ContextMenuHandlers\HelloZip` 默认值；确认不再存在 `ExplorerCommandHandler` 顶层动词与旧 7 个 CLSID | `InprocServer32` 指向 `[INSTALLFOLDER]shell\<ver>\HelloZip.ShellExtension.dll`；两个 `ContextMenuHandlers\HelloZip` 默认值指向该 CLSID；旧注册项已清除 | | ☐ PASS ☐ FAIL |
+| 3.5.2 | Explorer 右键菜单 | 新开 Explorer 窗口（必要时重启 Explorer）→ 在“显示更多选项”中分别右键压缩包、普通文件、文件夹、多选文件，观察菜单展开过程 | 出现 HelloZip 层叠菜单（关闭层叠时为第一层平铺项）及适用子项（打开/测试/智能解压/压缩/哈希）；菜单同步一次成形，不先闪出平铺/多余项再切换 | | ☐ PASS ☐ FAIL |
 | 3.5.3 | 菜单设置生效 | 在设置中切换右键菜单显示项后再次右键 | 菜单项可见性随之变化 | | ☐ PASS ☐ FAIL |
 | 3.5.4 | 卸载后菜单消失 | 完成 3.4 卸载后右键文件/文件夹 | 不再出现 HelloZip 菜单项 | | ☐ PASS ☐ FAIL |
+
+### 3.6 自包含安装版（内含 .NET 10 运行时，自动/人工）
+
+| 编号 | 检查项 | 操作步骤 | 预期结果 | 实际结果 | 结果 |
+|---|---|---|---|---|---|
+| 3.6.1 | 自包含 MSI 安装/重装/卸载 | `tools\Test-InstallFlow.ps1`（自动覆盖）或手工 `msiexec /i HelloZip-<ver>-x64-selfcontained.msi /qn` → 重装 → 卸载 | 退出码 0；安装目录含 `coreclr.dll`/`hostfxr.dll`/`hostpolicy.dll`/`PresentationFramework.dll`；三份 `.runtimeconfig.json` 含 `includedFrameworks` 且无共享 `framework` 依赖；已安装 `HelloZip.exe --self-test` 为 `status=OK`；卸载清理干净 | | ☐ PASS ☐ FAIL |
+| 3.6.2 | 自包含 Burn Setup 静默安装/卸载 | 运行 `HelloZip-<ver>-x64-selfcontained-setup.exe /quiet /norestart`，再静默卸载 | 退出码 0；结果与 3.6.1 等价；卸载后目录与注册项清理干净 | | ☐ PASS ☐ FAIL |
 
 ---
 
@@ -148,11 +155,12 @@
 
 | 编号 | 检查项 | 操作步骤 | 预期结果 | 实际结果 | 结果 |
 |---|---|---|---|---|---|
-| 4.1 | 产物清单 | 列出 `artifacts\package\` | 存在 `HelloZip-<ver>-x64-portable.zip`、`HelloZip-<ver>-x64.msi`、`HelloZip-<ver>-x64-setup.exe`、`HelloZip-<ver>-x64-manifest.txt`、`SHA256SUMS.txt`、`SIGNING.txt` 及对应 `.sha256` 文件 | | ☐ PASS ☐ FAIL |
-| 4.2 | SHA-256 校验 | 对每个产物执行 `Get-FileHash <file> -Algorithm SHA256`，与 `SHA256SUMS.txt`（及对应 `.sha256`）逐项比对 | 全部一致；`SHA256SUMS.txt` 覆盖 ZIP、MSI、Setup EXE 与安装清单 | | ☐ PASS ☐ FAIL |
-| 4.3 | 签名状态 | 查看 `SIGNING.txt`；`Get-AuthenticodeSignature <exe/msi>` 检查 MSI/Setup 与安装的 EXE/DLL | 已签名：`Status=Valid` 且证书链可信、`SIGNING.txt` 记录证书指纹与时间戳；未签名：`SIGNING.txt` 为 `UNSIGNED`，发布说明明确披露并公布 `SHA256SUMS.txt` | | ☐ PASS ☐ FAIL |
+| 4.1 | 产物清单 | 列出 `artifacts\package\` | 存在 `HelloZip-<ver>-x64-portable.zip`、`HelloZip-<ver>-x64.msi`、`HelloZip-<ver>-x64-setup.exe`、`HelloZip-<ver>-x64-selfcontained.msi`、`HelloZip-<ver>-x64-selfcontained-setup.exe`、`HelloZip-<ver>-x64-manifest.txt`、`HelloZip-<ver>-x64-selfcontained-manifest.txt`、`SHA256SUMS.txt`、`SIGNING.txt` 及对应 `.sha256` 文件 | | ☐ PASS ☐ FAIL |
+| 4.2 | SHA-256 校验 | 对每个产物执行 `Get-FileHash <file> -Algorithm SHA256`，与 `SHA256SUMS.txt`（及对应 `.sha256`）逐项比对 | 全部一致；`SHA256SUMS.txt` 覆盖 ZIP、两个 MSI、两个 Setup EXE 与两个安装清单 | | ☐ PASS ☐ FAIL |
+| 4.3 | 签名状态 | 查看 `SIGNING.txt`；`Get-AuthenticodeSignature <exe/msi>` 检查两个 MSI、两个 Setup 与安装后的自有 EXE/DLL（`HelloZip.exe`/`HelloZip.dll`/`HelloZip.Core.dll`/`hz.exe`/`hz.dll`/`HelloZip.Worker.exe`/`HelloZip.Worker.dll`/`engine\HelloZip.Engine.dll`/`shell\<ver>\HelloZip.ShellExtension.dll`），并解出两个 Setup 内嵌的 MSI 与独立 MSI 比对 SHA-256 | 已签名：上述自有 PE 全部 `Status=Valid` 且证书链可信、证书指纹与 `SIGNING.txt` 一致；`SIGNING.txt` 逐项披露已签与未签（第三方 `7z*.dll`/`*.sfx`、自包含运行时、便携 ZIP/清单不在签名范围）；两个 Setup 内嵌 MSI 与对应独立 MSI 字节相同（SHA-256 相等）。**正常发布必须全部 `Valid`，不得使用 `-AllowUntrustedTestCertificate`**；该开关只用于自签测试（仅接受 `NotTrusted`/`UnknownError`），`SIGNING.txt` 会标记 `UNTRUSTED TEST CERTIFICATE - NOT FOR RELEASE`，这类测试产物不得发布。未签名：`SIGNING.txt` 为 `UNSIGNED` 且不宣称任何自有文件已签，发布说明明确披露并公布 `SHA256SUMS.txt`，同时给出用户校验步骤（`Get-FileHash` / `certutil` 对比 `SHA256SUMS.txt`，见 README“校验发布产物（SHA-256）”）。真实证书签名构建必须实际执行后再勾选 | | ☐ PASS ☐ FAIL |
 | 4.4 | Portable ZIP 自检 | 解压 Portable ZIP 到空目录 → 运行 `HelloZip.exe` 与 `hz.exe --version`；检查 `portable.mode` 与程序旁 `data\profile.json` | 正常启动；便携模式不读写 `HKCU\Software\HelloZip` | | ☐ PASS ☐ FAIL |
-| 4.5 | 文档一致性 | 核对 README / README.en 的版本号、测试数字、已知限制与 CHANGELOG 定版章节 | 一致；发布定版后无“未发布”残留 | | ☐ PASS ☐ FAIL |
+| 4.5 | 文档一致性 | 核对 README / README.en 的版本号、测试数字、产物清单、已知限制与 CHANGELOG 定版章节、docs\ROUND3_FINAL_REVIEW_2026-12-27.md、docs\PUBLISH_GUIDE.md（及历史 docs\RELEASE_RECORD_0.1.3.md / 0.1.2.md / 0.1.1.md / 0.1.0.md、docs\PRE_RELEASE_REVIEW.md） | 一致；发布定版后无“未发布”残留；历史过程文档无残留引用 | | ☐ PASS ☐ FAIL |
+| 4.6 | 许可/法务 gate（REL-02，未关闭） | 确认法务对 LGPL 2.1 §6 用户替换与 `7z*.dll` SHA-256 固定的书面结论；确认 `licenses/` 是否已补齐 GNU LGPL 2.1 全文及 zstd/Brotli/LZ4 等分组件独立许可，或取得可替代的正式意见 | 未取得书面结论/未补齐材料前 **不得勾选通过**，不得宣称许可已完全核实；说明开发者/用户替换机制仍待定。本轮仅补充披露，未改加载器 pin，未随包新增许可文件 | | ☐ PASS ☐ FAIL |
 
 ---
 

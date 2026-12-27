@@ -35,12 +35,25 @@ internal static class Program
         Run(nameof(FileSplitterRoundtrip), FileSplitterRoundtrip);
         Run(nameof(FileSplitterSafety), FileSplitterSafety);
         Run(nameof(Blake3ExtendedOutput), Blake3ExtendedOutput);
+        Run(nameof(FileHasherMultiHashSinglePass), FileHasherMultiHashSinglePass);
+        Run(nameof(Blake3StreamingBoundaries), Blake3StreamingBoundaries);
+        Run(nameof(CrcSlicingMatchesBitwise), CrcSlicingMatchesBitwise);
         Run(nameof(SfxBuilderValidation), SfxBuilderValidation);
         Run(nameof(CommandLineHelperQuoting), CommandLineHelperQuoting);
         Run(nameof(ReswLocalizationFallback), ReswLocalizationFallback);
         Run(nameof(ZoneIdHelperRoundtrip), ZoneIdHelperRoundtrip);
         Run(nameof(ZoneIdReadOnlyPropagation), ZoneIdReadOnlyPropagation);
         Run(nameof(HashCancellation), HashCancellation);
+        Run(nameof(HashFinalProgressCancellation), HashFinalProgressCancellation);
+        Run(nameof(ZoneIdMissingStreamClassification), ZoneIdMissingStreamClassification);
+        Run(nameof(FileTreeCopierTagInfoFallback), FileTreeCopierTagInfoFallback);
+        Run(nameof(FileRegistryBackendMergesConcurrentWriters), FileRegistryBackendMergesConcurrentWriters);
+        Run(nameof(DiagnosticsRedactionVariants), DiagnosticsRedactionVariants);
+        Run(nameof(SettingsColumnOrderRoundtrip), SettingsColumnOrderRoundtrip);
+        Run(nameof(SettingsStoreBaselineSelectiveSave), SettingsStoreBaselineSelectiveSave);
+        Run(nameof(CredentialPathPhraseExclusion), CredentialPathPhraseExclusion);
+        Run(nameof(DiagnosticsUserProfileRedaction), DiagnosticsUserProfileRedaction);
+        Run(nameof(FileTreeCopierFatRollbackFallback), FileTreeCopierFatRollbackFallback);
         Run(nameof(SettingsLegacyFallback), SettingsLegacyFallback);
         Run(nameof(ExplorerMenuLegacyMaskMapping), ExplorerMenuLegacyMaskMapping);
         Run(nameof(FileRegistryBackendFailsClosed), FileRegistryBackendFailsClosed);
@@ -68,6 +81,7 @@ internal static class Program
         Run(nameof(NativeLimitsConsistency), NativeLimitsConsistency);
         Run(nameof(ErrorSemanticsAndRegistryResults), ErrorSemanticsAndRegistryResults);
         Run(nameof(DiagnosticsReportRedactsAndPins), DiagnosticsReportRedactsAndPins);
+        Run(nameof(CoreTextLanguageSwitch), CoreTextLanguageSwitch);
         Console.WriteLine($"Result: {_passed} passed, {Failures.Count} failed");
         if (Failures.Count == 0)
             return 0;
@@ -379,6 +393,32 @@ internal static class Program
         Equal("1.5 GB", FileSizeFormatter.Format((ulong)(1.5 * 1024 * 1024 * 1024), 3), "GB");
     }
 
+    private static void CoreTextLanguageSwitch()
+    {
+        var previous = CoreText.IsEnglish;
+        try
+        {
+            CoreText.IsEnglish = false;
+            var zhOk = SfxBuilder.IsValidPeStub(null, out var zhReason);
+            Check(!zhOk && zhReason is not null && zhReason.Contains('未'),
+                $"Chinese mode must return the Chinese SFX message (actual='{zhReason}')");
+            Check(CoreText.L("中文", "English") == "中文", "CoreText.L must pick the Chinese variant");
+            CoreText.IsEnglish = true;
+            var enOk = SfxBuilder.IsValidPeStub(null, out var enReason);
+            Check(!enOk && enReason is not null &&
+                  !enReason.Any(c => (c >= '\u4e00' && c <= '\u9fff') || (c >= '\u3400' && c <= '\u4dbf')),
+                $"English mode must return an English SFX message without CJK characters (actual='{enReason}')");
+            Check(CoreText.L("中文", "English") == "English", "CoreText.L must pick English when enabled");
+            Equal("value=7", CoreText.F("值={0}", "value={0}", 7), "CoreText.F formats with the active language");
+            CoreText.IsEnglish = false;
+            Equal("值=7", CoreText.F("值={0}", "value={0}", 7), "CoreText.F switches back to Chinese");
+        }
+        finally
+        {
+            CoreText.IsEnglish = previous;
+        }
+    }
+
     private static void HashVectors()
     {
         static string Hex(string text, HashKind kind)
@@ -580,6 +620,232 @@ internal static class Program
             Convert.ToHexString(out64.AsSpan(32, 32)).ToLowerInvariant(), "BLAKE3 empty XOF bytes 32..63");
         Equal("26f5487789e8f660afe6c99ef9e0c52b92e7393024a80459cf91f476f9ffdbda",
             Convert.ToHexString(out96.AsSpan(64, 32)).ToLowerInvariant(), "BLAKE3 empty XOF bytes 64..95");
+    }
+
+    private static void FileHasherMultiHashSinglePass()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.Hash", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            var path = Path.Combine(temp, "payload.bin");
+            var data = new byte[(3 * 1024 * 1024) + 12345];
+            new Random(1234).NextBytes(data);
+            File.WriteAllBytes(path, data);
+            var allKinds = Enum.GetValues<HashKind>();
+
+            var reports = new List<HashProgress>();
+            var singlePass = FileHasher.ComputeFile(path, allKinds, new SynchronousProgress<HashProgress>(reports.Add));
+            Equal(allKinds.Length, singlePass.Count, "one result per selected algorithm");
+            for (var i = 0; i < allKinds.Length; i++)
+            {
+                Equal(allKinds[i].ToString(), singlePass[i].Algorithm, $"result {i} preserves algorithm order");
+                Equal(FileHasher.ComputeFile(path, allKinds[i]).Hex, singlePass[i].Hex,
+                    $"{allKinds[i]} single-pass result matches dedicated pass");
+            }
+            Equal(FileHasher.Compute(new MemoryStream(data), HashKind.Sha256), singlePass.Single(r => r.Algorithm == "Sha256").Hex,
+                "single-pass SHA-256 matches in-memory computation");
+
+            Check(reports.Count >= 2, "progress reports include initial and final snapshot");
+            Equal(new HashProgress(0, data.Length), reports[0], "first progress is 0/total");
+            Equal(new HashProgress(data.Length, data.Length), reports[^1], "final progress is total/total");
+            for (var i = 1; i < reports.Count; i++)
+            {
+                Equal(data.Length, reports[i].TotalBytes, $"progress report {i} total");
+                Check(reports[i].BytesProcessed >= reports[i - 1].BytesProcessed, $"progress is monotonic at report {i}");
+                Check(reports[i].BytesProcessed <= data.Length, $"progress stays within file size at report {i}");
+            }
+
+            var deduped = FileHasher.ComputeFile(path, new[]
+            {
+                HashKind.Sha256, HashKind.Crc32, HashKind.Sha256, HashKind.Blake3, HashKind.Crc32,
+            });
+            Check(deduped.Select(r => r.Algorithm).SequenceEqual(new[] { "Sha256", "Crc32", "Blake3" }),
+                "duplicate kinds are removed while preserving first-selection order");
+            Equal(singlePass.Single(r => r.Algorithm == "Crc32").Hex, deduped[1].Hex, "deduplicated CRC32 matches");
+
+            var emptyThrew = false;
+            try { FileHasher.ComputeFile(path, Array.Empty<HashKind>()); }
+            catch (ArgumentException) { emptyThrew = true; }
+            Check(emptyThrew, "empty algorithm list is rejected");
+
+            var invalidKindThrew = false;
+            try { FileHasher.ComputeFile(path, new[] { (HashKind)99 }); }
+            catch (ArgumentOutOfRangeException) { invalidKindThrew = true; }
+            Check(invalidKindThrew, "unknown hash kind is rejected");
+
+            var preCanceled = false;
+            try { FileHasher.ComputeFile(path, allKinds, progress: null, new CancellationToken(canceled: true)); }
+            catch (OperationCanceledException) { preCanceled = true; }
+            Check(preCanceled, "multi-algorithm hashing honors a pre-canceled token");
+
+            using var cts = new CancellationTokenSource();
+            var callbackCount = 0;
+            var canceledDuringHash = false;
+            try
+            {
+                FileHasher.ComputeFile(path, allKinds, new SynchronousProgress<HashProgress>(p =>
+                {
+                    callbackCount++;
+                    if (p.BytesProcessed > 0)
+                        cts.Cancel();
+                }), cts.Token);
+            }
+            catch (OperationCanceledException) { canceledDuringHash = true; }
+            Check(canceledDuringHash, "cancellation requested from a progress callback stops hashing");
+            Check(callbackCount > 0, "progress callback ran before cancellation");
+        }
+        finally
+        {
+            try { if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
+    private static void Blake3StreamingBoundaries()
+    {
+        var lengths = new[] { 0, 1, 2, 63, 64, 65, 127, 128, 129, 1023, 1024, 1025, 2047, 2048, 2049, 4096, 4097, 10000 };
+        var chunkSizes = new[] { 1, 3, 13, 64, 65, 512, 1023, 1024, 1025, 4096 };
+        var data = new byte[lengths.Max()];
+        new Random(20261227).NextBytes(data);
+        foreach (var length in lengths)
+        {
+            var span = data.AsSpan(0, length);
+            var expected = Blake3Hasher.Hash(span, 32);
+            var expectedXof = Blake3Hasher.Hash(span, 96);
+            foreach (var chunk in chunkSizes)
+            {
+                var hasher = new Blake3Hasher();
+                for (var offset = 0; offset < length; offset += chunk)
+                    hasher.Update(span.Slice(offset, Math.Min(chunk, length - offset)));
+                var actual = hasher.Finalize(32);
+                Check(actual.AsSpan().SequenceEqual(expected), $"BLAKE3 length={length} chunk={chunk} digest mismatch");
+            }
+            var xofHasher = new Blake3Hasher();
+            xofHasher.Update(span[..Math.Min(37, length)]);
+            if (length > 37)
+                xofHasher.Update(span[37..]);
+            var xof = xofHasher.Finalize(96);
+            Check(xof.AsSpan().SequenceEqual(expectedXof), $"BLAKE3 length={length} streaming XOF mismatch");
+            Check(xof.AsSpan(0, 32).SequenceEqual(expected), $"BLAKE3 length={length} XOF prefix matches digest");
+
+            var repeat = new Blake3Hasher();
+            for (var offset = 0; offset < length; offset += 17)
+                repeat.Update(span.Slice(offset, Math.Min(17, length - offset)));
+            Check(repeat.Finalize(32).AsSpan().SequenceEqual(expected), $"BLAKE3 length={length} Finalize is repeatable (1)");
+            Check(repeat.Finalize(32).AsSpan().SequenceEqual(expected), $"BLAKE3 length={length} Finalize is repeatable (2)");
+        }
+    }
+
+    private static void CrcSlicingMatchesBitwise()
+    {
+        var source = new byte[4096];
+        for (var i = 0; i < source.Length; i++)
+            source[i] = (byte)(((i * 131) + 17) ^ (i >> 2));
+
+        var lengths = Enumerable.Range(0, 140).Concat(new[] { 255, 256, 257, 511, 512, 513, 1000, 1023, 1024, 1025, 2048, 4096 });
+        foreach (var length in lengths)
+        {
+            var data = source.AsSpan(0, length);
+            var expected32 = BitwiseCrc32(data);
+            var expected64 = BitwiseCrc64(data);
+            Equal(expected32.ToString("x8", CultureInfo.InvariantCulture),
+                FileHasher.Compute(new MemoryStream(data.ToArray()), HashKind.Crc32), $"CRC32 length={length}");
+            Equal(expected64.ToString("x16", CultureInfo.InvariantCulture),
+                FileHasher.Compute(new MemoryStream(data.ToArray()), HashKind.Crc64), $"CRC64 length={length}");
+        }
+
+        // Small reads make Compute feed the engine across many Update calls, exercising
+        // carried CRC state between buffers with every non-multiple-of-8 remainder.
+        foreach (var maxChunk in new[] { 1, 3, 7, 8, 9, 13, 64, 65 })
+        {
+            var data = source.AsSpan(0, 4096);
+            using var stream = new CappedReadStream(new MemoryStream(source, writable: false), maxChunk);
+            Equal(BitwiseCrc32(data).ToString("x8", CultureInfo.InvariantCulture),
+                FileHasher.Compute(stream, HashKind.Crc32), $"chunked CRC32 maxChunk={maxChunk}");
+            stream.Position = 0;
+            Equal(BitwiseCrc64(data).ToString("x16", CultureInfo.InvariantCulture),
+                FileHasher.Compute(stream, HashKind.Crc64), $"chunked CRC64 maxChunk={maxChunk}");
+        }
+    }
+
+    private static uint BitwiseCrc32(ReadOnlySpan<byte> data)
+    {
+        var crc = 0xFFFFFFFFu;
+        foreach (var b in data)
+        {
+            crc ^= b;
+            for (var bit = 0; bit < 8; bit++)
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
+        }
+        return crc ^ 0xFFFFFFFFu;
+    }
+
+    private static ulong BitwiseCrc64(ReadOnlySpan<byte> data)
+    {
+        var crc = ulong.MaxValue;
+        foreach (var b in data)
+        {
+            crc ^= b;
+            for (var bit = 0; bit < 8; bit++)
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xC96C5795D7870F42ul : crc >> 1;
+        }
+        return crc ^ ulong.MaxValue;
+    }
+
+    private sealed class SynchronousProgress<T> : IProgress<T>
+    {
+        private readonly Action<T> _report;
+        public SynchronousProgress(Action<T> report) => _report = report;
+        public void Report(T value) => _report(value);
+    }
+
+    private sealed class CappedReadStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly int _maxRead;
+        public CappedReadStream(Stream inner, int maxRead)
+        {
+            _inner = inner;
+            _maxRead = maxRead;
+        }
+        public override bool CanRead => _inner.CanRead;
+        public override bool CanSeek => _inner.CanSeek;
+        public override bool CanWrite => false;
+        public override long Length => _inner.Length;
+        public override long Position { get => _inner.Position; set => _inner.Position = value; }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count)
+            => _inner.Read(buffer, offset, Math.Min(count, _maxRead));
+        public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    /// <summary>Requests cancellation when the wrapped stream reports end-of-file.</summary>
+    private sealed class EofCancelingStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly CancellationTokenSource _cts;
+        public EofCancelingStream(Stream inner, CancellationTokenSource cts)
+        {
+            _inner = inner;
+            _cts = cts;
+        }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = _inner.Read(buffer, offset, count);
+            if (read == 0) _cts.Cancel();
+            return read;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private static void SfxBuilderValidation()
@@ -1837,6 +2103,10 @@ internal static class Program
             var noZoneArchive = Path.Combine(temp, "plain.zip");
             File.WriteAllBytes(noZoneArchive, [9]);
             var noZone = new ZoneIdPropagator(noZoneArchive, 1);
+            Check(propagator.IsActive, "propagator with a zone stream is active");
+            Check(propagatorMode2.IsActive, "mode 2 propagator with a zone stream is active");
+            Check(!noZone.IsActive, "propagator without a zone stream is inactive");
+            Check(!new ZoneIdPropagator(archive, 0).IsActive, "mode 0 propagator is inactive");
             var missing = Path.Combine(outDir, "missing.bin");
             Equal(0, noZone.Propagate(missing), "archive without a zone stream is a no-op even for a missing target");
             Equal(0, new ZoneIdPropagator(archive, 0).Propagate(missing), "mode 0 propagator never reports failures");
@@ -2935,6 +3205,21 @@ internal static class Program
                 "output inside directory input must be detected");
             Check(!ArchiveWorkflowHelper.IsOutputInsideInputTree(Path.Combine(temp, "outside.tar.gz"), [inputDir]),
                 "output outside directory input must be allowed");
+
+            // An external hard-link name can point at a file inside the input tree while its
+            // path is outside it. Overwriting that alias would still read/rewrite the same file.
+            var aliasInputFile = Path.Combine(inputDir, "payload.bin");
+            File.WriteAllText(aliasInputFile, "payload-data");
+            var hardlinkAliasOut = Path.Combine(temp, "outside-hardlink.zip");
+            if (CreateHardLinkW(hardlinkAliasOut, aliasInputFile, IntPtr.Zero))
+            {
+                Check(ArchiveWorkflowHelper.IsOutputInsideInputTree(hardlinkAliasOut, [inputDir]),
+                    "output hard-linked to a file inside the input tree must be detected");
+                var unrelatedSameSize = Path.Combine(temp, "outside-same-size.zip");
+                File.WriteAllText(unrelatedSameSize, "other-values");
+                Check(!ArchiveWorkflowHelper.IsOutputInsideInputTree(unrelatedSameSize, [inputDir]),
+                    "a same-sized unrelated outside file must still be allowed");
+            }
         }
         finally
         {
@@ -3336,6 +3621,887 @@ internal static class Program
         finally
         {
             try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    private static void HashFinalProgressCancellation()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.HashTail", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            // Cancelling from the final progress callback must win over a digest that could
+            // otherwise be produced. Cover zero bytes, 4 KiB, the 1 MiB buffer boundary and
+            // one byte past it (the last block is read, then no further Read happens).
+            var sizes = new[] { 0, 4096, (1 << 20) - 1, 1 << 20, (1 << 20) + 1 };
+            var kinds = new[] { HashKind.Sha256, HashKind.Crc32, HashKind.Blake3 };
+            foreach (var size in sizes)
+            {
+                var path = Path.Combine(temp, $"payload-{size}.bin");
+                var data = new byte[size];
+                new Random(9876 + size).NextBytes(data);
+                File.WriteAllBytes(path, data);
+                using var cts = new CancellationTokenSource();
+                var finalReports = 0;
+                var canceled = false;
+                try
+                {
+                    FileHasher.ComputeFile(path, kinds, new SynchronousProgress<HashProgress>(p =>
+                    {
+                        if (p.TotalBytes == size && p.BytesProcessed == size)
+                        {
+                            finalReports++;
+                            cts.Cancel();
+                        }
+                    }), cts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    canceled = true;
+                }
+                Check(canceled, $"size {size}: cancellation from the final progress callback must throw OperationCanceledException");
+                Check(finalReports >= 1, $"size {size}: the final progress callback ran");
+                Equal(FileHasher.Compute(new MemoryStream(data), HashKind.Sha256),
+                    FileHasher.ComputeFile(path, HashKind.Sha256).Hex,
+                    $"size {size}: digest stays correct without cancellation");
+            }
+
+            // Cancellation from the initial (also final) zero-byte snapshot must be observed.
+            var empty = Path.Combine(temp, "empty-cancel.bin");
+            File.WriteAllBytes(empty, []);
+            using (var cts = new CancellationTokenSource())
+            {
+                var canceled = false;
+                try
+                {
+                    FileHasher.ComputeFile(empty, new[] { HashKind.Sha256 },
+                        new SynchronousProgress<HashProgress>(_ => cts.Cancel()), cts.Token);
+                }
+                catch (OperationCanceledException) { canceled = true; }
+                Check(canceled, "cancel from the initial zero-byte progress callback is observed");
+            }
+
+            // A file modified while hashing must fail the consistency check BEFORE any 100%
+            // progress report: the completion snapshot follows the after-check.
+            var modifiedPath = Path.Combine(temp, "modified-during-hash.bin");
+            File.WriteAllBytes(modifiedPath, new byte[8192]);
+            var reports = new List<HashProgress>();
+            var threw = false;
+            try
+            {
+                FileHasher.ComputeFile(modifiedPath, new[] { HashKind.Sha256 }, new SynchronousProgress<HashProgress>(p =>
+                {
+                    reports.Add(p);
+                    if (p.BytesProcessed == 0 && p.TotalBytes > 0)
+                    {
+                        using var writer = new FileStream(modifiedPath, FileMode.Append, FileAccess.Write,
+                            FileShare.ReadWrite | FileShare.Delete);
+                        writer.Write(new byte[4096]);
+                    }
+                }));
+            }
+            catch (IOException) { threw = true; }
+            Check(threw, "a file changed during hashing still fails the consistency check");
+            Check(reports.Count > 0 && reports.All(p => p.BytesProcessed < p.TotalBytes),
+                "no 100% progress report precedes the consistency failure: " + string.Join(", ", reports));
+
+            // Compute(Stream): cancellation raised by the final (EOF) read must be observed
+            // before Finish produces a successful digest.
+            using (var cts2 = new CancellationTokenSource())
+            {
+                var cancelingStream = new EofCancelingStream(new MemoryStream(new byte[100]), cts2);
+                var canceled = false;
+                try { FileHasher.Compute(cancelingStream, HashKind.Sha256, cts2.Token); }
+                catch (OperationCanceledException) { canceled = true; }
+                Check(canceled, "Compute(Stream) observes cancellation after the final read, before Finish");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
+    private static void ZoneIdMissingStreamClassification()
+    {
+        // FAT32/exFAT reject ":Zone.Identifier" with ERROR_INVALID_NAME (123); some redirectors
+        // use ERROR_NOT_SUPPORTED (50) / ERROR_INVALID_FUNCTION (1). All mean "no stream here",
+        // while real errors must stay reportable.
+        foreach (var missing in new[] { 2, 3, 1, 50, 123 })
+            Check(ZoneIdHelper.IsMissingZoneStreamError(missing), $"Win32 error {missing} means the zone stream is absent");
+        foreach (var real in new[] { 0, 5, 32, 87, 1224 })
+            Check(!ZoneIdHelper.IsMissingZoneStreamError(real), $"Win32 error {real} is a real zone-stream read failure");
+
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.ZoneMissing", Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(temp);
+            // An oversized Zone.Identifier stream is unreadable; the propagator is then "active
+            // with a read failure". Mode 2 must apply its extension filter before counting that
+            // failure, so ordinary text files are not reported as failed propagation.
+            var archive = Path.Combine(temp, "oversized-zone.zip");
+            File.WriteAllBytes(archive, [1, 2, 3]);
+            File.WriteAllBytes(archive + ":Zone.Identifier", new byte[ZoneIdHelper.MaxZoneStreamBytes + 1]);
+            var outDir = Path.Combine(temp, "out");
+            Directory.CreateDirectory(outDir);
+            var txt = Path.Combine(outDir, "plain.txt");
+            var exe = Path.Combine(outDir, "tool.exe");
+            File.WriteAllText(txt, "text");
+            File.WriteAllText(exe, "MZ");
+
+            var failedMode2 = new ZoneIdPropagator(archive, 2);
+            Check(failedMode2.IsActive, "a genuine zone-stream read failure keeps the propagator active");
+            Equal(0, failedMode2.Propagate(txt), "mode 2 does not count a plain txt when the archive zone read failed");
+            Equal(0, failedMode2.Propagate(Path.Combine(outDir, "missing.txt")),
+                "mode 2 ignores missing targets with non-eligible extensions even after a zone read failure");
+            Equal(1, failedMode2.Propagate(exe), "mode 2 still reports eligible extensions when the archive zone read failed");
+            Equal(0, failedMode2.Propagate(exe),
+                "re-submitting the same eligible path is deduped before the failure count");
+            Equal(0, failedMode2.Propagate(exe.ToUpperInvariant()),
+                "case-insensitive duplicate path is deduped before the failure count");
+
+            var failedMode1 = new ZoneIdPropagator(archive, 1);
+            Equal(1, failedMode1.Propagate(txt), "mode 1 reports every target when the archive zone read failed");
+            Equal(0, failedMode1.Propagate(txt), "mode 1 dedupes before counting a repeated failed target");
+
+            // A readable zone stream is unaffected by the reordered checks (mode 2 skips txt and
+            // still marks the eligible executable).
+            var goodArchive = Path.Combine(temp, "good-zone.zip");
+            File.WriteAllBytes(goodArchive, [1, 2, 3]);
+            File.WriteAllText(goodArchive + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
+            Equal(0, ZoneIdHelper.PropagateToFiles(goodArchive, [txt, exe], 2), "mode 2 still succeeds for a valid archive zone");
+            Check(!File.Exists(txt + ":Zone.Identifier"), "mode 2 still leaves txt unmarked");
+            Check(File.Exists(exe + ":Zone.Identifier"), "mode 2 still marks the eligible exe");
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
+    private static void FileTreeCopierTagInfoFallback()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.CopyTagFallback", Guid.NewGuid().ToString("N"));
+        var original = FileTreeCopier.ForceTagInfoErrorForTesting;
+        try
+        {
+            Directory.CreateDirectory(temp);
+            var source = Path.Combine(temp, "source");
+            Directory.CreateDirectory(Path.Combine(source, "docs"));
+            File.WriteAllText(Path.Combine(source, "a.txt"), "alpha");
+            File.WriteAllText(Path.Combine(source, "docs", "b.txt"), "beta");
+
+            Check(!FileTreeCopier.IsTagInfoUnavailableError(5), "access denied is not an unsupported-info error");
+            Check(!FileTreeCopier.IsTagInfoUnavailableError(32), "sharing violation is not an unsupported-info error");
+            Check(!FileTreeCopier.IsTagInfoUnavailableError(0), "success is not an unsupported-info error");
+            foreach (var forced in new[] { 87, 50, 1 })
+            {
+                Check(FileTreeCopier.IsTagInfoUnavailableError(forced), $"{forced} triggers the FAT/exFAT fallback");
+                // Simulate the FAT32/exFAT FileAttributeTagInfo failure on real NTFS handles:
+                // GetFileInformationByHandle must supply the attributes for every copy path
+                // (root adoption, source directories/files and the created destination file).
+                FileTreeCopier.ForceTagInfoErrorForTesting = forced;
+                var destination = Path.Combine(temp, "fallback-dest-" + forced);
+                FileTreeCopier.CopyDirectory(source, destination);
+                Equal("alpha", File.ReadAllText(Path.Combine(destination, "a.txt")),
+                    $"{forced}: top-level file content through GetFileInformationByHandle fallback");
+                Equal("beta", File.ReadAllText(Path.Combine(destination, "docs", "b.txt")),
+                    $"{forced}: nested file content through fallback");
+                TestContextLikeSequence(destination, ["a.txt", "docs"], $"{forced}: destination entries");
+            }
+
+            // Any other attribute-read error is a real failure and must not be hidden.
+            FileTreeCopier.ForceTagInfoErrorForTesting = 5;
+            var failedDest = Path.Combine(temp, "real-error-dest");
+            ExpectIOException(() => FileTreeCopier.CopyDirectory(source, failedDest),
+                "a real attribute-read error is not swallowed by the FAT fallback");
+            Check(!Directory.Exists(failedDest), "failed copy leaves no destination for a real error");
+
+            // The fallback must still reject a genuine junction: GetFileInformationByHandle
+            // reports FILE_ATTRIBUTE_REPARSE_POINT in dwFileAttributes, so the shared GetTagInfo
+            // caller checks keep their reparse-protection guarantees.
+            var external = Path.Combine(temp, "external");
+            Directory.CreateDirectory(external);
+            File.WriteAllText(Path.Combine(external, "keep.txt"), "keep");
+            var junctionSource = Path.Combine(temp, "junction-source");
+            Directory.CreateDirectory(junctionSource);
+            File.WriteAllText(Path.Combine(junctionSource, "regular.txt"), "regular");
+            if (TryCreateJunction(Path.Combine(junctionSource, "link"), external))
+            {
+                FileTreeCopier.ForceTagInfoErrorForTesting = 87;
+                var junctionDest = Path.Combine(temp, "junction-dest");
+                ExpectIOException(() => FileTreeCopier.CopyDirectory(junctionSource, junctionDest),
+                    "a real junction is still rejected when FileAttributeTagInfo falls back");
+                Check(!Directory.Exists(junctionDest), "the rejected fallback copy is rolled back");
+                Check(!File.Exists(Path.Combine(external, "regular.txt")),
+                    "nothing was written through the junction during the fallback copy");
+                TestContextLikeSequence(external, ["keep.txt"], "external junction target unchanged after fallback copy");
+            }
+            else
+            {
+                Console.WriteLine("  (junction creation unavailable; fallback reparse rejection skipped)");
+            }
+        }
+        finally
+        {
+            FileTreeCopier.ForceTagInfoErrorForTesting = original;
+            ClearReadOnlyAndDelete(temp);
+        }
+    }
+
+    private static void FileRegistryBackendMergesConcurrentWriters()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.RegistryConcurrent", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        var originalTimeout = FileRegistryBackend.ProfileWriteLockTimeout;
+        try
+        {
+            var profile = Path.Combine(temp, "profile.json");
+            var options = "Software\\HelloZip\\Options";
+            var first = new FileRegistryBackend(profile);
+            var second = new FileRegistryBackend(profile);
+            // Both instances loaded the same (empty) snapshot. Each write must merge with the
+            // latest on-disk profile instead of replacing it with its own stale snapshot.
+            Check(first.SetString(options, "ViewerPath", @"C:\Tools\view.exe"), "instance A writes key 1");
+            Check(second.SetString(options, "EditorPath", @"C:\Tools\edit.exe"), "instance B writes key 2");
+            Check(first.SetDWord(options, "ExtractOnOpen", 1), "instance A writes key 3 after B's write");
+            Check(second.SetString(options, "DiffPath", @"C:\Tools\diff.exe"), "stale instance B writes key 4");
+            var merged = new FileRegistryBackend(profile);
+            Equal(@"C:\Tools\view.exe", merged.GetString(options, "ViewerPath"), "key 1 survives");
+            Equal(@"C:\Tools\edit.exe", merged.GetString(options, "EditorPath"), "key 2 survives");
+            Equal(1u, merged.GetDWord(options, "ExtractOnOpen"), "key 3 survives");
+            Equal(@"C:\Tools\diff.exe", merged.GetString(options, "DiffPath"), "key 4 survives");
+            using (var document = JsonDocument.Parse(File.ReadAllText(profile)))
+                Equal(4, document.RootElement.EnumerateObject().Count(), "exactly the four merged keys persisted");
+
+            // Concurrent writers on two independent instances (both threads block on the named
+            // mutex): every key from both writers must survive.
+            var a = new FileRegistryBackend(profile);
+            var b = new FileRegistryBackend(profile);
+            var writerA = Task.Run(() =>
+            {
+                for (var i = 0; i < 25; i++)
+                    Check(a.SetDWord(options, "ConcurrentA" + i, (uint)(1000 + i)), "concurrent writer A key " + i);
+            });
+            var writerB = Task.Run(() =>
+            {
+                for (var i = 0; i < 25; i++)
+                    Check(b.SetString(options, "ConcurrentB" + i, "value-" + i), "concurrent writer B key " + i);
+            });
+            Check(Task.WaitAll([writerA, writerB], TimeSpan.FromSeconds(30)), "both concurrent writers finish under the profile mutex");
+            var afterParallel = new FileRegistryBackend(profile);
+            for (var i = 0; i < 25; i++)
+            {
+                Equal((uint)(1000 + i), afterParallel.GetDWord(options, "ConcurrentA" + i), "parallel key A" + i);
+                Equal("value-" + i, afterParallel.GetString(options, "ConcurrentB" + i), "parallel key B" + i);
+            }
+            Equal(@"C:\Tools\view.exe", afterParallel.GetString(options, "ViewerPath"), "earlier key survives parallel writers");
+
+            // A profile corrupted by someone else after this instance loaded turns the next
+            // write into a structured ReadOnly failure and leaves the damaged bytes untouched.
+            var stale = new FileRegistryBackend(profile);
+            const string damaged = "{not valid json";
+            File.WriteAllText(profile, damaged);
+            var corruptWrite = stale.SetString(options, "ViewerPath", @"D:\x.exe");
+            Check(!corruptWrite.Succeeded && corruptWrite.Status == RegistryOperationStatus.ReadOnly,
+                "a profile corrupted after loading refuses the next write as ReadOnly");
+            Check(stale.LoadFailed, "the instance reflects the corrupt latest snapshot");
+            Equal(damaged, File.ReadAllText(profile), "the corrupt profile is never overwritten");
+            File.Delete(profile);
+
+            // A held lock (from another thread) times out promptly with IoFailure and no write.
+            var mutexName = FileRegistryBackend.GetProfileMutexName(profile);
+            using var lockHeld = new ManualResetEventSlim(false);
+            using var releaseLock = new ManualResetEventSlim(false);
+            var holder = new Thread(() =>
+            {
+                using var mutex = new Mutex(false, mutexName);
+                mutex.WaitOne();
+                lockHeld.Set();
+                releaseLock.Wait(TimeSpan.FromSeconds(10));
+                mutex.ReleaseMutex();
+            });
+            holder.Start();
+            try
+            {
+                Check(lockHeld.Wait(TimeSpan.FromSeconds(5)), "fixture thread acquired the profile mutex");
+                FileRegistryBackend.ProfileWriteLockTimeout = TimeSpan.FromMilliseconds(150);
+                var blocked = new FileRegistryBackend(profile);
+                var watch = Stopwatch.StartNew();
+                var timedOut = blocked.SetString(options, "BlockedKey", "blocked");
+                watch.Stop();
+                Check(!timedOut.Succeeded && timedOut.Status == RegistryOperationStatus.IoFailure,
+                    "a held profile lock times out with IoFailure");
+                Check(watch.Elapsed < TimeSpan.FromSeconds(5), $"lock timeout returns promptly ({watch.Elapsed.TotalSeconds:0.0}s)");
+                Check(!File.Exists(profile), "the timed-out write persisted nothing");
+            }
+            finally
+            {
+                releaseLock.Set();
+                holder.Join(TimeSpan.FromSeconds(5));
+                FileRegistryBackend.ProfileWriteLockTimeout = originalTimeout;
+            }
+
+            // A previous owner that dies without releasing leaves the mutex abandoned; the next
+            // writer must take over, re-read the (complete) profile and succeed.
+            var abandonedProfile = Path.Combine(temp, "abandoned.json");
+            var keepAlive = new Mutex(false, FileRegistryBackend.GetProfileMutexName(abandonedProfile));
+            var abandoner = new Thread(() =>
+            {
+                var held = new Mutex(false, FileRegistryBackend.GetProfileMutexName(abandonedProfile));
+                held.WaitOne();
+                GC.KeepAlive(held); // exit the thread without ReleaseMutex -> abandoned
+            });
+            abandoner.Start();
+            Check(abandoner.Join(TimeSpan.FromSeconds(5)), "abandoning owner thread finished");
+            var afterAbandon = new FileRegistryBackend(abandonedProfile);
+            Check(afterAbandon.SetString(options, "AfterAbandon", "ok"), "write succeeds after the previous owner abandoned the mutex");
+            Equal("ok", new FileRegistryBackend(abandonedProfile).GetString(options, "AfterAbandon"), "post-abandon write persisted");
+            keepAlive.Dispose();
+        }
+        finally
+        {
+            FileRegistryBackend.ProfileWriteLockTimeout = originalTimeout;
+            try { Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
+    private static void DiagnosticsRedactionVariants()
+    {
+        // Dynamic values: the test asserts on strings built at run time rather than relying on
+        // any particular sample password.
+        var tag = Guid.NewGuid().ToString("N")[..12];
+        var secret = "pw-" + tag;
+        var secret2 = "tok-" + tag;
+        var spaced = secret + " trail part";
+        var cases = new (string Input, string[] Absent, string[] Present)[]
+        {
+            ($"{{\"password\":\"{secret}\",\"user\":\"x\"}}", [secret], ["\"user\":\"x\"", "password"]),
+            ($"{{ \"Password\" : \"{spaced}\", \"token\" : \"{secret2}\" }}", [tag, "trail part"], ["Password", "token"]),
+            ($"{{\"secret\":\"{secret}\\\"quoted tail\",\"ok\":true}}", [tag, "quoted tail"], ["\"ok\":true"]),
+            ($"{{\"passwd\":\"{spaced}\"}}", [tag, "trail part"], ["passwd"]),
+            ($"--password \"{spaced}\" tail", [tag, "trail part"], ["--password", "tail"]),
+            ($"--password=\"{spaced}\" tail", [tag, "trail part"], ["--password=", "tail"]),
+            ($"-p \"{spaced}\" tail", [tag, "trail part"], ["-p", "tail"]),
+            ($"-p='{spaced}' tail", [tag, "trail part"], ["-p=", "tail"]),
+            ($"--password='{spaced}'", [tag, "trail part"], ["--password="]),
+            ($"--password={secret} tail", [tag], ["--password=", "tail"]),
+            ($"--password {secret} tail", [tag], ["--password", "tail"]),
+            ($"-p {secret} tail", [tag], ["-p", "tail"]),
+            ($"/p {secret} tail", [tag], ["/p", "tail"]),
+            ($"password: {secret} token={secret2} HZ_PASSWORD={secret} --password {secret}", [tag],
+                ["password: ***", "token=***", "HZ_PASSWORD=***"]),
+            ($"prefix {{\"PASSWD\": \"{spaced}\"}} suffix", [tag, "trail part"], ["prefix", "suffix"]),
+            ($"a b --password \"{secret} \\\"inner\\\" tail\" c d", [tag, "inner", "tail"], ["a b", "c d"]),
+            ($"env PWD={secret} and -p={secret}", [tag], ["PWD=***", "-p=***"]),
+            // PowerShell single-quoted values escape a quote by doubling it: 'it''s secret'.
+            ($"--password 'it''s {secret} trail part' tail", [tag, "trail part"], ["--password", "tail"]),
+            ($"-p 'it''s {secret} trail part' tail", [tag, "trail part"], ["-p", "tail"]),
+            ($"password='it''s {secret} trail part'", [tag, "trail part"], ["password="]),
+            // PowerShell double-quoted values escape a quote with a backtick ("a`"b").
+            ($"--password \"{secret}`\"tail part\" tail", [tag, "tail part"], ["--password", "tail"]),
+            ($"--password=\"{secret}`\"tail part\" tail", [tag, "tail part"], ["--password=", "tail"]),
+            ($"--password \"a`\"b {spaced}\" tail", [tag, "trail part"], ["--password", "tail"]),
+            // PowerShell doubles a double quote inside a double-quoted string ("a""b").
+            ($"--password \"{secret}\"\"trail part\" tail", [tag, "trail part"], ["--password", "tail"]),
+            // Trailing backslashes: single-quoted values treat a backslash as an ordinary
+            // character (so 'abc\' is a complete value); double-quoted values use backslash as
+            // an escape (so "abc\" is unterminated and masked to the end of the line).
+            ("--password 'abc\\' tail", ["abc"], ["--password", "tail"]),
+            ("--password 'abc\\\\' tail", ["abc"], ["--password", "tail"]),
+            ("--password \"abc\\\\\" tail", ["abc"], ["--password", "tail"]),
+            ("--password \"abc\\\"", ["abc"], ["--password"]),
+            ("--password \"abc\\\" trailing-secret part", ["abc", "trailing-secret"], ["--password"]),
+            ("--password \"abc\\\\\\\" trailing-secret part", ["abc", "trailing-secret"], ["--password"]),
+            ("--password \"abc\\\nnext line stays", ["abc"], ["next line stays"]),
+            ("password='abc\\' tail", ["abc"], ["password=", "tail"]),
+        };
+        foreach (var (input, absent, present) in cases)
+        {
+            var redacted = DiagnosticsReport.Redact(input);
+            foreach (var value in absent)
+                Check(!redacted.Contains(value, StringComparison.Ordinal),
+                    $"redaction leaked '{value}' from [{input}] -> [{redacted}]");
+            foreach (var value in present)
+                Check(redacted.Contains(value, StringComparison.Ordinal),
+                    $"redaction removed non-secret '{value}' from [{input}] -> [{redacted}]");
+            Equal(redacted, DiagnosticsReport.Redact(redacted), $"redaction is idempotent for [{input}]");
+        }
+
+        // Ordinary log text is untouched; plain assignment / switch shapes keep working.
+        const string plain = "plain worker log line: exit code 5, path C:\\Temp\\x.log";
+        Equal(plain, DiagnosticsReport.Redact(plain), "ordinary text is unchanged");
+        Equal("HZ_PASSWORD=***", DiagnosticsReport.Redact("HZ_PASSWORD=secretvalue"), "environment assignment still masked");
+        Equal("run: -p *** --flag", DiagnosticsReport.Redact("run: -p mypass --flag"), "-p switch still masked");
+        Equal("password: *** token=***", DiagnosticsReport.Redact("password: s3cr3t token=abc123"), "plain assignment still masked");
+        Equal("prefix path/suffix", DiagnosticsReport.Redact("prefix path/suffix"), "/p inside a path is not treated as a switch");
+    }
+
+    private static bool SettingsEqual(HelloZipSettings x, HelloZipSettings y)
+        => x.FontFamily == y.FontFamily &&
+           x.FontSizeTenths == y.FontSizeTenths &&
+           x.FileSizeUnit == y.FileSizeUnit &&
+           x.ContextMenuMask == y.ContextMenuMask &&
+           x.SmartExtractSingleMode == y.SmartExtractSingleMode &&
+           x.SmartExtractMultiMode == y.SmartExtractMultiMode &&
+           x.SmartExtractLastFolder == y.SmartExtractLastFolder &&
+           x.SmartExtractGroupIntoFolder == y.SmartExtractGroupIntoFolder &&
+           x.CompressSingleArchive == y.CompressSingleArchive &&
+           x.DeleteSourceToRecycleBin == y.DeleteSourceToRecycleBin &&
+           x.ShowRealFileIcons == y.ShowRealFileIcons &&
+           x.ShowTypeColumn == y.ShowTypeColumn &&
+           x.ColumnOrder == y.ColumnOrder &&
+           x.ColumnNameWidth == y.ColumnNameWidth &&
+           x.ColumnSizeWidth == y.ColumnSizeWidth &&
+           x.ColumnModifiedWidth == y.ColumnModifiedWidth &&
+           x.ExplorerMenuMask == y.ExplorerMenuMask &&
+           x.CascadedExplorerMenu == y.CascadedExplorerMenu &&
+           x.HideExplorerMenuIcons == y.HideExplorerMenuIcons &&
+           x.SuppressCompressCompletePrompt == y.SuppressCompressCompletePrompt &&
+           x.SuppressExtractCompletePrompt == y.SuppressExtractCompletePrompt &&
+           x.ExtractOnOpen == y.ExtractOnOpen &&
+           x.PropagateZoneId == y.PropagateZoneId &&
+           x.WorkFolderMode == y.WorkFolderMode &&
+           x.WorkFolderPath == y.WorkFolderPath &&
+           x.WorkFolderRemovableOnly == y.WorkFolderRemovableOnly &&
+           x.ViewerPath == y.ViewerPath &&
+           x.EditorPath == y.EditorPath &&
+           x.DiffPath == y.DiffPath &&
+           x.Language == y.Language;
+
+    private static void SettingsColumnOrderRoundtrip()
+    {
+        // WPF persists the Type column as index 3 ("3,0,1,2"); every 4! permutation must survive
+        // normalize/save/load unchanged, while the old fallback semantics stay intact.
+        var allPermutations = new List<string>();
+        void Permute(List<int> prefix, List<int> remaining)
+        {
+            if (remaining.Count == 0)
+            {
+                allPermutations.Add(string.Join(",", prefix));
+                return;
+            }
+            for (var i = 0; i < remaining.Count; i++)
+            {
+                var next = new List<int>(remaining);
+                var value = remaining[i];
+                next.RemoveAt(i);
+                prefix.Add(value);
+                Permute(prefix, next);
+                prefix.RemoveAt(prefix.Count - 1);
+            }
+        }
+        Permute([], [0, 1, 2, 3]);
+        Equal(24, allPermutations.Count, "four columns yield 24 permutations");
+        foreach (var order in allPermutations)
+            Equal(order, SettingsStore.Normalize(new HelloZipSettings { ColumnOrder = order }).ColumnOrder,
+                "full 4-column permutation roundtrips: " + order);
+
+        Equal("3,0,1,2", SettingsStore.Normalize(new HelloZipSettings { ColumnOrder = "3,0,1,2" }).ColumnOrder, "Type-first order preserved");
+        Equal("0,1,2,3", SettingsStore.Normalize(new HelloZipSettings { ColumnOrder = "0,1,2,3" }).ColumnOrder, "Type column appended is preserved");
+        Equal("0,2,1", SettingsStore.Normalize(new HelloZipSettings { ColumnOrder = "0,2,1" }).ColumnOrder, "classic 3-column order preserved");
+        Equal("0,1,2", SettingsStore.Normalize(new HelloZipSettings { ColumnOrder = "" }).ColumnOrder, "empty order falls back to 0,1,2");
+        Equal("0,1,2", SettingsStore.Normalize(new HelloZipSettings { ColumnOrder = "garbage" }).ColumnOrder, "unparseable order falls back to 0,1,2");
+        Equal("0,1,2", SettingsStore.Normalize(new HelloZipSettings { ColumnOrder = "3,1,2" }).ColumnOrder, "order without column 0 falls back to the base order");
+        Equal("0,1,2", SettingsStore.Normalize(new HelloZipSettings { ColumnOrder = "3" }).ColumnOrder, "type-only order falls back to the base order");
+        Equal("3,0,2,1", SettingsStore.Normalize(new HelloZipSettings { ColumnOrder = "3,3,0,2,1,9,0" }).ColumnOrder,
+            "duplicates and invalid parts are dropped while keeping the optional Type column");
+        Equal("2,3,0,1", SettingsStore.Normalize(new HelloZipSettings { ColumnOrder = "2,3,0,1" }).ColumnOrder, "middle Type column preserved");
+
+        var backend = new InMemoryRegistryBackend();
+        Check(SettingsStore.SaveColumnOrder(backend, "3,0,1,2"), "SaveColumnOrder accepts the Type column");
+        Equal("3,0,1,2", new SettingsStore(backend).Load().ColumnOrder, "SaveColumnOrder/Load roundtrip keeps the Type column");
+        var store = new SettingsStore(backend);
+        var settings = store.Load();
+        settings.ColumnOrder = "2,3,0,1";
+        Check(store.Save(settings), "saving settings with a 4-column order succeeds");
+        Equal("2,3,0,1", new SettingsStore(backend).Load().ColumnOrder, "SettingsStore.Save/Load roundtrip keeps the Type column");
+    }
+
+    private static void SettingsStoreBaselineSelectiveSave()
+    {
+        // ---- InMemory backend: two stores loaded from the same snapshot save different fields.
+        var memory = new InMemoryRegistryBackend();
+        var first = new SettingsStore(memory);
+        var second = new SettingsStore(memory);
+        var a = first.Load();
+        var b = second.Load();
+        a.FontFamily = "Cascadia Mono";
+        a.FontSizeTenths = 140;
+        b.ViewerPath = @"C:\Tools\view.exe";
+        b.ExtractOnOpen = true;
+        Check(first.Save(a), "in-memory store A saves its changed fields");
+        Check(second.Save(b), "in-memory store B saves its older snapshot of the other fields");
+        var merged = new SettingsStore(memory).Load();
+        Equal("Cascadia Mono", merged.FontFamily, "A's FontFamily survives B's save");
+        Equal(140u, merged.FontSizeTenths, "A's FontSizeTenths survives B's save");
+        Equal(@"C:\Tools\view.exe", merged.ViewerPath, "B's ViewerPath is saved");
+        Check(merged.ExtractOnOpen, "B's ExtractOnOpen is saved");
+
+        // ---- File profile: two independent backend instances on the same profile.
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.SettingsMerge", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            var profile = Path.Combine(temp, "profile.json");
+            var fileStoreA = new SettingsStore(new FileRegistryBackend(profile));
+            var fileStoreB = new SettingsStore(new FileRegistryBackend(profile));
+            var fa = fileStoreA.Load();
+            var fb = fileStoreB.Load();
+            fa.SmartExtractMultiMode = 2;
+            fa.Language = "en";
+            fb.DiffPath = @"C:\Tools\diff.exe";
+            fb.CascadedExplorerMenu = false;
+            Check(fileStoreA.Save(fa), "file store A saves its changed fields");
+            Check(fileStoreB.Save(fb), "file store B saves its older snapshot of the other fields");
+            var fileMerged = new SettingsStore(new FileRegistryBackend(profile)).Load();
+            Equal(2u, fileMerged.SmartExtractMultiMode, "file profile keeps A's mode after B's save");
+            Equal("en", fileMerged.Language, "file profile keeps A's language after B's save");
+            Equal(@"C:\Tools\diff.exe", fileMerged.DiffPath, "file profile keeps B's diff path");
+            Check(!fileMerged.CascadedExplorerMenu, "file profile keeps B's menu flag");
+
+            // ---- Fresh store without Load: the backend's current values become the baseline and
+            // only the single changed key is written.
+            var selectiveProfile = Path.Combine(temp, "selective.json");
+            var freshStore = new SettingsStore(new FileRegistryBackend(selectiveProfile));
+            var freshInput = SettingsStore.Normalize(new HelloZipSettings());
+            freshInput.FontFamily = "Cascadia Mono";
+            Check(freshStore.SaveDetailed(freshInput).Succeeded, "first SaveDetailed on a fresh store succeeds");
+            using (var doc = JsonDocument.Parse(File.ReadAllText(selectiveProfile)))
+                Equal(1, doc.RootElement.EnumerateObject().Count(), "fresh baseline: only the changed key is persisted");
+            Equal("Cascadia Mono", new SettingsStore(new FileRegistryBackend(selectiveProfile)).Load().FontFamily, "selective save roundtrips");
+
+            // ---- Same store multiple saves: each save writes only its newly changed keys.
+            var multiProfile = Path.Combine(temp, "multi.json");
+            var multiStore = new SettingsStore(new FileRegistryBackend(multiProfile));
+            var m1 = multiStore.Load();
+            m1.FontFamily = "Consolas";
+            Check(multiStore.Save(m1), "multi-save 1");
+            using (var doc = JsonDocument.Parse(File.ReadAllText(multiProfile)))
+                Equal(1, doc.RootElement.EnumerateObject().Count(), "multi-save 1 wrote only the changed key");
+            var m2 = multiStore.Load();
+            m2.Language = "zh-Hans";
+            m2.ColumnNameWidth = 640;
+            Check(multiStore.Save(m2), "multi-save 2");
+            using (var doc = JsonDocument.Parse(File.ReadAllText(multiProfile)))
+                Equal(3, doc.RootElement.EnumerateObject().Count(), "multi-save 2 added only its two newly changed keys");
+            var m3 = multiStore.Load();
+            m3.FontFamily = "Segoe UI";
+            Check(multiStore.Save(m3), "multi-save 3 resets one field");
+            using (var doc = JsonDocument.Parse(File.ReadAllText(multiProfile)))
+                Equal(3, doc.RootElement.EnumerateObject().Count(), "multi-save 3 changed an existing key in place");
+            var multiLoaded = new SettingsStore(new FileRegistryBackend(multiProfile)).Load();
+            Equal("Segoe UI", multiLoaded.FontFamily, "later save changed the field");
+            Equal("zh-Hans", multiLoaded.Language, "earlier language survives");
+            Equal(640u, multiLoaded.ColumnNameWidth, "earlier width survives");
+
+            // ---- All-persisted-fields modification from the default baseline writes every key.
+            var allProfile = Path.Combine(temp, "all-changed.json");
+            var allStore = new SettingsStore(new FileRegistryBackend(allProfile));
+            var defaults = SettingsStore.Normalize(new HelloZipSettings());
+            var modified = SettingsStore.Normalize(new HelloZipSettings());
+            modified.FontFamily = "Consolas";
+            modified.FontSizeTenths = 160;
+            modified.FileSizeUnit = 2;
+            modified.ContextMenuMask = 0;
+            modified.SmartExtractSingleMode = 1;
+            modified.SmartExtractMultiMode = 2;
+            modified.SmartExtractLastFolder = @"C:\Last";
+            modified.SmartExtractGroupIntoFolder = true;
+            modified.CompressSingleArchive = true;
+            modified.DeleteSourceToRecycleBin = false;
+            modified.ShowRealFileIcons = false;
+            modified.ShowTypeColumn = true;
+            modified.ColumnOrder = "3,0,1,2";
+            modified.ColumnNameWidth = 700;
+            modified.ColumnSizeWidth = 200;
+            modified.ColumnModifiedWidth = 300;
+            modified.ExplorerMenuMask = 0;
+            modified.CascadedExplorerMenu = false;
+            modified.HideExplorerMenuIcons = true;
+            modified.SuppressCompressCompletePrompt = false;
+            modified.SuppressExtractCompletePrompt = false;
+            modified.ExtractOnOpen = true;
+            modified.PropagateZoneId = 2;
+            modified.WorkFolderMode = 2;
+            modified.WorkFolderPath = @"D:\Work";
+            modified.WorkFolderRemovableOnly = true;
+            modified.ViewerPath = @"C:\Tools\view.exe";
+            modified.EditorPath = @"C:\Tools\edit.exe";
+            modified.DiffPath = @"C:\Tools\diff.exe";
+            modified.Language = "en";
+            Check(!SettingsEqual(modified, defaults), "the all-fields fixture differs from the defaults in every field");
+            Check(allStore.SaveDetailed(modified).Succeeded, "all-fields save succeeds");
+            using (var doc = JsonDocument.Parse(File.ReadAllText(allProfile)))
+                Equal(30, doc.RootElement.EnumerateObject().Count(), "all 30 persisted keys were written for an all-fields change");
+            var allLoaded = new SettingsStore(new FileRegistryBackend(allProfile)).Load();
+            Check(SettingsEqual(modified, allLoaded), "all persisted fields roundtrip");
+
+            // ---- Reset to defaults from that fully non-default state: every differing field is
+            // written back and the loaded result equals defaults.
+            var resetStore = new SettingsStore(new FileRegistryBackend(allProfile));
+            var loadedModified = resetStore.Load();
+            Check(SettingsEqual(modified, loadedModified), "loaded baseline equals the saved non-default state");
+            Check(resetStore.SaveDetailed(defaults).Succeeded, "reset-to-defaults save succeeds");
+            var afterReset = new SettingsStore(new FileRegistryBackend(allProfile)).Load();
+            Check(SettingsEqual(defaults, afterReset), "reset-to-defaults roundtrips every persisted field");
+
+            // ---- Partial failure: successful fields advance the baseline, failed fields are
+            // retried on the next save, and already-written fields are not rewritten.
+            var inner = new InMemoryRegistryBackend();
+            var selective = new SelectiveFailureBackend(inner);
+            var partialStore = new SettingsStore(selective);
+            var partial = partialStore.Load();
+            partial.FontFamily = "Consolas";
+            partial.DiffPath = @"C:\Tools\diff.exe";
+            selective.FailingValueName = "DiffPath";
+            var partialResult = partialStore.SaveDetailed(partial);
+            Check(!partialResult.Succeeded, "partial write failure is reported");
+            Equal("Family,DiffPath", string.Join(",", selective.Attempts),
+                "only the two changed fields are attempted");
+            Equal("Consolas", inner.GetString("Software\\HelloZip\\FontSettings", "Family"), "the successful field reached the backend");
+            Equal(null, inner.GetString("Software\\HelloZip\\Options", "DiffPath"), "the failed field did not reach the backend");
+            selective.FailingValueName = null;
+            selective.Attempts.Clear();
+            Check(partialStore.SaveDetailed(partial).Succeeded, "retry after the failure succeeds");
+            Equal("DiffPath", string.Join(",", selective.Attempts),
+                "the retry writes only the previously failed field (the successful field was baseline-updated)");
+            var partialLoaded = new SettingsStore(inner).Load();
+            Equal("Consolas", partialLoaded.FontFamily, "successful field survives the retry");
+            Equal(@"C:\Tools\diff.exe", partialLoaded.DiffPath, "failed field is stored by the retry");
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>Wraps a backend: one selected value name fails to write (simulated I/O failure)
+    /// and every successful write is recorded, so baseline/retry behaviour can be asserted.</summary>
+    private sealed class SelectiveFailureBackend : IRegistryBackend
+    {
+        private readonly IRegistryBackend _inner;
+        public SelectiveFailureBackend(IRegistryBackend inner) => _inner = inner;
+        public string? FailingValueName { get; set; }
+        public List<string> Attempts { get; } = [];
+
+        public string? GetString(string subKey, string valueName) => _inner.GetString(subKey, valueName);
+        public uint? GetDWord(string subKey, string valueName) => _inner.GetDWord(subKey, valueName);
+
+        public RegistryWriteResult SetString(string subKey, string valueName, string value)
+        {
+            Attempts.Add(valueName);
+            if (string.Equals(valueName, FailingValueName, StringComparison.OrdinalIgnoreCase))
+                return RegistryWriteResult.Fail(RegistryOperationStatus.IoFailure, "simulated write failure: " + valueName);
+            return _inner.SetString(subKey, valueName, value);
+        }
+
+        public RegistryWriteResult SetDWord(string subKey, string valueName, uint value)
+        {
+            Attempts.Add(valueName);
+            if (string.Equals(valueName, FailingValueName, StringComparison.OrdinalIgnoreCase))
+                return RegistryWriteResult.Fail(RegistryOperationStatus.IoFailure, "simulated write failure: " + valueName);
+            return _inner.SetDWord(subKey, valueName, value);
+        }
+    }
+
+    private static void CredentialPathPhraseExclusion()
+    {
+        const int accessDenied = unchecked((int)0x80070005);
+        // The file name contains "wrong password" and the user name contains an apostrophe: an
+        // unquoted-regex would truncate at O' and misclassify the failure as a credential error.
+        var nonCredentialMessages = new[]
+        {
+            @"Could not open archive file 'C:\Users\O'Brien\wrong password.7z'",
+            @"Could not open archive file 'C:\Users\O'Brien\wrong password.7z': Access is denied.",
+            @"Could not resolve archive path 'C:\Users\O'Brien\wrong password.7z'",
+            @"Archive file was not found: 'C:\Users\O'Brien\wrong password.7z'",
+            @"Could not open file for hashing 'C:\Users\O'Brien\wrong password.7z': Access is denied.",
+            @"Could not safely create destination directory 'C:\Users\O'Brien\wrong password\out' (Access is denied)",
+            @"Could not safely access parent directory 'C:\Users\O'Brien\wrong password'",
+            @"Could not replace destination file 'C:\Users\O'Brien\wrong password.7z'",
+            @"Access to the path 'C:\Users\O'Brien\wrong password.7z' is denied.",
+            @"Access to the path 'C:\Users\Alice\wrong password.7z' is denied.",
+        };
+        foreach (var message in nonCredentialMessages)
+        {
+            Check(!CredentialErrors.IsPasswordPhrase(message),
+                "a non-credential path/open message is not a password phrase: " + message);
+            Check(!CredentialErrors.IsPasswordFailure(accessDenied, message),
+                "E_ACCESSDENIED with a path message is not a password failure: " + message);
+            Check(!CredentialErrors.IsCredentialFailure(accessDenied, message, archiveHasEncryptedItems: true),
+                "E_ACCESSDENIED path message stays non-credential even for encrypted archives: " + message);
+        }
+        // Typed HRESULT classification still wins; genuine legacy phrase fallbacks still work.
+        Check(CredentialErrors.IsPasswordFailure(ErrorSemantics.HResultCredentialFailure, "anything"),
+            "typed HZ_E_CREDENTIAL_FAILURE is a password failure");
+        Check(CredentialErrors.IsPasswordFailure(ErrorSemantics.HResultCancelled, null),
+            "E_ABORT keeps the cancellation/credential classification");
+        Check(CredentialErrors.IsPasswordFailure(accessDenied, "Wrong password"),
+            "legacy E_ACCESSDENIED + Wrong password phrase is still recognized");
+        Check(CredentialErrors.IsPasswordFailure(accessDenied,
+                @"The archive 'C:\Users\O'Brien\wrong password.7z' has encrypted items"),
+            "a genuine phrase after an apostrophe-containing path is still recognized");
+        Check(!CredentialErrors.IsCredentialFailure(accessDenied, "Oops", archiveHasEncryptedItems: false),
+            "non-credential E_ACCESSDENIED without a password phrase stays non-credential");
+        Check(CredentialErrors.IsCredentialFailure(ErrorSemantics.HResultFileCorrupt, "generic data error", archiveHasEncryptedItems: true),
+            "encrypted-data corrupt-data classification is unchanged");
+    }
+
+    private static void DiagnosticsUserProfileRedaction()
+    {
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        Check(!string.IsNullOrWhiteSpace(profile) && Path.IsPathFullyQualified(profile),
+            "user profile path should be available on this test platform");
+        var profileRoot = profile.TrimEnd('\\', '/');
+        var snapshot = new DiagnosticsSnapshot
+        {
+            Version = "9.9.9",
+            AbiVersion = 3,
+            Runtime = ".NET test runtime",
+            OperatingSystem = "TestOS",
+            ZsBackendPath = Path.Combine(profileRoot, "Tools", "HelloZip", "7z.dll"),
+            ZsBackendSha256 = "deadbeef",
+            ZsBackendMatchesPin = null,
+            OfficialBackendPath = Path.Combine(profileRoot, "Tools", "HelloZip", "7z-official.dll"),
+            OfficialBackendSha256 = "feedface",
+            OfficialBackendMatchesPin = null,
+            ConfigLocation = Path.Combine(profileRoot, "AppData", "Roaming", "HelloZip"),
+            LogDirectory = Path.Combine(profileRoot, "AppData", "Local", "HelloZip", "logs"),
+            WorkerRestartCount = 0,
+            WorkerProcessId = 4242,
+            LastErrorHResult = unchecked((int)0x80070005),
+            LastErrorMessage = "open failed: " + Path.Combine(profileRoot, "secret", "wrong password.7z") + " --password=hunter2",
+            WorkerStderrTail = "stderr: " + Path.Combine(profileRoot, "temp", "worker.log") + " HZ_PASSWORD=tailsecret",
+        };
+        var report = DiagnosticsReport.Build(snapshot);
+        Check(!report.Contains(profileRoot, StringComparison.OrdinalIgnoreCase),
+            "no report line may leak the raw user profile path:\n" + report);
+        Check(!report.Contains("hunter2", StringComparison.Ordinal), "the error-message password is still redacted");
+        Check(!report.Contains("tailsecret", StringComparison.Ordinal), "the stderr password is still redacted");
+        Check(report.Contains("config=%USERPROFILE%\\AppData\\Roaming\\HelloZip", StringComparison.Ordinal),
+            "config location is rewritten to the profile placeholder: " + report);
+        Check(report.Contains("log_dir=%USERPROFILE%\\AppData\\Local\\HelloZip\\logs", StringComparison.Ordinal),
+            "log directory is rewritten to the profile placeholder: " + report);
+        Check(report.Contains("backend_zs_path=%USERPROFILE%\\Tools\\HelloZip\\7z.dll", StringComparison.Ordinal),
+            "ZS backend path is rewritten: " + report);
+        Check(report.Contains("backend_official_path=%USERPROFILE%\\Tools\\HelloZip\\7z-official.dll", StringComparison.Ordinal),
+            "official backend path is rewritten: " + report);
+        Check(report.Contains("last_error_message=open failed: %USERPROFILE%\\secret\\wrong password.7z --password=***", StringComparison.Ordinal),
+            "last error message is redacted with the same profile root: " + report);
+        Check(report.Contains("%USERPROFILE%\\temp\\worker.log", StringComparison.Ordinal),
+            "worker stderr paths are rewritten: " + report);
+    }
+
+    private static void FileTreeCopierFatRollbackFallback()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.FatRollback", Guid.NewGuid().ToString("N"));
+        var original = FileTreeCopier.ForceDispositionExErrorForTesting;
+        try
+        {
+            Directory.CreateDirectory(temp);
+            var source = Path.Combine(temp, "source");
+            Directory.CreateDirectory(Path.Combine(source, "docs"));
+            File.WriteAllText(Path.Combine(source, "a.txt"), "alpha");
+            File.SetAttributes(Path.Combine(source, "a.txt"), FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.Archive);
+            File.WriteAllText(Path.Combine(source, "docs", "b.txt"), "beta");
+
+            // (1) Failure right after the destination root was created: the created root must be
+            // removed even when class-21 FILE_DISPOSITION_INFO_EX is unsupported (FAT/exFAT
+            // behaviour simulated by forced errors 87/50/1).
+            foreach (var forced in new[] { 87, 50, 1 })
+            {
+                FileTreeCopier.ForceDispositionExErrorForTesting = forced;
+                var failedDest = Path.Combine(temp, "root-only-" + forced);
+                try
+                {
+                    FileTreeCopier.AfterDestinationCreateForTesting = _ => throw new IOException("simulated failure after create");
+                    ExpectIOException(() => FileTreeCopier.CopyDirectory(source, failedDest),
+                        $"forced class-21 error {forced}: copy fails");
+                    Check(!Directory.Exists(failedDest),
+                        $"forced class-21 error {forced}: the created root is rolled back through FILE_DISPOSITION_INFO");
+                }
+                finally
+                {
+                    FileTreeCopier.AfterDestinationCreateForTesting = null;
+                }
+            }
+
+            // (2) Mid-copy rollback with a read-only destination file and a nested directory, then
+            // a source junction discovered later: every entry this call created (including the
+            // read-only file) must be removed through the classic disposition fallback.
+            var external = Path.Combine(temp, "external");
+            Directory.CreateDirectory(external);
+            File.WriteAllText(Path.Combine(external, "keep.txt"), "keep");
+            var rollbackSource = Path.Combine(temp, "rollback-source");
+            Directory.CreateDirectory(Path.Combine(rollbackSource, "zz"));
+            var readOnly = Path.Combine(rollbackSource, "a.txt");
+            File.WriteAllText(readOnly, "alpha");
+            File.SetAttributes(readOnly, FileAttributes.ReadOnly | FileAttributes.Hidden);
+            File.WriteAllText(Path.Combine(rollbackSource, "zz", "c.txt"), "charlie");
+            if (TryCreateJunction(Path.Combine(rollbackSource, "zz", "link"), external))
+            {
+                FileTreeCopier.ForceDispositionExErrorForTesting = 87;
+                var rollbackDest = Path.Combine(temp, "rollback-dest");
+                ExpectIOException(() => FileTreeCopier.CopyDirectory(rollbackSource, rollbackDest),
+                    "forced class-21 rejection: a source junction still fails the copy");
+                Check(!Directory.Exists(rollbackDest),
+                    "forced class-21 rejection: all created files/directories (including the read-only file) are rolled back");
+                Check(!File.Exists(Path.Combine(external, "c.txt")),
+                    "forced class-21 rejection: nothing leaked through the junction");
+                TestContextLikeSequence(external, ["keep.txt"], "external junction target unchanged");
+            }
+            else
+            {
+                Console.WriteLine("  (junction creation unavailable; FAT rollback reparse case skipped)");
+            }
+
+            // (3) A real (non-fallback) disposition error must be reported, not silently dropped:
+            // forced error 5 (access denied) must not fall back. The created root remains and the
+            // thrown exception names the failed rollback entries.
+            FileTreeCopier.ForceDispositionExErrorForTesting = 5;
+            var stuckDest = Path.Combine(temp, "stuck-dest");
+            FileTreeCopier.AfterDestinationCreateForTesting = _ => throw new InvalidOperationException("simulated failure after create");
+            try
+            {
+                IOException? rollbackError = null;
+                try { FileTreeCopier.CopyDirectory(source, stuckDest); }
+                catch (IOException exception) { rollbackError = exception; }
+                Check(rollbackError is not null, "forced error 5: copy fails with IOException");
+                Check(Directory.Exists(stuckDest),
+                    "forced error 5: a root that could not be marked for deletion honestly remains on disk");
+                Check(rollbackError!.Message.Contains("回滚", StringComparison.Ordinal) ||
+                      rollbackError.Message.Contains("rolled back", StringComparison.Ordinal),
+                    "failed rollback cleanup is surfaced in the thrown exception: " + rollbackError.Message);
+                Check(rollbackError.Message.Contains("stuck-dest", StringComparison.OrdinalIgnoreCase),
+                    "the failed rollback entry is named in the exception: " + rollbackError.Message);
+                Check(rollbackError.InnerException is InvalidOperationException,
+                    "the original copy failure stays the inner exception");
+            }
+            finally
+            {
+                FileTreeCopier.AfterDestinationCreateForTesting = null;
+            }
+
+            // (4) Normal NTFS behaviour (no forced error) still rolls the root back through class 21.
+            FileTreeCopier.ForceDispositionExErrorForTesting = null;
+            var normalDest = Path.Combine(temp, "normal-dest");
+            FileTreeCopier.AfterDestinationCreateForTesting = _ => throw new IOException("simulated failure after create");
+            try
+            {
+                ExpectIOException(() => FileTreeCopier.CopyDirectory(source, normalDest), "unforced: copy fails");
+                Check(!Directory.Exists(normalDest), "unforced: class-21 rollback still removes the created root on NTFS");
+            }
+            finally
+            {
+                FileTreeCopier.AfterDestinationCreateForTesting = null;
+            }
+        }
+        finally
+        {
+            FileTreeCopier.ForceDispositionExErrorForTesting = original;
+            FileTreeCopier.AfterDestinationCreateForTesting = null;
+            ClearReadOnlyAndDelete(temp);
         }
     }
 

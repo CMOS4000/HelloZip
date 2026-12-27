@@ -186,6 +186,20 @@ public partial class MainWindow
             container.BringIntoView();
     }
 
+    /// <summary>Test seam: selects several named visible rows at once without showing the window.</summary>
+    internal void SelectFilesByName(params string[] names)
+    {
+        var wanted = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+        FileList.SelectedItems.Clear();
+        foreach (var item in _viewItems)
+        {
+            if (wanted.Contains(item.Name))
+                FileList.SelectedItems.Add(item);
+        }
+        UpdateSelectionStatus();
+        UpdateCommandAvailability();
+    }
+
     private void AddButton_Click(object sender, RoutedEventArgs e)
         => _ = ExecuteSafeAsync(AddSelectedToArchiveAsync, LocalizationService.T("Common.Add", "添加"));
 
@@ -279,12 +293,19 @@ public partial class MainWindow
         // currently open), then always reopen below (success, failure or cancel).
         var targetsOpenArchive = _sessionController.Mode == ViewMode.Archive && _sessionController.Archive is not null &&
             string.Equals(_sessionController.ArchivePath, request.OutputArchivePath, StringComparison.OrdinalIgnoreCase);
-        async Task RecoverArchiveAfterRewriteAsync()
+        // Captured before ReleaseLiveArchiveForRewrite clears the live handle. A failure must
+        // never write a newly prompted/new-archive password into the old archive's session;
+        // only this known-good value (or a successful rewrite) may be reused.
+        var previousArchivePassword = _sessionController.ArchivePassword;
+        var previousArchiveNeedsPassword = _sessionController.NeedsPassword;
+        async Task RecoverArchiveAfterRewriteAsync(bool rewriteSucceeded, bool credentialFailure = false)
         {
             if (_sessionController.Mode != ViewMode.Archive || _sessionController.Archive is not null ||
                 !string.Equals(_sessionController.ArchivePath, request.OutputArchivePath, StringComparison.OrdinalIgnoreCase))
                 return;
-            if (!await OpenArchiveWithPromptAsync(request.OutputArchivePath, request.Password, promptOnFailure: false).ConfigureAwait(true))
+            var reopenPassword = ArchiveSessionController.SelectPasswordForReopenAfterMutation(
+                rewriteSucceeded, request.Password, previousArchivePassword, credentialFailure);
+            if (!await OpenArchiveWithPromptAsync(request.OutputArchivePath, reopenPassword, promptOnFailure: false).ConfigureAwait(true))
                 await LoadFileSystemAsync(Path.GetDirectoryName(request.OutputArchivePath) ?? _currentDirectory).ConfigureAwait(true);
         }
         var overwrite = false;
@@ -329,7 +350,7 @@ public partial class MainWindow
         var archiveTarget = tempSfxSource ?? request.OutputArchivePath;
         var inputFolderCount = 0;
         var inputFileCount = 0;
-        var dialog = new ProgressWindow(
+        var dialog = CreateEngineProgressWindow(
             DialogOwner,
             LocalizationService.T("Cmd.CompressingTitle", "正在压缩"),
             LocalizationService.F(
@@ -417,7 +438,7 @@ public partial class MainWindow
                 }
             }
             if (IsUiActive && _sessionController.Mode == ViewMode.Archive && string.Equals(_sessionController.ArchivePath, request.OutputArchivePath, StringComparison.OrdinalIgnoreCase))
-                await RecoverArchiveAfterRewriteAsync().ConfigureAwait(true);
+                await RecoverArchiveAfterRewriteAsync(rewriteSucceeded: true).ConfigureAwait(true);
             else if (IsUiActive && _sessionController.Mode == ViewMode.FileSystem)
                 _ = LoadFileSystemAsync(Path.GetDirectoryName(request.OutputArchivePath) ?? _currentDirectory);
 
@@ -464,14 +485,16 @@ public partial class MainWindow
         }
         else if (dialog.ErrorMessage is not null)
         {
+            var credentialFailure = previousArchiveNeedsPassword &&
+                CredentialErrors.IsCredentialFailure(dialog.ErrorHResult, dialog.ErrorMessage, previousArchiveNeedsPassword);
             if (IsUiActive && (request.AppendExisting || overwrite) && _sessionController.Mode == ViewMode.Archive &&
                 string.Equals(_sessionController.ArchivePath, request.OutputArchivePath, StringComparison.OrdinalIgnoreCase))
-                await RecoverArchiveAfterRewriteAsync().ConfigureAwait(true);
+                await RecoverArchiveAfterRewriteAsync(rewriteSucceeded: false, credentialFailure).ConfigureAwait(true);
             MessageDialog.Error(DialogOwner, dialog.ErrorMessage, LocalizationService.T("Cmd.CompressFailedTitle", "压缩失败"));
         }
         else if (IsUiActive && (request.AppendExisting || overwrite))
         {
-            await RecoverArchiveAfterRewriteAsync().ConfigureAwait(true);
+            await RecoverArchiveAfterRewriteAsync(rewriteSucceeded: false).ConfigureAwait(true);
         }
         await Task.CompletedTask;
     }
@@ -577,9 +600,12 @@ public partial class MainWindow
         // the browsing handle for the rewrite and reopen it after the dialog finishes.
         var rewritesOpenArchive = _sessionController.Mode == ViewMode.Archive && _sessionController.Archive is not null &&
             targets.Any(t => t.Exists && string.Equals(t.Output, _sessionController.ArchivePath, StringComparison.OrdinalIgnoreCase));
+        // Password of the archive that is open before the rewrite; see RecoverArchiveAfterRewriteAsync
+        // in ExecuteCreateAsync: only this known-good value may be reused if the rewrite fails.
+        var previousArchivePassword = _sessionController.ArchivePassword;
         if (rewritesOpenArchive)
             _sessionController.ReleaseLiveArchiveForRewrite();
-        var dialog = new ProgressWindow(
+        var dialog = CreateEngineProgressWindow(
             DialogOwner,
             LocalizationService.T("Cmd.EachProgressTitle", "正在分别压缩"),
             LocalizationService.F("Cmd.EachProgressDesc", "共 {0} 个项目 → {1}", targets.Count, outDir),
@@ -661,7 +687,11 @@ public partial class MainWindow
         dialog.Run();
         if (rewritesOpenArchive && _sessionController.Mode == ViewMode.Archive && _sessionController.Archive is null)
         {
-            if (!await OpenArchiveWithPromptAsync(_sessionController.ArchivePath, request.Password, promptOnFailure: false).ConfigureAwait(true))
+            var openArchiveRewriteSucceeded = succeeded.Any(pair =>
+                string.Equals(pair.Output, _sessionController.ArchivePath, StringComparison.OrdinalIgnoreCase));
+            var reopenPassword = ArchiveSessionController.SelectPasswordForReopenAfterMutation(
+                openArchiveRewriteSucceeded, request.Password, previousArchivePassword, credentialFailure: false);
+            if (!await OpenArchiveWithPromptAsync(_sessionController.ArchivePath, reopenPassword, promptOnFailure: false).ConfigureAwait(true))
                 await LoadFileSystemAsync(Path.GetDirectoryName(_sessionController.ArchivePath) ?? _currentDirectory).ConfigureAwait(true);
         }
         if (errors.Count == 0 && dialog.ErrorMessage is not null && !dialog.WasCancelled)
@@ -910,13 +940,16 @@ public partial class MainWindow
             await ShowExtractWindowForCurrentArchiveAsync();
             return;
         }
-        var selectedArchives = SelectedItems().Where(item => !item.IsDirectory && item.IsArchive).ToList();
-        if (selectedArchives.Count == 0)
+        var selected = SelectedItems();
+        if (!FileSelectionRules.CanExtractOrTest(ViewMode.FileSystem, SelectionInfos(selected)))
         {
-            MessageDialog.Info(this, LocalizationService.T("Cmd.ExtractSelectFirst", "请先打开一个压缩包，或选择要解压的压缩包文件。"), LocalizationService.T("Toolbar.Extract", "提取"));
+            if (selected.Count == 0)
+                MessageDialog.Info(this, LocalizationService.T("Cmd.ExtractSelectFirst", "请先打开一个压缩包，或选择要解压的压缩包文件。"), LocalizationService.T("Toolbar.Extract", "提取"));
+            else
+                MessageDialog.Info(this, LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持提取一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"), LocalizationService.T("Toolbar.Extract", "提取"));
             return;
         }
-        if (await OpenArchiveWithPromptAsync(selectedArchives[0].FullPath).ConfigureAwait(true))
+        if (await OpenArchiveWithPromptAsync(selected[0].FullPath).ConfigureAwait(true))
         {
             await ShowExtractWindowForCurrentArchiveAsync();
             // Extract/Test invoked from the file list are contextual actions; return to
@@ -1055,7 +1088,7 @@ public partial class MainWindow
         // redirected by a junction swapped into an intermediate directory (HZ-08).
         var zonePropagator = new ZoneIdPropagator(request.ArchivePath, _session.Settings.PropagateZoneId);
         var zoneFailures = 0;
-        var dialog = new ProgressWindow(
+        var dialog = CreateEngineProgressWindow(
             DialogOwner, LocalizationService.T("Cmd.ExtractingTitle", "正在解压"), $"{Path.GetFileName(request.ArchivePath)} → {request.DestinationDirectory}",
             ctx =>
             {
@@ -1083,6 +1116,9 @@ public partial class MainWindow
                         StripSingleTopFolder = request.StripSingleTopFolder,
                         Control = ctx.Control,
                         Callbacks = callbacks,
+                        // Only an active zone propagator needs the synchronous per-file callback
+                        // (while engine handles are pinned); path collection can be batched.
+                        FileCommittedSynchronous = zonePropagator.IsActive,
                     });
                 }
                 ctx.SetStatus(LocalizationService.T("Cmd.ExtractDoneTitle", "解压完成"));
@@ -1316,13 +1352,16 @@ public partial class MainWindow
             await RunArchiveTestAsync(_sessionController.ArchivePath, _sessionController.ArchivePassword);
             return;
         }
-        var archive = SelectedItems().FirstOrDefault(item => !item.IsDirectory && item.IsArchive);
-        if (archive is null)
+        var selected = SelectedItems();
+        if (!FileSelectionRules.CanExtractOrTest(ViewMode.FileSystem, SelectionInfos(selected)))
         {
-            MessageDialog.Info(this, LocalizationService.T("Cmd.TestSelectFirst", "请先打开一个压缩包，或选择要测试的压缩包文件。"), LocalizationService.T("Toolbar.Test", "测试"));
+            if (selected.Count == 0)
+                MessageDialog.Info(this, LocalizationService.T("Cmd.TestSelectFirst", "请先打开一个压缩包，或选择要测试的压缩包文件。"), LocalizationService.T("Toolbar.Test", "测试"));
+            else
+                MessageDialog.Info(this, LocalizationService.T("Cmd.TestSingleOnly", "一次仅支持测试一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"), LocalizationService.T("Toolbar.Test", "测试"));
             return;
         }
-        if (await OpenArchiveWithPromptAsync(archive.FullPath).ConfigureAwait(true))
+        if (await OpenArchiveWithPromptAsync(selected[0].FullPath).ConfigureAwait(true))
         {
             await RunArchiveTestAsync(_sessionController.ArchivePath, _sessionController.ArchivePassword);
             if (_sessionController.Mode == ViewMode.Archive)
@@ -1352,7 +1391,7 @@ public partial class MainWindow
         {
             var attemptPassword = pwd;
             var passwordProvider = string.IsNullOrEmpty(attemptPassword) ? null : new Func<string?>(() => attemptPassword);
-            var dialog = new ProgressWindow(
+            var dialog = CreateEngineProgressWindow(
                 DialogOwner,
                 LocalizationService.T("Cmd.TestingTitle", "正在测试"),
                 LocalizationService.F("Cmd.TestingDesc", "正在校验压缩包完整性与密码：{0}", archivePath),
@@ -1423,10 +1462,16 @@ public partial class MainWindow
         }
         else
         {
-            var archive = SelectedItems().FirstOrDefault(item => !item.IsDirectory && item.IsArchive);
-            if (archive is null)
+            var selected = SelectedItems();
+            if (!FileSelectionRules.CanExtractOrTest(ViewMode.FileSystem, SelectionInfos(selected)))
+            {
+                // A multi-selection must never silently extract only its first archive. With no
+                // selection the command is disabled, so keep the handler quiet in that case.
+                if (selected.Count > 0)
+                    MessageDialog.Info(this, LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持提取一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"), LocalizationService.T("Cmd.ExtractHereTitle", "解压到当前文件夹"));
                 return;
-            if (!await OpenArchiveWithPromptAsync(archive.FullPath).ConfigureAwait(true))
+            }
+            if (!await OpenArchiveWithPromptAsync(selected[0].FullPath).ConfigureAwait(true))
                 return;
             archivePath = _sessionController.ArchivePath;
             password = _sessionController.ArchivePassword;
@@ -1486,8 +1531,10 @@ public partial class MainWindow
             var indices = SelectedArchiveIndices();
             if (indices is null || indices.Count == 0)
                 return;
+            var needsPassword = _sessionController.NeedsPassword;
+            var previouslyCachedPassword = _sessionController.ArchivePassword;
             var pwd = EnsureArchivePasswordForMutation();
-            if (pwd == string.Empty && (_sessionController.ArchiveEntries.Any(entry => entry.IsEncrypted) || archive.HeadersEncrypted))
+            if (pwd == string.Empty && needsPassword)
                 return;
             if (!MessageDialog.Confirm(
                     this,
@@ -1500,16 +1547,25 @@ public partial class MainWindow
             // Release the browsing handle and reset every archive field before the rewrite.
             // The archive is reopened (or the window falls back to the file system) afterwards.
             _sessionController.Reset();
-            var progress = new ProgressWindow(
+            var progress = CreateEngineProgressWindow(
                 this, LocalizationService.T("Cmd.DeletingEntriesTitle", "正在删除条目"), Path.GetFileName(arcPath),
                 ctx =>
                 {
                     engine.DeleteArchiveItems(arcPath, indices, ctx.Control, p => ctx.Report(p), pwd, encryptHeaders: -1);
                     return Task.CompletedTask;
                 });
-            if (!progress.Run() && progress.ErrorMessage is not null)
+            var mutationSucceeded = progress.Run();
+            if (!mutationSucceeded && progress.ErrorMessage is not null)
                 MessageDialog.Error(this, progress.ErrorMessage, LocalizationService.T("Cmd.DeleteFailedTitle", "删除失败"));
-            await ReopenArchiveOrFallbackAsync(arcPath, pwd).ConfigureAwait(true);
+            // A data-only encrypted archive can be reopened for listing with any password, so a
+            // successful reopen alone does not prove the password. Feed the outcome into the
+            // shared policy: success caches the working password, failure discards a newly
+            // prompted one instead of writing it back.
+            var credentialFailure = !mutationSucceeded && needsPassword &&
+                CredentialErrors.IsCredentialFailure(progress.ErrorHResult, progress.ErrorMessage, needsPassword);
+            var reopenPassword = ArchiveSessionController.SelectPasswordForReopenAfterMutation(
+                mutationSucceeded, pwd, previouslyCachedPassword, credentialFailure);
+            await ReopenArchiveOrFallbackAsync(arcPath, reopenPassword).ConfigureAwait(true);
             return;
         }
         if (_sessionController.Mode != ViewMode.FileSystem)
@@ -1551,10 +1607,31 @@ public partial class MainWindow
     {
         var selected = SelectedItems();
         if (selected.Count != 1)
+        {
+            // F2 is not gated by the menu's IsEnabled state; explain instead of silently doing
+            // nothing when several rows are selected.
+            if (selected.Count > 1)
+                MessageDialog.Info(this, LocalizationService.T("Cmd.RenameSingleOnly", "一次仅支持重命名一个项目。请只选择一个项目。"), LocalizationService.T("Common.Rename", "重命名"));
             return;
-        if (_sessionController.Mode == ViewMode.Archive && !_sessionController.CanMutateOpenArchive)
-            return;
-        _renameTarget = selected[0];
+        }
+        var target = selected[0];
+        if (_sessionController.Mode == ViewMode.Archive)
+        {
+            if (!_sessionController.CanMutateOpenArchive)
+                return;
+            // ZIPs commonly contain only "dir/file.txt" and no directory entry of their own.
+            // The UI still projects "dir" as a folder, but there is no archive entry to rename
+            // (and renaming would require prefix-rewriting every child). Fail fast with an
+            // explanation instead of opening an editor that can only fail on commit.
+            if (FileOperationService.FindArchiveEntryIndexForRename(
+                    _sessionController.ArchiveEntries, target.ArchiveIndex, target.RelativePath) is null)
+            {
+                CancelInlineRename();
+                MessageDialog.Error(this, LocalizationService.T("Cmd.RenameVirtualMissing", "该文件夹由归档中的文件路径推导而来，没有独立的目录条目，无法重命名。"), LocalizationService.T("Common.Rename", "重命名"));
+                return;
+            }
+        }
+        _renameTarget = target;
         // Capture the navigation context so a stale target can never be applied to a different
         // directory/archive/prefix if some path forgot to cancel the bar.
         _renameContextDirectory = _currentDirectory;
@@ -1627,7 +1704,12 @@ public partial class MainWindow
         }
         // Never act on a stale target: the item must still be in the current list and the
         // view context captured by RenameSelected must still be the one on screen.
+        // The target must still be the single selected row, not merely still present in the
+        // list: selecting B while A's rename editor is open must never rename A. (SelectionChanged
+        // already cancels the editor; this is the second line of defence for programmatic paths.)
+        var currentSelection = SelectedItems();
         var contextValid = _allItems.Contains(item) &&
+            currentSelection.Count == 1 && ReferenceEquals(currentSelection[0], item) &&
             (_sessionController.Mode == ViewMode.Archive
                 ? string.Equals(_sessionController.ArchivePath, _renameContextArchivePath, StringComparison.OrdinalIgnoreCase) &&
                   string.Equals(_sessionController.ArchivePrefix, _renameContextArchivePrefix, StringComparison.OrdinalIgnoreCase)
@@ -1658,11 +1740,14 @@ public partial class MainWindow
                 _sessionController.ArchiveEntries, item.ArchiveIndex, item.RelativePath);
             if (targetIdx is null)
             {
-                MessageDialog.Error(this, LocalizationService.T("Cmd.RenameVirtualMissing", "无法定位该虚拟目录对应的归档条目。"), LocalizationService.T("Common.Rename", "重命名"));
+                CancelInlineRename();
+                MessageDialog.Error(this, LocalizationService.T("Cmd.RenameVirtualMissing", "该文件夹由归档中的文件路径推导而来，没有独立的目录条目，无法重命名。"), LocalizationService.T("Common.Rename", "重命名"));
                 return;
             }
+            var needsPassword = _sessionController.NeedsPassword;
+            var previouslyCachedPassword = _sessionController.ArchivePassword;
             var pwd = EnsureArchivePasswordForMutation();
-            if (pwd == string.Empty && (_sessionController.ArchiveEntries.Any(entry => entry.IsEncrypted) || archive.HeadersEncrypted))
+            if (pwd == string.Empty && needsPassword)
             {
                 CancelInlineRename();
                 return;
@@ -1672,16 +1757,21 @@ public partial class MainWindow
             CancelInlineRename();
             // Reset every archive field before the rewrite; afterwards reopen or fall back to FS.
             _sessionController.Reset();
-            var progress = new ProgressWindow(
+            var progress = CreateEngineProgressWindow(
                 this, LocalizationService.T("Cmd.RenamingTitle", "正在重命名条目"), item.Name + " → " + newName,
                 ctx =>
                 {
                     engine.RenameArchiveItem(arcPath, targetIdx.Value, newRel, ctx.Control, p => ctx.Report(p), pwd, encryptHeaders: -1);
                     return Task.CompletedTask;
                 });
-            if (!progress.Run() && progress.ErrorMessage is not null)
+            var mutationSucceeded = progress.Run();
+            if (!mutationSucceeded && progress.ErrorMessage is not null)
                 MessageDialog.Error(this, progress.ErrorMessage, LocalizationService.T("Cmd.RenameFailedTitle", "重命名失败"));
-            await ReopenArchiveOrFallbackAsync(arcPath, pwd).ConfigureAwait(true);
+            var credentialFailure = !mutationSucceeded && needsPassword &&
+                CredentialErrors.IsCredentialFailure(progress.ErrorHResult, progress.ErrorMessage, needsPassword);
+            var reopenPassword = ArchiveSessionController.SelectPasswordForReopenAfterMutation(
+                mutationSucceeded, pwd, previouslyCachedPassword, credentialFailure);
+            await ReopenArchiveOrFallbackAsync(arcPath, reopenPassword).ConfigureAwait(true);
             return;
         }
         if (!_fileOperations.RenameFileSystemItem(item.FullPath, _renameContextDirectory, newName, item.IsDirectory, ShowFileOperationError))
@@ -1702,17 +1792,31 @@ public partial class MainWindow
     {
         if (_sessionController.Mode != ViewMode.FileSystem)
             return;
-        var name = TextInputDialog.Prompt(
-            this,
-            LocalizationService.T("Cmd.NewFolderTitle", "新建文件夹"),
-            LocalizationService.T("Cmd.NewFolderLabel", "文件夹名称："),
-            LocalizationService.T("Cmd.NewFolderDefault", "新建文件夹"));
-        if (string.IsNullOrWhiteSpace(name))
+        var title = LocalizationService.T("Cmd.NewFolderTitle", "新建文件夹");
+        var label = LocalizationService.T("Cmd.NewFolderLabel", "文件夹名称：");
+        // Start with the familiar default. After an invalid name or an existing file/folder the
+        // dialog is shown again prefilled with what the user typed, so a conflict never silently
+        // reuses the old folder and never makes the user retype the name.
+        var proposedName = LocalizationService.T("Cmd.NewFolderDefault", "新建文件夹");
+        while (true)
+        {
+            var entered = TextInputDialog.Prompt(this, title, label, proposedName);
+            if (entered is null)
+                return;
+            var result = _fileOperations.CreateNewFolder(_currentDirectory, entered, ShowFileOperationError);
+            if (result == NewFolderResult.Created)
+            {
+                await LoadFileSystemAsync(_currentDirectory).ConfigureAwait(true);
+                SelectFileByName(entered);
+                return;
+            }
+            if (result is NewFolderResult.InvalidName or NewFolderResult.AlreadyExists)
+            {
+                proposedName = entered;
+                continue;
+            }
             return;
-        if (!_fileOperations.CreateNewFolder(_currentDirectory, name, ShowFileOperationError))
-            return;
-        await LoadFileSystemAsync(_currentDirectory).ConfigureAwait(true);
-        SelectFileByName(name);
+        }
     }
 
     private void SetClipboardFiles(bool cut)
@@ -1773,7 +1877,7 @@ public partial class MainWindow
             var completedAll = true;
             if (workItems.Count > 0)
             {
-                var progress = new ProgressWindow(
+                var progress = CreateLocalProgressWindow(
                     this,
                     LocalizationService.T("Cmd.PasteTitle", "粘贴"),
                     currentDirectory,
@@ -1866,7 +1970,8 @@ public partial class MainWindow
             var passwordProvider = string.IsNullOrEmpty(attemptPassword) ? null : new Func<string?>(() => attemptPassword);
             lock (committedLock)
                 committed.Clear();
-            var dialog = new ProgressWindow(
+            var zoneFailures = 0;
+            var dialog = CreateEngineProgressWindow(
                 this, LocalizationService.T("Cmd.OpeningEntryTitle", "正在打开条目"), item.Name,
                 ctx =>
                 {
@@ -1885,11 +1990,17 @@ public partial class MainWindow
                                 {
                                     lock (committedLock)
                                         committed.Add(path);
-                                    zonePropagator.Propagate(path);
+                                    var failed = zonePropagator.Propagate(path);
+                                    if (failed > 0)
+                                        Interlocked.Add(ref zoneFailures, failed);
                                 },
                             },
+                            FileCommittedSynchronous = zonePropagator.IsActive,
                         });
                     }
+                    // The count is checked after Extract returns (not inside the callback): the
+                    // native bridge may swallow exceptions raised by FileCommitted.
+                    ThrowIfZonePropagationFailed(Volatile.Read(ref zoneFailures));
                     return Task.CompletedTask;
                 });
             if (dialog.Run())
@@ -1971,9 +2082,16 @@ public partial class MainWindow
 
     private void MoreSplitCore()
     {
-        if (_sessionController.Mode != ViewMode.FileSystem)
+        var mode = _sessionController.Mode;
+        if (mode != ViewMode.FileSystem)
             return;
-        var file = SelectedItems().FirstOrDefault(item => !item.IsDirectory)?.FullPath;
+        var selected = SelectedItems();
+        if (!FileSelectionRules.CanSplit(mode, SelectionInfos(selected), selected.Count == 1 ? selected[0].Name : null))
+        {
+            MessageDialog.Info(this, LocalizationService.T("Cmd.SplitSingleSelection", "分卷一次仅支持处理一个文件。请只选择一个非 .001 分卷的文件，或取消选择后使用文件选择器。"), LocalizationService.T("Cmd.SplitDoneTitle", "分卷"));
+            return;
+        }
+        var file = selected.Count == 1 ? selected[0].FullPath : null;
         if (string.IsNullOrEmpty(file))
         {
             var picker = new OpenFileDialog
@@ -1989,7 +2107,7 @@ public partial class MainWindow
         if (dialog.ShowDialog() != true)
             return;
         var parts = 0;
-        var progress = new ProgressWindow(
+        var progress = CreateLocalProgressWindow(
             this, LocalizationService.T("Cmd.SplittingTitle", "正在分卷文件"), Path.GetFileName(file),
             ctx =>
             {
@@ -2014,9 +2132,16 @@ public partial class MainWindow
 
     private void MoreCombineCore()
     {
-        if (_sessionController.Mode != ViewMode.FileSystem)
+        var mode = _sessionController.Mode;
+        if (mode != ViewMode.FileSystem)
             return;
-        var file = SelectedItems().FirstOrDefault(item => !item.IsDirectory && item.Name.EndsWith(".001", StringComparison.OrdinalIgnoreCase))?.FullPath;
+        var selected = SelectedItems();
+        if (!FileSelectionRules.CanCombine(mode, SelectionInfos(selected), selected.Count == 1 ? selected[0].Name : null))
+        {
+            MessageDialog.Info(this, LocalizationService.T("Cmd.CombineSingleSelection", "合并分卷一次仅支持选择一个 .001 起始分卷。请只选择一个 .001 文件，或取消选择后使用文件选择器。"), LocalizationService.T("Cmd.CombineDoneTitle", "合并分卷"));
+            return;
+        }
+        var file = selected.Count == 1 ? selected[0].FullPath : null;
         if (string.IsNullOrEmpty(file))
         {
             var picker = new OpenFileDialog
@@ -2031,7 +2156,7 @@ public partial class MainWindow
         var dialog = new SplitWindow(this, file, combineMode: true);
         if (dialog.ShowDialog() != true)
             return;
-        var progress = new ProgressWindow(
+        var progress = CreateLocalProgressWindow(
             this, LocalizationService.T("Cmd.CombiningTitle", "正在合并分卷"), Path.GetFileName(file),
             ctx =>
             {
@@ -2101,10 +2226,17 @@ public partial class MainWindow
 
     private void HashSelectedCore()
     {
-        var file = SelectedItems().FirstOrDefault(item => !item.IsDirectory);
-        if (file is null)
+        var mode = _sessionController.Mode;
+        var selected = SelectedItems();
+        if (!FileSelectionRules.CanHash(mode, SelectionInfos(selected)))
+        {
+            // The command is disabled in these cases. Tell a caller that got here anyway (for
+            // example a future shortcut) that no item was silently picked out of a multi-selection.
+            if (mode == ViewMode.FileSystem && selected.Count > 0)
+                MessageDialog.Info(this, LocalizationService.T("Cmd.HashSingleOnly", "一次仅支持对一个文件计算哈希。请只选择一个文件。"), LocalizationService.T("Toolbar.Hash", "哈希"));
             return;
-        new HashWindow(this, file.FullPath).ShowDialog();
+        }
+        new HashWindow(this, selected[0].FullPath).ShowDialog();
     }
 
     private void ContextMenuItem_Click(object sender, RoutedEventArgs e)

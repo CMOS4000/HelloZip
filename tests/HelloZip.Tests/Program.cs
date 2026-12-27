@@ -69,6 +69,7 @@ internal static class Program
         Run("Archive session controller exposes mutation guards and password needs", ArchiveSessionControllerGuardsAndEncryption);
         Run("Archive session controller preserves prefixes and keeps state on open failures", ArchiveSessionControllerPrefixAndFailureState);
         Run("Archive session controller retries credentials with attempt limits", ArchiveSessionControllerPasswordRetries);
+        Run("Archive entry prefix index matches projection and avoids per-navigation full scans", ArchiveEntryIndexMatchesProjectionAndCaches);
         Run("File operation service renames files and directories safely", FileOperationServiceRenames);
         Run("File operation service creates folders with name validation", FileOperationServiceNewFolder);
         Run("File operation service plans paste/drop transfers and clipboard clearing", FileOperationServiceTransferPlanning);
@@ -81,12 +82,29 @@ internal static class Program
         Run("MainWindow More menu and shortcut help contracts", MoreMenuAndShortcutHelpContracts);
         Run("Theme and XAML accessibility contracts", AccessibilityStyleContracts);
         Run("Localization keys used by code and XAML exist in both resw files", LocalizationKeysConsistent);
+        Run("UI-01 rejected mutation passwords are never cached", MutationPasswordFailuresAreNotCached);
+        Run("UI-02 single-item commands reject multi-selection in rules, menus and handlers", SingleItemCommandRulesAndMainWindowAvailability);
+        Run("UI-04 inline rename is cancelled when the selection changes", InlineRenameIsCancelledWhenSelectionChanges);
+        Run("UI-05/06 dialogs stay inside the work area and scroll long bodies", DialogWorkAreaAndScrollContracts);
+        Run("UI-07 virtual archive folders fail fast before an inline rename", VirtualFolderRenameFailsFastAndArchiveAddressValidation);
+        Run("UI-08 sort and refresh restore the selected rows", SortAndRefreshPreserveSelection);
+        Run("UI-09 accessible names and keyboard help are wired into XAML", AccessibilityLabelContracts);
+        Run("UI-10 low-priority dialog, password, default-name and localization consistency", LowPriorityDialogConsistencyContracts);
+        Run("Round-3 navigation, forwarding, selection and drag-out hardening", Round3NavigationAndForwardingContracts);
+        Run("Zone: FileCommitted propagation failures abort temp open/tool flows after Extract", ZonePropagationFailuresAbortTempOpenAndToolMaterialize);
         Run("Diagnostics report from session redacts and pins backends", DiagnosticsReportFromSession);
         Run("User flow: open archive, extract conflicts, completion dialog deletes archive", UserFlowOpenExtractConflictsAndCompleteDialog);
         Run("User flow: startup --open A then forwarded --open B (including during a headless command)", UserFlowStartupOpenAndForwardedOpen);
         Run("User flow: overwriting the open archive reopens it (single and individual)", UserFlowOverwriteOpenArchiveReopens);
         Run("User flow: case-only rename of a file and a directory", UserFlowCaseOnlyRenameFileAndDirectory);
         Run("User flow: deleting the open archive after extraction exits archive mode", UserFlowDeleteOpenArchiveAfterExtractExitsArchiveMode);
+        Run("Progress window pause toggle updates label, taskbar state and status", ProgressWindowPauseToggleUpdatesLabelAndState);
+        Run("Progress window background toggle routes priority to the supplied target", ProgressWindowBackgroundToggleRoutesToTarget);
+        Run("MainWindow progress windows are created through the engine/local factories", ProgressWindowsUseEngineOrLocalFactories);
+        Run("Worker engine background priority lowers and restores the worker process", WorkerEngineBackgroundPriorityLowersWorkerProcess);
+        Run("Architecture: layer and worker-protocol boundaries stay enforced", ArchitectureLayersAndProtocolBoundaries);
+        Run("Architecture: ABI version and backend SHA-256 pins stay in sync", AbiAndBackendPinsStayInSync);
+        Run("Architecture: Core and Worker user-visible strings go through CoreText", CoreAndWorkerStringsUseCoreText);
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed");
         return _failed == 0 ? 0 : 1;
     }
@@ -1604,6 +1622,107 @@ internal static class Program
         }
     }
 
+    private static void ArchiveEntryIndexMatchesProjectionAndCaches()
+    {
+        var root = CreateTestRoot("archive-entry-index");
+        try
+        {
+            var archivePath = Path.Combine(root, "indexed.7z");
+            var entries = new List<EntryInfo>
+            {
+                TestEntry(0, "sub/", isDirectory: true),
+                TestEntry(1, "sub/a.txt", size: 10),
+                TestEntry(2, "sub/b.zip", size: 20),
+                TestEntry(3, "sub/a.txt", size: 99),
+                TestEntry(4, "root.txt", size: 30),
+                TestEntry(5, "empty/", isDirectory: true),
+                TestEntry(6, "empty/child.txt", size: 1),
+                TestEntry(7, "", isDirectory: false),
+                TestEntry(8, "sub\\nested\\file.txt", size: 40),
+                TestEntry(9, "sub/nested/other.txt", size: 41),
+                TestEntry(10, "sub/nested/deeper/file.txt", size: 42),
+                TestEntry(11, "IMPLICIT/a/b/c.bin", size: 43),
+                TestEntry(12, "root.txt", size: 31),
+            };
+            var index = new ArchiveEntryIndex(entries);
+            var rootView = index.GetVisibleEntries("");
+            Equal(4, rootView.Count, "root bucket count");
+            Equal("sub", rootView[0].Name, "root first directory");
+            Equal("root.txt", rootView[1].Name, "root direct file");
+            Check(rootView[1].ArchiveIndex == 4 && rootView[1].Size == 30, "root direct file keeps first entry metadata");
+            Equal("empty", rootView[2].Name, "explicit empty directory");
+            Equal("IMPLICIT", rootView[3].Name, "implicit virtual directory");
+            Check(rootView[3].IsDirectory && rootView[3].RelativePath == "IMPLICIT", "virtual directory relative path");
+
+            var subView = index.GetVisibleEntries("sub/");
+            Equal(3, subView.Count, "sub bucket count");
+            Equal("a.txt", subView[0].Name, "sub duplicate file deduplicated");
+            Check(subView[0].ArchiveIndex == 1 && subView[0].Size == 10, "duplicate file keeps first metadata");
+            Equal("b.zip", subView[1].Name, "sub archive file");
+            Equal("nested", subView[2].Name, "sub nested virtual directory");
+            Check(subView[2].RelativePath == "sub/nested", "nested directory relative path");
+
+            var nestedView = index.GetVisibleEntries("sub/nested/");
+            Equal(3, nestedView.Count, "nested bucket count");
+            Equal("file.txt", nestedView[0].Name, "nested file from backslash path");
+            Equal("other.txt", nestedView[1].Name, "nested file");
+            Equal("deeper", nestedView[2].Name, "nested deeper virtual directory");
+
+            var implicitView = index.GetVisibleEntries("implicit/");
+            Equal(1, implicitView.Count, "implicit directory bucket");
+            Equal("a", implicitView[0].Name, "implicit nested directory");
+            Equal("IMPLICIT/a", implicitView[0].RelativePath, "implicit nested relative path");
+            var implicitDeep = index.GetVisibleEntries("implicit/a/b/");
+            Equal(1, implicitDeep.Count, "implicit deep bucket");
+            Equal("c.bin", implicitDeep[0].Name, "implicit deep direct file");
+            Equal(0, index.GetVisibleEntries("missing/").Count, "missing prefix is empty");
+            Equal(4, index.GetVisibleEntries(null).Count, "null prefix resolves to root bucket");
+
+            // One lazily built index per opened entry list: repeated navigation must not rebuild it.
+            var session = new FakeArchiveSession { Entries = entries, FormatName = "7z" };
+            var engine = new FakeArchiveEngine { OpenHandler = (_, _) => session };
+            var controller = new ArchiveSessionController();
+            var callbacks = CreateOpenCallbacks([], [], []);
+            Check(controller.OpenArchive(engine, archivePath, null, promptOnFailure: false, preservePrefix: false, callbacks).Success, "open indexed archive");
+            for (var i = 0; i < 20; i++)
+            {
+                controller.ArchivePrefix = "";
+                Equal(4, controller.GetVisibleEntries().Count, "root view from cache");
+                controller.ArchivePrefix = "sub/";
+                Equal(3, controller.GetVisibleEntries().Count, "sub view from cache");
+                controller.ArchivePrefix = "sub/nested/";
+                Equal(3, controller.GetVisibleEntries().Count, "nested view from cache");
+            }
+            Equal(1, controller.EntryIndexBuildCount, "index built exactly once across repeated navigation");
+            controller.Reset();
+
+            // Large archive: switching prefixes must not rescan all entries.
+            var many = new List<EntryInfo>(40_000);
+            uint entryIndex = 0;
+            for (var dir = 0; dir < 2_000; dir++)
+            {
+                for (var file = 0; file < 20; file++)
+                    many.Add(TestEntry(entryIndex++, $"dir{dir:0000}/file{file:00}.txt", size: 1));
+            }
+            var largeIndex = new ArchiveEntryIndex(many);
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            var total = 0;
+            for (var i = 0; i < 4_000; i++)
+            {
+                var dir = i % 2_000;
+                total += largeIndex.GetVisibleEntries($"dir{dir:0000}/").Count;
+            }
+            stopwatch.Stop();
+            Equal(80_000, total, "large archive prefix lookups return expected counts");
+            Check(stopwatch.ElapsedMilliseconds < 1_500,
+                $"4,000 prefix lookups on 40,000 entries should avoid full rescans (took {stopwatch.ElapsedMilliseconds} ms)");
+        }
+        finally
+        {
+            DeleteTestRoot(root);
+        }
+    }
+
     private static void ArchiveSessionControllerGuardsAndEncryption()
     {
         var root = CreateTestRoot("archive-session-guards");
@@ -1976,21 +2095,72 @@ internal static class Program
             var errors = new List<(string Message, string Title)>();
             void ShowError(string message, string title) => errors.Add((message, title));
 
-            Check(service.CreateNewFolder(root, "新建文件夹", ShowError), "valid folder is created");
+            Equal(NewFolderResult.Created, service.CreateNewFolder(root, "新建文件夹", ShowError), "valid folder is created");
             Check(Directory.Exists(Path.Combine(root, "新建文件夹")), "folder exists on disk");
             Equal(0, errors.Count, "valid folder shows no error");
-            Check(!service.CreateNewFolder(root, "   ", ShowError), "blank name is ignored");
+            Equal(NewFolderResult.Cancelled, service.CreateNewFolder(root, "   ", ShowError), "blank name is ignored");
             Equal(0, errors.Count, "blank name shows no error");
-            Check(!service.CreateNewFolder(root, "bad/name", ShowError), "invalid name is rejected");
+            Equal(NewFolderResult.InvalidName, service.CreateNewFolder(root, "bad/name", ShowError), "invalid name is rejected");
             Equal(1, errors.Count, "invalid name reports an error");
             Equal(LocalizationService.T("Common.InvalidName", "名称无效：不能包含非法字符、结尾的点或空格、保留设备名，且长度不能超过 255 个字符。"),
                 errors[0].Message, "invalid folder message");
             Equal(LocalizationService.T("Cmd.NewFolderTitle", "新建文件夹"), errors[0].Title, "invalid folder title");
 
+            // UI-03: an existing folder must never be silently reused as a successful create.
+            File.WriteAllText(Path.Combine(root, "新建文件夹", "sentinel.txt"), "old");
+            errors.Clear();
+            Equal(NewFolderResult.AlreadyExists, service.CreateNewFolder(root, "新建文件夹", ShowError),
+                "an existing directory with the same name is a conflict");
+            Equal(1, errors.Count, "the directory conflict reports an error");
+            Equal(LocalizationService.T("Cmd.NewFolderExists", "同名文件或文件夹已存在，请换一个名称。"), errors[0].Message,
+                "the conflict message explains the name clash");
+            Equal(LocalizationService.T("Cmd.NewFolderTitle", "新建文件夹"), errors[0].Title, "conflict title");
+            Equal("old", File.ReadAllText(Path.Combine(root, "新建文件夹", "sentinel.txt")),
+                "the existing folder's content is untouched");
+
+            // Case differs only: Windows treats the names as the same object, so it is a conflict too.
+            Directory.CreateDirectory(Path.Combine(root, "MixedCaseFolder"));
+            errors.Clear();
+            Equal(NewFolderResult.AlreadyExists, service.CreateNewFolder(root, "mixedcasefolder", ShowError),
+                "a case-only alias cannot create/reuse a folder (precondition: case-insensitive volume)");
+            Equal(1, errors.Count, "the case-only conflict reports an error");
+
+            // An existing file with the target name is a conflict as well.
+            var occupied = Path.Combine(root, "occupied-by-file");
+            File.WriteAllText(occupied, "keep");
+            errors.Clear();
+            Equal(NewFolderResult.AlreadyExists, service.CreateNewFolder(root, "occupied-by-file", ShowError),
+                "an existing file blocks folder creation");
+            Equal(1, errors.Count, "the file conflict reports an error");
+            Check(File.Exists(occupied) && new FileInfo(occupied).Length == 4, "the existing file is untouched");
+
+            // Trailing-dot aliases are rejected by validation, never normalized into the existing name.
+            errors.Clear();
+            Equal(NewFolderResult.InvalidName, service.CreateNewFolder(root, "新建文件夹.", ShowError),
+                "a trailing dot alias is rejected");
+            Equal(1, errors.Count, "the trailing-dot alias reports an invalid name");
+            Equal(2, Directory.GetDirectories(root).Length, "no alias directory was created");
+
+            // Concurrent creation of the same name: exactly one wins, the other reports a conflict.
+            var concurrentErrors = new List<string>();
+            var results = new NewFolderResult[2];
+            var tasks = Enumerable.Range(0, 2).Select(index => Task.Run(() =>
+            {
+                results[index] = service.CreateNewFolder(root, "并发文件夹", (message, _) =>
+                {
+                    lock (concurrentErrors) concurrentErrors.Add(message);
+                });
+            })).ToArray();
+            Task.WaitAll(tasks);
+            Equal(1, results.Count(result => result == NewFolderResult.Created), "exactly one concurrent create wins");
+            Equal(1, results.Count(result => result == NewFolderResult.AlreadyExists), "the other concurrent create reports a conflict");
+            Equal(1, concurrentErrors.Count, "one conflict error for the losing racer");
+            Check(Directory.Exists(Path.Combine(root, "并发文件夹")), "the winning folder exists");
+
             errors.Clear();
             var file = Path.Combine(root, "not-a-dir");
             File.WriteAllText(file, "x");
-            Check(!service.CreateNewFolder(file, "child", ShowError), "creating under a file fails");
+            Equal(NewFolderResult.Failed, service.CreateNewFolder(file, "child", ShowError), "creating under a file fails");
             Equal(1, errors.Count, "failure reports an error");
             Check(errors[0].Message.Length > 0, "failure message is populated");
             Equal(LocalizationService.T("Cmd.NewFolderTitle", "新建文件夹"), errors[0].Title, "failure title");
@@ -2772,9 +2942,11 @@ internal static class Program
         public bool HeadersEncrypted { get; init; }
         public IReadOnlyList<EntryInfo> Entries { get; init; } = [];
         public bool Disposed { get; private set; }
+        public Action<string, ExtractOptions?>? ExtractHandler { get; set; }
 
         public IReadOnlyList<EntryInfo> GetEntries() => Entries;
-        public void Extract(string destinationDirectory, ExtractOptions? options = null) { }
+        public void Extract(string destinationDirectory, ExtractOptions? options = null)
+            => ExtractHandler?.Invoke(destinationDirectory, options);
         public void Test(ExtractOptions? options = null) { }
         public void Dispose() => Disposed = true;
     }
@@ -2782,8 +2954,17 @@ internal static class Program
     private sealed class FakeArchiveEngine : IArchiveEngine
     {
         public Func<string, string?, IArchiveSession> OpenHandler { get; set; } = (_, _) => new FakeArchiveSession();
+        public Action<string, IReadOnlyList<uint>, string?>? DeleteHandler { get; set; }
+        public Action<string, uint, string, string?>? RenameHandler { get; set; }
+        public Action<IEnumerable<string>, string, CreateArchiveOptions?>? CreateHandler { get; set; }
         public int OpenCalls { get; private set; }
+        public int DeleteCalls { get; private set; }
+        public int RenameCalls { get; private set; }
+        public int CreateCalls { get; private set; }
         public List<string?> PasswordsSeen { get; } = [];
+        public List<string?> DeletePasswords { get; } = [];
+        public List<string?> RenamePasswords { get; } = [];
+        public List<string?> CreatePasswords { get; } = [];
         public string BackendPath => "fake-7z.dll";
         public string OfficialBackendPath => "fake-7z-official.dll";
 
@@ -2798,9 +2979,24 @@ internal static class Program
             return OpenHandler(archivePath, password);
         }
 
-        public void CreateArchive(IEnumerable<string> inputPaths, string outputArchivePath, string formatName, CreateArchiveOptions? options = null) { }
-        public void DeleteArchiveItems(string archivePath, IReadOnlyList<uint> indices, ArchiveControl? control = null, Action<ArchiveProgress>? progress = null, string? password = null, int encryptHeaders = -1) { }
-        public void RenameArchiveItem(string archivePath, uint index, string newRelativePath, ArchiveControl? control = null, Action<ArchiveProgress>? progress = null, string? password = null, int encryptHeaders = -1) { }
+        public void CreateArchive(IEnumerable<string> inputPaths, string outputArchivePath, string formatName, CreateArchiveOptions? options = null)
+        {
+            CreateCalls++;
+            CreatePasswords.Add(options?.Password);
+            CreateHandler?.Invoke(inputPaths, outputArchivePath, options);
+        }
+        public void DeleteArchiveItems(string archivePath, IReadOnlyList<uint> indices, ArchiveControl? control = null, Action<ArchiveProgress>? progress = null, string? password = null, int encryptHeaders = -1)
+        {
+            DeleteCalls++;
+            DeletePasswords.Add(password);
+            DeleteHandler?.Invoke(archivePath, indices, password);
+        }
+        public void RenameArchiveItem(string archivePath, uint index, string newRelativePath, ArchiveControl? control = null, Action<ArchiveProgress>? progress = null, string? password = null, int encryptHeaders = -1)
+        {
+            RenameCalls++;
+            RenamePasswords.Add(password);
+            RenameHandler?.Invoke(archivePath, index, newRelativePath, password);
+        }
         public string ComputeFileHash(string filePath, HashKind kind) => string.Empty;
         public void Dispose() { }
     }
@@ -3277,6 +3473,148 @@ internal static class Program
         }
     }
 
+    private static ProgressWindowContext AttachProgressWindowContext(ProgressWindow window)
+    {
+        var context = new ProgressWindowContext(window);
+        typeof(ProgressWindow).GetField("_context", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(window, context);
+        return context;
+    }
+
+    private static void ClickButton(System.Windows.Controls.Primitives.ButtonBase button)
+        => button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, button));
+
+    private static bool BackgroundModeOf(ProgressWindow window)
+        => (bool)typeof(ProgressWindow).GetField("_backgroundMode", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(window)!;
+
+    private static void ProgressWindowPauseToggleUpdatesLabelAndState()
+    {
+        EnsureWpfApplication();
+        var window = new ProgressWindow(null, "测试", "暂停切换", _ => Task.CompletedTask);
+        var context = AttachProgressWindowContext(window);
+        try
+        {
+            Check(!context.Control.IsPaused, "a new operation starts running");
+            ClickButton(window.PauseButton);
+            Check(context.Control.IsPaused, "the first click pauses the operation");
+            Equal(LocalizationService.T("Progress.Resume", "继续"), window.PauseButton.Content,
+                "the paused button must offer Resume");
+            Equal(System.Windows.Shell.TaskbarItemProgressState.Paused, window.TaskbarProgress.ProgressState,
+                "the taskbar must show the paused state");
+            Equal(LocalizationService.T("Progress.Paused", "已暂停"), window.CurrentFileText.Text,
+                "the status line must report the pause");
+
+            ClickButton(window.PauseButton);
+            Check(!context.Control.IsPaused, "the second click resumes the operation");
+            Equal(LocalizationService.T("Progress.Pause", "暂停"), window.PauseButton.Content,
+                "the resumed button must offer Pause");
+            Equal(System.Windows.Shell.TaskbarItemProgressState.Normal, window.TaskbarProgress.ProgressState,
+                "the taskbar must return to normal");
+            Equal(string.Empty, window.CurrentFileText.Text, "the paused status is cleared on resume");
+        }
+        finally
+        {
+            window.Close();
+            context.Control.Dispose();
+        }
+    }
+
+    private static void ProgressWindowBackgroundToggleRoutesToTarget()
+    {
+        EnsureWpfApplication();
+        var calls = new List<bool>();
+        var window = new ProgressWindow(
+            null, "测试", "后台优先级", _ => Task.CompletedTask,
+            backgroundPriority: background =>
+            {
+                calls.Add(background);
+                return true;
+            });
+        var context = AttachProgressWindowContext(window);
+        var rejectedCalls = 0;
+        var rejected = new ProgressWindow(
+            null, "测试", "后台优先级拒绝", _ => Task.CompletedTask,
+            backgroundPriority: _ =>
+            {
+                rejectedCalls++;
+                return false;
+            });
+        var rejectedContext = AttachProgressWindowContext(rejected);
+        try
+        {
+            ClickButton(window.BackgroundButton);
+            Equal(1, calls.Count, "clicking Background invokes the work-process target once");
+            Check(calls[0], "the work process is lowered on the first click");
+            Equal(LocalizationService.T("Progress.Foreground", "前台"), window.BackgroundButton.Content,
+                "the background button must offer Foreground");
+            Check(BackgroundModeOf(window), "the window remembers background mode");
+
+            ClickButton(window.BackgroundButton);
+            Equal(2, calls.Count, "clicking Foreground invokes the work-process target once");
+            Check(!calls[1], "the work process is restored on the second click");
+            Equal(LocalizationService.T("Progress.Background", "后台"), window.BackgroundButton.Content,
+                "the restored button must offer Background");
+            Check(!BackgroundModeOf(window), "the window leaves background mode");
+
+            ClickButton(rejected.BackgroundButton);
+            Equal(1, rejectedCalls, "a rejected priority change is attempted once");
+            Check(!BackgroundModeOf(rejected), "a rejected change keeps the window in foreground mode");
+        }
+        finally
+        {
+            window.Close();
+            context.Control.Dispose();
+            rejected.Close();
+            rejectedContext.Control.Dispose();
+        }
+    }
+
+    private static void ProgressWindowsUseEngineOrLocalFactories()
+    {
+        var root = FindRepoRoot();
+        foreach (var name in new[] { "MainWindow.xaml.cs", "MainWindow.Commands.cs", "MainWindow.EdgeFeatures.cs" })
+        {
+            var text = File.ReadAllText(Path.Combine(root, "src", "HelloZip", name));
+            Check(!text.Contains("new ProgressWindow(", StringComparison.Ordinal),
+                name + " must create progress windows through CreateEngineProgressWindow/CreateLocalProgressWindow");
+        }
+        var mainXaml = File.ReadAllText(Path.Combine(root, "src", "HelloZip", "MainWindow.xaml.cs"));
+        Check(mainXaml.Contains("CreateEngineProgressWindow(", StringComparison.Ordinal) &&
+              mainXaml.Contains("=> new(owner, title, description, work, countItems, sizeUnit, EngineBackgroundPriority)", StringComparison.Ordinal),
+            "the engine progress factory must wire the worker background priority hook");
+        var commands = File.ReadAllText(Path.Combine(root, "src", "HelloZip", "MainWindow.Commands.cs"));
+        Check(commands.Contains("CreateEngineProgressWindow(", StringComparison.Ordinal) &&
+              commands.Contains("CreateLocalProgressWindow(", StringComparison.Ordinal),
+            "MainWindow.Commands must use the engine and local progress factories");
+    }
+
+    private static void WorkerEngineBackgroundPriorityLowersWorkerProcess()
+    {
+        using var engine = (HelloZip.Core.Worker.WorkerEngine)ArchiveEngineFactory.CreateDefault();
+        _ = engine.GetFormats();
+        var pid = engine.WorkerProcessId;
+        Check(pid > 0, "the worker process must be running");
+        ProcessPriorityClass original;
+        using (var worker = Process.GetProcessById(pid))
+            original = worker.PriorityClass;
+        try
+        {
+            Check(engine.SetBackgroundPriority(true), "background priority must be accepted");
+            using (var worker = Process.GetProcessById(pid))
+                Equal(ProcessPriorityClass.BelowNormal, worker.PriorityClass,
+                    "the worker process must be lowered to BelowNormal");
+            Check(engine.SetBackgroundPriority(false), "foreground priority must be accepted");
+            using (var worker = Process.GetProcessById(pid))
+                Equal(original, worker.PriorityClass,
+                    "the worker process must return to its original priority class");
+        }
+        finally
+        {
+            engine.SetBackgroundPriority(false);
+        }
+    }
+
     private static string FindRepoRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
@@ -3287,6 +3625,303 @@ internal static class Program
             directory = directory.Parent;
         }
         throw new Exception("Repository root (HelloZip.slnx) was not found above " + AppContext.BaseDirectory);
+    }
+
+    private static void ArchitectureLayersAndProtocolBoundaries()
+    {
+        var root = FindRepoRoot();
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine(new[] { root }.Concat(parts).ToArray()));
+        static bool IsBuildOutput(string path) =>
+            path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ||
+            path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal);
+
+        // Compile-time dependency direction: Core stays a UI-free leaf; Worker/CLI only see Core;
+        // the WPF app is the only layer that references WPF.
+        var coreProject = Read("src", "HelloZip.Core", "HelloZip.Core.csproj");
+        Check(!coreProject.Contains("UseWPF", StringComparison.Ordinal) &&
+              !coreProject.Contains("UseWindowsForms", StringComparison.Ordinal) &&
+              !coreProject.Contains("<ProjectReference", StringComparison.Ordinal),
+            "HelloZip.Core must stay a UI-free leaf project with no project references");
+        foreach (var project in new[] { "HelloZip.Worker", "HelloZip.Cli" })
+        {
+            var text = Read("src", project, project + ".csproj");
+            Check(!text.Contains("UseWPF", StringComparison.Ordinal) &&
+                  !text.Contains("UseWindowsForms", StringComparison.Ordinal),
+                project + " must not enable WPF or Windows Forms");
+            Check(text.Contains(@"..\HelloZip.Core\HelloZip.Core.csproj", StringComparison.Ordinal) &&
+                  !text.Contains(@"..\HelloZip\HelloZip.csproj", StringComparison.Ordinal),
+                project + " must reference HelloZip.Core and never the WPF app project");
+        }
+        var appProject = Read("src", "HelloZip", "HelloZip.csproj");
+        Check(appProject.Contains("<UseWPF>true</UseWPF>", StringComparison.Ordinal) &&
+              appProject.Contains(@"..\HelloZip.Core\HelloZip.Core.csproj", StringComparison.Ordinal),
+            "HelloZip must be the WPF layer over HelloZip.Core");
+
+        // Source boundaries: production layers never bypass the isolated worker or the engine ABI.
+        var protocolUsers = new HashSet<string>(StringComparer.Ordinal);
+        var frameStreamUsers = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var project in new[] { "HelloZip", "HelloZip.Cli", "HelloZip.Worker", "HelloZip.Core" })
+        {
+            foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "src", project), "*.cs", SearchOption.AllDirectories))
+            {
+                if (IsBuildOutput(file))
+                    continue;
+                var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
+                var name = Path.GetFileName(file);
+                var text = File.ReadAllText(file);
+                if (text.Contains("WorkerProtocol.", StringComparison.Ordinal))
+                    protocolUsers.Add(relative);
+                if (text.Contains("JsonFrameStream", StringComparison.Ordinal))
+                    frameStreamUsers.Add(relative);
+                if (project == "HelloZip.Core")
+                    continue;
+                Check(!text.Contains("InProcessEngine", StringComparison.Ordinal) &&
+                      !text.Contains("InProcessArchiveSession", StringComparison.Ordinal),
+                    name + " must use the isolated worker engine, not the in-process engine");
+                Check(!text.Contains("NativeMethods.", StringComparison.Ordinal),
+                    name + " must not call the engine P/Invoke surface outside HelloZip.Core");
+            }
+        }
+        Check(protocolUsers.Count > 0 && protocolUsers.All(path =>
+                path.StartsWith("src/HelloZip.Core/Worker/", StringComparison.Ordinal) ||
+                path.StartsWith("src/HelloZip.Worker/", StringComparison.Ordinal)),
+            "WorkerProtocol may only be used from the host/worker protocol layer");
+        var expectedFrameStreamUsers = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "src/HelloZip.Core/Worker/WorkerConnection.cs",
+            "src/HelloZip.Core/Worker/WorkerProtocol.cs",
+            "src/HelloZip.Worker/WorkerServer.cs",
+        };
+        Check(frameStreamUsers.SetEquals(expectedFrameStreamUsers),
+            "JsonFrameStream must stay encapsulated in WorkerConnection/WorkerProtocol/WorkerServer");
+    }
+
+    private static void CoreAndWorkerStringsUseCoreText()
+    {
+        var root = FindRepoRoot();
+        static bool IsBuildOutput(string path) =>
+            path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ||
+            path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal);
+        // These two files intentionally hold paired Chinese/English display data (context-menu labels
+        // and native locale names), not hard-coded single-language user messages.
+        var exempt = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "src/HelloZip.Core/Settings/HelloZipSettings.cs",
+            "src/HelloZip.Core/Utilities/ReswLocalizationStore.cs",
+        };
+        var offenders = new List<string>();
+        foreach (var project in new[] { "HelloZip.Core", "HelloZip.Worker" })
+        {
+            foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "src", project), "*.cs", SearchOption.AllDirectories))
+            {
+                if (IsBuildOutput(file))
+                    continue;
+                var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
+                if (exempt.Contains(relative))
+                    continue;
+                ScanCjkStringLiterals(File.ReadAllText(file), relative, offenders);
+            }
+        }
+        Check(offenders.Count == 0,
+            "Core/Worker Chinese string literals must be wrapped in CoreText.L/CoreText.F:\n" + string.Join("\n", offenders.Take(20)));
+    }
+
+    /// <summary>
+    /// Minimal C# lexer for the bilingual-source contract: skips comments/char literals, reads
+    /// string literals (regular, verbatim and interpolated) and flags any string containing CJK
+    /// characters unless its enclosing call is CoreText.L(...) or CoreText.F(...).
+    /// </summary>
+    private static void ScanCjkStringLiterals(string text, string file, List<string> offenders)
+    {
+        static bool HasCjk(string value) => value.Any(c =>
+            (c >= '\u4e00' && c <= '\u9fff') || (c >= '\u3400' && c <= '\u4dbf'));
+        var callStack = new Stack<bool>();
+        var line = 1;
+        var i = 0;
+        var lastToken = string.Empty;
+        while (i < text.Length)
+        {
+            var c = text[i];
+            if (c == '\n') { line++; i++; continue; }
+            if (char.IsWhiteSpace(c)) { i++; continue; }
+            if (c == '/' && i + 1 < text.Length && text[i + 1] == '/')
+            {
+                while (i < text.Length && text[i] != '\n') i++;
+                continue;
+            }
+            if (c == '/' && i + 1 < text.Length && text[i + 1] == '*')
+            {
+                i += 2;
+                while (i + 1 < text.Length && !(text[i] == '*' && text[i + 1] == '/'))
+                {
+                    if (text[i] == '\n') line++;
+                    i++;
+                }
+                i = Math.Min(text.Length, i + 2);
+                continue;
+            }
+            if (c == '\'')
+            {
+                i++;
+                while (i < text.Length)
+                {
+                    if (text[i] == '\\') { i += 2; continue; }
+                    if (text[i] == '\'') { i++; break; }
+                    if (text[i] == '\n') break;
+                    i++;
+                }
+                lastToken = string.Empty;
+                continue;
+            }
+            var isStringStart = c == '"' ||
+                ((c == '$' || c == '@') && i + 1 < text.Length && text[i + 1] == '"') ||
+                ((c == '$' || c == '@') && i + 2 < text.Length && (text[i + 1] == '$' || text[i + 1] == '@') && text[i + 2] == '"');
+            if (isStringStart)
+            {
+                var startLine = line;
+                var verbatim = false;
+                while (i < text.Length && text[i] != '"')
+                {
+                    if (text[i] == '@') verbatim = true;
+                    i++;
+                }
+                if (i >= text.Length)
+                    break;
+                i++;
+                var literal = new System.Text.StringBuilder();
+                var braceDepth = 0;
+                while (i < text.Length)
+                {
+                    var ch = text[i];
+                    if (ch == '\n') line++;
+                    if (!verbatim && ch == '\\' && i + 1 < text.Length)
+                    {
+                        literal.Append(text[i + 1]);
+                        i += 2;
+                        continue;
+                    }
+                    if (verbatim && ch == '"' && i + 1 < text.Length && text[i + 1] == '"')
+                    {
+                        literal.Append('"');
+                        i += 2;
+                        continue;
+                    }
+                    if (ch == '{')
+                    {
+                        if (i + 1 < text.Length && text[i + 1] == '{')
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        braceDepth++;
+                        i++;
+                        continue;
+                    }
+                    if (ch == '}' && braceDepth > 0)
+                    {
+                        braceDepth--;
+                        i++;
+                        continue;
+                    }
+                    if (ch == '"' && braceDepth > 0)
+                    {
+                        // Nested string literal inside an interpolation expression: skip it.
+                        i++;
+                        while (i < text.Length)
+                        {
+                            if (text[i] == '\\') { i += 2; continue; }
+                            if (text[i] == '"') { i++; break; }
+                            i++;
+                        }
+                        continue;
+                    }
+                    if (ch == '"')
+                    {
+                        i++;
+                        break;
+                    }
+                    literal.Append(ch);
+                    i++;
+                }
+                var value = literal.ToString();
+                if (HasCjk(value) && (callStack.Count == 0 || !callStack.Peek()))
+                    offenders.Add($"{file}:{startLine}: \"{value}\"");
+                lastToken = string.Empty;
+                continue;
+            }
+            if (char.IsLetter(c) || c == '_')
+            {
+                var start = i;
+                while (i < text.Length && (char.IsLetterOrDigit(text[i]) || text[i] == '_' || text[i] == '.'))
+                    i++;
+                lastToken = text[start..i];
+                continue;
+            }
+            if (c == '(')
+            {
+                callStack.Push(lastToken is "CoreText.L" or "CoreText.F");
+                lastToken = string.Empty;
+                i++;
+                continue;
+            }
+            if (c == ')')
+            {
+                if (callStack.Count > 0)
+                    callStack.Pop();
+                lastToken = string.Empty;
+                i++;
+                continue;
+            }
+            lastToken = string.Empty;
+            i++;
+        }
+    }
+
+    private static void AbiAndBackendPinsStayInSync()
+    {
+        var root = FindRepoRoot();
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine(new[] { root }.Concat(parts).ToArray()));
+
+        // The managed wrapper's ABI constant and the C header must agree; the header is what the
+        // native engine implements, so a mismatch would only surface as a runtime failure.
+        var header = Read("src", "HelloZip.Engine", "include", "hello_zip_engine.h");
+        var abiMatch = System.Text.RegularExpressions.Regex.Match(header, @"#define\s+HZ_ABI_VERSION\s+(\d+)u");
+        Check(abiMatch.Success, "hello_zip_engine.h must define HZ_ABI_VERSION");
+        Equal(Engine.SupportedAbiVersion.ToString(CultureInfo.InvariantCulture), abiMatch.Groups[1].Value,
+            "Engine.SupportedAbiVersion must match HZ_ABI_VERSION");
+
+        // The two backend pins are intentionally duplicated (native loader, diagnostics, packaging
+        // and verification scripts, notices). This guard turns "keep them in sync" into a test.
+        var zs = DiagnosticsReport.PinnedZsBackendSha256;
+        var official = DiagnosticsReport.PinnedOfficialBackendSha256;
+        Equal(zs, DiagnosticsReport.ComputeSha256(Path.Combine(root, "native", "x64", "7z.dll")),
+            "the pinned ZS hash must match native/x64/7z.dll");
+        Equal(official, DiagnosticsReport.ComputeSha256(Path.Combine(root, "native", "x64", "7z-official.dll")),
+            "the pinned official hash must match native/x64/7z-official.dll");
+
+        var loader = Read("src", "HelloZip.Engine", "src", "engine_loader.cpp");
+        static string CppDigest(string source, string symbol)
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(
+                source, symbol + @"\s*=\s*\{(?<bytes>[^}]*)\}",
+                System.Text.RegularExpressions.RegexOptions.Singleline);
+            Check(match.Success, symbol + " must be defined in engine_loader.cpp");
+            var bytes = System.Text.RegularExpressions.Regex.Matches(match.Groups["bytes"].Value, @"0x([0-9a-fA-F]{2})");
+            Equal(32, bytes.Count, symbol + " must pin exactly 32 bytes");
+            return string.Concat(bytes.Select(m => m.Groups[1].Value)).ToLowerInvariant();
+        }
+        Equal(zs, CppDigest(loader, "kExpectedZsSha256"), "the native loader must pin the same ZS hash as diagnostics");
+        Equal(official, CppDigest(loader, "kExpectedOfficialSha256"), "the native loader must pin the same official hash as diagnostics");
+
+        foreach (var script in new[] { "Verify-HelloZip.ps1", "Package-HelloZip.ps1" })
+        {
+            var text = Read("tools", script);
+            Check(text.Contains(zs, StringComparison.Ordinal) && text.Contains(official, StringComparison.Ordinal),
+                script + " must pin the same backend hashes as the native loader and diagnostics");
+        }
+        var notices = Read("THIRD_PARTY_NOTICES.md");
+        Check(notices.Contains(zs, StringComparison.Ordinal) && notices.Contains(official, StringComparison.Ordinal),
+            "THIRD_PARTY_NOTICES.md must list both pinned backend hashes");
     }
 
     private static void MoreMenuAndShortcutHelpContracts()
@@ -3380,6 +4015,20 @@ internal static class Program
                 xaml + " PasswordDropdownButton must expose a localized accessible name");
         }
 
+        // The create dialog intentionally has no confirm-password field: masked input is the default,
+        // the explicit "show password" option covers typo checking, and password-book values are loaded
+        // directly. Keep this contract enforced so the extra field/validation is never reintroduced.
+        var createXaml = Read("src", "HelloZip", "Windows", "CreateArchiveWindow.xaml");
+        var createCode = Read("src", "HelloZip", "Windows", "CreateArchiveWindow.xaml.cs");
+        Check(!createXaml.Contains("ConfirmPassword", StringComparison.Ordinal) &&
+              !createXaml.Contains("再次输入密码", StringComparison.Ordinal) &&
+              !createXaml.Contains("确认密码", StringComparison.Ordinal),
+            "CreateArchiveWindow.xaml must not contain a confirm-password field");
+        Check(!createCode.Contains("ConfirmPassword", StringComparison.Ordinal) &&
+              !createCode.Contains("Create.PasswordMismatch", StringComparison.Ordinal) &&
+              !createCode.Contains("Create.ConfirmPassword", StringComparison.Ordinal),
+            "CreateArchiveWindow code must not contain confirm-password validation or resources");
+
         var mainCode = Read("src", "HelloZip", "MainWindow.xaml.cs");
         Check(mainCode.Contains("e.Key == Key.F1", StringComparison.Ordinal), "Window_KeyDown must handle F1");
         Check(mainCode.Contains("e.SystemKey == Key.Left", StringComparison.Ordinal), "Window_KeyDown must handle Alt+Left");
@@ -3395,6 +4044,9 @@ internal static class Program
             {
                 Check(resw.Contains("name=\"" + key + "\"", StringComparison.Ordinal), locale + " resw must define " + key);
             }
+            Check(!resw.Contains("name=\"Create.ConfirmPassword\"", StringComparison.Ordinal) &&
+                  !resw.Contains("name=\"Create.PasswordMismatch\"", StringComparison.Ordinal),
+                locale + " resw must not define retired confirm-password resources");
         }
     }
 
@@ -3449,8 +4101,13 @@ internal static class Program
         Check(report.Contains("HelloZip diagnostics", StringComparison.Ordinal), "report has a header");
         Check(report.Contains("version=" + version, StringComparison.Ordinal), "report includes the app version");
         Check(report.Contains("abi=3", StringComparison.Ordinal), "report includes the engine ABI");
-        Check(report.Contains("backend_zs_path=" + session.EnginePath, StringComparison.Ordinal), "report includes the ZS backend path");
-        Check(report.Contains("backend_official_path=" + session.OfficialEnginePath, StringComparison.Ordinal), "report includes the official backend path");
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var expectedZsPath = DiagnosticsReport.Redact(session.EnginePath, profile);
+        var expectedOfficialPath = DiagnosticsReport.Redact(session.OfficialEnginePath, profile);
+        Check(report.Contains("backend_zs_path=" + expectedZsPath, StringComparison.Ordinal), "report includes the redacted ZS backend path");
+        Check(report.Contains("backend_official_path=" + expectedOfficialPath, StringComparison.Ordinal), "report includes the redacted official backend path");
+        if (!string.IsNullOrEmpty(profile))
+            Check(!report.Contains(profile, StringComparison.OrdinalIgnoreCase), "diagnostic paths do not expose the raw user profile");
         Check(report.Contains("backend_zs_sha256_pinned=" + DiagnosticsReport.PinnedZsBackendSha256, StringComparison.Ordinal),
             "report includes the pinned ZS hash");
         Check(report.Contains("config=(in-memory)", StringComparison.Ordinal), "report describes the active config backend");
@@ -3472,6 +4129,1090 @@ internal static class Program
             window.Close();
             MessageDialog.DiagnosticsProvider = null;
             DiagnosticsService.ResetLastError();
+        }
+    }
+
+    private static void ZonePropagationFailuresAbortTempOpenAndToolMaterialize()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        ProgressWindow.RunWorkHeadlessForTests = true;
+        var errors = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (_, _) => { };
+        MessageDialog.ConfirmSink = (_, _) => true;
+        var root = CreateTestRoot("zone-propagation-failure");
+        try
+        {
+            // Pure post-Extract guard: zero failures is a no-op; N failures produce a clear IOException.
+            MainWindow.ThrowIfZonePropagationFailed(0);
+            var thrown = false;
+            try
+            {
+                MainWindow.ThrowIfZonePropagationFailed(2);
+            }
+            catch (IOException exception)
+            {
+                thrown = exception.Message == LocalizationService.F(
+                    "Zone.PropagationFailed",
+                    "有 {0} 个已解压文件未能写入来源区域标记（Zone.Identifier），操作已中止。", 2);
+            }
+            Check(thrown, "the post-Extract guard throws the localized IOException with the failure count");
+
+            // All three synchronous FileCommitted call sites record the Propagate result and check
+            // the counter after Extract returns (drag-out + tool materialize in EdgeFeatures, temp
+            // open-entry in Commands). Normal extraction keeps its warning-only count.
+            var edge = Read("src", "HelloZip", "MainWindow.EdgeFeatures.cs");
+            var commands = Read("src", "HelloZip", "MainWindow.Commands.cs");
+            Equal(2, System.Text.RegularExpressions.Regex.Matches(edge, @"Interlocked\.Add\(ref zoneFailures, failed\)").Count,
+                "drag-out and MaterializeForTool both record Propagate failures");
+            Equal(2, System.Text.RegularExpressions.Regex.Matches(commands, @"Interlocked\.Add\(ref zoneFailures, failed\)").Count,
+                "normal extraction keeps its warning count and temp open-entry records failures too");
+            Equal(2, System.Text.RegularExpressions.Regex.Matches(edge, @"ThrowIfZonePropagationFailed\(Volatile\.Read\(ref zoneFailures\)\)").Count,
+                "drag-out and MaterializeForTool check the counter after Extract returns");
+            Equal(1, System.Text.RegularExpressions.Regex.Matches(commands, @"ThrowIfZonePropagationFailed\(Volatile\.Read\(ref zoneFailures\)\)").Count,
+                "temp open-entry checks the counter after Extract returns while normal extraction stays warning-only");
+
+            // Headless flow with an archive carrying a Zone.Identifier stream. The fake engine's
+            // Extract commits a real temp file and reports an invalid committed path so the
+            // synchronous Propagate call fails; the post-Extract check must abort the operation.
+            var archivePath = Path.Combine(root, "zoned.7z");
+            File.WriteAllText(archivePath, "fake-archive", new UTF8Encoding(false));
+            File.WriteAllText(archivePath + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n", new UTF8Encoding(false));
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            session.Settings.PropagateZoneId = 1;
+            FakeArchiveSession NewSession() => new()
+            {
+                FormatName = "7z",
+                Entries = [TestEntry(0, "secret.txt", size: 1)],
+                ExtractHandler = (destination, options) =>
+                {
+                    Directory.CreateDirectory(destination);
+                    var target = Path.Combine(destination, "secret.txt");
+                    File.WriteAllText(target, "payload", new UTF8Encoding(false));
+                    // An empty/invalid committed path makes ZoneIdPropagator.Propagate return 1
+                    // while the extracted file itself exists.
+                    options?.Callbacks?.FileCommitted?.Invoke(string.Empty);
+                },
+            };
+            var engine = new FakeArchiveEngine { OpenHandler = (_, _) => NewSession() };
+            var window = new MainWindow(session, AppOptions.Parse([]), engine);
+            try
+            {
+                window.TestUiMode = true;
+                var open = window.OpenArchiveWithPromptAsync(archivePath);
+                PumpUntil(open);
+                Check(open.GetAwaiter().GetResult(), "the test archive opens");
+                window.SelectFileByName("secret.txt");
+                object CurrentItem()
+                {
+                    var source = (System.Collections.IEnumerable)typeof(MainWindow)
+                        .GetField("_viewItems", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(window)!;
+                    return source.Cast<object>().First(item =>
+                        (string)item.GetType().GetProperty("Name")!.GetValue(item)! == "secret.txt");
+                }
+                var expectedZoneError = LocalizationService.F(
+                    "Zone.PropagationFailed",
+                    "有 {0} 个已解压文件未能写入来源区域标记（Zone.Identifier），操作已中止。", 1);
+
+                // 1) Open entry to a temp folder: must fail with the zone error and never continue.
+                typeof(MainWindow).GetMethod("OpenArchiveEntryCore", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .Invoke(window, [CurrentItem()]);
+                Equal(1, errors.Count, "the temp open-entry reports the Zone.Identifier failure");
+                Equal(expectedZoneError, errors[0].Message, "temp open-entry surfaces the localized post-Extract guard error");
+                Equal(LocalizationService.T("Cmd.OpenEntryFailedTitle", "打开条目失败"), errors[0].Title,
+                    "temp open-entry uses the open-failure title");
+                errors.Clear();
+
+                // 2) MaterializeForTool: same guard; returns null instead of giving an unmarked file to a tool.
+                var materialized = typeof(MainWindow).GetMethod("MaterializeForTool", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .Invoke(window, [CurrentItem()]);
+                Check(materialized is null, "MaterializeForTool refuses an extracted file whose Zone.Identifier mark failed");
+                Equal(1, errors.Count, "MaterializeForTool reports the Zone.Identifier failure");
+                Equal(expectedZoneError, errors[0].Message, "MaterializeForTool surfaces the localized post-Extract guard error");
+                errors.Clear();
+            }
+            finally
+            {
+                window.Close();
+            }
+        }
+        finally
+        {
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void InlineRenameIsCancelledWhenSelectionChanges()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var root = CreateTestRoot("mainwindow-rename-selection");
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            var window = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
+            try
+            {
+                window.TestUiMode = true;
+                var errors = new List<(string Message, string Title)>();
+                MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+                MessageDialog.InfoSink = (_, _) => { };
+                var a = Path.Combine(root, "a.txt");
+                var b = Path.Combine(root, "b.txt");
+                File.WriteAllText(a, "A", new UTF8Encoding(false));
+                File.WriteAllText(b, "B", new UTF8Encoding(false));
+                var load = window.LoadFileSystemAsync(root);
+                PumpUntil(load);
+                Check(load.GetAwaiter().GetResult(), "the test directory loads");
+
+                window.SelectFileByName("a.txt");
+                window.RenameSelectedCore();
+                Equal(Visibility.Visible, window.RenameBar.Visibility, "F2 opens the rename editor for A");
+                window.RenameTextBox.Text = "renamed-a.txt";
+                window.SelectFileByName("b.txt");
+                Equal(Visibility.Collapsed, window.RenameBar.Visibility, "UI-04: selecting B cancels A's rename editor");
+                var renameTarget = typeof(MainWindow).GetField("_renameTarget", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(window);
+                Check(renameTarget is null, "the rename target is cleared when the selection changes");
+                var staleCommit = window.CommitInlineRenameCoreAsync();
+                PumpUntil(staleCommit);
+                Check(File.Exists(a) && File.Exists(b) && !File.Exists(Path.Combine(root, "renamed-a.txt")),
+                    "confirming after selecting B cannot rename the old target A");
+                Check(SelectedNamesOf(window).SequenceEqual(["b.txt"]), "B remains the selected row");
+
+                // Clearing the selection (for example right-click on empty space) cancels as well.
+                window.SelectFileByName("a.txt");
+                window.RenameSelectedCore();
+                Equal(Visibility.Visible, window.RenameBar.Visibility, "the rename editor opens again for A");
+                window.SelectFilesByName();
+                Equal(Visibility.Collapsed, window.RenameBar.Visibility, "clearing the selection cancels the rename editor");
+                staleCommit = window.CommitInlineRenameCoreAsync();
+                PumpUntil(staleCommit);
+                Check(File.Exists(a) && !File.Exists(Path.Combine(root, "renamed-a.txt")), "commit with no selection is a no-op");
+                Equal(0, errors.Count, "cancelling an inline rename shows no error");
+            }
+            finally
+            {
+                window.Close();
+                ResetFlowTestHooks();
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void DialogWorkAreaAndScrollContracts()
+    {
+        EnsureWpfApplication();
+        // Pure work-area clamp: the allowed extent is the work area minus the safety margin and
+        // never larger than the declared size.
+        Equal(448.0, WindowAppearanceHelper.LimitToWorkArea(590.0, 480.0), "590 DIP declared height is capped to 480-2*16");
+        Equal(590.0, WindowAppearanceHelper.LimitToWorkArea(590.0, 720.0), "a normal work area keeps the declared 590 DIP height");
+        Equal(660.0, WindowAppearanceHelper.LimitToWorkArea(660.0, 1080.0), "Settings keeps its 660 DIP height at 100%");
+        Equal(288.0, WindowAppearanceHelper.LimitToWorkArea(double.NaN, 320.0), "NaN (SizeToContent) is capped to the work area");
+        foreach (var workArea in new[] { 320.0, 480.0, 540.0, 720.0, 1080.0 })
+        {
+            foreach (var desired in new[] { 460.0, 590.0, 660.0, 700.0 })
+            {
+                var limited = WindowAppearanceHelper.LimitToWorkArea(desired, workArea);
+                Check(limited <= Math.Max(1.0, workArea - 2 * WindowAppearanceHelper.DialogWorkAreaMargin) + 0.001,
+                    $"limited extent {limited} must not exceed work area {workArea} minus the margin");
+                Check(limited <= desired || double.IsNaN(desired), "capping never enlarges the declared dialog");
+            }
+        }
+
+        var repo = FindRepoRoot();
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine(new[] { repo }.Concat(parts).ToArray()));
+        var messageXaml = Read("src", "HelloZip", "Windows", "MessageDialog.xaml");
+        var messageCode = Read("src", "HelloZip", "Windows", "MessageDialog.xaml.cs");
+        var messageRoot = System.Text.RegularExpressions.Regex.Match(messageXaml, "<Window[\\s\\S]*?>").Value;
+        Check(!messageRoot.Contains(" Height=\"", StringComparison.Ordinal), "MessageDialog still sizes to its content height (no fixed Height)");
+        Check(messageXaml.Contains("x:Name=\"MessageScrollViewer\"", StringComparison.Ordinal), "UI-05: MessageDialog body is inside a named ScrollViewer");
+        Check(messageXaml.Contains("VerticalScrollBarVisibility=\"Auto\"", StringComparison.Ordinal), "the message body scrollbar appears when needed");
+        var messageBodyEnd = messageXaml.IndexOf("</ScrollViewer>", StringComparison.Ordinal);
+        var messageFooter = messageXaml.IndexOf("x:Name=\"CopyDiagnosticsButton\"", StringComparison.Ordinal);
+        Check(messageBodyEnd > 0 && messageFooter > messageBodyEnd, "UI-05: MessageDialog buttons live outside the scrolling body");
+        Check(messageCode.Contains("ConstrainToWorkArea(this, capHeight: true)", StringComparison.Ordinal),
+            "MessageDialog caps its height to the monitor work area");
+        Check(messageCode.Contains("PrimaryButton.Focus()", StringComparison.Ordinal), "the primary error action receives initial keyboard focus");
+        Check(messageXaml.Contains("IsDefault=\"True\"", StringComparison.Ordinal), "Enter activates the primary action");
+
+        var completeXaml = Read("src", "HelloZip", "Windows", "OperationCompleteDialog.xaml");
+        var completeCode = Read("src", "HelloZip", "Windows", "OperationCompleteDialog.xaml.cs");
+        Check(completeXaml.Contains("x:Name=\"BodyScrollViewer\"", StringComparison.Ordinal), "UI-05: completion dialog body is inside a named ScrollViewer");
+        var completeBodyEnd = completeXaml.IndexOf("</ScrollViewer>", StringComparison.Ordinal);
+        var completeFooter = completeXaml.IndexOf("x:Name=\"DeleteButton\"", StringComparison.Ordinal);
+        Check(completeBodyEnd > 0 && completeFooter > completeBodyEnd, "UI-05: completion dialog footer/buttons stay outside the scrolling body");
+        Check(completeCode.Contains("ConstrainToWorkArea(this, capHeight: true)", StringComparison.Ordinal),
+            "OperationCompleteDialog caps its height to the monitor work area");
+
+        // UI-06: fixed-size CreateArchiveWindow / SettingsWindow opt into the shared work-area clamp.
+        var createXaml = Read("src", "HelloZip", "Windows", "CreateArchiveWindow.xaml");
+        var createCode = Read("src", "HelloZip", "Windows", "CreateArchiveWindow.xaml.cs");
+        Check(createCode.Contains("ConstrainToWorkArea(this, capHeight: true)", StringComparison.Ordinal),
+            "CreateArchiveWindow opts into the shared work-area constraint (Min*/Max* only, preferred size preserved)");
+        Check(createXaml.Contains("x:Name=\"MainScrollViewer\"", StringComparison.Ordinal) &&
+              createXaml.Contains("VerticalScrollBarVisibility=\"Auto\"", StringComparison.Ordinal),
+            "CreateArchiveWindow wraps its main pane in a vertical ScrollViewer");
+        Check(createXaml.Contains("Width=\"{Binding ViewportWidth, ElementName=MainScrollViewer}\"", StringComparison.Ordinal) &&
+              createXaml.Contains("MinHeight=\"{Binding ViewportHeight, ElementName=MainScrollViewer}\"", StringComparison.Ordinal) &&
+              createXaml.Contains("MinWidth=\"720\"", StringComparison.Ordinal),
+            "the main pane keeps a finite width and fills the viewport height while remaining horizontally scrollable when narrower");
+        Check(createXaml.Contains("ScrollChanged=\"MainScrollViewer_ScrollChanged\"", StringComparison.Ordinal),
+            "the preview list height is re-limited when the viewport changes");
+        // The file also has a small ScrollViewer inside the PasswordBox control template, so use
+        // the last closing tag (the main pane) as the boundary before the fixed footer.
+        var createBodyEnd = createXaml.LastIndexOf("</ScrollViewer>", StringComparison.Ordinal);
+        var createFooter = createXaml.IndexOf("x:Name=\"AdvancedOptionsButton\"", StringComparison.Ordinal);
+        Check(createBodyEnd > 0 && createFooter > createBodyEnd, "CreateArchiveWindow footer (Advanced/OK/Cancel) stays outside the scrolling body");
+        Check(createCode.Contains("PreviewList.MaxHeight = limit", StringComparison.Ordinal),
+            "the preview ListView keeps its own scrollbar instead of stretching the outer page");
+
+        var settingsXaml = Read("src", "HelloZip", "Windows", "SettingsWindow.xaml");
+        var settingsCode = Read("src", "HelloZip", "Windows", "SettingsWindow.xaml.cs");
+        Check(settingsCode.Contains("ConstrainToWorkArea(this, capHeight: true)", StringComparison.Ordinal),
+            "SettingsWindow lowers its 520 DIP MinHeight/660 DIP Height when the work area is smaller");
+        Check(settingsXaml.Contains("x:Name=\"ContentScrollViewer\"", StringComparison.Ordinal) &&
+              settingsXaml.Contains("VerticalScrollBarVisibility=\"Auto\"", StringComparison.Ordinal),
+            "SettingsWindow already keeps its content in a vertical scroll viewer");
+
+        // UI-06 round 2: every remaining top-level dialog that is SizeToContent=Height or has a
+        // fixed tall height scrolls its body in the star row (or has a star content area) and
+        // keeps its footer buttons outside the ScrollViewer. These are small dialogs as well, so
+        // the list is explicit instead of relying on "the main ones".
+        foreach (var (file, footerMarker) in new[]
+                 {
+                     ("ExtractWindow", "Click=\"Extract_Click\""),
+                     ("AdvancedOptionsWindow", "Click=\"Ok_Click\""),
+                     ("ArchiveInfoWindow", "Click=\"Close_Click\""),
+                     ("OverwriteWindow", "Click=\"Overwrite_Click\""),
+                     ("PasswordEntryDialog", "Click=\"Save_Click\""),
+                     ("ProgressWindow", "x:Name=\"BackgroundButton\""),
+                     ("SmartExtractStrategyWindow", ""),
+                     ("SplitWindow", "Click=\"Ok_Click\""),
+                     ("TextInputDialog", "Click=\"Primary_Click\""),
+                 })
+        {
+            var xaml = Read("src", "HelloZip", "Windows", file + ".xaml");
+            var code = Read("src", "HelloZip", "Windows", file + ".xaml.cs");
+            Check(xaml.Contains("<ScrollViewer x:Name=\"BodyScrollViewer\"", StringComparison.Ordinal),
+                "UI-06: " + file + " wraps its body in a named ScrollViewer");
+            Check(xaml.Contains("VerticalScrollBarVisibility=\"Auto\"", StringComparison.Ordinal),
+                "UI-06: " + file + "'s body scrollbar appears when needed");
+            var bodyEnd = xaml.LastIndexOf("</ScrollViewer>", StringComparison.Ordinal);
+            Check(bodyEnd > 0, file + " must close its BodyScrollViewer");
+            if (footerMarker.Length > 0)
+            {
+                var footer = xaml.IndexOf(footerMarker, StringComparison.Ordinal);
+                Check(footer > bodyEnd, "UI-06: " + file + "'s footer actions stay outside the scrolling body");
+            }
+            else
+            {
+                // SmartExtractStrategyWindow has no footer (changes apply immediately); its
+                // scrollable body must still be the last row content before the root Grid closes.
+                Check(bodyEnd < xaml.LastIndexOf("</Grid>", StringComparison.Ordinal),
+                    "UI-06: " + file + "'s options scroll in the last row without a clipped footer");
+            }
+            Check(code.Contains("ConstrainToWorkArea(this, capHeight: true)", StringComparison.Ordinal),
+                "UI-06: " + file + " opts into the shared work-area constraint");
+        }
+
+        // Round 2: only Min*/Max* are computed; the declared preferred Width/Height are never
+        // modified, so moving from a small monitor back to a large one restores the intended size.
+        var small = WindowAppearanceHelper.ComputeEffectiveLimits(960, 550, double.PositiveInfinity, double.PositiveInfinity, 700, 448, capHeight: true);
+        Equal(700.0, small.MinWidth, "small work area: MinWidth is temporarily lowered to the allowed width");
+        Equal(448.0, small.MinHeight, "small work area: MinHeight is temporarily lowered to the allowed height");
+        Equal(700.0, small.MaxWidth, "small work area: MaxWidth is bounded by the allowed width");
+        Equal(448.0, small.MaxHeight, "small work area: MaxHeight is bounded by the allowed height");
+        var large = WindowAppearanceHelper.ComputeEffectiveLimits(960, 550, double.PositiveInfinity, double.PositiveInfinity, 1200, 900, capHeight: true);
+        Equal(960.0, large.MinWidth, "large work area: declared MinWidth is restored (never permanently shrunk)");
+        Equal(550.0, large.MinHeight, "large work area: declared MinHeight is restored");
+        Equal(1200.0, large.MaxWidth, "large work area: MaxWidth grows back with the allowed width");
+        Equal(900.0, large.MaxHeight, "large work area: MaxHeight grows back with the allowed height");
+        var declaredMax = WindowAppearanceHelper.ComputeEffectiveLimits(0, 0, 600, 500, 1200, 900, capHeight: true);
+        Equal(600.0, declaredMax.MaxWidth, "a declared smaller MaxWidth is preserved");
+        Equal(500.0, declaredMax.MaxHeight, "a declared smaller MaxHeight is preserved");
+        var noCap = WindowAppearanceHelper.ComputeEffectiveLimits(0, 0, double.PositiveInfinity, 480, 700, 448, capHeight: false);
+        Equal(700.0, noCap.MaxWidth, "MaxWidth is always bounded");
+        Equal(480.0, noCap.MaxHeight, "without capHeight the declared MaxHeight is untouched");
+
+        var helper = Read("src", "HelloZip", "Services", "WindowAppearanceHelper.cs");
+        Check(helper.Contains("window.SourceInitialized +=", StringComparison.Ordinal) &&
+              helper.Contains("window.Loaded +=", StringComparison.Ordinal) &&
+              helper.Contains("window.DpiChanged +=", StringComparison.Ordinal) &&
+              helper.Contains("window.LocationChanged +=", StringComparison.Ordinal),
+            "the work-area limit is recomputed on SourceInitialized, Loaded, DpiChanged and LocationChanged");
+        Check(helper.Contains("if (hwnd == 0)", StringComparison.Ordinal) &&
+              helper.Contains("return Rect.Empty;", StringComparison.Ordinal),
+            "an unknown HWND/monitor never falls back to the primary monitor work area");
+        Check(!System.Text.RegularExpressions.Regex.IsMatch(helper, @"window\.(Width|Height)\s*="),
+            "ConstrainToWorkArea never overwrites the declared preferred Width/Height");
+
+        // No HWND yet: the constructor call must not apply a primary-monitor guess; the declared
+        // preferred size and Min*/Max* stay exactly as declared until SourceInitialized/Loaded.
+        var probe = new Window { Width = 980, Height = 590, MinWidth = 960, MinHeight = 550 };
+        try
+        {
+            WindowAppearanceHelper.ConstrainToWorkArea(probe, capHeight: true);
+            Equal(980.0, probe.Width, "the declared preferred Width is not modified before/without an HWND");
+            Equal(590.0, probe.Height, "the declared preferred Height is not modified before/without an HWND");
+            Equal(960.0, probe.MinWidth, "MinWidth is not lowered from a primary-monitor guess before an HWND exists");
+            Equal(550.0, probe.MinHeight, "MinHeight is not lowered from a primary-monitor guess before an HWND exists");
+            Check(double.IsPositiveInfinity(probe.MaxHeight), "MaxHeight is not set from a primary-monitor guess before an HWND exists");
+        }
+        finally
+        {
+            probe.Close();
+        }
+    }
+
+    private static void VirtualFolderRenameFailsFastAndArchiveAddressValidation()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+
+        // Pure prefix existence helper (UI-10 archive sub-path): a prefix exists only when an
+        // explicit directory entry or a child path backs it; a missing sub-path is not a folder.
+        var projected = new List<EntryInfo>
+        {
+            TestEntry(3, "dir/file.txt", size: 1),
+            TestEntry(4, "other/", isDirectory: true),
+            TestEntry(5, "plain-file", size: 1),
+        };
+        Check(ArchiveSessionController.ArchivePrefixExists(projected, string.Empty), "the archive root always exists");
+        Check(ArchiveSessionController.ArchivePrefixExists(projected, "dir/"), "a prefix implied by child files exists");
+        Check(ArchiveSessionController.ArchivePrefixExists(projected, "other/"), "an explicit directory entry exists");
+        Check(ArchiveSessionController.ArchivePrefixExists(projected, "DIR/"), "prefix existence is case-insensitive");
+        Check(!ArchiveSessionController.ArchivePrefixExists(projected, "missing/"), "a missing archive sub-path does not exist");
+        Check(!ArchiveSessionController.ArchivePrefixExists(projected, "di/"), "a partial segment is not a folder");
+        Check(!ArchiveSessionController.ArchivePrefixExists(projected, "plain-file/"),
+            "a file entry with exactly the requested path is not an existing folder");
+        Check(!ArchiveSessionController.ArchivePrefixExists(projected, "dir/file.txt/"),
+            "a file path must not be mistaken for its own folder prefix");
+
+        var root = CreateTestRoot("mainwindow-virtual-rename");
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            var archivePath = Path.Combine(root, "virtual.zip");
+            var engine = new FakeArchiveEngine
+            {
+                OpenHandler = (_, _) => new FakeArchiveSession
+                {
+                    FormatName = "zip",
+                    Entries = [TestEntry(1, "dir/file.txt", size: 1)],
+                },
+            };
+            var window = new MainWindow(session, AppOptions.Parse([]), engine);
+            try
+            {
+                window.TestUiMode = true;
+                var errors = new List<(string Message, string Title)>();
+                window.ErrorNoticeSink = (message, title) => errors.Add((message, title));
+                MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+                MessageDialog.InfoSink = (_, _) => { };
+                var open = window.OpenArchiveWithPromptAsync(archivePath);
+                PumpUntil(open);
+                Check(open.GetAwaiter().GetResult(), "the archive opens");
+                Check(ViewNamesOf(window).SequenceEqual(["dir"]), "the implicit directory is projected as a virtual folder");
+                Equal(LocalizationService.T("Main.MoreArchiveInfo", "压缩包信息"), window.MoreMenuItem("properties")!.Header,
+                    "archive mode labels the properties action as archive info");
+
+                window.SelectFileByName("dir");
+                Check(!window.MoreMenuItem("rename")!.IsEnabled, "UI-07: rename is disabled for a virtual folder without an archive entry");
+                window.RenameSelectedCore();
+                Equal(Visibility.Collapsed, window.RenameBar.Visibility, "UI-07: no rename editor is left dangling for a virtual folder");
+                Check(typeof(MainWindow).GetField("_renameTarget", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(window) is null,
+                    "no rename target is set for the rejected virtual folder");
+                Equal(0, engine.RenameCalls, "no archive rename is attempted");
+                Check(errors.Count == 1, "one explicit explanation is shown");
+                Equal(LocalizationService.T("Cmd.RenameVirtualMissing", "该文件夹由归档中的文件路径推导而来，没有独立的目录条目，无法重命名。"), errors[0].Message,
+                    "the explanation states why the virtual folder cannot be renamed");
+
+                var controller = ControllerOf(window);
+                var expectedAddress = window.AddressTextBox.Text;
+                var missingTask = (Task)typeof(MainWindow)
+                    .GetMethod("NavigateToAddressCoreAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .Invoke(window, [archivePath + " :: /missing", false])!;
+                PumpUntil(missingTask);
+                Equal(string.Empty, controller.ArchivePrefix, "UI-10: a nonexistent archive sub-path is not entered or shown as an empty folder");
+                Check(ViewNamesOf(window).SequenceEqual(["dir"]), "the previous archive view is kept after rejecting a missing sub-path");
+                Check(errors.Any(error => error.Message == LocalizationService.F("Msg.ArchiveFolderNotFound", "压缩包内不存在文件夹：{0}", "missing")),
+                    "a clear folder-not-found error is shown for the missing sub-path");
+                Equal(expectedAddress, window.AddressTextBox.Text, "the address bar is restored to the current archive folder");
+
+                var validTask = (Task)typeof(MainWindow)
+                    .GetMethod("NavigateToAddressCoreAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .Invoke(window, [archivePath + " :: /dir", false])!;
+                PumpUntil(validTask);
+                Equal("dir/", controller.ArchivePrefix, "an existing archive sub-path still navigates");
+                Check(ViewNamesOf(window).SequenceEqual(["file.txt"]), "the existing sub-folder's file is shown");
+            }
+            finally
+            {
+                window.Close();
+                ResetFlowTestHooks();
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void SortAndRefreshPreserveSelection()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var root = CreateTestRoot("mainwindow-selection-restore");
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            var window = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
+            try
+            {
+                window.TestUiMode = true;
+                var errors = new List<(string Message, string Title)>();
+                window.ErrorNoticeSink = (message, title) => errors.Add((message, title));
+                foreach (var name in new[] { "alpha.txt", "beta.txt", "gamma.txt" })
+                    File.WriteAllText(Path.Combine(root, name), name, new UTF8Encoding(false));
+                var load = window.LoadFileSystemAsync(root);
+                PumpUntil(load);
+                Check(load.GetAwaiter().GetResult(), "the test directory loads");
+                window.SelectFilesByName("alpha.txt", "gamma.txt");
+                Check(SelectedNamesOf(window).OrderBy(name => name).SequenceEqual(["alpha.txt", "gamma.txt"]),
+                    "two rows are selected before sorting");
+
+                // Same-key ApplySort (the ItemsSource is cleared and rebuilt).
+                InvokeAndPump(window, "ApplySort");
+                Check(SelectedNamesOf(window).OrderBy(name => name).SequenceEqual(["alpha.txt", "gamma.txt"]),
+                    "UI-08: ApplySort restores the selected rows after rebuilding ItemsSource");
+
+                // Different sort key/order (simulates clicking the Size column header).
+                typeof(MainWindow).GetField("_sortKey", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(window, "Size");
+                typeof(MainWindow).GetField("_sortAscending", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(window, false);
+                InvokeAndPump(window, "ApplySort");
+                Check(SelectedNamesOf(window).OrderBy(name => name).SequenceEqual(["alpha.txt", "gamma.txt"]),
+                    "UI-08: sorting by another column keeps the same selected rows");
+                Check(window.SelectionCountText.Text.Contains('2'), "the status line reflects the restored selection count");
+
+                // Refresh of the same directory (new view-model instances; logical path keys).
+                var reload = window.LoadFileSystemAsync(root);
+                PumpUntil(reload);
+                Check(reload.GetAwaiter().GetResult(), "the directory reloads");
+                Check(SelectedNamesOf(window).OrderBy(name => name).SequenceEqual(["alpha.txt", "gamma.txt"]),
+                    "UI-08: refreshing the same directory restores selection by full path");
+
+                // A different directory that contains the same names must not inherit the selection.
+                var other = Path.Combine(root, "other");
+                Directory.CreateDirectory(other);
+                File.WriteAllText(Path.Combine(other, "alpha.txt"), "other alpha", new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(other, "gamma.txt"), "other gamma", new UTF8Encoding(false));
+                var navigate = window.LoadFileSystemAsync(other);
+                PumpUntil(navigate);
+                Check(navigate.GetAwaiter().GetResult(), "another directory loads");
+                Equal(0, window.FileList.SelectedItems.Count,
+                    "UI-08: navigating to another folder never carries the selection over by matching names");
+                Equal(0, errors.Count, "sorting/refreshing shows no error");
+            }
+            finally
+            {
+                window.Close();
+                ResetFlowTestHooks();
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void AccessibilityLabelContracts()
+    {
+        var repo = FindRepoRoot();
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine(new[] { repo }.Concat(parts).ToArray()));
+
+        static void CheckElementHasAttribute(string xaml, string elementName, string attribute, string file)
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(
+                xaml, "<[A-Za-z][^>]*x:Name=\"" + System.Text.RegularExpressions.Regex.Escape(elementName) + "\"[^>]*>",
+                System.Text.RegularExpressions.RegexOptions.Singleline);
+            Check(match.Success, file + " must contain an element named " + elementName);
+            Check(match.Value.Contains(attribute, StringComparison.Ordinal),
+                file + ": " + elementName + " must carry " + attribute);
+        }
+
+        static void CheckLabeledByTargetsExist(string xaml, string file)
+        {
+            var references = System.Text.RegularExpressions.Regex.Matches(
+                xaml, "AutomationProperties\\.LabeledBy=\"\\{Binding ElementName=([^}]+)\\}\"");
+            Check(references.Count > 0, file + " must use AutomationProperties.LabeledBy for its form fields");
+            foreach (System.Text.RegularExpressions.Match reference in references)
+            {
+                var target = reference.Groups[1].Value;
+                Check(xaml.Contains("x:Name=\"" + target + "\"", StringComparison.Ordinal),
+                    file + ": LabeledBy target " + target + " must exist");
+            }
+        }
+
+        var main = Read("src", "HelloZip", "MainWindow.xaml");
+        CheckElementHasAttribute(main, "AddressTextBox", "AutomationProperties.Name=\"{DynamicResource Loc.Main.AddressAccessibleName}\"", "MainWindow.xaml");
+        CheckElementHasAttribute(main, "RenameTextBox", "AutomationProperties.Name=\"{DynamicResource Loc.Main.RenameAccessibleName}\"", "MainWindow.xaml");
+        CheckElementHasAttribute(main, "FileList", "AutomationProperties.Name=\"{DynamicResource Loc.FileList.AccessibleName}\"", "MainWindow.xaml");
+        Check(main.Contains("x:Key=\"AccessibleFileListViewItemStyle\"", StringComparison.Ordinal) &&
+              main.Contains("<Setter Property=\"AutomationProperties.Name\" Value=\"{Binding Name}\" />", StringComparison.Ordinal),
+            "UI-09: file list rows expose their item name to UI Automation");
+        Check(main.Contains("ItemContainerStyle=\"{StaticResource AccessibleFileListViewItemStyle}\"", StringComparison.Ordinal),
+            "the accessible row style is applied to the details list");
+        Check(Read("src", "HelloZip", "MainWindow.xaml.cs").Contains("FindResource(\"AccessibleFileListViewItemStyle\")", StringComparison.Ordinal),
+            "switching back to details view keeps the accessible row style");
+
+        var create = Read("src", "HelloZip", "Windows", "CreateArchiveWindow.xaml");
+        foreach (var control in new[]
+                 {
+                     "TargetFolderBox", "NameBox", "FormatCombo", "LevelCombo", "VolumeCombo", "PasswordInput",
+                     "PasswordPlain", "MethodCombo", "DictCombo", "SolidCombo", "ThreadsCombo",
+                 })
+            CheckElementHasAttribute(create, control, "AutomationProperties.LabeledBy=", "CreateArchiveWindow.xaml");
+        CheckElementHasAttribute(create, "PreviewList", "AutomationProperties.Name=\"{DynamicResource Loc.Create.PreviewAccessibleName}\"", "CreateArchiveWindow.xaml");
+        CheckLabeledByTargetsExist(create, "CreateArchiveWindow.xaml");
+
+        var extract = Read("src", "HelloZip", "Windows", "ExtractWindow.xaml");
+        foreach (var control in new[] { "DestinationBox", "OverwriteCombo", "PasswordInput", "PasswordPlain" })
+            CheckElementHasAttribute(extract, control, "AutomationProperties.LabeledBy=", "ExtractWindow.xaml");
+        CheckElementHasAttribute(extract, "SubfolderNameBox", "AutomationProperties.Name=\"{DynamicResource Loc.Extract.SubfolderNameAccessibleName}\"", "ExtractWindow.xaml");
+        CheckLabeledByTargetsExist(extract, "ExtractWindow.xaml");
+
+        var settings = Read("src", "HelloZip", "Windows", "SettingsWindow.xaml");
+        foreach (var control in new[]
+                 {
+                     "SizeUnitCombo", "LanguageCombo", "FontFamilyCombo", "FontWeightCombo", "FontSizeSlider",
+                     "WorkPathBox", "ZoneIdCombo", "ViewerPathBox", "EditorPathBox", "DiffPathBox",
+                 })
+            CheckElementHasAttribute(settings, control, "AutomationProperties.LabeledBy=", "SettingsWindow.xaml");
+        CheckLabeledByTargetsExist(settings, "SettingsWindow.xaml");
+
+        var strategy = Read("src", "HelloZip", "Windows", "SmartExtractStrategyWindow.xaml");
+        foreach (var control in new[] { "SingleCombo", "MultiCombo" })
+            CheckElementHasAttribute(strategy, control, "AutomationProperties.LabeledBy=", "SmartExtractStrategyWindow.xaml");
+        CheckElementHasAttribute(strategy, "GroupHelpButton", "AutomationProperties.Name=\"{DynamicResource Loc.SmartStrategy.GroupHelpName}\"", "SmartExtractStrategyWindow.xaml");
+        CheckElementHasAttribute(strategy, "GroupHelpButton", "Click=\"GroupHelp_Click\"", "SmartExtractStrategyWindow.xaml");
+        Check(strategy.Contains("<Button x:Name=\"GroupHelpButton\"", StringComparison.Ordinal) &&
+              !strategy.Contains("ToolTip=\"{DynamicResource Loc.SmartStrategy.GroupTooltip}\">", StringComparison.Ordinal),
+            "UI-09: the '?' help is a focusable Button rather than a tooltip-only Border");
+        Check(Read("src", "HelloZip", "Windows", "SmartExtractStrategyWindow.xaml.cs")
+              .Contains("GroupHelp_Click", StringComparison.Ordinal), "the help button has a keyboard-activatable handler");
+
+        foreach (var locale in new[] { "zh-Hans", "en" })
+        {
+            var resw = Read("src", "HelloZip", "Resources", "Strings", locale, "HelloZip.resw");
+            foreach (var key in new[]
+                     {
+                         "Main.AddressAccessibleName", "Main.RenameAccessibleName", "FileList.AccessibleName",
+                         "Create.PreviewAccessibleName", "Extract.SubfolderNameAccessibleName",
+                         "SmartStrategy.GroupHelpName", "Cmd.ExtractSingleOnly", "Cmd.TestSingleOnly",
+                         "Cmd.HashSingleOnly", "Cmd.SplitSingleSelection", "Cmd.CombineSingleSelection",
+                         "Cmd.NewFolderExists", "Hash.ProgressPending", "Main.MoreArchiveInfo",
+                     })
+                Check(resw.Contains("name=\"" + key + "\"", StringComparison.Ordinal), locale + " resw must define " + key);
+        }
+    }
+
+    private static void LowPriorityDialogConsistencyContracts()
+    {
+        // UI-10: password input accepts spaces (the Create dialog accepts them), names still reject blank.
+        Check(TextInputDialog.IsAcceptedInput("   ", isPassword: true, allowEmpty: false), "a password made of spaces is accepted");
+        Check(!TextInputDialog.IsAcceptedInput(string.Empty, isPassword: true, allowEmpty: false), "an empty password is still rejected");
+        Check(!TextInputDialog.IsAcceptedInput("   ", isPassword: false, allowEmpty: false), "a blank name is still rejected");
+        Check(TextInputDialog.IsAcceptedInput("  name  ", isPassword: false, allowEmpty: false), "a non-blank name is accepted");
+        Check(TextInputDialog.IsAcceptedInput(string.Empty, isPassword: false, allowEmpty: true), "allowEmpty keeps its explicit override");
+        Check(Read("src", "HelloZip", "Windows", "TextInputDialog.xaml.cs").Contains("IsAcceptedInput(Value, _isPassword, _allowEmpty)", StringComparison.Ordinal),
+            "TextInputDialog validates through the testable policy");
+
+        // UI-10: dot-file inputs produce a non-empty default archive name.
+        Equal(".gitignore", CreateArchiveWindow.DefaultStem([".gitignore"]), "a .gitignore dot-file keeps its full name as the default archive name");
+        Equal(".env", CreateArchiveWindow.DefaultStem([".env.local"]), "a dot-file with another extension keeps its leading dot stem");
+        Equal("report", CreateArchiveWindow.DefaultStem(["report.txt"]), "an ordinary file still strips its extension");
+        var root = CreateTestRoot("dialog-default-stem");
+        try
+        {
+            var folder = Path.Combine(root, "folder");
+            Directory.CreateDirectory(folder);
+            Equal("folder", CreateArchiveWindow.DefaultStem([folder]), "a directory keeps its full name");
+            Equal("folder", CreateArchiveWindow.DefaultStem([Path.Combine(folder, ".gitignore"), Path.Combine(folder, "b.txt")]),
+                "multiple inputs still default to the parent folder name");
+        }
+        finally
+        {
+            DeleteTestRoot(root);
+        }
+        var createXamlRoot = Read("src", "HelloZip", "Windows", "CreateArchiveWindow.xaml");
+        var createXamlTag = System.Text.RegularExpressions.Regex.Match(createXamlRoot, "<Window[\\s\\S]*?>").Value;
+        Check(createXamlTag.Contains("Title=\"{DynamicResource Loc.Create.Title}\"", StringComparison.Ordinal), "CreateArchiveWindow title is localized");
+
+        // UI-10: HashWindow never relies on the custom template's missing indeterminate animation.
+        var hashXaml = Read("src", "HelloZip", "Windows", "HashWindow.xaml");
+        var hashCode = Read("src", "HelloZip", "Windows", "HashWindow.xaml.cs");
+        Check(!hashXaml.Contains("IsIndeterminate=\"True\"", StringComparison.Ordinal), "HashWindow's BusyBar is not indeterminate by default");
+        Check(!hashCode.Contains("IsIndeterminate = true", StringComparison.Ordinal), "HashWindow never switches the template-less bar to indeterminate");
+        Check(hashCode.Contains("Hash.ProgressPending", StringComparison.Ordinal), "HashWindow shows a pending status while the total is unknown");
+        Check(hashCode.Contains("BusyBar.IsIndeterminate = false", StringComparison.Ordinal), "HashWindow keeps the progress bar determinate");
+
+        string ValueOf(string locale, string key)
+        {
+            var resw = Read("src", "HelloZip", "Resources", "Strings", locale, "HelloZip.resw");
+            var match = System.Text.RegularExpressions.Regex.Match(
+                resw, "<data name=\"" + System.Text.RegularExpressions.Regex.Escape(key) + "\"[^>]*><value>(.*?)</value></data>",
+                System.Text.RegularExpressions.RegexOptions.Singleline);
+            Check(match.Success, locale + " resw must define " + key);
+            return match.Groups[1].Value;
+        }
+        Equal("传播 Zone.Identifier 标记", ValueOf("zh-Hans", "Settings.ZoneIdTitle"), "Zone.Id typo is corrected to Zone.Identifier");
+        Check(ValueOf("en", "Settings.ZoneIdTitle").Contains("Zone.Identifier", StringComparison.Ordinal), "the English Zone.Id typo is corrected as well");
+        Equal("字大小：", ValueOf("zh-Hans", "Adv.WordSize"), "word size is no longer mistranslated as 单词大小");
+        var compressEach = ValueOf("zh-Hans", "Create.CompressEach");
+        Check(compressEach.Contains("项目", StringComparison.Ordinal) && !compressEach.Contains("每个文件", StringComparison.Ordinal),
+            "the Chinese 'compress each separately' label covers folders as well as files: " + compressEach);
+        Check(ValueOf("zh-Hans", "Cmd.NewFolderExists").Length > 0, "the new-folder conflict message is localized");
+    }
+
+    private static void Round3NavigationAndForwardingContracts()
+    {
+        var main = Read("src", "HelloZip", "MainWindow.xaml.cs");
+        var edge = Read("src", "HelloZip", "MainWindow.EdgeFeatures.cs");
+        var single = Read("src", "HelloZip", "SingleInstance.cs");
+
+        Equal("sub/nested/", ArchiveSessionController.DirectoryPrefixForRelativePath("sub\\nested"), "archive folder prefix comes from the clicked relative path");
+        Equal("A/B/", ArchiveSessionController.DirectoryPrefixForRelativePath("/A/B/"), "folder prefix normalizes slashes and trimming");
+        Equal(string.Empty, ArchiveSessionController.DirectoryPrefixForRelativePath("  "), "an empty relative path has no folder prefix");
+        Check(main.Contains("return await RefreshArchiveViewCoreAsync(version, token, pushHistory: true)", StringComparison.Ordinal),
+            "archive open reports the real refresh result so a superseded navigation stops");
+        Check(main.Contains("ArchiveSessionController.DirectoryPrefixForRelativePath(item.RelativePath)", StringComparison.Ordinal) &&
+              main.Contains("ArchivePrefixExists(_sessionController.ArchiveEntries, nextPrefix)", StringComparison.Ordinal),
+            "folder double-click derives and validates its target from the clicked row");
+        Check(main.Contains("private Window? DialogOwner => IsVisible ? this : null;", StringComparison.Ordinal),
+            "a visible main window owns dialogs from forwarded Explorer commands");
+        Check(main.Contains("IsVisible && (_activeHeadlessCommands > 0 || _externalActionDepth > 0)", StringComparison.Ordinal),
+            "closing the visible main window is blocked while a forwarded command is active");
+        Check(main.Contains("item.ArchiveIndex?.ToString(CultureInfo.InvariantCulture)", StringComparison.Ordinal) &&
+              main.Contains("(item.IsDirectory ? \"D\" : \"F\")", StringComparison.Ordinal),
+            "archive selection identity distinguishes directory, file and duplicate entries");
+        Check(edge.Contains(".OrderBy(f => f.Name.Count(c => c == '/'))", StringComparison.Ordinal),
+            "drag-out folder descriptors sort by normalized slash depth");
+        var maxField = typeof(SingleInstance).GetField("MaxPayloadChars", BindingFlags.NonPublic | BindingFlags.Static);
+        Check(maxField is not null && maxField.IsLiteral, "SingleInstance keeps a compile-time payload bound");
+        var maxChars = maxField?.GetRawConstantValue() as int? ?? 0;
+        Check(maxChars >= 6 * 32767 + 4096, "single-instance JSON payload covers worst-case escaped shell command lines");
+        Check(single.Contains("MaxPayloadChars = 262144", StringComparison.Ordinal), "single-instance bound is documented as 256K characters");
+    }
+
+    private static string Read(string first, params string[] rest)
+        => File.ReadAllText(Path.Combine(new[] { FindRepoRoot(), first }.Concat(rest).ToArray()));
+
+    private static void InvokeAndPump(MainWindow window, string methodName, params object?[] args)
+    {
+        var result = typeof(MainWindow).GetMethod(methodName, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, args);
+        if (result is Task task)
+            PumpUntil(task);
+    }
+
+    private static List<string> SelectedNamesOf(MainWindow window)
+        => window.FileList.SelectedItems.Cast<object>()
+            .Select(item => (string)item.GetType().GetProperty("Name")!.GetValue(item)!)
+            .ToList();
+
+    private static void MutationPasswordFailuresAreNotCached()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        ProgressWindow.RunWorkHeadlessForTests = true;
+        var errors = new List<(string Message, string Title)>();
+        var infoMessages = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (message, title) => infoMessages.Add((message, title));
+        MessageDialog.ConfirmSink = (_, _) => true;
+        var root = CreateTestRoot("flow-mutation-password");
+        try
+        {
+            using (var session = new AppSession(new InMemoryRegistryBackend()))
+            {
+                var archivePath = Path.Combine(root, "data-only.7z");
+                var engine = new FakeArchiveEngine
+                {
+                    OpenHandler = (_, _) => new FakeArchiveSession
+                    {
+                        FormatName = "7z",
+                        Entries = [TestEntry(0, "secret.txt", size: 1, encrypted: true)],
+                    },
+                };
+                var window = new MainWindow(session, AppOptions.Parse([]), engine);
+                try
+                {
+                    window.TestUiMode = true;
+                    window.CompletionDialogOverride = _ => false;
+                    var open = window.OpenArchiveWithPromptAsync(archivePath);
+                    PumpUntil(open);
+                    Check(open.GetAwaiter().GetResult(), "the data-only encrypted archive opens for listing without a password");
+                    var controller = ControllerOf(window);
+                    Equal(string.Empty, controller.ArchivePassword, "nothing is cached before the first mutation");
+
+                    var promptReplies = new Queue<string?>();
+                    promptReplies.Enqueue("bad");
+                    promptReplies.Enqueue("secret");
+                    promptReplies.Enqueue("bad");
+                    promptReplies.Enqueue("secret");
+                    promptReplies.Enqueue("bad");
+                    promptReplies.Enqueue("secret");
+                    var promptCount = 0;
+                    window.PasswordPromptOverride = (_, _) =>
+                    {
+                        promptCount++;
+                        return promptReplies.Count > 0 ? promptReplies.Dequeue() : null;
+                    };
+                    engine.DeleteHandler = (_, _, password) =>
+                    {
+                        if (password != "secret")
+                            throw new HelloZipException("wrong password", ErrorSemantics.HResultCredentialFailure);
+                    };
+
+                    // Delete with a wrong password: the prompt's value must not be cached and the
+                    // data-only archive must reopen for listing with no password.
+                    window.SelectFileByName("secret.txt");
+                    InvokeAndPump(window, "DeleteSelectedCoreAsync");
+                    Equal(1, promptCount, "the first delete prompts for a password");
+                    Equal(1, engine.DeleteCalls, "delete is attempted once with the rejected password");
+                    Equal("bad", engine.DeletePasswords[0], "the typed password is used for the attempt");
+                    Equal(string.Empty, controller.ArchivePassword, "UI-01: the rejected delete password is not cached after failure/reopen");
+                    Equal(ArchiveViewMode.Archive, controller.Mode, "the data-only archive reopens for listing");
+                    Check(errors.Count > 0 && errors[0].Message.Contains("wrong password", StringComparison.Ordinal),
+                        "the delete failure is reported");
+                    errors.Clear();
+
+                    // The next delete must prompt again; success then caches the working password.
+                    window.SelectFileByName("secret.txt");
+                    InvokeAndPump(window, "DeleteSelectedCoreAsync");
+                    Equal(2, promptCount, "the second delete prompts again after a rejected password");
+                    Equal(2, engine.DeleteCalls, "the retry is attempted");
+                    Equal("secret", engine.DeletePasswords[1], "the retry uses the newly entered password");
+                    Equal("secret", controller.ArchivePassword, "the working delete password is cached after success");
+                    Equal(ArchiveViewMode.Archive, controller.Mode, "the archive stays open after a successful delete");
+
+                    // Rename: wrong password -> failure -> not cached and the editor is dismissed.
+                    engine.RenameHandler = (_, _, _, password) =>
+                    {
+                        if (password != "secret")
+                            throw new HelloZipException("wrong password", ErrorSemantics.HResultCredentialFailure);
+                    };
+                    controller.ArchivePassword = string.Empty; // force a fresh prompt
+                    window.SelectFileByName("secret.txt");
+                    window.RenameSelectedCore();
+                    Equal(Visibility.Visible, window.RenameBar.Visibility, "the rename editor opens for a real archive entry");
+                    window.RenameTextBox.Text = "renamed.txt";
+                    var failedRename = window.CommitInlineRenameCoreAsync();
+                    PumpUntil(failedRename);
+                    Equal(3, promptCount, "the rename prompts for a password");
+                    Equal(string.Empty, controller.ArchivePassword, "UI-01: a rejected rename password is not cached");
+                    Equal(Visibility.Collapsed, window.RenameBar.Visibility, "the failed rename editor is dismissed");
+                    Check(errors.Count > 0 && errors[0].Message.Contains("wrong password", StringComparison.Ordinal),
+                        "the rename failure is reported");
+                    errors.Clear();
+
+                    window.SelectFileByName("secret.txt");
+                    window.RenameSelectedCore();
+                    window.RenameTextBox.Text = "renamed.txt";
+                    var okRename = window.CommitInlineRenameCoreAsync();
+                    PumpUntil(okRename);
+                    Equal(4, promptCount, "the rename retry prompts again");
+                    Equal("secret", engine.RenamePasswords[^1], "the retry sends the correct password");
+                    Equal("secret", controller.ArchivePassword, "the working rename password is cached after success");
+
+                    // Drag-append: wrong password must not survive a failed rewrite.
+                    var dropped = Path.Combine(root, "dropped.txt");
+                    File.WriteAllText(dropped, "payload", new UTF8Encoding(false));
+                    engine.CreateHandler = (_, _, options) =>
+                    {
+                        if (options?.Password != "secret")
+                            throw new HelloZipException("wrong password", ErrorSemantics.HResultCredentialFailure);
+                    };
+                    controller.ArchivePassword = string.Empty;
+                    var failedDrop = window.HandleArchiveModeDropAsync([dropped]);
+                    PumpUntil(failedDrop);
+                    Equal(5, promptCount, "the drag-append prompts for a password");
+                    Equal(string.Empty, controller.ArchivePassword, "UI-01: a rejected append password is not cached");
+                    Check(errors.Count > 0 && errors[0].Message.Contains("wrong password", StringComparison.Ordinal),
+                        "the append failure is reported");
+                    errors.Clear();
+                    var okDrop = window.HandleArchiveModeDropAsync([dropped]);
+                    PumpUntil(okDrop);
+                    Equal(6, promptCount, "a second drag-append prompts again");
+                    Equal("secret", engine.CreatePasswords[^1], "the retry append sends the verified password");
+                    Equal("secret", controller.ArchivePassword, "the working append password is cached after success");
+                    Check(infoMessages.Count == 0, "no informational fallback was needed in the delete/rename/append flows");
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+
+            // Header-encrypted archive with a stale wrong cache: a credential failure may not
+            // write that value back during the reopen; the fallback leaves no cached password.
+            using (var session = new AppSession(new InMemoryRegistryBackend()))
+            {
+                var archivePath = Path.Combine(root, "header.7z");
+                var engine = new FakeArchiveEngine
+                {
+                    OpenHandler = (_, password) =>
+                    {
+                        if (password != "secret")
+                            throw new HelloZipException("wrong password", ErrorSemantics.HResultCredentialFailure);
+                        return new FakeArchiveSession
+                        {
+                            FormatName = "7z",
+                            HeadersEncrypted = true,
+                            Entries = [TestEntry(0, "h.txt", size: 1, encrypted: true)],
+                        };
+                    },
+                };
+                var window = new MainWindow(session, AppOptions.Parse([]), engine);
+                try
+                {
+                    window.TestUiMode = true;
+                    var open = window.OpenArchiveWithPromptAsync(archivePath, "secret");
+                    PumpUntil(open);
+                    Check(open.GetAwaiter().GetResult(), "the header-encrypted archive opens with its password");
+                    var controller = ControllerOf(window);
+                    Equal("secret", controller.ArchivePassword, "opening caches the verified password");
+                    controller.ArchivePassword = "bad"; // simulate the stale value left by the old bug
+                    engine.DeleteHandler = (_, _, _) =>
+                        throw new HelloZipException("wrong password", ErrorSemantics.HResultCredentialFailure);
+                    window.SelectFileByName("h.txt");
+                    InvokeAndPump(window, "DeleteSelectedCoreAsync");
+                    Equal(1, engine.DeleteCalls, "delete is attempted once");
+                    Equal("bad", engine.DeletePasswords[0], "the stale cached password is what the engine saw");
+                    Check(controller.ArchivePassword != "bad", "UI-01: the wrong password is not written back by the failed header-encrypted reopen");
+                    Equal(string.Empty, controller.ArchivePassword, "the fallback clears the password cache");
+                    Equal(ArchiveViewMode.FileSystem, controller.Mode, "the failed header-encrypted reopen falls back to the file system");
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+
+            // Pure policy table for the reopen password.
+            Equal("new", ArchiveSessionController.SelectPasswordForReopenAfterMutation(true, "new", null, false),
+                "a successful mutation reuses the attempted password");
+            Equal("old", ArchiveSessionController.SelectPasswordForReopenAfterMutation(false, "new", "old", false),
+                "a non-credential failure reuses only the previously cached password");
+            Equal<string?>(null, ArchiveSessionController.SelectPasswordForReopenAfterMutation(false, "new", null, false),
+                "a failed mutation never reuses a newly prompted password");
+            Equal<string?>(null, ArchiveSessionController.SelectPasswordForReopenAfterMutation(false, "old", "old", true),
+                "a credential failure drops even a previously cached password");
+        }
+        finally
+        {
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void SingleItemCommandRulesAndMainWindowAvailability()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var none = Array.Empty<FileSelectionInfo>();
+        var oneArchive = new[] { new FileSelectionInfo(false, true) };
+        var twoArchives = new[] { new FileSelectionInfo(false, true), new FileSelectionInfo(false, true) };
+        var oneFile = new[] { new FileSelectionInfo(false, false) };
+        var mixed = new[] { new FileSelectionInfo(false, true), new FileSelectionInfo(false, false) };
+        var folder = new[] { new FileSelectionInfo(true, false) };
+
+        Check(FileSelectionRules.CanExtractOrTest(ArchiveViewMode.FileSystem, oneArchive), "extract/test allow exactly one archive");
+        Check(!FileSelectionRules.CanExtractOrTest(ArchiveViewMode.FileSystem, twoArchives), "two archives disable extract/test");
+        Check(!FileSelectionRules.CanExtractOrTest(ArchiveViewMode.FileSystem, mixed), "an archive plus another item disables extract/test");
+        Check(!FileSelectionRules.CanExtractOrTest(ArchiveViewMode.FileSystem, oneFile), "a non-archive file disables extract/test");
+        Check(!FileSelectionRules.CanExtractOrTest(ArchiveViewMode.FileSystem, folder), "a folder disables extract/test");
+        Check(!FileSelectionRules.CanExtractOrTest(ArchiveViewMode.FileSystem, none), "no selection disables extract/test in file-system mode");
+        Check(FileSelectionRules.CanExtractOrTest(ArchiveViewMode.Archive, none), "archive mode always allows extract/test");
+        Check(FileSelectionRules.CanExtractOrTest(ArchiveViewMode.Archive, twoArchives), "archive mode supports multi-entry extraction");
+
+        Check(FileSelectionRules.CanHash(ArchiveViewMode.FileSystem, oneFile), "hash allows exactly one ordinary file");
+        Check(FileSelectionRules.CanHash(ArchiveViewMode.FileSystem, oneArchive), "hash allows a single archive file");
+        Check(!FileSelectionRules.CanHash(ArchiveViewMode.FileSystem, twoArchives), "two files disable hash");
+        Check(!FileSelectionRules.CanHash(ArchiveViewMode.FileSystem, mixed), "file+archive disables hash");
+        Check(!FileSelectionRules.CanHash(ArchiveViewMode.FileSystem, folder), "a folder alone disables hash");
+        Check(!FileSelectionRules.CanHash(ArchiveViewMode.FileSystem, none), "no selection disables hash");
+        Check(!FileSelectionRules.CanHash(ArchiveViewMode.Archive, oneFile), "hash is unavailable in archive mode");
+
+        Check(FileSelectionRules.CanSplit(ArchiveViewMode.FileSystem, none), "split with no selection opens the file picker");
+        Check(FileSelectionRules.CanCombine(ArchiveViewMode.FileSystem, none), "combine with no selection opens the file picker");
+        Check(FileSelectionRules.CanSplit(ArchiveViewMode.FileSystem, oneFile, "data.bin"), "split allows one ordinary file");
+        Check(!FileSelectionRules.CanCombine(ArchiveViewMode.FileSystem, oneFile, "data.bin"), "combine rejects a non-.001 file");
+        Check(!FileSelectionRules.CanSplit(ArchiveViewMode.FileSystem, oneFile, "data.bin.001"), "split rejects a .001 volume");
+        Check(FileSelectionRules.CanCombine(ArchiveViewMode.FileSystem, oneFile, "data.bin.001"), "combine allows one .001 first volume");
+        Check(!FileSelectionRules.CanSplit(ArchiveViewMode.FileSystem, twoArchives, "a.zip"), "split rejects multi-selection");
+        Check(!FileSelectionRules.CanCombine(ArchiveViewMode.FileSystem, twoArchives, "a.001"), "combine rejects multi-selection");
+        Check(!FileSelectionRules.CanSplit(ArchiveViewMode.FileSystem, folder), "split rejects a folder selection");
+        Check(!FileSelectionRules.CanCombine(ArchiveViewMode.FileSystem, folder), "combine rejects a folder selection");
+        Check(!FileSelectionRules.CanSplit(ArchiveViewMode.Archive, none), "split is unavailable in archive mode");
+        Check(!FileSelectionRules.CanCombine(ArchiveViewMode.Archive, none), "combine is unavailable in archive mode");
+
+        Check(FileSelectionRules.CanRename(ArchiveViewMode.FileSystem, false, false, oneFile), "rename allows one file on disk");
+        Check(!FileSelectionRules.CanRename(ArchiveViewMode.FileSystem, false, false, twoArchives), "rename rejects multi-selection");
+        Check(!FileSelectionRules.CanRename(ArchiveViewMode.Archive, true, false, oneArchive), "rename rejects a virtual archive folder without an entry");
+        Check(FileSelectionRules.CanRename(ArchiveViewMode.Archive, true, true, oneArchive), "rename allows a real archive entry");
+        Check(!FileSelectionRules.CanRename(ArchiveViewMode.Archive, false, true, oneArchive), "rename respects the archive mutation guard");
+
+        var root = CreateTestRoot("mainwindow-command-availability");
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            var engine = new FakeArchiveEngine();
+            var window = new MainWindow(session, AppOptions.Parse([]), engine);
+            try
+            {
+                window.TestUiMode = true;
+                var info = new List<(string Message, string Title)>();
+                MessageDialog.InfoSink = (message, title) => info.Add((message, title));
+                window.ErrorNoticeSink = (_, _) => { };
+                foreach (var name in new[] { "alpha.zip", "beta.zip", "plain.txt", "vol.bin.001", "vol.bin.002" })
+                    File.WriteAllText(Path.Combine(root, name), "data");
+                Directory.CreateDirectory(Path.Combine(root, "folder"));
+                var load = window.LoadFileSystemAsync(root);
+                PumpUntil(load);
+                Check(load.GetAwaiter().GetResult(), "the test directory loads");
+                Equal(LocalizationService.T("Main.MoreProperties", "属性"), window.MoreMenuItem("properties")!.Header,
+                    "file-system mode keeps the Properties label");
+
+                // Multi-archive selection: toolbar and menus are disabled, and a direct handler
+                // invocation explains the limit instead of opening/using only the first archive.
+                window.SelectFilesByName("alpha.zip", "beta.zip");
+                Equal(2, window.FileList.SelectedItems.Count, "two archives are selected");
+                Check(!window.ExtractButton.IsEnabled && !window.TestButton.IsEnabled, "UI-02: extract/test buttons are disabled for two archives");
+                foreach (var key in new[] { "hash", "rename" })
+                    Check(!window.MoreMenuItem(key)!.IsEnabled, "More/" + key + " is disabled for two archives");
+                foreach (var key in new[] { "extract", "extracthere", "testarchive", "hash", "rename" })
+                    Check(!window.ContextMenuItemForKey(key)!.IsEnabled, "context/" + key + " is disabled for two archives");
+                Check(window.DeleteButton.IsEnabled, "delete remains available for multi-selection");
+                window.RenameSelectedCore();
+                Equal(1, info.Count, "F2-style rename on two rows explains the single-item limit");
+                Equal(LocalizationService.T("Cmd.RenameSingleOnly", "一次仅支持重命名一个项目。请只选择一个项目。"), info[0].Message,
+                    "rename handler explains that only one item can be renamed");
+                info.Clear();
+                InvokeAndPump(window, "HandleExtractCommandAsync");
+                Equal(1, info.Count, "direct extract invocation on two archives explains the limit instead of prompting for a folder");
+                Equal(LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持提取一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"), info[0].Message,
+                    "extract handler explains that only one archive is supported");
+                Equal(0, engine.OpenCalls, "extract handler does not silently open the first archive");
+                InvokeAndPump(window, "HandleTestCommandAsync");
+                Equal(2, info.Count, "direct test invocation on two archives explains the limit");
+                Equal(LocalizationService.T("Cmd.TestSingleOnly", "一次仅支持测试一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"), info[1].Message,
+                    "test handler explains that only one archive is supported");
+                Equal(0, engine.OpenCalls, "test handler does not silently open the first archive");
+                info.Clear();
+
+                // Mixed selection behaves like a multi-selection for single-item commands.
+                window.SelectFilesByName("alpha.zip", "plain.txt");
+                Check(!window.ExtractButton.IsEnabled && !window.TestButton.IsEnabled, "mixed archive+file selection disables extract/test");
+                Check(!window.MoreMenuItem("hash")!.IsEnabled, "mixed archive+file selection disables hash");
+                info.Clear();
+                InvokeAndPump(window, "HandleExtractCommandAsync");
+                InvokeAndPump(window, "HashSelectedCore");
+                Equal(2, info.Count, "both handlers explain the single-item limit for mixed selections");
+                Equal(LocalizationService.T("Cmd.HashSingleOnly", "一次仅支持对一个文件计算哈希。请只选择一个文件。"), info[^1].Message,
+                    "hash handler explains that only one file can be hashed");
+
+                // Exactly one archive: extract/test/hash are available.
+                window.SelectFilesByName("alpha.zip");
+                Check(window.ExtractButton.IsEnabled && window.TestButton.IsEnabled, "one archive enables extract/test");
+                Check(window.MoreMenuItem("hash")!.IsEnabled, "one archive file allows hashing the archive file");
+                Check(window.MoreMenuItem("split")!.IsEnabled, "one archive file can be split");
+                Check(!window.MoreMenuItem("combine")!.IsEnabled, "a non-.001 file cannot be combined");
+                Check(window.MoreMenuItem("rename")!.IsEnabled, "one archive file can be renamed");
+
+                // A plain file: extract/test disabled, hash enabled.
+                window.SelectFilesByName("plain.txt");
+                Check(!window.ExtractButton.IsEnabled && !window.TestButton.IsEnabled, "a plain file disables extract/test");
+                Check(window.MoreMenuItem("hash")!.IsEnabled, "a single plain file enables hash");
+                info.Clear();
+                InvokeAndPump(window, "HandleExtractCommandAsync");
+                Equal(1, info.Count, "direct extract on a non-archive file explains the limit");
+                Check(info[0].Message == LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持提取一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"),
+                    "non-archive direct extract uses the same explicit explanation");
+                info.Clear();
+
+                // Split/combine with multiple files: disabled, handler explains instead of picker.
+                window.SelectFilesByName("plain.txt", "vol.bin.001");
+                Check(!window.MoreMenuItem("hash")!.IsEnabled, "two files disable hash");
+                Check(!window.MoreMenuItem("split")!.IsEnabled, "two files disable split");
+                Check(!window.MoreMenuItem("combine")!.IsEnabled, "two files disable combine");
+                InvokeAndPump(window, "MoreSplitCore");
+                Equal(1, info.Count, "split handler explains the single-file limit");
+                Equal(LocalizationService.T("Cmd.SplitSingleSelection", "分卷一次仅支持处理一个文件。请只选择一个非 .001 分卷的文件，或取消选择后使用文件选择器。"), info[0].Message,
+                    "split explanation is explicit");
+                info.Clear();
+                InvokeAndPump(window, "MoreCombineCore");
+                Equal(1, info.Count, "combine handler explains the single-volume limit");
+                Equal(LocalizationService.T("Cmd.CombineSingleSelection", "合并分卷一次仅支持选择一个 .001 起始分卷。请只选择一个 .001 文件，或取消选择后使用文件选择器。"), info[0].Message,
+                    "combine explanation is explicit");
+                info.Clear();
+
+                // One .001 file: combine enabled, split disabled, hash enabled.
+                window.SelectFilesByName("vol.bin.001");
+                Check(window.MoreMenuItem("combine")!.IsEnabled, "one .001 first volume enables combine");
+                Check(!window.MoreMenuItem("split")!.IsEnabled, "a .001 volume disables split");
+                Check(window.MoreMenuItem("hash")!.IsEnabled, "one .001 file can still be hashed");
+                InvokeAndPump(window, "MoreSplitCore");
+                Equal(1, info.Count, "split handler refuses a .001 volume with an explanation");
+                info.Clear();
+                // One non-first volume: split enabled, combine disabled.
+                window.SelectFilesByName("vol.bin.002");
+                Check(window.MoreMenuItem("split")!.IsEnabled, "a non-first volume enables split");
+                Check(!window.MoreMenuItem("combine")!.IsEnabled, "a non-first volume disables combine");
+
+                // A folder: hash/split/combine disabled.
+                window.SelectFilesByName("folder");
+                Check(!window.MoreMenuItem("hash")!.IsEnabled, "a folder disables hash");
+                Check(!window.MoreMenuItem("split")!.IsEnabled, "a folder disables split");
+                Check(!window.MoreMenuItem("combine")!.IsEnabled, "a folder disables combine");
+                info.Clear();
+                InvokeAndPump(window, "MoreCombineCore");
+                Equal(1, info.Count, "combine handler refuses a folder with an explanation");
+                info.Clear();
+
+                // No selection: split/combine are allowed to open the file picker; extract/test/hash are not.
+                window.SelectFilesByName();
+                Equal(0, window.FileList.SelectedItems.Count, "selection is cleared");
+                Check(!window.ExtractButton.IsEnabled && !window.TestButton.IsEnabled, "no selection disables extract/test");
+                Check(!window.MoreMenuItem("hash")!.IsEnabled, "no selection disables hash");
+                Check(window.MoreMenuItem("split")!.IsEnabled, "no selection allows split to open the picker");
+                Check(window.MoreMenuItem("combine")!.IsEnabled, "no selection allows combine to open the picker");
+            }
+            finally
+            {
+                window.Close();
+                ResetFlowTestHooks();
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
         }
     }
 
