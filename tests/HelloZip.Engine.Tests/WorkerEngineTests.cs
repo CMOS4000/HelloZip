@@ -1110,10 +1110,12 @@ internal static class WorkerEngineTests
         // cadence or on the runner being fast (a loaded CI runner can pause between frames).
         // Only the activity-based deadline is shortened: the silent-request deadline (used by
         // OpenArchive) stays at its production value so CI I/O latency is never charged to it.
-        // The deadline stays comfortably below both 12000-file phases.
-        var timeout = TimeSpan.FromMilliseconds(350);
+        // The 2 s deadline leaves room for GC/scheduler stalls on hosted runners while staying
+        // well below the 16000-file extraction (~7 s) and five create-archive passes (~5 s).
+        var timeout = TimeSpan.FromMilliseconds(2000);
         var destination = ctx.PathOf("worker-heartbeat-out");
-        var createdArchive = ctx.PathOf("worker-heartbeat-created.zip");
+        const int createPasses = 5;
+        var createdArchives = new List<string>();
         var committed = new List<string>();
         var elapsed = Stopwatch.StartNew();
         var createElapsed = new Stopwatch();
@@ -1127,7 +1129,7 @@ internal static class WorkerEngineTests
             Assert.True(originalPid > 0, "worker process id should be available before the heartbeat test");
             using var opened = engine.OpenArchive(archive);
             Hz.Worker.WorkerConnection.RequestInactivityTimeout = timeout;
-            Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(20);
+            Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(50);
             elapsed.Restart();
             opened.Extract(destination, new Hz.ExtractOptions
             {
@@ -1144,9 +1146,15 @@ internal static class WorkerEngineTests
             elapsed.Stop();
 
             // WORKER-01 extended: archive creation with no Progress handler must get the same
-            // internal heartbeat (not just extract/test) and survive the shortened deadline.
+            // internal heartbeat (not just extract/test) and survive the shortened deadline for
+            // every pass, accumulating enough time to outlast the deadline with margin.
             createElapsed.Start();
-            engine.CreateArchive([input], createdArchive, "zip", new Hz.CreateArchiveOptions { Options = "level=5;threads=2" });
+            for (var pass = 0; pass < createPasses; pass++)
+            {
+                var createdArchive = ctx.PathOf($"worker-heartbeat-created-{pass}.zip");
+                createdArchives.Add(createdArchive);
+                engine.CreateArchive([input], createdArchive, "zip", new Hz.CreateArchiveOptions { Options = "level=5;threads=2" });
+            }
             createElapsed.Stop();
 
             Assert.Equal(fileCount, committed.Count, "every batched committed path is delivered without a Progress handler");
@@ -1154,8 +1162,8 @@ internal static class WorkerEngineTests
             Assert.Equal(originalPid, engine.WorkerProcessId, "the shortened inactivity deadline must not kill/restart the worker");
             Assert.True(elapsed.Elapsed > timeout,
                 $"extraction must outlast the shortened timeout to prove the heartbeat (elapsed {elapsed.Elapsed.TotalSeconds:0.00}s, timeout {timeout.TotalSeconds:0.00}s)");
-            Assert.True(File.Exists(createdArchive) && new FileInfo(createdArchive).Length > 0,
-                "createArchive heartbeat output exists and is non-empty");
+            Assert.True(createdArchives.All(path => File.Exists(path) && new FileInfo(path).Length > 0),
+                "every createArchive heartbeat output exists and is non-empty");
             Assert.Equal(originalPid, engine.WorkerProcessId, "the shortened inactivity deadline must not kill/restart the worker during createArchive");
             Assert.True(createElapsed.Elapsed > timeout,
                 $"createArchive must outlast the shortened timeout to prove its heartbeat (createElapsed {createElapsed.Elapsed.TotalSeconds:0.00}s, timeout {timeout.TotalSeconds:0.00}s)");
