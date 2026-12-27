@@ -2972,10 +2972,10 @@ internal static class Program
         public void Dispose() => Disposed = true;
     }
 
-    private sealed class ReadOnlyRegistryBackend : IRegistryBackend
+    private sealed class SimulatedReadOnlyRegistryBackend : IRegistryBackend
     {
         private readonly IRegistryBackend _inner;
-        public ReadOnlyRegistryBackend(IRegistryBackend inner) => _inner = inner;
+        public SimulatedReadOnlyRegistryBackend(IRegistryBackend inner) => _inner = inner;
         public string? GetString(string subKey, string valueName) => _inner.GetString(subKey, valueName);
         public uint? GetDWord(string subKey, string valueName) => _inner.GetDWord(subKey, valueName);
         public RegistryWriteResult SetString(string subKey, string valueName, string value)
@@ -5387,7 +5387,7 @@ internal static class Program
         SettingsWindow? window = null;
         try
         {
-            using var session = new AppSession(new ReadOnlyRegistryBackend(new InMemoryRegistryBackend()));
+            using var session = new AppSession(new SimulatedReadOnlyRegistryBackend(new InMemoryRegistryBackend()));
             window = new SettingsWindow(null!, session);
             var before = window.ShowTypeColumnCheck.IsChecked;
             window.ShowTypeColumnCheck.IsChecked = !before;
@@ -5436,7 +5436,7 @@ internal static class Program
         var root = CreateTestRoot("mainwindow-settings-readonly");
         try
         {
-            using var session = new AppSession(new ReadOnlyRegistryBackend(new InMemoryRegistryBackend()));
+            using var session = new AppSession(new SimulatedReadOnlyRegistryBackend(new InMemoryRegistryBackend()));
             var window = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
             try
             {
