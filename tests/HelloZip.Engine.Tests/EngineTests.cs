@@ -475,8 +475,8 @@ internal static class EngineTests
             $"control extraction must restore the archived 2001 directory timestamp (got {appliedDirTime:O})");
 
         var metaCancelDest = ctx.PathOf("cancel-metadata-out");
+        var cancelledMetaDir = Path.Combine(metaCancelDest, "oldmeta");
         using var metaCancelControl = new Hz.ArchiveControl();
-        var metaDelayScheduled = 0;
         var metaCancelRequested = 0;
         using (var openedMetaCancel = ctx.Engine.OpenArchive(metaTar))
         {
@@ -486,26 +486,23 @@ internal static class EngineTests
                     Control = metaCancelControl,
                     Callbacks = new Hz.ArchiveCallbacks
                     {
-                        Progress = progress =>
+                        // Cancel synchronously on the first progress callback observed after the
+                        // directory entry has been created (its deferred metadata is queued by
+                        // then). This replaces a delayed timer that raced fast CI disks, where
+                        // a 48 MiB zero-filled TAR member could finish before 10 ms elapsed and
+                        // turn the cancellation into a no-op. A late callback (including the
+                        // completion callback) still aborts through the post-Extract cancel check.
+                        Progress = _ =>
                         {
-                            if (progress.Completed > 0 && progress.Completed < progress.Total &&
+                            if (TestContext.DirectoryExists(cancelledMetaDir) &&
                                 Interlocked.Exchange(ref metaCancelRequested, 1) == 0)
                                 metaCancelControl.Cancel();
-                            if (Interlocked.Exchange(ref metaDelayScheduled, 1) == 0)
-                            {
-                                _ = Task.Run(async () =>
-                                {
-                                    await Task.Delay(10);
-                                    metaCancelControl.Cancel();
-                                });
-                            }
                         },
                     },
                 }),
                 "cancelling the extraction mid-file must still abort with directory metadata pending");
             Assert.Equal(unchecked((int)0x80004004), metaError.HResultCode, "metadata cancel test maps to E_ABORT");
         }
-        var cancelledMetaDir = Path.Combine(metaCancelDest, "oldmeta");
         Assert.True(TestContext.DirectoryExists(cancelledMetaDir), "the directory entry was created before the mid-file cancellation");
         var cancelledDirTime = Directory.GetLastWriteTimeUtc(cancelledMetaDir);
         Assert.True(Math.Abs((cancelledDirTime - oldDirTime).TotalHours) >= 24,
