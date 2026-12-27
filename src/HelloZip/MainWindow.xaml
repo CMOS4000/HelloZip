@@ -226,7 +226,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- Row 0: Compact icon-only command bar -->
+        <!-- Row 0: Left primary file actions (icon + label), right tools (badge + settings + More) -->
         <Grid Grid.Row="0" Background="{StaticResource WindowBackgroundBrush}" Margin="6,2,10,2" MinHeight="44">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
@@ -234,29 +234,56 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                <Button x:Name="AddButton" Style="{StaticResource ToolbarButtonStyle}"
+                <Button x:Name="AddButton" Style="{StaticResource ToolbarLabelButtonStyle}"
                         Click="AddButton_Click" ToolTip="{DynamicResource Loc.Toolbar.Add}" AutomationProperties.Name="{DynamicResource Loc.Toolbar.Add}">
-                    <TextBlock Text="&#xE710;" FontFamily="{DynamicResource AppIconFont}" FontSize="16" />
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="&#xE710;" FontFamily="{DynamicResource AppIconFont}" FontSize="16" Margin="0,0,6,0" VerticalAlignment="Center" />
+                        <TextBlock Text="{DynamicResource Loc.Toolbar.Add}" VerticalAlignment="Center" />
+                    </StackPanel>
                 </Button>
-                <Button x:Name="ExtractButton" Style="{StaticResource ToolbarButtonStyle}"
+                <Button x:Name="ExtractButton" Style="{StaticResource ToolbarLabelButtonStyle}"
                         Click="ExtractButton_Click" ToolTip="{DynamicResource Loc.Toolbar.Extract}" AutomationProperties.Name="{DynamicResource Loc.Toolbar.Extract}">
-                    <TextBlock Text="&#xE8DE;" FontFamily="{DynamicResource AppIconFont}" FontSize="16" />
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="&#xE8DE;" FontFamily="{DynamicResource AppIconFont}" FontSize="16" Margin="0,0,6,0" VerticalAlignment="Center" />
+                        <TextBlock Text="{DynamicResource Loc.Toolbar.Extract}" VerticalAlignment="Center" />
+                    </StackPanel>
                 </Button>
-                <Button x:Name="TestButton" Style="{StaticResource ToolbarButtonStyle}"
+                <Button x:Name="TestButton" Style="{StaticResource ToolbarLabelButtonStyle}"
                         Click="TestButton_Click" ToolTip="{DynamicResource Loc.Toolbar.Test}" AutomationProperties.Name="{DynamicResource Loc.Toolbar.Test}">
-                    <TextBlock Text="&#xE73E;" FontFamily="{DynamicResource AppIconFont}" FontSize="16" />
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="&#xE73E;" FontFamily="{DynamicResource AppIconFont}" FontSize="16" Margin="0,0,6,0" VerticalAlignment="Center" />
+                        <TextBlock Text="{DynamicResource Loc.Toolbar.Test}" VerticalAlignment="Center" />
+                    </StackPanel>
                 </Button>
                 <Rectangle Width="1" Height="18" Fill="#D4D4D4" Margin="5,0" VerticalAlignment="Center" />
-                <Button x:Name="DeleteButton" Style="{StaticResource ToolbarButtonStyle}"
+                <Button x:Name="DeleteButton" Style="{StaticResource ToolbarLabelButtonStyle}"
                         Click="DeleteButton_Click" ToolTip="{DynamicResource Loc.Toolbar.Delete}" AutomationProperties.Name="{DynamicResource Loc.Toolbar.Delete}">
-                    <TextBlock Text="&#xE74D;" FontFamily="{DynamicResource AppIconFont}" FontSize="16" />
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="&#xE74D;" FontFamily="{DynamicResource AppIconFont}" FontSize="16" Margin="0,0,6,0" VerticalAlignment="Center" />
+                        <TextBlock Text="{DynamicResource Loc.Toolbar.Delete}" VerticalAlignment="Center" />
+                    </StackPanel>
                 </Button>
-                <Rectangle Width="1" Height="18" Fill="#D4D4D4" Margin="5,0" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
+                <!-- Subtle indicator shown only when browsing inside an archive -->
+                <Border x:Name="ArchiveModeBadge"
+                        Visibility="Collapsed"
+                        Background="{StaticResource AccentSoftBrush}"
+                        BorderBrush="#B9D7F5"
+                        BorderThickness="1"
+                        CornerRadius="4"
+                        Padding="8,3"
+                        Margin="0,0,6,0"
+                        VerticalAlignment="Center">
+                    <TextBlock x:Name="ModeBadgeText"
+                               FontSize="{DynamicResource AppCaptionFontSize}"
+                               Foreground="{StaticResource AccentBrush}" />
+                </Border>
                 <Button x:Name="OptionsButton" Style="{StaticResource ToolbarButtonStyle}"
                         Click="OptionsButton_Click" ToolTip="{DynamicResource Loc.Toolbar.Options}" AutomationProperties.Name="{DynamicResource Loc.Toolbar.Options}">
                     <TextBlock Text="&#xE713;" FontFamily="{DynamicResource AppIconFont}" FontSize="16" />
                 </Button>
-                <Rectangle Width="1" Height="18" Fill="#D4D4D4" Margin="5,0" VerticalAlignment="Center" />
                 <Button x:Name="MoreButton" Style="{StaticResource ToolbarButtonStyle}"
                         Width="Auto" MinWidth="76" Padding="10,0"
                         Click="MoreButton_Click" ToolTip="{DynamicResource Loc.Toolbar.MoreTooltip}" AutomationProperties.Name="{DynamicResource Loc.Toolbar.MoreTooltip}">
@@ -266,21 +293,6 @@
                     </StackPanel>
                 </Button>
             </StackPanel>
-
-            <!-- Subtle indicator shown only when browsing inside an archive -->
-            <Border x:Name="ArchiveModeBadge"
-                    Grid.Column="2"
-                    Visibility="Collapsed"
-                    Background="{StaticResource AccentSoftBrush}"
-                    BorderBrush="#B9D7F5"
-                    BorderThickness="1"
-                    CornerRadius="4"
-                    Padding="8,3"
-                    VerticalAlignment="Center">
-                <TextBlock x:Name="ModeBadgeText"
-                           FontSize="{DynamicResource AppCaptionFontSize}"
-                           Foreground="{StaticResource AccentBrush}" />
-            </Border>
         </Grid>
 
         <!-- Row 1: Flat Explorer Address Row (Up + Unified Address Box with real folder icon & inline dropdown) -->

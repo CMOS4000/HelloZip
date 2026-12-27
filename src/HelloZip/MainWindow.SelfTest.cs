@@ -175,8 +175,8 @@ public partial class MainWindow
             }
             // Toggling another setting right after switching language must not revert Language.
             window.SelectLanguageForTest("en");
-            var beforeToggle = _session.Settings.ShowTypeColumn;
-            window.ShowTypeColumnCheck.IsChecked = !beforeToggle;
+            var beforeToggle = _session.Settings.CascadedExplorerMenu;
+            window.CascadedExplorerMenuCheck.IsChecked = !beforeToggle;
             if (!string.Equals(_session.Settings.Language, "en", StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(window.SelectedLanguageValue, "en", StringComparison.OrdinalIgnoreCase))
             {

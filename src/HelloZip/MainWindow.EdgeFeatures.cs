@@ -1078,11 +1078,11 @@ public partial class MainWindow
     private void ApplyLocalizedLabels()
     {
         var loc = _session.Localization;
-        AddButton.ToolTip = loc.Get("HelloZip/Toolbar.Add", "添加");
-        ExtractButton.ToolTip = loc.Get("HelloZip/Toolbar.Extract", "提取");
+        AddButton.ToolTip = loc.Get("HelloZip/Toolbar.Add", "压缩");
+        ExtractButton.ToolTip = loc.Get("HelloZip/Toolbar.Extract", "解压");
         TestButton.ToolTip = loc.Get("HelloZip/Toolbar.Test", "测试");
         DeleteButton.ToolTip = loc.Get("HelloZip/Toolbar.Delete", "删除");
-        OptionsButton.ToolTip = loc.Get("HelloZip/Toolbar.Options", "选项");
+        OptionsButton.ToolTip = loc.Get("HelloZip/Toolbar.Options", "设置");
         EmptyStateText.Text = loc.Get("HelloZip/FileList.Empty", "此文件夹为空");
         var isEn = loc.IsEnglish;
         foreach (var item in HelloZip.Core.Settings.HelloZipDefaults.ContextMenuCatalog)
@@ -1169,7 +1169,5 @@ public partial class MainWindow
             _moreCombineMenuItem.Header = LocalizationService.T("Main.MoreCombine", "合并分卷...");
         if (_moreShortcutsMenuItem is not null)
             _moreShortcutsMenuItem.Header = LocalizationService.T("Main.MoreShortcuts", "快捷键帮助");
-        if (_moreOptionsMenuItem is not null)
-            _moreOptionsMenuItem.Header = LocalizationService.T("Main.MoreOptions", "选项...");
     }
 }

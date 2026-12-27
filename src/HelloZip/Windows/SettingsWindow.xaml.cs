@@ -259,8 +259,6 @@ public partial class SettingsWindow : Window
             }
 
             // 1: 外观
-            ShowRealIconsCheck.IsChecked = _working.ShowRealFileIcons;
-            ShowTypeColumnCheck.IsChecked = _working.ShowTypeColumn;
             SizeUnitCombo.SelectedItem = SizeUnitCombo.ItemsSource.Cast<Choice>().FirstOrDefault(c => c.Value == _working.FileSizeUnit.ToString())
                                          ?? SizeUnitCombo.ItemsSource.Cast<Choice>().First();
             var wantedLang = NormalizeSelectableLanguage(_working.Language);
@@ -389,7 +387,7 @@ public partial class SettingsWindow : Window
             MessageDialog.Error(
                 this,
                 LocalizationService.F("Settings.OpenWinSettingsFailed", "无法打开 Windows 设置：{0}", ex.Message),
-                LocalizationService.T("Settings.Title", "选项"));
+                LocalizationService.T("Settings.Title", "设置"));
         }
     }
 
@@ -731,8 +729,6 @@ public partial class SettingsWindow : Window
         updated.SmartExtractGroupIntoFolder = _smartGroup;
         updated.ContextMenuMask = _contextMenuMask;
 
-        updated.ShowRealFileIcons = ShowRealIconsCheck.IsChecked == true;
-        updated.ShowTypeColumn = ShowTypeColumnCheck.IsChecked == true;
         updated.FileSizeUnit = uint.TryParse((SizeUnitCombo.SelectedItem as Choice)?.Value, out var unit) ? unit : 0;
         updated.Language = (LanguageCombo.SelectedItem as MutableChoice)?.Value ?? string.Empty;
         updated.FontFamily = GetSelectedFontFamilySpec();
@@ -777,7 +773,7 @@ public partial class SettingsWindow : Window
             MessageDialog.Error(
                 this,
                 LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"),
-                LocalizationService.T("Settings.Title", "选项"));
+                LocalizationService.T("Settings.Title", "设置"));
             return false;
         }
         _working = _session.Settings.Clone();

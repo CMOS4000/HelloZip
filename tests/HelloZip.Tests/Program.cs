@@ -81,6 +81,7 @@ internal static class Program
         Run("Archive session controller async open retries credentials at most three times", ArchiveSessionControllerAsyncOpenRetries);
         Run("MainWindow async archive open prompts for passwords on the UI thread", MainWindowAsyncOpenPromptsOnUiThread);
         Run("MainWindow More menu and shortcut help contracts", MoreMenuAndShortcutHelpContracts);
+        Run("MainWindow toolbar structure contract", MainWindowToolbarStructureContract);
         Run("Theme and XAML accessibility contracts", AccessibilityStyleContracts);
         Run("Localization keys used by code and XAML exist in both resw files", LocalizationKeysConsistent);
         Run("Code fallbacks match zh-Hans resources and retired keys stay removed", CodeFallbackTextsMatchZhHans);
@@ -397,11 +398,11 @@ internal static class Program
             }
         }
         service.Apply("en");
-        Equal("Add", service.Get("HelloZip/Toolbar.Add", string.Empty), "English toolbar Add");
+        Equal("Compress", service.Get("HelloZip/Toolbar.Add", string.Empty), "English toolbar Add");
         Equal("This folder is empty", service.Get("HelloZip/FileList.Empty", string.Empty), "English empty state");
         Equal("Modified", service.Get("HelloZip/FileList.ModifiedHeader", string.Empty), "English modified header");
         service.Apply("zh-Hans");
-        Equal("添加", service.Get("HelloZip/Toolbar.Add", string.Empty), "Chinese toolbar Add");
+        Equal("压缩", service.Get("HelloZip/Toolbar.Add", string.Empty), "Chinese toolbar Add");
         Equal("此文件夹为空", service.Get("HelloZip/FileList.Empty", string.Empty), "Chinese empty state");
         Equal("修改时间", service.Get("HelloZip/FileList.ModifiedHeader", string.Empty), "Chinese modified header");
         Equal("fallback-value", service.Get("__missing_key__", "fallback-value"), "missing key still falls back");
@@ -3976,12 +3977,14 @@ internal static class Program
             foreach (var required in new[]
                      {
                          "rename", "newfolder", "copy", "cut", "paste", "hash", "properties",
-                         "split", "combine", "shortcuts", "options",
+                         "split", "combine", "shortcuts",
                      })
             {
                 Check(keys.Contains(required), "More menu must contain the '" + required + "' action");
                 Check(window.MoreMenuItem(required) is not null, "More menu exposes item '" + required + "'");
             }
+            Check(!keys.Contains("options") && window.MoreMenuItem("options") is null,
+                "More menu must not duplicate the Settings entry with an options item");
 
             // The right-click visibility mask must not hide the More menu entries.
             session.Settings.ContextMenuMask = 0;
@@ -3991,7 +3994,6 @@ internal static class Program
             updateMenuStates.Invoke(window, null);
             foreach (var key in keys)
                 Equal(Visibility.Visible, window.MoreMenuItem(key)!.Visibility, "More menu item '" + key + "' stays visible with a zero context mask");
-            Check(window.MoreMenuItem("options")!.IsEnabled, "More/options is always enabled");
             Check(window.MoreMenuItem("shortcuts")!.IsEnabled, "More/shortcuts is always enabled");
             Check(window.MoreMenuItem("split")!.IsEnabled, "More/split is enabled while browsing the file system");
             Check(window.MoreMenuItem("combine")!.IsEnabled, "More/combine is enabled while browsing the file system");
@@ -4015,6 +4017,57 @@ internal static class Program
             window.Close();
             SynchronizationContext.SetSynchronizationContext(previousContext);
         }
+    }
+
+    private static void MainWindowToolbarStructureContract()
+    {
+        var root = FindRepoRoot();
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine(new[] { root }.Concat(parts).ToArray()));
+        var xaml = Read("src", "HelloZip", "MainWindow.xaml");
+        var theme = Read("src", "HelloZip", "Themes", "Theme.xaml");
+
+        Check(theme.Contains("<Style x:Key=\"ToolbarLabelButtonStyle\" TargetType=\"Button\" BasedOn=\"{StaticResource ToolbarButtonStyle}\">",
+                StringComparison.Ordinal),
+            "Theme.xaml must define ToolbarLabelButtonStyle based on ToolbarButtonStyle");
+        var labelStyle = System.Text.RegularExpressions.Regex.Match(
+            theme, "<Style x:Key=\"ToolbarLabelButtonStyle\"[^>]*>(?<body>.*?)</Style>",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+        Check(labelStyle.Success && labelStyle.Groups["body"].Value.Contains("<Setter Property=\"Width\" Value=\"Auto\"", StringComparison.Ordinal),
+            "ToolbarLabelButtonStyle must auto-size labeled toolbar buttons");
+
+        var leftStart = xaml.IndexOf("<StackPanel Grid.Column=\"0\" Orientation=\"Horizontal\"", StringComparison.Ordinal);
+        var rightStart = xaml.IndexOf("<StackPanel Grid.Column=\"2\" Orientation=\"Horizontal\"", StringComparison.Ordinal);
+        Check(leftStart >= 0 && rightStart > leftStart, "toolbar must have left Grid.Column=0 and right Grid.Column=2 StackPanels");
+        var rightEnd = xaml.IndexOf("</Grid>", rightStart, StringComparison.Ordinal);
+        var left = xaml.Substring(leftStart, rightStart - leftStart);
+        var right = xaml.Substring(rightStart, rightEnd - rightStart);
+
+        foreach (var (name, tooltipKey) in new[]
+                 {
+                     ("AddButton", "Toolbar.Add"), ("ExtractButton", "Toolbar.Extract"),
+                     ("TestButton", "Toolbar.Test"), ("DeleteButton", "Toolbar.Delete"),
+                 })
+        {
+            var button = System.Text.RegularExpressions.Regex.Match(
+                left, "<Button[^>]*x:Name=\"" + name + "\"[^>]*>", System.Text.RegularExpressions.RegexOptions.Singleline);
+            Check(button.Success, name + " must be in the left toolbar group");
+            Check(button.Value.Contains("Style=\"{StaticResource ToolbarLabelButtonStyle}\"", StringComparison.Ordinal),
+                name + " must use ToolbarLabelButtonStyle");
+            Check(!button.Value.Contains("Width=\"46\"", StringComparison.Ordinal),
+                name + " must not override Width inline");
+            Check(left.Contains("Text=\"{DynamicResource Loc." + tooltipKey + "}\"", StringComparison.Ordinal),
+                name + " must show the localized " + tooltipKey + " label");
+        }
+
+        var badgeIndex = right.IndexOf("x:Name=\"ArchiveModeBadge\"", StringComparison.Ordinal);
+        var optionsIndex = right.IndexOf("x:Name=\"OptionsButton\"", StringComparison.Ordinal);
+        var moreIndex = right.IndexOf("x:Name=\"MoreButton\"", StringComparison.Ordinal);
+        Check(badgeIndex >= 0 && optionsIndex > badgeIndex && moreIndex > optionsIndex,
+            "right toolbar group must order ArchiveModeBadge, OptionsButton, MoreButton");
+        Check(right.Contains("Text=\"&#xE713;\"", StringComparison.Ordinal),
+            "OptionsButton must keep the gear icon");
+        Check(right.Contains("{DynamicResource Loc.Toolbar.Options}", StringComparison.Ordinal),
+            "OptionsButton must use the Settings label");
     }
 
     private static void AccessibilityStyleContracts()
@@ -5705,20 +5758,20 @@ internal static class Program
         {
             using var session = new AppSession(new SimulatedReadOnlyRegistryBackend(new InMemoryRegistryBackend()));
             window = new SettingsWindow(null!, session);
-            var before = window.ShowTypeColumnCheck.IsChecked;
-            window.ShowTypeColumnCheck.IsChecked = !before;
-            Check(window.ShowTypeColumnCheck.IsChecked == before,
+            var before = window.CascadedExplorerMenuCheck.IsChecked;
+            window.CascadedExplorerMenuCheck.IsChecked = !before;
+            Check(window.CascadedExplorerMenuCheck.IsChecked == before,
                 "a failed settings save rolls the changed control back to the persisted value");
-            Equal(before, session.Settings.ShowTypeColumn, "a failed save leaves the session settings unchanged");
+            Equal(before, session.Settings.CascadedExplorerMenu, "a failed save leaves the session settings unchanged");
             Check(!session.LastPersistResult.Succeeded, "the failed save records a non-success result");
             Equal(1, errors.Count, "the first failed save reports an error");
             Equal(LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"), errors[0].Message,
                 "the save failure uses the localized Settings.SaveFailed message");
-            Equal(LocalizationService.T("Settings.Title", "选项"), errors[0].Title, "the save failure uses the settings title");
+            Equal(LocalizationService.T("Settings.Title", "设置"), errors[0].Title, "the save failure uses the settings title");
 
-            window.ShowTypeColumnCheck.IsChecked = !before;
+            window.CascadedExplorerMenuCheck.IsChecked = !before;
             Equal(2, errors.Count, "a second failed save reports again instead of being suppressed");
-            Check(window.ShowTypeColumnCheck.IsChecked == before, "the second failure also rolls the control back");
+            Check(window.CascadedExplorerMenuCheck.IsChecked == before, "the second failure also rolls the control back");
 
             window.WorkPathBox.Text = @"C:\temp\unsaved-work-folder";
             var closing = new System.ComponentModel.CancelEventArgs();

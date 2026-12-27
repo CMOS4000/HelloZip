@@ -202,7 +202,7 @@ public partial class MainWindow
     }
 
     private void AddButton_Click(object sender, RoutedEventArgs e)
-        => _ = ExecuteSafeAsync(AddSelectedToArchiveAsync, LocalizationService.T("Common.Add", "添加"));
+        => _ = ExecuteSafeAsync(AddSelectedToArchiveAsync, LocalizationService.T("Toolbar.Add", "压缩"));
 
     private async Task AddSelectedToArchiveAsync()
     {
@@ -214,7 +214,7 @@ public partial class MainWindow
             : (Directory.GetParent(_currentDirectory) is null ? [] : new List<string> { _currentDirectory });
         if (paths.Count == 0)
         {
-            MessageDialog.Info(this, LocalizationService.T("Cmd.AddSelectFirst", "请先选择要压缩的文件或文件夹。"), LocalizationService.T("Common.Add", "添加"));
+            MessageDialog.Info(this, LocalizationService.T("Cmd.AddSelectFirst", "请先选择要压缩的文件或文件夹。"), LocalizationService.T("Toolbar.Add", "压缩"));
             return;
         }
         await AddToArchivePathsAsync(paths);
@@ -224,12 +224,12 @@ public partial class MainWindow
     {
         if (_engine is null)
         {
-            MessageDialog.Error(DialogOwner, _session.EngineError ?? LocalizationService.T("Common.EngineNotReady", "7z.dll 引擎尚未就绪。"), LocalizationService.T("Common.Add", "添加"));
+            MessageDialog.Error(DialogOwner, _session.EngineError ?? LocalizationService.T("Common.EngineNotReady", "7z.dll 引擎尚未就绪。"), LocalizationService.T("Toolbar.Add", "压缩"));
             return;
         }
         if (paths.Count == 0 || paths.Any(path => !File.Exists(path) && !Directory.Exists(path)))
         {
-            MessageDialog.Error(DialogOwner, LocalizationService.T("Cmd.InputMissing", "部分输入路径不存在。"), LocalizationService.T("Common.Add", "添加"));
+            MessageDialog.Error(DialogOwner, LocalizationService.T("Cmd.InputMissing", "部分输入路径不存在。"), LocalizationService.T("Toolbar.Add", "压缩"));
             return;
         }
         var dialog = new CreateArchiveWindow(DialogOwner, _session, paths);
@@ -948,9 +948,9 @@ public partial class MainWindow
         if (!FileSelectionRules.CanExtractOrTest(ViewMode.FileSystem, SelectionInfos(selected)))
         {
             if (selected.Count == 0)
-                MessageDialog.Info(this, LocalizationService.T("Cmd.ExtractSelectFirst", "请先打开一个压缩包，或选择要解压的压缩包文件。"), LocalizationService.T("Toolbar.Extract", "提取"));
+                MessageDialog.Info(this, LocalizationService.T("Cmd.ExtractSelectFirst", "请先打开一个压缩包，或选择要解压的压缩包文件。"), LocalizationService.T("Toolbar.Extract", "解压"));
             else
-                MessageDialog.Info(this, LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持提取一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"), LocalizationService.T("Toolbar.Extract", "提取"));
+                MessageDialog.Info(this, LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持提取一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"), LocalizationService.T("Toolbar.Extract", "解压"));
             return;
         }
         if (await OpenArchiveWithPromptAsync(selected[0].FullPath).ConfigureAwait(true))
@@ -997,7 +997,7 @@ public partial class MainWindow
         var indices = SelectedArchiveIndices();
         if (indices is { Count: 0 })
         {
-            MessageDialog.Info(DialogOwner, LocalizationService.T("Cmd.NoExtractableItems", "所选项目没有可提取的文件。"), LocalizationService.T("Toolbar.Extract", "提取"));
+            MessageDialog.Info(DialogOwner, LocalizationService.T("Cmd.NoExtractableItems", "所选项目没有可提取的文件。"), LocalizationService.T("Toolbar.Extract", "解压"));
             return;
         }
         // Do not pre-prompt for a password here: an unverified entry from a pre-prompt would be
@@ -2084,7 +2084,7 @@ public partial class MainWindow
     }
 
     private void OptionsButton_Click(object sender, RoutedEventArgs e)
-        => ExecuteExclusive(OptionsButtonCore, LocalizationService.T("Toolbar.Options", "选项"));
+        => ExecuteExclusive(OptionsButtonCore, LocalizationService.T("Toolbar.Options", "设置"));
 
     private void MoreShortcuts_Click(object sender, RoutedEventArgs e) => ShowShortcutHelp();
 

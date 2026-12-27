@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <root>
   <!-- Original 10 keys preserved verbatim for test compatibility -->
-  <data name="Toolbar.Add" xml:space="preserve"><value>Add</value></data>
+  <data name="Toolbar.Add" xml:space="preserve"><value>Compress</value></data>
   <data name="Toolbar.Extract" xml:space="preserve"><value>Extract</value></data>
   <data name="Toolbar.Test" xml:space="preserve"><value>Test</value></data>
   <data name="Toolbar.Delete" xml:space="preserve"><value>Delete</value></data>
-  <data name="Toolbar.Options" xml:space="preserve"><value>Options</value></data>
-  <data name="Toolbar.Hash" xml:space="preserve"><value>Hash</value></data>
+  <data name="Toolbar.Options" xml:space="preserve"><value>Settings</value></data>
+  <data name="Toolbar.Hash" xml:space="preserve"><value>File hashes</value></data>
   <data name="FileList.Empty" xml:space="preserve"><value>This folder is empty</value></data>
   <data name="FileList.AccessibleName" xml:space="preserve"><value>File list</value></data>
   <data name="FileList.NameHeader" xml:space="preserve"><value>Name</value></data>
@@ -102,7 +102,6 @@
   <data name="Main.MoreSplit" xml:space="preserve"><value>Split file...</value></data>
   <data name="Main.MoreCombine" xml:space="preserve"><value>Combine volumes...</value></data>
   <data name="Main.MoreShortcuts" xml:space="preserve"><value>Keyboard shortcuts</value></data>
-  <data name="Main.MoreOptions" xml:space="preserve"><value>Options...</value></data>
   <data name="Main.ShortcutHelpTitle" xml:space="preserve"><value>Keyboard shortcuts</value></data>
   <data name="Main.ShortcutHelpBody" xml:space="preserve"><value>F1  Show keyboard shortcuts
 F2  Rename
@@ -351,7 +350,7 @@ Continue?</value></data>
   <data name="Tool.DiffLaunchFailed" xml:space="preserve"><value>Unable to launch diff tool: {0}</value></data>
 
   <!-- Settings window -->
-  <data name="Settings.Title" xml:space="preserve"><value>Options</value></data>
+  <data name="Settings.Title" xml:space="preserve"><value>Settings</value></data>
   <data name="Settings.NavGeneral" xml:space="preserve"><value>General</value></data>
   <data name="Settings.NavAppearance" xml:space="preserve"><value>Appearance</value></data>
   <data name="Settings.NavCompress" xml:space="preserve"><value>Compression &amp; Passwords</value></data>
@@ -391,8 +390,6 @@ Continue?</value></data>
   <data name="Settings.MenuHash" xml:space="preserve"><value>File hashes</value></data>
   <data name="Settings.MenuProperties" xml:space="preserve"><value>Properties / Archive info</value></data>
   <data name="Settings.FileListTitle" xml:space="preserve"><value>File list</value></data>
-  <data name="Settings.ShowRealIcons" xml:space="preserve"><value>Show real file icons</value></data>
-  <data name="Settings.ShowTypeColumn" xml:space="preserve"><value>Show "Type" column</value></data>
   <data name="Settings.SizeUnitLabel" xml:space="preserve"><value>File size unit</value></data>
   <data name="Settings.LanguageTitle" xml:space="preserve"><value>Language</value></data>
   <data name="Settings.LanguageDesc" xml:space="preserve"><value>Applies immediately (Simplified Chinese and English)</value></data>

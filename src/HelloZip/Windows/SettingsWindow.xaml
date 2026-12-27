@@ -197,11 +197,6 @@
                             <Border Style="{StaticResource SettingsCardStyle}">
                                 <StackPanel>
                                     <TextBlock Text="{DynamicResource Loc.Settings.FileListTitle}" Style="{StaticResource SettingsCardTitleStyle}" />
-                                    <CheckBox x:Name="ShowRealIconsCheck" Content="{DynamicResource Loc.Settings.ShowRealIcons}" Style="{StaticResource SettingsCheckBoxStyle}"
-                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
-                                    <CheckBox x:Name="ShowTypeColumnCheck" Content="{DynamicResource Loc.Settings.ShowTypeColumn}" Style="{StaticResource SettingsCheckBoxStyle}"
-                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
-                                    <Border Style="{StaticResource SettingsCardDividerStyle}" />
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />

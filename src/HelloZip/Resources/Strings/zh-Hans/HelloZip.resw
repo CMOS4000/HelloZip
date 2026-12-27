@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <root>
   <!-- Original 10 keys preserved verbatim for test compatibility -->
-  <data name="Toolbar.Add" xml:space="preserve"><value>添加</value></data>
-  <data name="Toolbar.Extract" xml:space="preserve"><value>提取</value></data>
+  <data name="Toolbar.Add" xml:space="preserve"><value>压缩</value></data>
+  <data name="Toolbar.Extract" xml:space="preserve"><value>解压</value></data>
   <data name="Toolbar.Test" xml:space="preserve"><value>测试</value></data>
   <data name="Toolbar.Delete" xml:space="preserve"><value>删除</value></data>
-  <data name="Toolbar.Options" xml:space="preserve"><value>选项</value></data>
+  <data name="Toolbar.Options" xml:space="preserve"><value>设置</value></data>
   <data name="Toolbar.Hash" xml:space="preserve"><value>哈希校验</value></data>
   <data name="FileList.Empty" xml:space="preserve"><value>此文件夹为空</value></data>
   <data name="FileList.AccessibleName" xml:space="preserve"><value>文件列表</value></data>
@@ -102,7 +102,6 @@
   <data name="Main.MoreSplit" xml:space="preserve"><value>分卷文件...</value></data>
   <data name="Main.MoreCombine" xml:space="preserve"><value>合并分卷...</value></data>
   <data name="Main.MoreShortcuts" xml:space="preserve"><value>快捷键帮助</value></data>
-  <data name="Main.MoreOptions" xml:space="preserve"><value>选项...</value></data>
   <data name="Main.ShortcutHelpTitle" xml:space="preserve"><value>快捷键帮助</value></data>
   <data name="Main.ShortcutHelpBody" xml:space="preserve"><value>F1  显示快捷键帮助
 F2  重命名
@@ -351,7 +350,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Tool.DiffLaunchFailed" xml:space="preserve"><value>无法启动文件比较工具：{0}</value></data>
 
   <!-- Settings window -->
-  <data name="Settings.Title" xml:space="preserve"><value>选项</value></data>
+  <data name="Settings.Title" xml:space="preserve"><value>设置</value></data>
   <data name="Settings.NavGeneral" xml:space="preserve"><value>常规</value></data>
   <data name="Settings.NavAppearance" xml:space="preserve"><value>外观</value></data>
   <data name="Settings.NavCompress" xml:space="preserve"><value>压缩与密码</value></data>
@@ -391,8 +390,6 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.MenuHash" xml:space="preserve"><value>哈希校验</value></data>
   <data name="Settings.MenuProperties" xml:space="preserve"><value>属性 / 压缩包信息</value></data>
   <data name="Settings.FileListTitle" xml:space="preserve"><value>文件列表</value></data>
-  <data name="Settings.ShowRealIcons" xml:space="preserve"><value>显示真实文件图标</value></data>
-  <data name="Settings.ShowTypeColumn" xml:space="preserve"><value>显示“类型”列</value></data>
   <data name="Settings.SizeUnitLabel" xml:space="preserve"><value>文件大小单位</value></data>
   <data name="Settings.LanguageTitle" xml:space="preserve"><value>界面语言</value></data>
   <data name="Settings.LanguageDesc" xml:space="preserve"><value>切换后即时生效（当前完整支持简体中文与英语）</value></data>

@@ -124,7 +124,6 @@ public partial class MainWindow : Window, IDisposable
     private MenuItem? _moreSplitMenuItem;
     private MenuItem? _moreCombineMenuItem;
     private MenuItem? _moreShortcutsMenuItem;
-    private MenuItem? _moreOptionsMenuItem;
     private ContextMenu? _moreMenu;
     private string _currentDirectory = string.Empty;
     private string _sortKey = "Name";
@@ -260,7 +259,6 @@ public partial class MainWindow : Window, IDisposable
             "split" => _moreSplitMenuItem,
             "combine" => _moreCombineMenuItem,
             "shortcuts" => _moreShortcutsMenuItem,
-            "options" => _moreOptionsMenuItem,
             _ => null,
         };
     }
@@ -661,10 +659,8 @@ public partial class MainWindow : Window, IDisposable
         menu.Items.Add(_moreCombineMenuItem);
         menu.Items.Add(new Separator());
         _moreShortcutsMenuItem = AddAction("shortcuts", "Main.MoreShortcuts", "快捷键帮助", MoreShortcuts_Click, "F1");
-        _moreOptionsMenuItem = AddAction("options", "Main.MoreOptions", "选项...", OptionsButton_Click);
-        // These two are always enabled; keep them out of the catalog-driven enable loop.
+        // Always enabled; keep it out of the catalog-driven enable loop.
         _moreItems.Remove("shortcuts");
-        _moreItems.Remove("options");
         _moreMenu = menu;
         MoreButton.ContextMenu = menu;
     }
@@ -813,7 +809,7 @@ public partial class MainWindow : Window, IDisposable
         => MessageDialog.Error(
             DialogOwner,
             LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"),
-            LocalizationService.T("Settings.Title", "选项"));
+            LocalizationService.T("Settings.Title", "设置"));
 
     private FileSystemListOptions CaptureFileSystemListOptions()
         => new(
