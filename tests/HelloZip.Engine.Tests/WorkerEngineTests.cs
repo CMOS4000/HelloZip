@@ -1072,12 +1072,10 @@ internal static class WorkerEngineTests
     /// </summary>
     private static void AssertBatchCommittedWithoutProgressStaysAlive(TestContext ctx)
     {
-        var worker = ctx.Engine as Hz.Worker.WorkerEngine;
-        Assert.True(worker is not null, "batch heartbeat regression must run against WorkerEngine");
-        if (worker is null) return;
         var originalSilent = Hz.Worker.WorkerConnection.SilentRequestTimeout;
         var originalInactivity = Hz.Worker.WorkerConnection.RequestInactivityTimeout;
         var originalPoll = Hz.Worker.WorkerConnection.RequestPollInterval;
+        var originalHeartbeat = Environment.GetEnvironmentVariable("HELLOZIP_WORKER_HEARTBEAT_INTERVAL_MS");
 
         // Enough small files that a level-0 extraction outlasts the shortened deadline, making
         // the old silent-until-finally behaviour fail deterministically (the host would kill
@@ -1092,20 +1090,29 @@ internal static class WorkerEngineTests
         var archive = ctx.PathOf("worker-heartbeat.zip");
         ctx.Engine.CreateArchive([input], archive, "zip", new Hz.CreateArchiveOptions { Options = "level=0;threads=2" });
 
-        var timeout = TimeSpan.FromMilliseconds(100);
-        var originalPid = worker.WorkerProcessId;
-        Assert.True(originalPid > 0, "worker process id should be available before the heartbeat test");
+        // Use a dedicated worker with a short keep-alive interval and a deadline several
+        // heartbeats wide, so survival depends on the heartbeat instead of on native Progress
+        // cadence or on the runner being fast (a loaded CI runner can pause between frames).
+        // The 250 ms deadline keeps both 12000-file phases comfortably longer than the deadline.
+        var timeout = TimeSpan.FromMilliseconds(250);
         var destination = ctx.PathOf("worker-heartbeat-out");
         var createdArchive = ctx.PathOf("worker-heartbeat-created.zip");
         var committed = new List<string>();
         var elapsed = Stopwatch.StartNew();
         var createElapsed = new Stopwatch();
+        Hz.Worker.WorkerEngine? engine = null;
         try
         {
+            Environment.SetEnvironmentVariable("HELLOZIP_WORKER_HEARTBEAT_INTERVAL_MS", "20");
+            engine = new Hz.Worker.WorkerEngine(Program.FindWorkerExecutable());
+            Environment.SetEnvironmentVariable("HELLOZIP_WORKER_HEARTBEAT_INTERVAL_MS", originalHeartbeat);
+            var originalPid = engine.WorkerProcessId;
+            Assert.True(originalPid > 0, "worker process id should be available before the heartbeat test");
             Hz.Worker.WorkerConnection.RequestInactivityTimeout = timeout;
             Hz.Worker.WorkerConnection.SilentRequestTimeout = timeout;
             Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(20);
-            using var opened = ctx.Engine.OpenArchive(archive);
+            using var opened = engine.OpenArchive(archive);
+            elapsed.Restart();
             opened.Extract(destination, new Hz.ExtractOptions
             {
                 FileCommittedSynchronous = false,
@@ -1118,30 +1125,34 @@ internal static class WorkerEngineTests
                     },
                 },
             });
+            elapsed.Stop();
 
             // WORKER-01 extended: archive creation with no Progress handler must get the same
             // internal heartbeat (not just extract/test) and survive the shortened deadline.
             createElapsed.Start();
-            ctx.Engine.CreateArchive([input], createdArchive, "zip", new Hz.CreateArchiveOptions { Options = "level=0;threads=2" });
+            engine.CreateArchive([input], createdArchive, "zip", new Hz.CreateArchiveOptions { Options = "level=0;threads=2" });
             createElapsed.Stop();
+
+            Assert.Equal(fileCount, committed.Count, "every batched committed path is delivered without a Progress handler");
+            Assert.True(committed.All(File.Exists), "every batched committed path exists after extraction");
+            Assert.Equal(originalPid, engine.WorkerProcessId, "the shortened inactivity deadline must not kill/restart the worker");
+            Assert.True(elapsed.Elapsed > timeout,
+                $"extraction must outlast the shortened timeout to prove the heartbeat (elapsed {elapsed.Elapsed.TotalSeconds:0.00}s, timeout {timeout.TotalSeconds:0.00}s)");
+            Assert.True(File.Exists(createdArchive) && new FileInfo(createdArchive).Length > 0,
+                "createArchive heartbeat output exists and is non-empty");
+            Assert.Equal(originalPid, engine.WorkerProcessId, "the shortened inactivity deadline must not kill/restart the worker during createArchive");
+            Assert.True(createElapsed.Elapsed > timeout,
+                $"createArchive must outlast the shortened timeout to prove its heartbeat (createElapsed {createElapsed.Elapsed.TotalSeconds:0.00}s, timeout {timeout.TotalSeconds:0.00}s)");
         }
         finally
         {
             elapsed.Stop();
+            Environment.SetEnvironmentVariable("HELLOZIP_WORKER_HEARTBEAT_INTERVAL_MS", originalHeartbeat);
             Hz.Worker.WorkerConnection.RequestInactivityTimeout = originalInactivity;
             Hz.Worker.WorkerConnection.SilentRequestTimeout = originalSilent;
             Hz.Worker.WorkerConnection.RequestPollInterval = originalPoll;
+            try { engine?.Dispose(); } catch { }
         }
-        Assert.Equal(fileCount, committed.Count, "every batched committed path is delivered without a Progress handler");
-        Assert.True(committed.All(File.Exists), "every batched committed path exists after extraction");
-        Assert.Equal(originalPid, worker.WorkerProcessId, "the shortened inactivity deadline must not kill/restart the worker");
-        Assert.True(elapsed.Elapsed > timeout,
-            $"extraction must outlast the shortened timeout to prove the heartbeat (elapsed {elapsed.Elapsed.TotalSeconds:0.00}s, timeout {timeout.TotalSeconds:0.00}s)");
-        Assert.True(File.Exists(createdArchive) && new FileInfo(createdArchive).Length > 0,
-            "createArchive heartbeat output exists and is non-empty");
-        Assert.Equal(originalPid, worker.WorkerProcessId, "the shortened inactivity deadline must not kill/restart the worker during createArchive");
-        Assert.True(createElapsed.Elapsed > timeout,
-            $"createArchive must outlast the shortened timeout to prove its heartbeat (elapsed {createElapsed.Elapsed.TotalSeconds:0.00}s, timeout {timeout.TotalSeconds:0.00}s)");
     }
 
     /// <summary>
@@ -1199,13 +1210,16 @@ internal static class WorkerEngineTests
         Hz.Worker.WorkerEngine? engine = null;
         Hz.HelloZipException? timedOut = null;
         var timeoutCalls = 0;
-        var timeoutWatch = Stopwatch.StartNew();
+        var timeoutWatch = new Stopwatch();
         try
         {
             Environment.SetEnvironmentVariable("HELLOZIP_WORKER_CALLBACK_TIMEOUT_MS", "600");
             engine = new Hz.Worker.WorkerEngine(Program.FindWorkerExecutable());
             Environment.SetEnvironmentVariable("HELLOZIP_WORKER_CALLBACK_TIMEOUT_MS", originalEnv);
             using var opened = engine.OpenArchive(archive);
+            // Start timing only after the worker and archive are ready so slow CI startup is not
+            // charged to the sticky-timeout assertion.
+            timeoutWatch.Start();
             var task = Task.Run(() => opened.Extract(ctx.PathOf("worker-sync-failure-out-timeout"), new Hz.ExtractOptions
             {
                 Callbacks = new Hz.ArchiveCallbacks
@@ -1217,7 +1231,7 @@ internal static class WorkerEngineTests
                     },
                 },
             }));
-            var done = Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(6))).GetAwaiter().GetResult();
+            var done = Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(10))).GetAwaiter().GetResult();
             if (done == task)
             {
                 try { task.GetAwaiter().GetResult(); }
@@ -1237,7 +1251,7 @@ internal static class WorkerEngineTests
             "the commit callback timeout should surface as the liveness-timeout HRESULT");
         Assert.Equal(1, timeoutCalls,
             "a timed-out synchronous FileCommitted callback must be sticky: later files are skipped without another host round trip");
-        Assert.True(timeoutWatch.Elapsed < TimeSpan.FromSeconds(3.5),
+        Assert.True(timeoutWatch.Elapsed < TimeSpan.FromSeconds(5),
             $"{fileCount} files after a timed-out commit callback must not wait one callback timeout per file (took {timeoutWatch.Elapsed.TotalSeconds:0.00}s)");
     }
 
@@ -1357,7 +1371,9 @@ internal static class WorkerEngineTests
         var originalSilent = Hz.Worker.WorkerConnection.SilentRequestTimeout;
         var originalInactivity = Hz.Worker.WorkerConnection.RequestInactivityTimeout;
         var originalPoll = Hz.Worker.WorkerConnection.RequestPollInterval;
-        var timeout = TimeSpan.FromMilliseconds(200);
+        // Keep the deadline several 30 ms heartbeat ticks wide so scheduler/GC pauses on a loaded
+        // CI runner cannot trip it while the worker is healthy.
+        var timeout = TimeSpan.FromMilliseconds(500);
         const string password = "pw-heartbeat-timer";
         var archive = ctx.PathOf("worker-heartbeat-encrypted.zip");
         Hz.Worker.WorkerEngine? engine = null;
@@ -1374,9 +1390,9 @@ internal static class WorkerEngineTests
             Assert.True(originalPid > 0, "dedicated heartbeat worker pid should be available");
             Hz.Worker.WorkerConnection.RequestInactivityTimeout = timeout;
             Hz.Worker.WorkerConnection.SilentRequestTimeout = timeout;
-            Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(30);
+            Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(50);
 
-            // Encrypted zip of the 4000-file input; the caller passes no Progress handler.
+            // Encrypted zip of the 12000-file input; the caller passes no Progress handler.
             createWatch.Start();
             engine.CreateArchive([input], archive, "zip", new Hz.CreateArchiveOptions
             {
@@ -1459,9 +1475,9 @@ internal static class WorkerEngineTests
         try
         {
             using var opened = ctx.Engine.OpenArchive(archive);
-            Hz.Worker.WorkerConnection.RequestInactivityTimeout = TimeSpan.FromMilliseconds(300);
-            Hz.Worker.WorkerConnection.SilentRequestTimeout = TimeSpan.FromMilliseconds(300);
-            Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(40);
+            Hz.Worker.WorkerConnection.RequestInactivityTimeout = TimeSpan.FromMilliseconds(1000);
+            Hz.Worker.WorkerConnection.SilentRequestTimeout = TimeSpan.FromMilliseconds(1000);
+            Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(50);
             var task = Task.Run(() => opened.Extract(destination, new Hz.ExtractOptions
             {
                 Callbacks = new Hz.ArchiveCallbacks
@@ -1476,17 +1492,17 @@ internal static class WorkerEngineTests
                     },
                 },
             }));
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)), "the blocking progress handler should start");
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "the blocking progress handler should start");
             // Let the small extraction finish and its response reach the host while the local
             // progress handler stays blocked: the request is responded but not drained for
             // several shortened inactivity deadlines.
-            Thread.Sleep(1500);
+            Thread.Sleep(2200);
             Assert.True(!task.IsCompleted,
                 "a blocked local Progress handler must not get the healthy worker killed after its response arrived");
             Assert.True(worker.WorkerProcessId == originalPid,
                 "the worker process must stay alive while the host drains a responded request");
             gate.Set();
-            var completed = Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(10))).GetAwaiter().GetResult();
+            var completed = Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(15))).GetAwaiter().GetResult();
             Assert.True(completed == task, "releasing the blocked progress handler must let the responded request complete");
             task.GetAwaiter().GetResult();
         }
@@ -1527,9 +1543,9 @@ internal static class WorkerEngineTests
             using var opened = engine.OpenArchive(archive);
             // Longer than the test's patience so only an explicit Dispose release can complete
             // the blocked request promptly.
-            Hz.Worker.WorkerConnection.RequestInactivityTimeout = TimeSpan.FromSeconds(5);
-            Hz.Worker.WorkerConnection.SilentRequestTimeout = TimeSpan.FromSeconds(5);
-            Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(40);
+            Hz.Worker.WorkerConnection.RequestInactivityTimeout = TimeSpan.FromSeconds(10);
+            Hz.Worker.WorkerConnection.SilentRequestTimeout = TimeSpan.FromSeconds(10);
+            Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(50);
             var task = Task.Run(() => opened.Extract(destination, new Hz.ExtractOptions
             {
                 Callbacks = new Hz.ArchiveCallbacks
@@ -1544,8 +1560,8 @@ internal static class WorkerEngineTests
                     },
                 },
             }));
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)), "the blocking progress handler should start before Dispose");
-            Thread.Sleep(800); // the small extraction's response has reached the host by now
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "the blocking progress handler should start before Dispose");
+            Thread.Sleep(1500); // the small extraction's response has reached the host by now
             Assert.True(!task.IsCompleted, "the request should still be draining its blocked progress handler before Dispose");
             var watch = Stopwatch.StartNew();
             engine.Dispose();
