@@ -1003,11 +1003,9 @@ public partial class MainWindow
             ShowSettingsSaveFailed();
     }
 
-    private void ApplyColumnOrder()
+    private static List<int> NormalizeColumnIds(string? columnOrder, bool showTypeColumn)
     {
-        if (DetailsGridView is null)
-            return;
-        var raw = _session.Settings.ColumnOrder ?? "0,1,2";
+        var raw = columnOrder ?? "0,1,2";
         var ids = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(s => int.TryParse(s, out var v) ? v : -1)
             .Where(v => v is >= 0 and <= 3)
@@ -1023,20 +1021,52 @@ public partial class MainWindow
             var sizeIndex = ids.IndexOf(1);
             ids.Insert(sizeIndex >= 0 ? sizeIndex + 1 : ids.Count, 3);
         }
+        if (!showTypeColumn)
+            ids.Remove(3);
+        return ids;
+    }
+
+    private int ColumnIdOf(GridViewColumn column)
+    {
+        if (ReferenceEquals(column, NameColumn)) return 0;
+        if (ReferenceEquals(column, SizeColumn)) return 1;
+        if (ReferenceEquals(column, ModifiedColumn)) return 2;
+        if (ReferenceEquals(column, TypeColumn)) return 3;
+        return -1;
+    }
+
+    private bool ColumnsMatchDesired(IReadOnlyList<int> desired)
+    {
+        if (DetailsGridView.Columns.Count != desired.Count)
+            return false;
+        for (var i = 0; i < desired.Count; i++)
+        {
+            if (ColumnIdOf(DetailsGridView.Columns[i]) != desired[i])
+                return false;
+        }
+        return true;
+    }
+
+    private void ApplyColumnOrder()
+    {
+        if (DetailsGridView is null)
+            return;
+        var desired = NormalizeColumnIds(_session.Settings.ColumnOrder, _showTypeColumn);
+        if (ColumnsMatchDesired(desired))
+            return; // Unrelated settings or persisted column drags: exact sequence already matches.
         _applyingColumnOrder = true;
         try
         {
             DetailsGridView.Columns.Clear();
-            foreach (var id in ids)
+            foreach (var id in desired)
             {
-                if (id == 3)
+                DetailsGridView.Columns.Add(id switch
                 {
-                    if (_showTypeColumn)
-                        DetailsGridView.Columns.Add(TypeColumn);
-                    continue;
-                }
-                var col = id switch { 1 => SizeColumn, 2 => ModifiedColumn, _ => NameColumn };
-                DetailsGridView.Columns.Add(col);
+                    1 => SizeColumn,
+                    2 => ModifiedColumn,
+                    3 => TypeColumn,
+                    _ => NameColumn,
+                });
             }
         }
         finally

@@ -87,6 +87,7 @@ internal static class Program
         Run("UI-01 rejected mutation passwords are never cached", MutationPasswordFailuresAreNotCached);
         Run("Settings window rolls back and reports repeated save failures", SettingsWindowSaveFailuresRollbackAndReport);
         Run("Main window settings persistence failures are reported", MainWindowSettingsSaveFailuresAreReported);
+        Run("GridView column order skips rebuild when the desired sequence already matches", GridViewColumnOrderSkipsRebuildWhenUnchanged);
         Run("Archive empty-folder delete explains instead of silently returning", ArchiveEmptyFolderDeleteExplains);
         Run("Read-only archive F2 rename explains instead of silently returning", ReadOnlyArchiveRenameExplains);
         Run("Empty clipboard paste explains instead of silently returning", EmptyClipboardPasteExplains);
@@ -5732,6 +5733,75 @@ internal static class Program
         {
             try { window?.Close(); } catch { }
             ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private static void GridViewColumnOrderSkipsRebuildWhenUnchanged()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        var window = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
+        try
+        {
+            window.TestUiMode = true;
+            var apply = typeof(MainWindow).GetMethod("ApplySettingsToUi", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            apply.Invoke(window, null);
+            Equal(3, window.DetailsGridView.Columns.Count, "default settings hide the Type column");
+            Check(ReferenceEquals(window.DetailsGridView.Columns[0], window.NameColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[1], window.SizeColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[2], window.ModifiedColumn),
+                "default column sequence is Name, Size, Modified");
+
+            var columnChanges = 0;
+            window.DetailsGridView.Columns.CollectionChanged += (_, _) => columnChanges++;
+            apply.Invoke(window, null);
+            Equal(0, columnChanges, "re-applying identical settings must skip Columns.Clear/Add entirely");
+
+            var unrelated = session.Settings.Clone();
+            unrelated.DeleteSourceToRecycleBin = !unrelated.DeleteSourceToRecycleBin;
+            Check(session.PersistSettings(unrelated), "persist an unrelated setting");
+            Equal(0, columnChanges, "changing an unrelated setting must not rebuild GridView columns");
+            Equal(3, window.DetailsGridView.Columns.Count, "columns stay unchanged after unrelated setting");
+            apply.Invoke(window, null);
+            Equal(0, columnChanges, "repeated unrelated settings still skip column rebuild");
+
+            var toggle = typeof(MainWindow).GetMethod("TrySetShowTypeColumn", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            Check((bool)toggle.Invoke(window, [true])!, "showing the Type column succeeds");
+            Equal(4, window.DetailsGridView.Columns.Count, "Type column is added when enabled");
+            Check(ReferenceEquals(window.DetailsGridView.Columns[0], window.NameColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[1], window.SizeColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[2], window.TypeColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[3], window.ModifiedColumn),
+                "Type column is inserted after Size");
+            Check(columnChanges > 0, "an actual column layout change still rebuilds the columns");
+
+            // Persisting a drag order must not trigger a second Clear/Add rebuild.
+            window.DetailsGridView.Columns.Move(0, 1);
+            PumpUntilCondition(() => session.Settings.ColumnOrder == "1,0,3,2");
+            var changesAfterDrag = columnChanges;
+            Equal(4, window.DetailsGridView.Columns.Count, "dragged column count stays 4");
+            Check(ReferenceEquals(window.DetailsGridView.Columns[0], window.SizeColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[1], window.NameColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[2], window.TypeColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[3], window.ModifiedColumn),
+                "dragged column objects remain in place");
+            Equal(changesAfterDrag, columnChanges,
+                "persisting the dragged order must skip redundant column rebuild");
+
+            Check((bool)toggle.Invoke(window, [false])!, "hiding the Type column succeeds");
+            Equal(3, window.DetailsGridView.Columns.Count, "Type column is removed when disabled");
+            Check(ReferenceEquals(window.DetailsGridView.Columns[0], window.SizeColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[1], window.NameColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[2], window.ModifiedColumn),
+                "hiding Type preserves the persisted relative order of the visible columns");
+            Check(columnChanges > changesAfterDrag, "hiding Type column is a real layout change");
+        }
+        finally
+        {
+            window.Close();
             SynchronizationContext.SetSynchronizationContext(previousContext);
         }
     }
