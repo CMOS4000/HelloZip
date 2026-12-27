@@ -162,8 +162,9 @@ bool HasArchiveExtension(const std::wstring& path)
     return false;
 }
 
-// Copies the CF_HDROP selection into paths. Never throws across the COM boundary.
-void ReadPathsFromDataObject(IDataObject* dataObject, std::vector<std::wstring>& paths) noexcept
+// Copies the CF_HDROP selection into paths. Any C++ exception from the COM data object
+// (GetData/ReleaseStgMedium included) is contained here so Explorer never sees std::terminate.
+void ReadPathsFromDataObject(IDataObject* dataObject, std::vector<std::wstring>& paths)
 {
     if (!dataObject)
         return;
@@ -173,12 +174,16 @@ void ReadPathsFromDataObject(IDataObject* dataObject, std::vector<std::wstring>&
     format.lindex = -1;
     format.tymed = TYMED_HGLOBAL;
     STGMEDIUM medium{};
-    if (FAILED(dataObject->GetData(&format, &medium)))
-        return;
-    if ((medium.tymed & TYMED_HGLOBAL) != 0) {
-        HDROP drop = reinterpret_cast<HDROP>(::GlobalLock(medium.hGlobal));
-        if (drop) {
-            try {
+    bool hasMedium = false;
+    bool locked = false;
+    try {
+        if (FAILED(dataObject->GetData(&format, &medium)))
+            return;
+        hasMedium = true;
+        if ((medium.tymed & TYMED_HGLOBAL) != 0) {
+            HDROP drop = reinterpret_cast<HDROP>(::GlobalLock(medium.hGlobal));
+            if (drop) {
+                locked = true;
                 const UINT count = ::DragQueryFileW(drop, 0xFFFFFFFFu, nullptr, 0);
                 paths.reserve(count);
                 for (UINT i = 0; i < count; ++i) {
@@ -192,13 +197,19 @@ void ReadPathsFromDataObject(IDataObject* dataObject, std::vector<std::wstring>&
                     value.resize(copied);
                     paths.push_back(std::move(value));
                 }
-            } catch (...) {
-                paths.clear();
             }
-            ::GlobalUnlock(medium.hGlobal);
         }
+    } catch (...) {
+        paths.clear();
     }
-    ::ReleaseStgMedium(&medium);
+    try {
+        if (locked)
+            ::GlobalUnlock(medium.hGlobal);
+        if (hasMedium)
+            ::ReleaseStgMedium(&medium);
+    } catch (...) {
+        paths.clear();
+    }
 }
 
 std::wstring QuoteArg(const std::wstring& value)
