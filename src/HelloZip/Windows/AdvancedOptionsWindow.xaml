@@ -52,23 +52,17 @@
                             <ColumnDefinition Width="16" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <Grid Grid.Column="0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" SharedSizeGroup="AdvLabel" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Adv.UpdateMode}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                            <ComboBox x:Name="UpdateModeCombo" Grid.Column="1" DisplayMemberPath="Label"
+                        <!-- Stack labels above their dropdowns so long localized option text
+                             (for example the English append mode) never gets clipped. -->
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="{DynamicResource Loc.Adv.UpdateMode}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6" />
+                            <ComboBox x:Name="UpdateModeCombo" DisplayMemberPath="Label"
                                       SelectionChanged="UpdateModeCombo_SelectionChanged" />
-                        </Grid>
-                        <Grid Grid.Column="2">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Adv.Encryption}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                            <ComboBox x:Name="EncryptionMethodCombo" Grid.Column="1" DisplayMemberPath="Label" />
-                        </Grid>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="{DynamicResource Loc.Adv.Encryption}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6" />
+                            <ComboBox x:Name="EncryptionMethodCombo" DisplayMemberPath="Label" />
+                        </StackPanel>
                     </Grid>
                     <CheckBox x:Name="CreateSfxCheck"
                               Content="{DynamicResource Loc.Create.CreateSfx}"

@@ -520,7 +520,10 @@ public partial class MainWindow
                 // target (the volume+overwrite combination is rejected just below).
                 var existed = DeleteSourcePolicy.ArchiveOutputExists(dst, request.CreateSfx, request.Options);
                 if (existed && ArchiveWorkflowHelper.IsOutputInsideInputTree(dst, [src]))
-                    throw new IOException($"输出归档“{dst}”已存在且位于输入目录内，覆盖会把旧归档包含进新归档。");
+                    throw new IOException(LocalizationService.F(
+                        "Cmd.OutputInsideInputEach",
+                        "输出归档“{0}”已存在且位于输入目录内，覆盖会把旧归档包含进新归档。",
+                        dst));
                 targets.Add((src, dst, existed, wrapTar));
             }
         }

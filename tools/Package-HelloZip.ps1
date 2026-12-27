@@ -641,6 +641,8 @@ try {
         'A lightweight Windows archive manager (x64, .NET 10 Desktop Runtime required).',
         'Repository: https://github.com/CMOS4000/HelloZip',
         '',
+        'IMPORTANT: Extract the portable build to a writable folder before running (or use --data-dir <folder> to choose a writable data folder).',
+        '',
         'Requirements',
         '------------',
         'Windows 10/11 x64 with .NET 10 Desktop Runtime (or .NET 10 SDK).',
