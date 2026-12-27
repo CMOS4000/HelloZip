@@ -111,7 +111,6 @@ internal static class WorkerEngineTests
     private static void RunSubStep(string name, Action action)
     {
         var watch = Stopwatch.StartNew();
-        Console.WriteLine($"  [sub-step] {name} ...");
         try
         {
             action();
@@ -122,8 +121,6 @@ internal static class WorkerEngineTests
             throw new InvalidOperationException(
                 $"sub-step '{name}' failed after {watch.ElapsedMilliseconds} ms: {exception.Message}", exception);
         }
-        watch.Stop();
-        Console.WriteLine($"  [sub-step] {name} done ({watch.ElapsedMilliseconds} ms)");
     }
 
     public static void CrashAndRecover(TestContext ctx)
@@ -1145,14 +1142,12 @@ internal static class WorkerEngineTests
                 },
             });
             elapsed.Stop();
-            Console.WriteLine($"  [diag] sub1 extract={elapsed.ElapsedMilliseconds} ms");
 
             // WORKER-01 extended: archive creation with no Progress handler must get the same
             // internal heartbeat (not just extract/test) and survive the shortened deadline.
             createElapsed.Start();
             engine.CreateArchive([input], createdArchive, "zip", new Hz.CreateArchiveOptions { Options = "level=5;threads=2" });
             createElapsed.Stop();
-            Console.WriteLine($"  [diag] sub1 create={createElapsed.ElapsedMilliseconds} ms");
 
             Assert.Equal(fileCount, committed.Count, "every batched committed path is delivered without a Progress handler");
             Assert.True(committed.All(File.Exists), "every batched committed path exists after extraction");
@@ -1422,7 +1417,6 @@ internal static class WorkerEngineTests
                 Options = "level=1;threads=2",
             });
             createWatch.Stop();
-            Console.WriteLine($"  [diag] sub3 create={createWatch.ElapsedMilliseconds} ms");
             Assert.True(createWatch.Elapsed > timeout,
                 $"encrypted createArchive must outlast the shortened timeout (elapsed {createWatch.Elapsed.TotalSeconds:0.00}s)");
             Assert.True(engine.WorkerProcessId == originalPid, "encrypted createArchive must not kill/restart the worker");
@@ -1436,7 +1430,6 @@ internal static class WorkerEngineTests
             deleteWatch.Start();
             engine.DeleteArchiveItems(archive, [victimIndex], progress: null, password: password);
             deleteWatch.Stop();
-            Console.WriteLine($"  [diag] sub3 delete={deleteWatch.ElapsedMilliseconds} ms");
             Assert.True(deleteWatch.Elapsed > timeout,
                 $"encrypted delete must outlast the shortened timeout (elapsed {deleteWatch.Elapsed.TotalSeconds:0.00}s)");
             Assert.True(engine.WorkerProcessId == originalPid, "encrypted delete must not kill/restart the heartbeat worker");
@@ -1454,7 +1447,6 @@ internal static class WorkerEngineTests
             renameWatch.Start();
             engine.RenameArchiveItem(archive, remainingIndex, "renamed-without-progress.txt", progress: null, password: password);
             renameWatch.Stop();
-            Console.WriteLine($"  [diag] sub3 rename={renameWatch.ElapsedMilliseconds} ms");
             Assert.True(renameWatch.Elapsed > timeout,
                 $"encrypted rename must outlast the shortened timeout (elapsed {renameWatch.Elapsed.TotalSeconds:0.00}s)");
             Assert.True(engine.WorkerProcessId == originalPid, "encrypted rename must not kill/restart the heartbeat worker");

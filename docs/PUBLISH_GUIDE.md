@@ -130,4 +130,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\Test-InstallFlow.ps1
 - **法律/许可 gate**：LGPL 2.1 §6 的用户替换机制与 `7z*.dll` 固定哈希是否兼容、随包第三方许可材料是否完整，需要法务/维护者书面结论；未关闭前不要宣称“许可已完全核实”。
 - **真实桌面与 Explorer**：右键菜单在各 Windows 版本/多显示器/高 DPI 下的可见性、安装版 GUI 人工走查、从旧版本跨版本升级，需按 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) 在真实桌面执行。
 - **环境矩阵**：慢盘、UNC/SMB 共享、50,000+ 文件目录、非简体中文/英文系统区域设置。
-- **GitHub 托管 runner**：`.github/workflows/verify.yml` 的 verify/package/nightly 任务目前只做了本地 YAML/静态核对，**尚未在 GitHub 上实际运行过**；首次 push 后观察结果并修复 runner 差异。
+- **GitHub 托管 runner（已验证）**：`.github/workflows/verify.yml` 的 verify 与 package 已于 2026-12-27 在 GitHub 托管 runner 上实跑成功（verify 与 package 均 `success`，run `52078251348`）；首次运行暴露的两处测试时序问题已修复（见 CHANGELOG）。nightly 已有成功运行记录，后续按每日定时任务继续观察。
