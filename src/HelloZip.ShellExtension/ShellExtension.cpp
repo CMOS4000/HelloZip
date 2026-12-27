@@ -5,6 +5,8 @@
 #include <shellapi.h>
 
 #include <atomic>
+#include <climits>
+#include <cstring>
 #include <cwchar>
 #include <iterator>
 #include <string>
@@ -162,8 +164,71 @@ bool HasArchiveExtension(const std::wstring& path)
     return false;
 }
 
-// Copies the CF_HDROP selection into paths. Any C++ exception from the COM data object
-// (GetData/ReleaseStgMedium included) is contained here so Explorer never sees std::terminate.
+// Parses the double-NUL-terminated wide path list at DROPFILES::pFiles without every
+// DragQueryFileW call rescanning from index 0 (O(N) instead of O(N^2)). Every read is
+// bounded by the GlobalSize of the HGLOBAL.
+bool AppendWideDropPaths(
+    const unsigned char* base, size_t bytes, size_t offset, std::vector<std::wstring>& paths)
+{
+    if (offset > bytes || (offset % sizeof(wchar_t)) != 0)
+        return false;
+    size_t position = offset;
+    while (position + sizeof(wchar_t) <= bytes) {
+        wchar_t ch = 0;
+        std::memcpy(&ch, base + position, sizeof(ch));
+        if (ch == L'\0')
+            return true; // empty string terminates the path list
+        const size_t start = position;
+        while (position + sizeof(wchar_t) <= bytes) {
+            std::memcpy(&ch, base + position, sizeof(ch));
+            if (ch == L'\0')
+                break;
+            position += sizeof(wchar_t);
+        }
+        if (position + sizeof(wchar_t) > bytes)
+            return false; // no terminator before the allocation ends
+        const size_t chars = (position - start) / sizeof(wchar_t);
+        paths.emplace_back(reinterpret_cast<const wchar_t*>(base + start), chars);
+        position += sizeof(wchar_t); // skip the string terminator
+    }
+    return false; // no double-NUL terminator within GlobalSize
+}
+
+bool AppendAnsiDropPaths(
+    const unsigned char* base, size_t bytes, size_t offset, std::vector<std::wstring>& paths)
+{
+    if (offset >= bytes)
+        return false;
+    size_t position = offset;
+    while (position < bytes) {
+        const auto* start = base + position;
+        const auto* end = static_cast<const unsigned char*>(
+            std::memchr(start, 0, bytes - position));
+        if (!end)
+            return false;
+        const size_t length = static_cast<size_t>(end - start);
+        if (length == 0)
+            return true;
+        if (length > static_cast<size_t>(INT_MAX))
+            return false;
+        const int chars = ::MultiByteToWideChar(
+            CP_ACP, 0, reinterpret_cast<const char*>(start), static_cast<int>(length), nullptr, 0);
+        if (chars <= 0)
+            return false;
+        std::wstring value(static_cast<size_t>(chars), L'\0');
+        if (::MultiByteToWideChar(
+                CP_ACP, 0, reinterpret_cast<const char*>(start), static_cast<int>(length),
+                value.data(), chars) != chars)
+            return false;
+        paths.push_back(std::move(value));
+        position += length + 1;
+    }
+    return false;
+}
+
+// Copies the CF_HDROP selection into paths by parsing DROPFILES directly with strict
+// GlobalSize bounds checks. Any C++ exception from the COM data object (GetData /
+// ReleaseStgMedium included) is contained here so Explorer never sees std::terminate.
 void ReadPathsFromDataObject(IDataObject* dataObject, std::vector<std::wstring>& paths)
 {
     if (!dataObject)
@@ -177,25 +242,29 @@ void ReadPathsFromDataObject(IDataObject* dataObject, std::vector<std::wstring>&
     bool hasMedium = false;
     bool locked = false;
     try {
-        if (FAILED(dataObject->GetData(&format, &medium)))
-            return;
-        hasMedium = true;
-        if ((medium.tymed & TYMED_HGLOBAL) != 0) {
-            HDROP drop = reinterpret_cast<HDROP>(::GlobalLock(medium.hGlobal));
-            if (drop) {
-                locked = true;
-                const UINT count = ::DragQueryFileW(drop, 0xFFFFFFFFu, nullptr, 0);
-                paths.reserve(count);
-                for (UINT i = 0; i < count; ++i) {
-                    const UINT length = ::DragQueryFileW(drop, i, nullptr, 0);
-                    if (length == 0)
-                        continue;
-                    std::wstring value(length, L'\0');
-                    const UINT copied = ::DragQueryFileW(drop, i, value.data(), length + 1);
-                    if (copied == 0)
-                        continue;
-                    value.resize(copied);
-                    paths.push_back(std::move(value));
+        if (SUCCEEDED(dataObject->GetData(&format, &medium))) {
+            hasMedium = true;
+            if ((medium.tymed & TYMED_HGLOBAL) != 0 && medium.hGlobal) {
+                const SIZE_T bytes = ::GlobalSize(medium.hGlobal);
+                if (bytes >= sizeof(DROPFILES)) {
+                    const void* raw = ::GlobalLock(medium.hGlobal);
+                    if (raw) {
+                        locked = true;
+                        DROPFILES header{};
+                        std::memcpy(&header, raw, sizeof(header));
+                        const auto* base = static_cast<const unsigned char*>(raw);
+                        const size_t totalBytes = static_cast<size_t>(bytes);
+                        if (header.pFiles >= sizeof(DROPFILES) && header.pFiles < totalBytes) {
+                            std::vector<std::wstring> parsed;
+                            const bool ok = header.fWide
+                                ? AppendWideDropPaths(base, totalBytes, header.pFiles, parsed)
+                                : AppendAnsiDropPaths(base, totalBytes, header.pFiles, parsed);
+                            if (ok)
+                                paths.swap(parsed);
+                            else
+                                paths.clear();
+                        }
+                    }
                 }
             }
         }
@@ -241,6 +310,80 @@ std::wstring QuoteArg(const std::wstring& value)
     return out;
 }
 
+std::wstring CreatePathsListPath()
+{
+    std::vector<wchar_t> buffer(MAX_PATH + 1);
+    const DWORD length = ::GetTempPathW(static_cast<DWORD>(buffer.size()), buffer.data());
+    if (length == 0 || length >= buffer.size())
+        return L"";
+    std::wstring directory(buffer.data(), length);
+    if (!directory.empty() && directory.back() != L'\\' && directory.back() != L'/')
+        directory.push_back(L'\\');
+    GUID guid{};
+    if (FAILED(::CoCreateGuid(&guid)))
+        return L"";
+    wchar_t guidText[64]{};
+    if (::StringFromGUID2(guid, guidText, static_cast<int>(std::size(guidText))) <= 0)
+        return L"";
+    std::wstring id(guidText);
+    if (id.size() >= 2 && id.front() == L'{' && id.back() == L'}')
+        id = id.substr(1, id.size() - 2);
+    return directory + L"hz-paths-" + id + L".lst";
+}
+
+bool WritePathsListFile(const std::wstring& listPath, const std::vector<std::wstring>& paths)
+{
+    HANDLE file = ::CreateFileW(
+        listPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+        FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    bool ok = true;
+    for (const auto& path : paths) {
+        if (path.size() > static_cast<size_t>(INT_MAX) ||
+            path.find(L'\0') != std::wstring::npos ||
+            path.find(L'\r') != std::wstring::npos ||
+            path.find(L'\n') != std::wstring::npos) {
+            ok = false;
+            break;
+        }
+        const int length = static_cast<int>(path.size());
+        const int needed = ::WideCharToMultiByte(
+            CP_UTF8, 0, path.c_str(), length, nullptr, 0, nullptr, nullptr);
+        if (needed <= 0) {
+            ok = false;
+            break;
+        }
+        std::string utf8(static_cast<size_t>(needed), '\0');
+        if (::WideCharToMultiByte(
+                CP_UTF8, 0, path.c_str(), length, utf8.data(), needed, nullptr, nullptr) != needed) {
+            ok = false;
+            break;
+        }
+        utf8.push_back('\n');
+        size_t offset = 0;
+        while (offset < utf8.size()) {
+            DWORD written = 0;
+            if (!::WriteFile(
+                    file, utf8.data() + offset, static_cast<DWORD>(utf8.size() - offset),
+                    &written, nullptr) ||
+                written == 0) {
+                ok = false;
+                break;
+            }
+            offset += written;
+        }
+        if (!ok)
+            break;
+    }
+    if (ok && !::FlushFileBuffers(file))
+        ok = false;
+    ::CloseHandle(file);
+    if (!ok)
+        ::DeleteFileW(listPath.c_str());
+    return ok;
+}
+
 HRESULT LaunchApp(const wchar_t* switchName, const std::vector<std::wstring>& paths)
 {
     if (paths.empty())
@@ -248,13 +391,36 @@ HRESULT LaunchApp(const wchar_t* switchName, const std::vector<std::wstring>& pa
     const std::wstring exe = GetSiblingAppExe();
     if (exe.empty())
         return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    // Keep inline command lines comfortably below the Windows 32,767-character limit; a
+    // large multi-selection is handed over through a UTF-8 path-list temp file instead of
+    // silently failing inside Explorer (SHELL-01).
+    constexpr size_t kMaxInlineCommandChars = 30000;
     // End-of-options marker: file names (e.g. "-archive.zip") must always be treated as paths.
     std::wstring cmd = QuoteArg(exe) + L" " + switchName + L" --";
-    for (const auto& p : paths) {
+    bool usePathsFile = false;
+    for (const auto& path : paths) {
+        const std::wstring quoted = QuoteArg(path);
+        if (cmd.size() + 1 + quoted.size() > kMaxInlineCommandChars) {
+            usePathsFile = true;
+            break;
+        }
         cmd.push_back(L' ');
-        cmd += QuoteArg(p);
-        if (cmd.size() >= 32760)
+        cmd += quoted;
+    }
+    std::wstring pathsListPath;
+    if (usePathsFile) {
+        pathsListPath = CreatePathsListPath();
+        if (pathsListPath.empty())
+            return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+        if (!WritePathsListFile(pathsListPath, paths)) {
+            ::DeleteFileW(pathsListPath.c_str());
+            return HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
+        }
+        cmd = QuoteArg(exe) + L" " + switchName + L" --paths-file " + QuoteArg(pathsListPath);
+        if (cmd.size() >= 32760) {
+            ::DeleteFileW(pathsListPath.c_str());
             return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+        }
     }
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -262,7 +428,10 @@ HRESULT LaunchApp(const wchar_t* switchName, const std::vector<std::wstring>& pa
     std::vector<wchar_t> mutableCmd(cmd.begin(), cmd.end());
     mutableCmd.push_back(L'\0');
     if (!::CreateProcessW(exe.c_str(), mutableCmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-        return HRESULT_FROM_WIN32(::GetLastError());
+        const DWORD error = ::GetLastError();
+        if (!pathsListPath.empty())
+            ::DeleteFileW(pathsListPath.c_str());
+        return HRESULT_FROM_WIN32(error);
     }
     ::CloseHandle(pi.hThread);
     ::CloseHandle(pi.hProcess);
@@ -490,9 +659,10 @@ public:
 
             bool allArc = true;
             for (const auto& path : paths_) {
-                // Directories are never archives for menu purposes, even when named like
-                // "folder.zip"; every selected item must be a non-directory archive file.
-                if (::PathIsDirectoryW(path.c_str()) || !HasArchiveExtension(path)) {
+                // Filter by extension first so a large non-archive selection never probes the
+                // filesystem on the Explorer UI thread; directories named like "folder.zip"
+                // still fail the PathIsDirectoryW check below.
+                if (!HasArchiveExtension(path) || ::PathIsDirectoryW(path.c_str())) {
                     allArc = false;
                     break;
                 }

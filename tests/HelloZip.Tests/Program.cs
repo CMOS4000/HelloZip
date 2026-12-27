@@ -100,6 +100,7 @@ internal static class Program
         Run("Password book unreadable state, rebuild confirmation and settings summary", PasswordBookReadOnlyUiAndRebuild);
         Run("Password dialogs clear inputs on close and do not mirror hidden plaintext", PasswordDialogsClearInputsOnClose);
         Run("Credential lifecycle static contracts (HZ_PASSWORD, protocol frame zeroing)", CredentialLifecycleStaticContracts);
+        Run("Large selection --paths-file handoff validation, merge and immediate delete (SHELL-01)", LargeSelectionPathsFileHandoff);
         Run("UI-07 virtual archive folders fail fast before an inline rename", VirtualFolderRenameFailsFastAndArchiveAddressValidation);
         Run("UI-08 sort and refresh restore the selected rows", SortAndRefreshPreserveSelection);
         Run("UI-09 accessible names and keyboard help are wired into XAML", AccessibilityLabelContracts);
@@ -4819,6 +4820,119 @@ internal static class Program
         {
             MessageDialog.DiagnosticsProvider = previousDiagnosticsProvider;
             DeleteTestRoot(root);
+        }
+    }
+
+    private static void LargeSelectionPathsFileHandoff()
+    {
+        var tempRoot = Path.GetTempPath();
+        var tracked = new List<string>();
+        string CreateList(string content)
+        {
+            var path = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
+            File.WriteAllText(path, content, new UTF8Encoding(false));
+            tracked.Add(path);
+            return path;
+        }
+        var expected = new[]
+        {
+            @"C:\folder with spaces\quote""file.txt",
+            @"\\?\C:\long\中文 文件.txt",
+            @"C:\dir with trailing backslash\",
+            "--leading-option.zip",
+            @"relative\path.txt",
+        };
+        try
+        {
+            // Parse defers reading so a secondary single-instance process can forward the raw
+            // arguments untouched; the primary resolves, merges and deletes the temp list.
+            var listPath = CreateList(string.Join("\n", expected) + "\n");
+            var parsed = AppOptions.Parse(["--compress", "--paths-file", listPath]);
+            Check(parsed.Error is null, "valid --paths-file parses without inline paths: " + parsed.Error);
+            Check(File.Exists(listPath), "parse must not read or delete the paths file before primary resolution");
+            Equal(0, parsed.CommandPaths.Count, "paths stay deferred until ResolvePathsFile");
+            var resolved = parsed.ResolvePathsFile();
+            Check(resolved.Error is null, "valid path list resolves: " + resolved.Error);
+            Check(!File.Exists(listPath), "ResolvePathsFile deletes the handoff file immediately after reading");
+            Check(resolved.CommandPaths.SequenceEqual(expected),
+                "resolved paths preserve exact lines including quotes, trailing backslash, -- prefix and Unicode");
+            Check(resolved.Command == CliCommand.Compress && resolved.IsHeadlessCommand,
+                "resolved options keep the shell compress command headless");
+
+            // Inline paths and CRLF list lines combine in order.
+            var listPath2 = CreateList(string.Join("\r\n", expected) + "\r\n");
+            var combined = AppOptions.Parse(["--hash", @"C:\inline.txt", "--paths-file", listPath2]).ResolvePathsFile();
+            Check(combined.Error is null, "combined inline + list paths resolve: " + combined.Error);
+            Equal(expected.Length + 1, combined.CommandPaths.Count, "combined path count");
+            Equal(@"C:\inline.txt", combined.CommandPaths[0], "inline path stays first");
+            Check(combined.CommandPaths.Skip(1).SequenceEqual(expected), "list paths follow inline paths in order");
+            Check(!File.Exists(listPath2), "combined list file is deleted");
+
+            // Missing, empty, invalid UTF-8 and invalid entry cases fail closed.
+            var missing = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
+            var missingResolved = AppOptions.Parse(["--compress", "--paths-file", missing]).ResolvePathsFile();
+            Check(missingResolved.Error is not null && missingResolved.CommandPaths.Count == 0,
+                "missing path list reports an error");
+
+            var emptyList = CreateList("");
+            var emptyResolved = AppOptions.Parse(["--compress", "--paths-file", emptyList]).ResolvePathsFile();
+            Check(emptyResolved.Error is not null, "empty path list is rejected");
+            Check(!File.Exists(emptyList), "empty handoff list is deleted");
+
+            var badUtf8 = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
+            File.WriteAllBytes(badUtf8, new byte[] { 0xC3, 0x28, 0x0A });
+            tracked.Add(badUtf8);
+            var badResolved = AppOptions.Parse(["--compress", "--paths-file", badUtf8]).ResolvePathsFile();
+            Check(badResolved.Error is not null, "invalid UTF-8 path list is rejected");
+            Check(!File.Exists(badUtf8), "invalid UTF-8 handoff list is deleted");
+
+            var nulList = CreateList("C:\\bad\0name.txt\n");
+            var nulResolved = AppOptions.Parse(["--compress", "--paths-file", nulList]).ResolvePathsFile();
+            Check(nulResolved.Error is not null, "NUL path entry is rejected");
+            Check(!File.Exists(nulList), "invalid-entry handoff list is deleted");
+
+            // Security: only plain hz-paths-*.lst files directly in the current user's temp root
+            // may be read/deleted. Anything else is rejected without touching the file.
+            var outsideRoot = CreateTestRoot("paths-file-security");
+            try
+            {
+                var outside = Path.Combine(outsideRoot, "hz-paths-outside.lst");
+                File.WriteAllText(outside, @"C:\x.txt");
+                var outsideResolved = AppOptions.Parse(["--compress", "--paths-file", outside]).ResolvePathsFile();
+                Check(outsideResolved.Error is not null, "path list outside the temp directory is rejected");
+                Check(File.Exists(outside), "rejected outside file must not be deleted");
+
+                var wrongName = Path.Combine(tempRoot, "user-notes-" + Guid.NewGuid().ToString("N") + ".txt");
+                File.WriteAllText(wrongName, @"C:\x.txt");
+                tracked.Add(wrongName);
+                var wrongNameResolved = AppOptions.Parse(["--compress", "--paths-file", wrongName]).ResolvePathsFile();
+                Check(wrongNameResolved.Error is not null, "file without the hz-paths-*.lst name is rejected");
+                Check(File.Exists(wrongName), "wrong-name file must not be deleted");
+
+                var dirNamedList = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
+                Directory.CreateDirectory(dirNamedList);
+                try
+                {
+                    var dirResolved = AppOptions.Parse(["--compress", "--paths-file", dirNamedList]).ResolvePathsFile();
+                    Check(dirResolved.Error is not null, "directory named like a path list is rejected");
+                    Check(Directory.Exists(dirNamedList), "rejected directory must not be deleted");
+                }
+                finally
+                {
+                    try { Directory.Delete(dirNamedList); } catch { }
+                }
+            }
+            finally
+            {
+                DeleteTestRoot(outsideRoot);
+            }
+        }
+        finally
+        {
+            foreach (var path in tracked)
+            {
+                try { if (File.Exists(path)) File.Delete(path); } catch { }
+            }
         }
     }
 

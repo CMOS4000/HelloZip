@@ -48,6 +48,7 @@ public partial class MainWindow
             var options = AppOptions.Parse(args);
             if (options.SelfTest)
                 return;
+            options = options.ResolvePathsFile();
             if (options.Error is not null)
             {
                 MessageDialog.Error(DialogOwner, options.Error, "HelloZip");

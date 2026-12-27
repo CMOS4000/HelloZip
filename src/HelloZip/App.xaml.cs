@@ -143,6 +143,34 @@ public partial class Program : Application, IDisposable
             return;
         }
 
+        // Primary instance only: consume and immediately delete the shell-extension path list
+        // handoff file, then validate it merged into CommandPaths (SHELL-01).
+        Options = Options.ResolvePathsFile();
+        if (Options.Error is not null)
+        {
+            if (Options.SelfTest)
+            {
+                try
+                {
+                    var reportDirectory = Path.GetDirectoryName(Options.SelfTestReportPath);
+                    if (!string.IsNullOrEmpty(reportDirectory))
+                        Directory.CreateDirectory(reportDirectory);
+                    File.WriteAllText(Options.SelfTestReportPath,
+                        "status=FAIL\r\n" + "option_error=" + Options.Error.Replace("\r", " ").Replace("\n", " ") + "\r\n",
+                        new System.Text.UTF8Encoding(false));
+                }
+                catch
+                {
+                    // Invalid self-test arguments fail closed without touching the registry.
+                }
+                Shutdown(2);
+                return;
+            }
+            MessageBox.Show(Options.Error, "HelloZip", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(2);
+            return;
+        }
+
         IRegistryBackend backend;
         string? tempDataDir = null;
         PortableStorageResolution? portableResolution = null;
