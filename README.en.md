@@ -16,7 +16,7 @@ HelloZip is a desktop archive manager for Windows 10/11 (x64). It combines **7-Z
 </p>
 <p align="center"><sub>Main window · local files, archives, and common actions in one place</sub></p>
 
-> **Version note:** The current version is `0.1.3`. Prebuilt packages are published on [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest); the current release is **unsigned with `SHA256SUMS.txt` hash disclosure** (see [Verifying release artifacts (SHA-256)](#verifying-release-artifacts-sha-256)). Full changes are in [CHANGELOG.md](CHANGELOG.md); release steps and the roadmap are in [docs/RELEASING.md](docs/RELEASING.md) and [docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md).
+> **Version note:** The current version is `0.1.4`. Prebuilt packages are published on [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest); the current release is **unsigned with `SHA256SUMS.txt` hash disclosure** (see [Verifying release artifacts (SHA-256)](#verifying-release-artifacts-sha-256)). Full changes are in [CHANGELOG.md](CHANGELOG.md); release steps and the roadmap are in [docs/RELEASING.md](docs/RELEASING.md) and [docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md).
 
 ---
 
@@ -86,7 +86,7 @@ See [Security notes](#security-notes), [CHANGELOG.md](CHANGELOG.md), and [docs/S
 
 ## Building from source
 
-Prebuilt packages are available on [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest) (currently `v0.1.3`, unsigned, with SHA-256 verification steps in the release notes); you can also build locally:
+Prebuilt packages are available on [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest) (currently `v0.1.4`, unsigned, with SHA-256 verification steps in the release notes); you can also build locally:
 
 - Windows 10/11 x64 (Windows PowerShell 5.1 or PowerShell 7)
 - .NET SDK `11.0.101` (pinned by `global.json`; the project targets `net10.0-windows` and needs the .NET 10 Desktop Runtime to run)
@@ -120,18 +120,18 @@ After packaging, `artifacts\package\` contains:
 
 | Artifact | Purpose |
 |---|---|
-| `HelloZip-0.1.3-x64-portable.zip` | Extract and run; settings/password book live in `data\profile.json` beside the app |
-| `HelloZip-0.1.3-x64.msi`, `HelloZip-0.1.3-x64-setup.exe` | Per-user installer (requires .NET 10 Desktop Runtime x64) and its Burn bootstrapper |
-| `HelloZip-0.1.3-x64-selfcontained.msi`, `HelloZip-0.1.3-x64-selfcontained-setup.exe` | Self-contained installer bundling .NET 10 and its Bootstrapper |
-| `HelloZip-0.1.3-x64-manifest.txt`, `HelloZip-0.1.3-x64-selfcontained-manifest.txt` | Payload manifests for both installer variants (SHA-256 per file) |
+| `HelloZip-0.1.4-x64-portable.zip` | Extract and run; settings/password book live in `data\profile.json` beside the app |
+| `HelloZip-0.1.4-x64.msi`, `HelloZip-0.1.4-x64-setup.exe` | Per-user installer (requires .NET 10 Desktop Runtime x64) and its Burn bootstrapper |
+| `HelloZip-0.1.4-x64-selfcontained.msi`, `HelloZip-0.1.4-x64-selfcontained-setup.exe` | Self-contained installer bundling .NET 10 and its Bootstrapper |
+| `HelloZip-0.1.4-x64-manifest.txt`, `HelloZip-0.1.4-x64-selfcontained-manifest.txt` | Payload manifests for both installer variants (SHA-256 per file) |
 | `SHA256SUMS.txt` / `SIGNING.txt` / `*.sha256` | Checksum summary, signing disclosure, and per-artifact checksums |
 
 The installer defaults to `%LOCALAPPDATA%\Programs\HelloZip` and needs no administrator rights; silent install example:
 
 ```powershell
-msiexec /i HelloZip-0.1.3-x64.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
+msiexec /i HelloZip-0.1.4-x64.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
 # On machines without the .NET 10 Desktop Runtime, use the self-contained installer instead:
-msiexec /i HelloZip-0.1.3-x64-selfcontained.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
+msiexec /i HelloZip-0.1.4-x64-selfcontained.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
 ```
 
 ### Verifying release artifacts (SHA-256)
@@ -140,10 +140,10 @@ Current releases are **unsigned builds** (`SIGNING.txt` states `UNSIGNED`), so W
 
 ```powershell
 # Print the SHA-256 of one downloaded file
-Get-FileHash .\HelloZip-0.1.3-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\HelloZip-0.1.4-x64-setup.exe -Algorithm SHA256
 
 # Or with certutil
-certutil -hashfile .\HelloZip-0.1.3-x64-setup.exe SHA256
+certutil -hashfile .\HelloZip-0.1.4-x64-setup.exe SHA256
 
 # Check all 7 entries of SHA256SUMS.txt at once (place it next to the downloads)
 Get-Content .\SHA256SUMS.txt | ForEach-Object {

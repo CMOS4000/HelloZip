@@ -1,5 +1,29 @@
 # 更新日志 / Changelog
 
+## 0.1.4 (2026-12-27)
+
+> 发布产物：`artifacts\package\HelloZip-0.1.4-x64-portable.zip`、`HelloZip-0.1.4-x64.msi`、`HelloZip-0.1.4-x64-setup.exe`、`HelloZip-0.1.4-x64-selfcontained.msi`、`HelloZip-0.1.4-x64-selfcontained-setup.exe`、两个安装清单、`SHA256SUMS.txt`、`SIGNING.txt`（默认未签名披露）。本次发版前修复记录见 [docs/RELEASE_RECORD_0.1.4.md](docs/RELEASE_RECORD_0.1.4.md)；0.1.3 的发布记录见 [docs/RELEASE_RECORD_0.1.3.md](docs/RELEASE_RECORD_0.1.3.md)。
+
+### 发版前 5 项修复（fix/v0.1.4-rc）
+
+**中文**
+- **版本基线与仓库卫生**：`Directory.Build.props` 的 `Version` / `VersionPrefix` / `AssemblyVersion` / `FileVersion` / `InformationalVersion` 统一为 `0.1.4`；`.gitignore` 忽略 `night_reports/`、`.screenshots/.tmp/`、`TestResults/`、`*.log`。
+- **安装器升级与运行时检查**：R-01 新增 `PREVIOUSINSTALLFOLDER` 与 `PinInstallFolderToPrevious` 自定义动作，在 `CostFinalize` 前把 `INSTALLFOLDER` 固定为旧安装目录（包括命令行覆盖 `INSTALLFOLDER=...` 的场景），升级检测到旧产品时跳过目录选择页；R-02 `DotNetCompatibilityCheck` 的 `RollForward` 由 `major` 改为 `minor`，与 `net10.0-windows` 默认策略及 `Bundle.wxs` 的 10.x 搜索对齐。
+- **加密 7z 追加与 CLI 参数校验**：C20 明文守卫仅将 `!isDir && !isEncrypted && size > 0` 判为既有明文，0 字节条目不再阻止加密追加，非空明文文件的写入前拒绝保护保留；CLI 对 `-d`（格式×算法）与 `-l`（格式/算法）不支持组合显式报错并退出码 2，不再静默忽略。
+- **英文界面截断与文案本地化**：新建压缩窗口底部复选框改为可换行 `WrapPanel`；高级选项的更新方式/加密方式改为纵向标签+下拉布局；设置导航列宽 204→220，删除源文件选项拆为短标签+可换行说明；覆盖窗口头部文本换行；缩短指定英文 Key 并同步中英资源；`MainWindow.Commands.cs` 中硬编码中文 `IOException` 改为本地化资源；`README-PORTABLE.txt` 显著提醒解压到可写目录或使用 `--data-dir`。
+- **启动减负**：`LocalizationService` 改为一次性构造 `ResourceDictionary` 并替换/合入 `MergedDictionaries`，不再逐键写入；`--hash` 使用未预热的惰性引擎，跳过 `WorkerEngine.WarmUp`，不再无谓拉起 Worker。
+
+**English**
+- **Version baseline and repo hygiene**: all five version fields in `Directory.Build.props` are unified at `0.1.4`; `.gitignore` now ignores `night_reports/`, `.screenshots/.tmp/`, `TestResults/`, and `*.log`.
+- **Installer upgrade and runtime check**: R-01 adds `PREVIOUSINSTALLFOLDER` and the `PinInstallFolderToPrevious` custom action to pin `INSTALLFOLDER` to the previous install directory before `CostFinalize` (including command-line `INSTALLFOLDER=...` overrides), skipping the directory page when upgrading an existing product; R-02 changes `DotNetCompatibilityCheck` `RollForward` from `major` to `minor`, matching the `net10.0-windows` default policy and the 10.x search in `Bundle.wxs`.
+- **Encrypted 7z append and CLI option validation**: C20's plaintext guard now treats only `!isDir && !isEncrypted && size > 0` as pre-existing plaintext, so zero-byte entries no longer block encrypted append while the pre-write refusal for non-empty plaintext files remains; the CLI explicitly rejects unsupported `-d` (format × algorithm) and `-l` (format/algorithm) combinations with exit code 2 instead of silently ignoring them.
+- **English UI truncation and localization**: the bottom checkboxes in the create-archive window use a wrapping `WrapPanel`; advanced options lay out update/encryption mode as vertical label + combo; the settings navigation column widens from 204 to 220 and the delete-source option splits into a short label plus wrapping note; the overwrite window header wraps; selected English keys are shortened with zh-Hans/en resources kept in sync; the hard-coded Chinese `IOException` in `MainWindow.Commands.cs` is replaced by a localized resource; `README-PORTABLE.txt` prominently reminds users to extract into a writable directory or use `--data-dir`.
+- **Startup cost reduction**: `LocalizationService` builds a single `ResourceDictionary` and replaces/merges it into `MergedDictionaries` instead of adding keys one by one; `--hash` uses the cold lazy engine and skips `WorkerEngine.WarmUp`, avoiding an unnecessary Worker start.
+
+### 验证（fix/v0.1.4-rc）
+
+- 原生引擎、ShellExtension 与全部托管项目 Release x64 构建成功（0 警告 0 错误）；`tests/HelloZip.Engine.Tests` 148 通过、`tests/HelloZip.Tests` 78 通过、`tests/HelloZip.Core.Tests` 61 通过、`tests/HelloZip.Cli.Tests` 22 通过；实际 `installer/HelloZip.wxs` WiX 5.0.2 编译与 ICE 校验通过；`hz.exe 0.1.4` 定向复测 27/27 PASS（C20/C40/C41 与回归对照）。详见 [docs/RELEASE_RECORD_0.1.4.md](docs/RELEASE_RECORD_0.1.4.md)。
+
 ## 0.1.3 (2026-12-27)
 
 > 发布产物：`artifacts\package\HelloZip-0.1.3-x64-portable.zip`、`HelloZip-0.1.3-x64.msi`、`HelloZip-0.1.3-x64-setup.exe`、`HelloZip-0.1.3-x64-selfcontained.msi`、`HelloZip-0.1.3-x64-selfcontained-setup.exe`、两个安装清单、`SHA256SUMS.txt`、`SIGNING.txt`（默认未签名披露）。最新第三轮验证与当前工作树验证包见 [docs/ROUND3_FINAL_REVIEW_2026-12-27.md](docs/ROUND3_FINAL_REVIEW_2026-12-27.md)，照着做的发布步骤见 [docs/PUBLISH_GUIDE.md](docs/PUBLISH_GUIDE.md)；旧 [docs/RELEASE_RECORD_0.1.3.md](docs/RELEASE_RECORD_0.1.3.md) 为整改前历史记录。

@@ -16,7 +16,7 @@ HelloZip 是一款面向 Windows 10/11（x64）的桌面压缩与解压工具。
 </p>
 <p align="center"><sub>主界面 · 本地文件、压缩包与常用操作一屏完成</sub></p>
 
-> **版本说明**：当前版本号为 `0.1.3`，预构建安装包发布在 [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest)，当前采用**未签名 + `SHA256SUMS.txt` 哈希披露**路线（见“[校验发布产物（SHA-256）](#校验发布产物sha-256)”）。完整变更见 [CHANGELOG.md](CHANGELOG.md)，发布流程与后续路线见 [docs/RELEASING.md](docs/RELEASING.md) 与 [docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md)。
+> **版本说明**：当前版本号为 `0.1.4`，预构建安装包发布在 [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest)，当前采用**未签名 + `SHA256SUMS.txt` 哈希披露**路线（见“[校验发布产物（SHA-256）](#校验发布产物sha-256)”）。完整变更见 [CHANGELOG.md](CHANGELOG.md)，发布流程与后续路线见 [docs/RELEASING.md](docs/RELEASING.md) 与 [docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md)。
 
 ---
 
@@ -86,7 +86,7 @@ HelloZip 在处理不可信归档和本地并发操作时采用“默认安全�
 
 ## 从源码构建
 
-GitHub Releases 提供预构建安装包（当前 `v0.1.3`，未签名，发布说明附 SHA-256 校验方法）；也可以按以下步骤从源码构建。需要：
+GitHub Releases 提供预构建安装包（当前 `v0.1.4`，未签名，发布说明附 SHA-256 校验方法）；也可以按以下步骤从源码构建。需要：
 
 - Windows 10/11 x64（Windows PowerShell 5.1 或 PowerShell 7）
 - .NET SDK `11.0.101`（由 `global.json` 固定；项目目标框架为 `net10.0-windows`，运行需要 .NET 10 Desktop Runtime）
@@ -120,18 +120,18 @@ dotnet tool install --tool-path tools\.tools\wix wix --version 5.0.2
 
 | 产物 | 用途 |
 |---|---|
-| `HelloZip-0.1.3-x64-portable.zip` | 解压即用；设置与密码本在程序旁 `data\profile.json` |
-| `HelloZip-0.1.3-x64.msi`、`HelloZip-0.1.3-x64-setup.exe` | 每用户安装包（需 .NET 10 Desktop Runtime x64）及其 Burn 引导安装器 |
-| `HelloZip-0.1.3-x64-selfcontained.msi`、`HelloZip-0.1.3-x64-selfcontained-setup.exe` | 内含 .NET 10 运行时的自包含安装包及引导安装器 |
-| `HelloZip-0.1.3-x64-manifest.txt`、`HelloZip-0.1.3-x64-selfcontained-manifest.txt` | 两个安装器 payload 的文件清单（逐文件 SHA-256） |
+| `HelloZip-0.1.4-x64-portable.zip` | 解压即用；设置与密码本在程序旁 `data\profile.json` |
+| `HelloZip-0.1.4-x64.msi`、`HelloZip-0.1.4-x64-setup.exe` | 每用户安装包（需 .NET 10 Desktop Runtime x64）及其 Burn 引导安装器 |
+| `HelloZip-0.1.4-x64-selfcontained.msi`、`HelloZip-0.1.4-x64-selfcontained-setup.exe` | 内含 .NET 10 运行时的自包含安装包及引导安装器 |
+| `HelloZip-0.1.4-x64-manifest.txt`、`HelloZip-0.1.4-x64-selfcontained-manifest.txt` | 两个安装器 payload 的文件清单（逐文件 SHA-256） |
 | `SHA256SUMS.txt` / `SIGNING.txt` / `*.sha256` | 统一校验和汇总、签名状态披露与单文件校验值 |
 
 安装版默认安装到 `%LOCALAPPDATA%\Programs\HelloZip`，无需管理员权限；静默安装示例：
 
 ```powershell
-msiexec /i HelloZip-0.1.3-x64.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
+msiexec /i HelloZip-0.1.4-x64.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
 # 目标机器未安装 .NET 10 Desktop Runtime 时改用自包含安装版：
-msiexec /i HelloZip-0.1.3-x64-selfcontained.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
+msiexec /i HelloZip-0.1.4-x64-selfcontained.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
 ```
 
 ### 校验发布产物（SHA-256）
@@ -140,10 +140,10 @@ msiexec /i HelloZip-0.1.3-x64-selfcontained.msi /qn INSTALLFOLDER="D:\Apps\Hello
 
 ```powershell
 # 查看单个文件的 SHA-256
-Get-FileHash .\HelloZip-0.1.3-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\HelloZip-0.1.4-x64-setup.exe -Algorithm SHA256
 
 # 或使用 certutil
-certutil -hashfile .\HelloZip-0.1.3-x64-setup.exe SHA256
+certutil -hashfile .\HelloZip-0.1.4-x64-setup.exe SHA256
 
 # 批量核对 SHA256SUMS.txt 的全部 7 个条目（把它与下载的文件放在同一目录）
 Get-Content .\SHA256SUMS.txt | ForEach-Object {
