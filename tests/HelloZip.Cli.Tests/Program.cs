@@ -59,6 +59,8 @@ internal static class Program
             ("output language selection --lang zh|en", LanguageSelection),
             ("diagnostics: --version --verbose and diag", DiagnosticsOutput),
             ("delete/rename entries, combine volumes, quiet and progress", MaintenanceAndOutputOptions),
+            ("mutation password sources and exit codes for d/rn", MutationPasswordSourcesAndExitCodes),
+            ("SFX containers: list/test/extract and read-only mutation exit codes", SfxCliReadbackAndReadOnlyBoundaries),
         };
 
         try
@@ -244,6 +246,213 @@ internal static class Program
         Check(!missing.StandardError.Any(c => c >= '\u4e00' && c <= '\u9fff'), "English combine error must not contain Chinese: " + missing.StandardError);
         Check(missing.StandardError.Contains("missing", StringComparison.OrdinalIgnoreCase), "English combine error explains missing volumes: " + missing.StandardError);
         Check(!File.Exists(Path.Combine(dir, "broken-out.bin")), "failed combine must not leave an output file");
+    }
+
+    private static void MutationPasswordSourcesAndExitCodes()
+    {
+        var dir = PathOf("mutation-password-sources");
+        Directory.CreateDirectory(dir);
+        var fileA = Path.Combine(dir, "alpha.txt");
+        var fileB = Path.Combine(dir, "beta.txt");
+        var fileC = Path.Combine(dir, "gamma.txt");
+        WriteText(fileA, "mutation alpha");
+        WriteText(fileB, "mutation beta");
+        WriteText(fileC, "mutation gamma");
+        var archive = Path.Combine(dir, "mutation-he.7z");
+        const string right = "mutation-stdin-env-right-pw";
+        const string wrong = "mutation-stdin-env-wrong-pw";
+        Expect(0, "create header-encrypted archive for mutation tests", "a", archive, fileA, fileB, fileC, "-p", right, "--he");
+
+        uint IndexOf(string name)
+        {
+            using var doc = Json(Expect(0, "list encrypted mutation archive", "l", archive, "--json", "-p", right));
+            foreach (var entry in doc.RootElement.GetProperty("entries").EnumerateArray())
+            {
+                if (string.Equals(entry.GetProperty("path").GetString(), name, StringComparison.OrdinalIgnoreCase))
+                    return entry.GetProperty("index").GetUInt32();
+            }
+            throw new Exception($"entry '{name}' not found in encrypted archive");
+        }
+
+        List<string> Names()
+        {
+            using var doc = Json(Expect(0, "list encrypted mutation archive after change", "l", archive, "--json", "-p", right));
+            return doc.RootElement.GetProperty("entries").EnumerateArray()
+                .Where(e => !e.GetProperty("isDirectory").GetBoolean())
+                .Select(e => e.GetProperty("path").GetString() ?? string.Empty)
+                .ToList();
+        }
+
+        // Normal path: delete multiple entries with --password-stdin (and never echo the password).
+        var betaIndex = IndexOf("beta.txt");
+        var gammaIndex = IndexOf("gamma.txt");
+        var deleteStdin = RunCliWithInput(right + "\r\n", null, null,
+            "d", archive, betaIndex.ToString(), gammaIndex.ToString(), "--password-stdin");
+        Equal(0, deleteStdin.ExitCode, "multi-index delete with --password-stdin must exit 0\n" + deleteStdin.Both);
+        Check(deleteStdin.StandardOutput.Contains("已删除条目", StringComparison.Ordinal), "stdin delete should print its status line");
+        Check(!deleteStdin.Both.Contains(right, StringComparison.Ordinal), "stdin delete must never echo the password");
+        var afterDelete = Names();
+        Equal(1, afterDelete.Count, "multi-index delete should leave one file entry");
+        Check(afterDelete.Contains("alpha.txt"), "remaining alpha entry after multi-delete");
+
+        // Normal path: rename with --password-stdin (stdin wins over a wrong HZ_PASSWORD), then with HZ_PASSWORD.
+        var alphaIndex = IndexOf("alpha.txt");
+        var wrongEnv = new Dictionary<string, string> { ["HZ_PASSWORD"] = wrong };
+        var renameStdin = RunCliWithInput(right + "\n", null, wrongEnv,
+            "rn", archive, alphaIndex.ToString(), "renamed-by-stdin.txt", "--password-stdin");
+        Equal(0, renameStdin.ExitCode, "rename with --password-stdin must exit 0\n" + renameStdin.Both);
+        Check(renameStdin.StandardOutput.Contains("已重命名条目", StringComparison.Ordinal), "stdin rename should print its status line");
+        Check(!renameStdin.Both.Contains(right, StringComparison.Ordinal) && !renameStdin.Both.Contains(wrong, StringComparison.Ordinal),
+            "stdin rename must never echo either password");
+        var renamedIndex = IndexOf("renamed-by-stdin.txt");
+
+        var env = new Dictionary<string, string> { ["HZ_PASSWORD"] = right };
+        var renameEnv = RunCliIn(null, env, "rn", archive, renamedIndex.ToString(), "renamed-by-env.txt");
+        Equal(0, renameEnv.ExitCode, "rename with HZ_PASSWORD must exit 0\n" + renameEnv.Both);
+        Check(renameEnv.StandardOutput.Contains("已重命名条目", StringComparison.Ordinal), "env rename should print its status line");
+        Check(!renameEnv.Both.Contains(right, StringComparison.Ordinal), "env rename must never echo the password");
+        var envRenamedIndex = IndexOf("renamed-by-env.txt");
+
+        // Mutation option priority: -p > --password-stdin > HZ_PASSWORD.
+        var priorityRename = RunCliWithInput(wrong + "\r\n", null, wrongEnv,
+            "rn", archive, envRenamedIndex.ToString(), "renamed-by-priority.txt", "--password-stdin", "-p", right);
+        Equal(0, priorityRename.ExitCode, "-p must win over stdin/env for mutations\n" + priorityRename.Both);
+        Check(!priorityRename.Both.Contains(right, StringComparison.Ordinal) && !priorityRename.Both.Contains(wrong, StringComparison.Ordinal),
+            "priority rename must never echo passwords");
+        var finalIndex = IndexOf("renamed-by-priority.txt");
+
+        // --quiet / --progress are accepted by d/rn and behave consistently.
+        var quietRename = RunCliIn(null, env, "rn", archive, finalIndex.ToString(), "renamed-quiet.txt", "--quiet");
+        Equal(0, quietRename.ExitCode, "quiet rename with HZ_PASSWORD must exit 0\n" + quietRename.Both);
+        Check(string.IsNullOrWhiteSpace(quietRename.StandardOutput) && string.IsNullOrWhiteSpace(quietRename.StandardError),
+            "quiet rename must not print status/progress");
+        var quietIndex = IndexOf("renamed-quiet.txt");
+        Equal(2, RunCliIn(null, env, "rn", archive, quietIndex.ToString(), "never.txt", "--quiet", "--progress").ExitCode,
+            "quiet+progress conflict on rename must exit 2");
+        var quietDeleteIndex = IndexOf("renamed-quiet.txt");
+        var progressDelete = RunCliIn(null, env, "d", archive, quietDeleteIndex.ToString(), "--progress");
+        Equal(0, progressDelete.ExitCode, "progress delete with HZ_PASSWORD must exit 0\n" + progressDelete.Both);
+        Check(progressDelete.StandardOutput.Contains("已删除条目", StringComparison.Ordinal),
+            "progress delete keeps the stdout status line");
+        Check(progressDelete.StandardError.Contains("进度", StringComparison.Ordinal), "progress delete writes progress to stderr");
+        Check(!progressDelete.Both.Contains(right, StringComparison.Ordinal), "progress delete must never echo the password");
+        Check(Names().Count == 0, "delete should remove the last file entry");
+
+        // Usage errors (exit 2), including empty stdin / empty target and missing indices.
+        var usageCases = new (string Description, CliResult Result)[]
+        {
+            ("d empty index token", RunCli("d", archive, "", "-p", right)),
+            ("d missing index", RunCli("d", archive, "-p", right)),
+            ("rn empty target", RunCli("rn", archive, "0", "", "-p", right)),
+            ("d empty stdin line", RunCliWithInput("\n", null, null, "d", archive, "0", "--password-stdin")),
+            ("d closed stdin", RunCliWithInput("", null, null, "d", archive, "0", "--password-stdin")),
+            ("rn empty stdin line", RunCliWithInput("\n", null, null, "rn", archive, "0", "x.txt", "--password-stdin")),
+            ("rn closed stdin", RunCliWithInput("", null, null, "rn", archive, "0", "x.txt", "--password-stdin")),
+        };
+        foreach (var (description, result) in usageCases)
+            Equal(2, result.ExitCode, $"{description} must exit 2\n" + result.Both);
+
+        // Credential failures (exit 3): missing, empty env, wrong stdin/env; archive stays unchanged.
+        Expect(0, "recreate encrypted archive entries for failure checks", "a", archive, fileA, fileB, "-p", right, "--he", "--overwrite");
+        var guardedHash = Sha256File(archive);
+        var badIndex = IndexOf("alpha.txt");
+        var credentialCases = new (string Description, CliResult Result, string? Secret)[]
+        {
+            ("d without password", RunCli("d", archive, badIndex.ToString()), null),
+            ("rn without password", RunCli("rn", archive, badIndex.ToString(), "x.txt"), null),
+            ("d empty HZ_PASSWORD", RunCliIn(null, new Dictionary<string, string> { ["HZ_PASSWORD"] = "" }, "d", archive, badIndex.ToString()), null),
+            ("rn empty HZ_PASSWORD", RunCliIn(null, new Dictionary<string, string> { ["HZ_PASSWORD"] = "" }, "rn", archive, badIndex.ToString(), "x.txt"), null),
+            ("d wrong stdin password", RunCliWithInput(wrong + "\r\n", null, null, "d", archive, badIndex.ToString(), "--password-stdin"), wrong),
+            ("rn wrong stdin password", RunCliWithInput(wrong + "\r\n", null, null, "rn", archive, badIndex.ToString(), "x.txt", "--password-stdin"), wrong),
+            ("d wrong HZ_PASSWORD", RunCliIn(null, new Dictionary<string, string> { ["HZ_PASSWORD"] = wrong }, "d", archive, badIndex.ToString()), wrong),
+            ("rn wrong HZ_PASSWORD", RunCliIn(null, new Dictionary<string, string> { ["HZ_PASSWORD"] = wrong }, "rn", archive, badIndex.ToString(), "x.txt"), wrong),
+        };
+        foreach (var (description, result, secret) in credentialCases)
+        {
+            Equal(3, result.ExitCode, $"{description} must exit 3\n" + result.Both);
+            Check(secret is null || !result.Both.Contains(secret, StringComparison.Ordinal), $"{description} must not echo the password");
+        }
+        Equal(guardedHash, Sha256File(archive), "credential failures must leave the archive unchanged");
+
+        // Operation failures (exit 1): out-of-range index, missing archive, invalid rename path.
+        var operationCases = new (string Description, CliResult Result)[]
+        {
+            ("d out-of-range index", RunCli("d", archive, "9999", "-p", right)),
+            ("rn out-of-range index", RunCli("rn", archive, "9999", "x.txt", "-p", right)),
+            ("d missing archive", RunCli("d", Path.Combine(dir, "missing-delete.7z"), "0")),
+            ("rn missing archive", RunCli("rn", Path.Combine(dir, "missing-rename.7z"), "0", "x.txt")),
+            ("rn traversal target", RunCli("rn", archive, badIndex.ToString(), "../escape.txt", "-p", right)),
+        };
+        foreach (var (description, result) in operationCases)
+            Equal(1, result.ExitCode, $"{description} must exit 1\n" + result.Both);
+        Equal(guardedHash, Sha256File(archive), "operation failures must leave the archive unchanged");
+        Check(!File.Exists(Path.Combine(dir, "..", "escape.txt")), "rejected traversal rename must not create a file outside the archive");
+        Expect(0, "encrypted archive still tests cleanly after all failures", "t", archive, "-p", right);
+    }
+
+    private static void SfxCliReadbackAndReadOnlyBoundaries()
+    {
+        var dir = PathOf("sfx-cli");
+        Directory.CreateDirectory(dir);
+        var input = Path.Combine(dir, "inside.txt");
+        WriteText(input, "cli sfx payload content");
+        var payload = Path.Combine(dir, "payload.7z");
+        Expect(0, "create payload archive for CLI SFX", "a", payload, input);
+
+        var stub = Path.Combine(dir, "7z.sfx");
+        File.Copy(_hzPath, stub);
+        Check(SfxBuilder.IsValidSfxStub(stub, out var stubReason), "hz.exe copied to 7z.sfx must be a valid PE stub: " + stubReason);
+        var sfx = Path.Combine(dir, "cli-self-extract.exe");
+        SfxBuilder.Build(payload, sfx, stub);
+        var sha = Sha256File(sfx);
+
+        // Read-only lifecycle: list, test and extract must work on a PE+7z .exe.
+        var list = Expect(0, "list SFX via CLI", "l", sfx, "--json");
+        using (var doc = Json(list))
+        {
+            var paths = doc.RootElement.GetProperty("entries").EnumerateArray()
+                .Select(e => e.GetProperty("path").GetString() ?? string.Empty).ToList();
+            Check(paths.Any(p => p.Equals("inside.txt", StringComparison.OrdinalIgnoreCase)), "CLI list must enumerate the SFX payload");
+        }
+        Expect(0, "test SFX via CLI", "t", sfx);
+        var outDir = Path.Combine(dir, "sfx-out");
+        Expect(0, "extract SFX via CLI", "x", sfx, "-o", outDir);
+        Equal("cli sfx payload content", ReadText(Path.Combine(outDir, "inside.txt")), "CLI SFX extraction content");
+
+        // Read-only mutations must fail with exit 1 and leave the executable byte-identical.
+        var deleteResult = RunCli("d", sfx, "0");
+        Equal(1, deleteResult.ExitCode, "CLI delete on SFX must exit 1\n" + deleteResult.Both);
+        Check(!string.IsNullOrWhiteSpace(deleteResult.StandardError), "CLI delete on SFX must explain the failure");
+        Equal(sha, Sha256File(sfx), "failed CLI delete must leave SFX unchanged");
+        var renameResult = RunCli("rn", sfx, "0", "renamed.txt");
+        Equal(1, renameResult.ExitCode, "CLI rename on SFX must exit 1\n" + renameResult.Both);
+        Check(!string.IsNullOrWhiteSpace(renameResult.StandardError), "CLI rename on SFX must explain the failure");
+        Equal(sha, Sha256File(sfx), "failed CLI rename must leave SFX unchanged");
+
+        // A renamed SFX copy still reads/tests and stays read-only through CLI.
+        var disguised = Path.Combine(dir, "cli-self-extract.7z");
+        File.Copy(sfx, disguised);
+        Expect(0, "test renamed SFX via CLI", "t", disguised);
+        Equal(1, RunCli("d", disguised, "0").ExitCode, "CLI delete on renamed SFX must exit 1");
+        Equal(sha, Sha256File(disguised), "failed CLI delete must leave renamed SFX unchanged");
+
+        // Encrypted SFX through CLI password sources: correct 0, wrong 3, read-only mutation 1.
+        const string password = "sfx-cli-password-2026";
+        var encPayload = Path.Combine(dir, "enc-payload.7z");
+        Expect(0, "create encrypted payload for CLI SFX", "a", encPayload, input, "-p", password, "--he");
+        var encSfx = Path.Combine(dir, "cli-encrypted-sfx.exe");
+        SfxBuilder.Build(encPayload, encSfx, stub);
+        var encSha = Sha256File(encSfx);
+        var encOk = RunCliWithInput(password + "\r\n", null, null, "t", encSfx, "--password-stdin");
+        Equal(0, encOk.ExitCode, "CLI test of encrypted SFX with --password-stdin must exit 0\n" + encOk.Both);
+        Check(!encOk.Both.Contains(password, StringComparison.Ordinal), "stdin password must not echo for encrypted SFX");
+        var encEnv = RunCliIn(null, new Dictionary<string, string> { ["HZ_PASSWORD"] = password }, "l", encSfx, "--json");
+        Equal(0, encEnv.ExitCode, "CLI list of encrypted SFX with HZ_PASSWORD must exit 0\n" + encEnv.Both);
+        var encWrong = RunCliWithInput("wrong-sfx-pw\r\n", null, null, "t", encSfx, "--password-stdin");
+        Equal(3, encWrong.ExitCode, "CLI test of encrypted SFX with wrong stdin password must exit 3\n" + encWrong.Both);
+        var encDelete = RunCli("d", encSfx, "0", "-p", password);
+        Equal(1, encDelete.ExitCode, "CLI delete on encrypted SFX must exit 1\n" + encDelete.Both);
+        Equal(encSha, Sha256File(encSfx), "failed encrypted SFX mutation must leave bytes unchanged");
     }
 
     private static void WriteText(string path, string content)

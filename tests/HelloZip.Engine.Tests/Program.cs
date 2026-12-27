@@ -104,6 +104,8 @@ internal static class Program
             ("TAR symbolic and hard links extract safely as real links", EngineTests.TarLinksExtraction),
             ("SFX container append/delete/rename rejected", EngineTests.SfxMutationsRejected),
             ("SFX renamed to .7z is still read-only", EngineTests.SfxRenamedTo7zStillReadOnly),
+            ("SFX builder validation, overwrite and atomic publish boundaries", EngineTests.SfxCreationValidationAndBoundaries),
+            ("encrypted SFX readback and extraction boundaries", EngineTests.EncryptedSfxRoundtripAndBoundaries),
             ("header-encrypted archive with zero-byte item allows encrypted append", EngineTests.HeaderEncryptedZeroByteItemAllowsAppend),
             ("metadata restoration (attributes + times + dir order)", EngineTests.MetadataRestoration),
             ("reparse point hardening (junction + TOCTOU)", EngineTests.ReparsePointHardening),
