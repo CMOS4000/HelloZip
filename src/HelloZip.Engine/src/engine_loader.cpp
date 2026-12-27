@@ -193,6 +193,14 @@ HRESULT LoadBackendModule(
                 label, failedPath.c_str(), FormatLastWin32Error(pinError).c_str());
             return pinHr;
         }
+        if (ancestorPins.handles.empty()) {
+            // The loader must hold at least the root pin before hashing/loading; a
+            // success result with zero pins would silently disable the TOCTOU guard.
+            SetStartupError(
+                L"Could not pin the directory of %s '%s': %s",
+                label, absolute.c_str(), FormatLastWin32Error(ERROR_INVALID_NAME).c_str());
+            return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+        }
     }
 
     // Open the DLL without FILE_SHARE_WRITE or FILE_SHARE_DELETE and verify its

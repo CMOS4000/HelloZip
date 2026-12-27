@@ -1204,14 +1204,23 @@ public:
         // explicit OVERWRITE could be misclassified as "destination appeared". Strip trailing
         // separators except for a drive root ("C:\\") or a bare share root.
         std::wstring destBase = destAbs_;
-        while (destBase.size() > 3 && (destBase.back() == L'\\' || destBase.back() == L'/')) {
-            const bool driveRoot = destBase.size() == 4 && destBase[1] == L':';
+        const bool extendedDriveRoot =
+            destBase.size() >= 7 && destBase.rfind(L"\\\\?\\", 0) == 0 &&
+            ((destBase[4] >= L'A' && destBase[4] <= L'Z') ||
+             (destBase[4] >= L'a' && destBase[4] <= L'z')) &&
+            destBase[5] == L':' && destBase[6] == L'\\';
+        const size_t rootMin = extendedDriveRoot ? 7 : 3;
+        while (destBase.size() > rootMin && (destBase.back() == L'\\' || destBase.back() == L'/')) {
+            const bool driveRoot = !extendedDriveRoot && destBase.size() == 4 && destBase[1] == L':';
             if (driveRoot)
                 break;
             destBase.pop_back();
         }
-        if (destBase.size() == 3 && destBase[1] == L':' && destBase[2] == L'\\')
-            destBase.resize(2); // "C:\\" + "\\rel" == "C:\\rel"; keeps the join below identical.
+        if (extendedDriveRoot && destBase.size() == 7)
+            destBase.resize(6); // "\\\\?\\C:" + "\\rel" == "\\\\?\\C:\\rel"
+        else if (!extendedDriveRoot && destBase.size() == 3 &&
+                 destBase[1] == L':' && destBase[2] == L'\\')
+            destBase.resize(2); // "C:" + "\\rel" == "C:\\rel"; keeps the join below identical.
         const std::wstring fullPath = destBase.empty() ? rel : (destBase + L"\\" + rel);
         std::wstring chosenPath = fullPath;
         // The original archive-derived target before an overwrite callback may choose RENAME.

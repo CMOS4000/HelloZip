@@ -7075,6 +7075,269 @@ internal static class EngineTests
             "stripped extraction should produce the safe relative path");
     }
 
+    public static void EngineAuditExtendedDriveRootExtraction(TestContext ctx)
+    {
+        var backing = ctx.PathOf("extended-root-backing");
+        TestContext.EnsureDirectory(backing);
+        TestContext.WriteText(Path.Combine(backing, "root.txt"), "OLD-ROOT");
+        var symlinkAllowed = true;
+        try
+        {
+            var probeTarget = ctx.PathOf("symlink-probe-target.txt");
+            var probeLink = ctx.PathOf("symlink-probe-link.txt");
+            TestContext.WriteText(probeTarget, "probe");
+            File.CreateSymbolicLink(probeLink, probeTarget);
+            File.Delete(probeLink);
+            File.Delete(probeTarget);
+        }
+        catch (Exception)
+        {
+            symlinkAllowed = false;
+        }
+
+        var tarPath = ctx.PathOf("extended-root.tar");
+        using (var stream = File.Create(tarPath))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "root.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("NEW-ROOT")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.Directory, "dir/"));
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "dir/nested.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("NESTED")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, "root-hard.txt") { LinkName = "root.txt" });
+            if (symlinkAllowed)
+                writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "root-link.txt") { LinkName = "root.txt" });
+        }
+
+        var letter = FindFreeDriveLetter();
+        if (letter is null)
+        {
+            RecordSkip("ENG-01 extended drive-root extraction skipped: no free drive letter for subst");
+            return;
+        }
+        var drive = letter + ":";
+        if (!TryRunSubst(drive, backing, out var substOutput) || !Directory.Exists(drive + "\\"))
+        {
+            RecordSkip("ENG-01 extended drive-root extraction skipped: subst unavailable (" + substOutput + ")");
+            return;
+        }
+        try
+        {
+            var extendedRoot = @"\\?\" + drive + "\\";
+            using (var opened = ctx.Engine.OpenArchive(tarPath))
+            {
+                opened.Test();
+                opened.Extract(extendedRoot);
+            }
+            Assert.Equal("NEW-ROOT", TestContext.ReadText(Path.Combine(backing, "root.txt")),
+                "root-level file must overwrite through an extended drive root destination");
+            Assert.Equal("NESTED", TestContext.ReadText(Path.Combine(backing, "dir", "nested.txt")),
+                "nested file under an extended drive root destination");
+            Assert.Equal("NEW-ROOT", TestContext.ReadText(Path.Combine(backing, "root-hard.txt")),
+                "root-level hard link content");
+            Assert.True(!Directory.EnumerateFiles(backing, "hz-*.tmp", SearchOption.AllDirectories).Any(),
+                "no temp extraction files may remain under an extended drive root destination");
+            if (symlinkAllowed)
+            {
+                var link = new FileInfo(Path.Combine(backing, "root-link.txt"));
+                Assert.Equal("root.txt", link.LinkTarget, "root-level symlink stores the relative target");
+                Assert.Equal("NEW-ROOT", TestContext.ReadText(Path.Combine(backing, "root-link.txt")),
+                    "root-level symlink resolves inside the extraction root");
+            }
+            else
+            {
+                RecordSkip("ENG-01 root-level symlink extraction not exercised: creating symbolic links is not permitted on this machine");
+            }
+        }
+        finally
+        {
+            TryRunSubst(drive, "/D", out _);
+        }
+    }
+
+    public static void EngineAuditAncestorPinFailClosed(TestContext ctx)
+    {
+        var zsPath = SevenZipDllPath();
+        var officialPath = OfficialSevenZipDllPath();
+        using (var normal = Hz.Engine.Create(zsPath, officialPath))
+            Assert.True(normal.GetFormats().Count > 0, "normal local backend paths must keep loading");
+
+        var driveRoot = Path.GetPathRoot(zsPath);
+        var volumeName = new char[1024];
+        if (string.IsNullOrEmpty(driveRoot) ||
+            !NativeExtractApi.GetVolumeNameForVolumeMountPointW(driveRoot, volumeName, (uint)volumeName.Length))
+        {
+            RecordSkip("ENG-02 volume GUID path unavailable on this machine");
+            return;
+        }
+        var volumeRoot = new string(volumeName).TrimEnd('\0');
+        if (!volumeRoot.EndsWith('\\'))
+            volumeRoot += "\\";
+        var nonStandardZs = volumeRoot + zsPath[driveRoot.Length..];
+        Assert.True(TestContext.FileExists(nonStandardZs),
+            "volume GUID path must resolve to the real backend DLL so this test exercises the pin, not a missing file");
+        var zsError = Assert.Throws<Hz.HelloZipException>(
+            () => Hz.Engine.Create(nonStandardZs, officialPath),
+            "a volume GUID path must be rejected fail-closed by the ancestor pin");
+        Assert.True(zsError.Message.Contains("pin", StringComparison.OrdinalIgnoreCase) ||
+                    zsError.Message.Contains("invalid", StringComparison.OrdinalIgnoreCase),
+            "rejected volume GUID path error should identify the failed pin: " + zsError.Message);
+
+        var nonStandardOfficial = volumeRoot + officialPath[driveRoot.Length..];
+        var officialError = Assert.Throws<Hz.HelloZipException>(
+            () => Hz.Engine.Create(zsPath, nonStandardOfficial),
+            "the official backend path must also fail closed on a volume GUID ancestor form");
+        Assert.True(officialError.Message.Contains("pin", StringComparison.OrdinalIgnoreCase) ||
+                    officialError.Message.Contains("invalid", StringComparison.OrdinalIgnoreCase),
+            "rejected official volume GUID path error should identify the failed pin: " + officialError.Message);
+    }
+
+    public static void EngineAuditDualBackendFallback(TestContext ctx)
+    {
+        var officialPath = OfficialSevenZipDllPath();
+        // ENG-06: every method ID registered by the pinned official 26.06 DLL must be
+        // classified as standard so its archives are not needlessly yielded to ZS.
+        var officialIds = NativeExtractApi.ReadSevenZipMethodIds(officialPath)
+            .Select(id => id.ToString("x", System.Globalization.CultureInfo.InvariantCulture))
+            .Select(token => token.TrimStart('0'))
+            .Select(token => token.Length == 0 ? "0" : token)
+            .ToHashSet(StringComparer.Ordinal);
+        var routingSource = File.ReadAllText(Path.Combine(
+            FindRepoRoot(), "src", "HelloZip.Engine", "src", "engine_routing.cpp"));
+        const string standardMarker = "static constexpr const wchar_t* kStandard[] = {";
+        var start = routingSource.IndexOf(standardMarker, StringComparison.Ordinal);
+        Assert.True(start >= 0, "engine_routing.cpp must define the standard method whitelist");
+        var end = routingSource.IndexOf("};", start, StringComparison.Ordinal);
+        Assert.True(end > start, "standard method whitelist must be terminated");
+        var whitelistTokens = System.Text.RegularExpressions.Regex
+            .Matches(routingSource[start..end], "L\"([0-9a-fA-F]+)\"")
+            .Select(match => match.Groups[1].Value.ToLowerInvariant())
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var id in officialIds)
+            Assert.True(whitelistTokens.Contains(id), $"ENG-06: official 26.06 method ID 0x{id} is missing from kStandard");
+        foreach (var zsOnly in new[] { "4f71101", "4f71102", "4f71104", "4f71105", "4f71106" })
+            Assert.True(!whitelistTokens.Contains(zsOnly), $"ENG-06: ZS-only method ID 0x{zsOnly} must not be treated as standard");
+
+        var first = ctx.PathOf("fallback-first.txt");
+        var second = ctx.PathOf("fallback-second.txt");
+        TestContext.WriteText(first, "fallback one");
+        TestContext.WriteText(second, "fallback two");
+        var zstdArchive = ctx.PathOf("fallback-zstd.7z");
+        ctx.Engine.CreateArchive([first], zstdArchive, "7z",
+            new Hz.CreateArchiveOptions { Options = "method=ZSTD;level=3" });
+        var twoItemArchive = ctx.PathOf("limit-zstd.7z");
+        ctx.Engine.CreateArchive([first, second], twoItemArchive, "7z",
+            new Hz.CreateArchiveOptions { Options = "method=ZSTD;level=3" });
+
+        var engineHr = NativeExtractApi.HZ_CreateEngine(SevenZipDllPath(), officialPath, out var engine);
+        Assert.Equal(0, engineHr, "native engine creation for the dual-backend fallback test");
+        var previousMaster = Environment.GetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS");
+        var previousFail = Environment.GetEnvironmentVariable("HELLOZIP_ENGINE_TEST_FAIL_ZS_AFTER_YIELD");
+        var previousLimit = Environment.GetEnvironmentVariable("HELLOZIP_ENGINE_TEST_MAX_ARCHIVE_ITEMS");
+        try
+        {
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS", "1");
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_FAIL_ZS_AFTER_YIELD", "1");
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_MAX_ARCHIVE_ITEMS", null);
+            var openHr = NativeExtractApi.HZ_OpenArchive(engine, zstdArchive, IntPtr.Zero, IntPtr.Zero, out var archive);
+            Assert.Equal(0, openHr, "a ZS failure after the official yield must restore the official open result");
+            try
+            {
+                var backendBuffer = new char[32];
+                NativeExtractApi.HZ_GetArchiveBackendName(archive, backendBuffer, (uint)backendBuffer.Length);
+                Assert.Equal("official", new string(backendBuffer).TrimEnd('\0'),
+                    "restored archive must be owned by the official backend");
+                Assert.True(NativeExtractApi.HZ_GetBackendAttemptCount(engine, 1) >= 1,
+                    "official backend must have been attempted before the restored result");
+            }
+            finally
+            {
+                NativeExtractApi.HZ_CloseArchive(archive);
+            }
+
+            // The item limit must be enforced before the pre-yield method scan: a ZSTD
+            // 7z above the lowered limit fails without attempting the ZS backend at all.
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_FAIL_ZS_AFTER_YIELD", null);
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_MAX_ARCHIVE_ITEMS", "1");
+            var zsBefore = NativeExtractApi.HZ_GetBackendAttemptCount(engine, 0);
+            var limitHr = NativeExtractApi.HZ_OpenArchive(engine, twoItemArchive, IntPtr.Zero, IntPtr.Zero, out var limitedArchive);
+            if (limitedArchive != IntPtr.Zero)
+                NativeExtractApi.HZ_CloseArchive(limitedArchive);
+            Assert.True(limitHr < 0, "an archive above the lowered item limit must be rejected");
+            var errorBuffer = new char[1024];
+            var errorLength = NativeExtractApi.HZ_GetLastErrorMessage(engine, errorBuffer, (uint)errorBuffer.Length);
+            var limitError = new string(errorBuffer, 0, (int)Math.Min(errorLength, (uint)errorBuffer.Length - 1));
+            Assert.True(limitError.Contains("too many items", StringComparison.OrdinalIgnoreCase),
+                "item limit error should explain the item count: " + limitError);
+            Assert.True(limitError.Contains("limit 1", StringComparison.OrdinalIgnoreCase),
+                "item limit error should report the effective limit: " + limitError);
+            Assert.Equal(zsBefore, NativeExtractApi.HZ_GetBackendAttemptCount(engine, 0),
+                "the item limit must be checked before yielding to the ZS pre-scan");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS", previousMaster);
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_FAIL_ZS_AFTER_YIELD", previousFail);
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_MAX_ARCHIVE_ITEMS", previousLimit);
+            NativeExtractApi.HZ_DestroyEngine(engine);
+        }
+    }
+
+    private static string? FindFreeDriveLetter()
+    {
+        for (var c = 'R'; c <= 'Z'; c++)
+        {
+            var root = c + ":\\";
+            if (!Directory.Exists(root) && !File.Exists(root))
+                return c.ToString();
+        }
+        return null;
+    }
+
+    private static bool TryRunSubst(string drive, string secondArgument, out string output)
+    {
+        output = string.Empty;
+        try
+        {
+            var exe = Path.Combine(Environment.SystemDirectory, "subst.exe");
+            if (!File.Exists(exe))
+            {
+                output = "subst.exe not found";
+                return false;
+            }
+            var startInfo = new System.Diagnostics.ProcessStartInfo(exe)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            startInfo.ArgumentList.Add(drive);
+            startInfo.ArgumentList.Add(secondArgument);
+            using var process = System.Diagnostics.Process.Start(startInfo);
+            if (process is null)
+                return false;
+            var stdout = process.StandardOutput.ReadToEnd();
+            var stderr = process.StandardError.ReadToEnd();
+            if (!process.WaitForExit(15000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+            output = (stdout + " " + stderr).Trim();
+            return process.ExitCode == 0;
+        }
+        catch (Exception exception)
+        {
+            output = exception.Message;
+            return false;
+        }
+    }
+
     private static string FindRepoRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

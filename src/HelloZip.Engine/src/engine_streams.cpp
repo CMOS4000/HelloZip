@@ -646,8 +646,16 @@ HRESULT PinAncestorDirectories(
         return E_POINTER;
     std::wstring root;
     std::vector<std::wstring> parts;
-    if (!SplitAbsolutePathComponents(absoluteFilePath, &root, &parts) || parts.empty())
-        return S_OK; // non-standard path; the caller's own file open reports any real error
+    if (!SplitAbsolutePathComponents(absoluteFilePath, &root, &parts) || parts.empty()) {
+        // Fail closed: a path form the component splitter cannot express (for example
+        // "\\?\Volume{GUID}\...") must never be treated as "successfully pinned" with
+        // zero ancestor handles held (ENG-02).
+        if (outFailedPath)
+            *outFailedPath = absoluteFilePath;
+        if (outError)
+            *outError = ERROR_INVALID_NAME;
+        return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+    }
     const size_t baseCount = outHandles->size();
     auto fail = [&](const std::wstring& path, DWORD error) -> HRESULT {
         for (size_t i = baseCount; i < outHandles->size(); ++i) {
