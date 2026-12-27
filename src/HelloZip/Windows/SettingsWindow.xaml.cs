@@ -13,6 +13,7 @@ using Microsoft.Win32;
 
 namespace HelloZip.Windows;
 
+#pragma warning disable CA1001 // Owned CancellationTokenSource is cancelled and disposed in the Closed handler.
 public partial class SettingsWindow : Window
 {
     private sealed record SimplifiedMenuToggle(string LocKey, string FallbackLabel, ContextMenuCommands Flags);
@@ -80,6 +81,9 @@ public partial class SettingsWindow : Window
     private readonly List<CheckBox> _menuBoxes = [];
     private readonly MutableChoice[] _languageChoices;
     private readonly MutableChoice[] _zoneIdChoices;
+    private readonly CancellationTokenSource _diagnosticsCts = new();
+    private bool _diagnosticsBusy;
+    private bool _closed;
 
     public SettingsWindow(Window owner, AppSession session)
     {
@@ -145,7 +149,13 @@ public partial class SettingsWindow : Window
         LoadSettingsIntoUi(_working);
         UpdateAssetSummaries();
         _session.SettingsChanged += Session_SettingsChanged;
-        Closed += (_, _) => _session.SettingsChanged -= Session_SettingsChanged;
+        Closed += (_, _) =>
+        {
+            _session.SettingsChanged -= Session_SettingsChanged;
+            _closed = true;
+            try { _diagnosticsCts.Cancel(); } catch (ObjectDisposedException) { }
+            _diagnosticsCts.Dispose();
+        };
         ShowSection(0);
     }
 
@@ -424,25 +434,66 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void CopyDiagnostics_Click(object sender, RoutedEventArgs e)
+    private async void CopyDiagnostics_Click(object sender, RoutedEventArgs e)
     {
-        var title = LocalizationService.T("Settings.DiagnosticsTitle", "诊断信息");
-        if (!DiagnosticsService.TryCopy(DiagnosticsService.BuildReport(_session)))
+        try
         {
-            MessageDialog.Error(
-                this,
-                LocalizationService.T("Settings.DiagnosticsCopyFailed", "无法访问剪贴板，诊断信息复制失败。"),
-                title);
-            return;
+            if (_diagnosticsBusy || _closed)
+                return;
+            var title = LocalizationService.T("Settings.DiagnosticsTitle", "诊断信息");
+            _diagnosticsBusy = true;
+            CopyDiagnosticsButton.IsEnabled = false;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_diagnosticsCts.Token);
+            string report;
+            try
+            {
+                report = await DiagnosticsService.BuildReportAsync(_session, linked.Token).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch
+            {
+                if (!_closed && !Dispatcher.HasShutdownStarted)
+                {
+                    MessageDialog.Error(
+                        this,
+                        LocalizationService.T("Settings.DiagnosticsCopyFailed", "无法访问剪贴板，诊断信息复制失败。"),
+                        title);
+                }
+                return;
+            }
+            finally
+            {
+                _diagnosticsBusy = false;
+                if (!_closed && !Dispatcher.HasShutdownStarted)
+                    CopyDiagnosticsButton.IsEnabled = true;
+            }
+            if (_closed || Dispatcher.HasShutdownStarted)
+                return;
+            if (!DiagnosticsService.TryCopy(report))
+            {
+                MessageDialog.Error(
+                    this,
+                    LocalizationService.T("Settings.DiagnosticsCopyFailed", "无法访问剪贴板，诊断信息复制失败。"),
+                    title);
+                return;
+            }
+            CopyDiagnosticsButton.Content = LocalizationService.T("Common.CopyDiagnosticsDone", "已复制");
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                if (!_closed && !Dispatcher.HasShutdownStarted)
+                    CopyDiagnosticsButton.Content = LocalizationService.T("Common.CopyDiagnostics", "复制诊断信息");
+            };
+            timer.Start();
         }
-        CopyDiagnosticsButton.Content = LocalizationService.T("Common.CopyDiagnosticsDone", "已复制");
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        timer.Tick += (_, _) =>
+        catch
         {
-            timer.Stop();
-            CopyDiagnosticsButton.Content = LocalizationService.T("Common.CopyDiagnostics", "复制诊断信息");
-        };
-        timer.Start();
+            // async void event handler: never let an exception escape to the dispatcher.
+        }
     }
 
     private void ProjectLink_RequestNavigate(object sender, RequestNavigateEventArgs e)

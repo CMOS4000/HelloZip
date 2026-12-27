@@ -95,6 +95,37 @@ public static class DiagnosticsReport
     }
 
     /// <summary>
+    /// Asynchronous, cancellable variant of <see cref="ComputeSha256"/> for UI callers.
+    /// Cancellation is propagated as <see cref="OperationCanceledException"/>; all other
+    /// failures (missing/unreadable file) return null exactly like the synchronous API.
+    /// </summary>
+    public static async ValueTask<string?> ComputeSha256Async(
+        string? path, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!File.Exists(path))
+                return null;
+            await using var stream = new FileStream(
+                path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                bufferSize: 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            var digest = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
+            return Convert.ToHexString(digest).ToLowerInvariant();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Removes password/token values (for example <c>HZ_PASSWORD=...</c>, <c>token: ...</c>,
     /// <c>-p secret</c>, JSON <c>"password":"..."</c> and quoted <c>--password="a b"</c>)
     /// and optionally rewrites a user profile path to <c>%USERPROFILE%</c>.

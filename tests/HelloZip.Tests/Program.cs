@@ -88,6 +88,7 @@ internal static class Program
         Run("Settings window rolls back and reports repeated save failures", SettingsWindowSaveFailuresRollbackAndReport);
         Run("Main window settings persistence failures are reported", MainWindowSettingsSaveFailuresAreReported);
         Run("GridView column order skips rebuild when the desired sequence already matches", GridViewColumnOrderSkipsRebuildWhenUnchanged);
+        Run("Async diagnostics generation shows error dialog immediately and cancels on close", AsyncDiagnosticsGenerationInDialogAndSettings);
         Run("Archive empty-folder delete explains instead of silently returning", ArchiveEmptyFolderDeleteExplains);
         Run("Read-only archive F2 rename explains instead of silently returning", ReadOnlyArchiveRenameExplains);
         Run("Empty clipboard paste explains instead of silently returning", EmptyClipboardPasteExplains);
@@ -4170,6 +4171,8 @@ internal static class Program
         DiagnosticsService.ResetLastError();
         DiagnosticsService.RecordError(new HelloZipException("simulated failure password=hidden-pw", unchecked((int)0x8007052E)));
         var report = DiagnosticsService.BuildReport(session);
+        Equal(report, DiagnosticsService.BuildReportAsync(session).GetAwaiter().GetResult(),
+            "BuildReportAsync must produce output byte-identical to the synchronous BuildReport");
         var version = typeof(AppSession).Assembly.GetName().Version?.ToString(3) ?? "unknown";
         Check(report.Contains("HelloZip diagnostics", StringComparison.Ordinal), "report has a header");
         Check(report.Contains("version=" + version, StringComparison.Ordinal), "report includes the app version");
@@ -4193,9 +4196,10 @@ internal static class Program
         try
         {
             Check(MessageDialog.DiagnosticsProvider is not null, "MainWindow wires the error-dialog diagnostics provider");
-            var dialogText = MessageDialog.DiagnosticsProvider!();
+            var dialogText = MessageDialog.DiagnosticsProvider!(CancellationToken.None).GetAwaiter().GetResult();
             Check(dialogText is not null && dialogText.Contains("HelloZip diagnostics", StringComparison.Ordinal),
-                "error dialog diagnostics provider returns the report");
+                "error dialog diagnostics provider returns the report asynchronously");
+            Equal(report, dialogText, "error dialog async diagnostics provider matches the synchronous report");
         }
         finally
         {
@@ -5732,6 +5736,121 @@ internal static class Program
         finally
         {
             try { window?.Close(); } catch { }
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private static void AsyncDiagnosticsGenerationInDialogAndSettings()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var errors = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (_, _) => { };
+        var createDialog = typeof(MessageDialog).GetMethod("Create", BindingFlags.NonPublic | BindingFlags.Static)!;
+        try
+        {
+            var calls = 0;
+            Func<CancellationToken, Task<string?>> provider = async ct =>
+            {
+                Interlocked.Increment(ref calls);
+                await Task.Delay(80, ct).ConfigureAwait(false);
+                return "diagnostics password=secret";
+            };
+            var dialog = (MessageDialog)createDialog.Invoke(
+                null, new object?[] { null, "title", "message", "OK", null, null, null, provider })!;
+            try
+            {
+                Check(dialog.CopyDiagnosticsButton.Visibility == Visibility.Visible,
+                    "provider-backed error dialog shows the copy diagnostics button immediately");
+                Equal(0, calls, "showing the error dialog must not invoke the async provider");
+                dialog.CopyDiagnosticsButton.RaiseEvent(
+                    new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Equal(1, calls, "first copy click starts async diagnostics generation");
+                Check(!dialog.CopyDiagnosticsButton.IsEnabled, "copy button is disabled while diagnostics are generated");
+                dialog.CopyDiagnosticsButton.RaiseEvent(
+                    new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Equal(1, calls, "clicking again while busy must not start a second generation");
+                var doneText = LocalizationService.T("Common.CopyDiagnosticsDone", "已复制");
+                var failedText = LocalizationService.T("Common.CopyDiagnosticsFailed", "复制失败");
+                PumpUntilCondition(() => dialog.CopyDiagnosticsButton.IsEnabled &&
+                    ((dialog.CopyDiagnosticsButton.Content as string) == doneText ||
+                     (dialog.CopyDiagnosticsButton.Content as string) == failedText));
+                Equal(1, calls, "diagnostics generation runs exactly once");
+            }
+            finally
+            {
+                dialog.Close();
+            }
+
+            // Closing the dialog while generation is in flight cancels the token.
+            var started = new ManualResetEventSlim();
+            var canceled = new ManualResetEventSlim();
+            var never = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Func<CancellationToken, Task<string?>> slowProvider = ct =>
+            {
+                started.Set();
+                ct.Register(() =>
+                {
+                    canceled.Set();
+                    never.TrySetCanceled(ct);
+                });
+                return never.Task;
+            };
+            var cancellable = (MessageDialog)createDialog.Invoke(
+                null, new object?[] { null, "title", "message", "OK", null, null, null, slowProvider })!;
+            try
+            {
+                cancellable.CopyDiagnosticsButton.RaiseEvent(
+                    new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Check(started.Wait(2000), "async provider starts on copy click");
+                cancellable.Close();
+                Check(canceled.Wait(2000), "closing the error dialog cancels in-flight diagnostics generation");
+            }
+            finally
+            {
+                try { cancellable.Close(); } catch { }
+            }
+
+            // Settings page copy also goes through the async report path and the button recovers.
+            using (var session = new AppSession(new InMemoryRegistryBackend()))
+            {
+                var settings = new SettingsWindow(null!, session);
+                try
+                {
+                    errors.Clear();
+                    settings.CopyDiagnosticsButton.RaiseEvent(
+                        new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    var doneText = LocalizationService.T("Common.CopyDiagnosticsDone", "已复制");
+                    PumpUntilCondition(() => settings.CopyDiagnosticsButton.IsEnabled &&
+                        ((settings.CopyDiagnosticsButton.Content as string) == doneText || errors.Count > 0));
+                    Check(settings.CopyDiagnosticsButton.IsEnabled, "settings copy diagnostics re-enables the button");
+                    Check((settings.CopyDiagnosticsButton.Content as string) == doneText || errors.Count > 0,
+                        "settings diagnostics copy either succeeds or reports the clipboard failure without hanging");
+                }
+                finally
+                {
+                    settings.Close();
+                }
+            }
+
+            // Static contracts: no synchronous SHA on UI paths, and dialog/provider + cancellation wiring.
+            var root = FindRepoRoot();
+            var messageCode = File.ReadAllText(Path.Combine(root, "src", "HelloZip", "Windows", "MessageDialog.xaml.cs"));
+            var settingsCode = File.ReadAllText(Path.Combine(root, "src", "HelloZip", "Windows", "SettingsWindow.xaml.cs"));
+            Check(!messageCode.Contains("DiagnosticsProvider?.Invoke()", StringComparison.Ordinal),
+                "MessageDialog.Error must not invoke DiagnosticsProvider synchronously before showing");
+            Check(messageCode.Contains("Func<CancellationToken, Task<string?>>?", StringComparison.Ordinal) &&
+                  messageCode.Contains("_diagnosticsCts.Cancel()", StringComparison.Ordinal),
+                "MessageDialog uses an async provider with close cancellation");
+            Check(settingsCode.Contains("DiagnosticsService.BuildReportAsync", StringComparison.Ordinal) &&
+                  !settingsCode.Contains("DiagnosticsService.BuildReport(", StringComparison.Ordinal),
+                "SettingsWindow copy diagnostics must use BuildReportAsync");
+        }
+        finally
+        {
             ResetFlowTestHooks();
             SynchronizationContext.SetSynchronizationContext(previousContext);
         }

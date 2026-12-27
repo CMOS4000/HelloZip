@@ -397,7 +397,8 @@ public partial class MainWindow : Window, IDisposable
         _engine = engineOverride ?? (options.Command == CliCommand.Hash
             ? ArchiveEngineFactory.CreateDefaultLazy()
             : session.GetEngine());
-        MessageDialog.DiagnosticsProvider = () => DiagnosticsService.BuildReport(_session);
+        MessageDialog.DiagnosticsProvider = async ct =>
+            await DiagnosticsService.BuildReportAsync(_session, ct).ConfigureAwait(false);
         if (!options.IsHeadlessCommand)
             EnsureInteractiveUiInitialized();
         _session.SettingsChanged += Session_SettingsChanged;

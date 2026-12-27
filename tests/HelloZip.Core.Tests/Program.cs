@@ -3645,6 +3645,26 @@ internal static class Program
                 sha, "ComputeSha256 matches SHA-256 of the file");
             Equal(null, DiagnosticsReport.ComputeSha256(Path.Combine(root, "missing.dll")), "missing file yields null hash");
             Equal(null, DiagnosticsReport.ComputeSha256(null), "null path yields null hash");
+            Equal(sha, DiagnosticsReport.ComputeSha256Async(backendFile).AsTask().GetAwaiter().GetResult(),
+                "ComputeSha256Async matches the synchronous hash");
+            Equal(null, DiagnosticsReport.ComputeSha256Async(Path.Combine(root, "missing.dll")).AsTask().GetAwaiter().GetResult(),
+                "async missing file yields null hash");
+            Equal(null, DiagnosticsReport.ComputeSha256Async(null).AsTask().GetAwaiter().GetResult(),
+                "async null path yields null hash");
+            using (var canceled = new CancellationTokenSource())
+            {
+                canceled.Cancel();
+                var canceledThrown = false;
+                try
+                {
+                    DiagnosticsReport.ComputeSha256Async(backendFile, canceled.Token).AsTask().GetAwaiter().GetResult();
+                }
+                catch (OperationCanceledException)
+                {
+                    canceledThrown = true;
+                }
+                Check(canceledThrown, "ComputeSha256Async propagates OperationCanceledException for a cancelled token");
+            }
 
             // Redaction removes password/token assignments, command-line switches, and the profile path.
             var profile = @"C:\Users\Alice";
