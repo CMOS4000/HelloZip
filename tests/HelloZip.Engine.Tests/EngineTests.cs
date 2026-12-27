@@ -4354,7 +4354,7 @@ internal static class EngineTests
         // independent polling helper to create a sentinel while it is written,
         // i.e. after the existence check and before the commit (the dynamic
         // audit's race-clobber scenario).
-        var payload = new byte[64 * 1024 * 1024];
+        var payload = new byte[128 * 1024 * 1024];
         new Random(3131).NextBytes(payload);
         var source = ctx.PathOf("race-entry.bin");
         TestContext.WriteFile(source, payload);
@@ -4372,33 +4372,16 @@ internal static class EngineTests
             var target = Path.Combine(dest, "race-entry.bin");
             var sentinel = Encoding.UTF8.GetBytes("SENTINEL-" + policy + "-MUST-SURVIVE");
             var callbackCalls = 0;
-            var stop = 0;
             var sentinelCreated = 0;
             var targetExistedBefore = 0;
-            var helper = Task.Run(() =>
+            var watcher = StartWhenTempFileAppears(dest, "hz-ext-*.tmp", () =>
             {
-                var spinner = new SpinWait();
-                while (Volatile.Read(ref stop) == 0)
-                {
-                    try
-                    {
-                        if (Directory.EnumerateFiles(dest, "hz-ext-*.tmp").Any())
-                        {
-                            // The temp file exists and is being written: the
-                            // existence check has already passed.
-                            if (File.Exists(target))
-                                targetExistedBefore = 1;
-                            PublishSentinel(target, sentinel);
-                            Interlocked.Exchange(ref sentinelCreated, 1);
-                            return;
-                        }
-                    }
-                    catch (IOException)
-                    {
-                        // The temp file may be renamed/removed while enumerating.
-                    }
-                    spinner.SpinOnce();
-                }
+                // The temp file exists and is being written: the
+                // existence check has already passed.
+                if (File.Exists(target))
+                    targetExistedBefore = 1;
+                PublishSentinel(target, sentinel);
+                Interlocked.Exchange(ref sentinelCreated, 1);
             });
             var callbacks = new Hz.ArchiveCallbacks
             {
@@ -4425,9 +4408,11 @@ internal static class EngineTests
             }
             finally
             {
-                Volatile.Write(ref stop, 1);
-                Assert.True(helper.Wait(TimeSpan.FromSeconds(20)), $"{policy}: race helper must finish");
+                watcher.Stop();
+                Assert.True(watcher.Task.Wait(TimeSpan.FromSeconds(20)), $"{policy}: race helper must finish");
             }
+            Assert.True(watcher.Error() is null, $"{policy}: race helper failed: {watcher.Error()}");
+            Assert.True(watcher.Ran(), $"{policy}: the sentinel should have been created mid-write");
             Assert.Equal(1, sentinelCreated, $"{policy}: the sentinel should have been created mid-write");
             Assert.Equal(0, targetExistedBefore, $"{policy}: the target must not exist before the sentinel is created");
             Assert.Equal(0, callbackCalls, $"{policy}: the overwrite callback must not be consulted for a target that did not exist at the check");
@@ -4539,7 +4524,6 @@ internal static class EngineTests
         var raceSentinel = Encoding.UTF8.GetBytes("SENTINEL-APPEARED-AFTER-CHECK");
         var raceCreated = 0;
         var overwriteAllInvoked = 0;
-        var stateStop = 0;
         // Read a.txt with DELETE sharing so the observer never blocks the engine's own
         // replace of a.txt (ReplaceFile/MoveFileEx fails with ACCESS_DENIED if another
         // handle on the target lacks FILE_SHARE_DELETE); without this the observer can
@@ -4551,32 +4535,16 @@ internal static class EngineTests
             using var reader = new StreamReader(stream, Encoding.UTF8);
             return reader.ReadToEnd();
         }
-        var stateHelper = Task.Run(() =>
-        {
-            var spinner = new SpinWait();
-            while (Volatile.Read(ref stateStop) == 0)
+        // a.txt is overwritten first (OVERWRITE_ALL); wait until its new content is visible
+        // and a later temp file exists in the same directory for new.bin.
+        var stateWatcher = StartWhenTempFileAppears(
+            stateInner, "hz-ext-*.tmp",
+            () =>
             {
-                try
-                {
-                    // a.txt is overwritten first (OVERWRITE_ALL); while new.bin is
-                    // being written its temp file exists in the same directory.
-                    if (File.Exists(stateAPath) && ReadSharedText(stateAPath) == "ARCHIVE-A" &&
-                        Directory.EnumerateFiles(stateInner, "hz-ext-*.tmp").Any())
-                    {
-                        PublishSentinel(stateNewPath, raceSentinel);
-                        Interlocked.Exchange(ref raceCreated, 1);
-                        return;
-                    }
-                }
-                catch (IOException)
-                {
-                }
-                catch (UnauthorizedAccessException)
-                {
-                }
-                spinner.SpinOnce();
-            }
-        });
+                PublishSentinel(stateNewPath, raceSentinel);
+                Interlocked.Exchange(ref raceCreated, 1);
+            },
+            () => File.Exists(stateAPath) && ReadSharedText(stateAPath) == "ARCHIVE-A");
         try
         {
             using (var opened = ctx.Engine.OpenArchive(stateZip))
@@ -4601,9 +4569,11 @@ internal static class EngineTests
         }
         finally
         {
-            Volatile.Write(ref stateStop, 1);
-            Assert.True(stateHelper.Wait(TimeSpan.FromSeconds(20)), "OVERWRITE_ALL race helper must finish");
+            stateWatcher.Stop();
+            Assert.True(stateWatcher.Task.Wait(TimeSpan.FromSeconds(20)), "OVERWRITE_ALL race helper must finish");
         }
+        Assert.True(stateWatcher.Error() is null, $"OVERWRITE_ALL race helper failed: {stateWatcher.Error()}");
+        Assert.True(stateWatcher.Ran(), "sentinel must have been created while new.bin was being written");
         Assert.Equal(1, raceCreated, "sentinel must have been created while new.bin was being written");
         Assert.Equal(1, overwriteAllInvoked, "OVERWRITE_ALL callback should only be consulted for the existing a.txt");
         Assert.Equal("ARCHIVE-A", TestContext.ReadText(stateAPath), "the authorized existing target is overwritten");
@@ -4725,26 +4695,10 @@ internal static class EngineTests
             }
             var raceSentinelRo = Encoding.UTF8.GetBytes("READONLY-SENTINEL-MUST-SURVIVE");
             var raceCreatedRo = 0;
-            var roRaceStop = 0;
-            var roRaceHelper = Task.Run(() =>
+            var roRaceWatcher = StartWhenTempFileAppears(roRaceDest, "hz-ext-*.tmp", () =>
             {
-                var spinner = new SpinWait();
-                while (Volatile.Read(ref roRaceStop) == 0)
-                {
-                    try
-                    {
-                        if (Directory.EnumerateFiles(roRaceDest, "hz-ext-*.tmp").Any())
-                        {
-                            PublishSentinel(roRaceTarget, raceSentinelRo, readOnly: true);
-                            Interlocked.Exchange(ref raceCreatedRo, 1);
-                            return;
-                        }
-                    }
-                    catch (IOException)
-                    {
-                    }
-                    spinner.SpinOnce();
-                }
+                PublishSentinel(roRaceTarget, raceSentinelRo, readOnly: true);
+                Interlocked.Exchange(ref raceCreatedRo, 1);
             });
             try
             {
@@ -4758,9 +4712,11 @@ internal static class EngineTests
             }
             finally
             {
-                Volatile.Write(ref roRaceStop, 1);
-                Assert.True(roRaceHelper.Wait(TimeSpan.FromSeconds(20)), "read-only race helper must finish");
+                roRaceWatcher.Stop();
+                Assert.True(roRaceWatcher.Task.Wait(TimeSpan.FromSeconds(20)), "read-only race helper must finish");
             }
+            Assert.True(roRaceWatcher.Error() is null, $"read-only race helper failed: {roRaceWatcher.Error()}");
+            Assert.True(roRaceWatcher.Ran(), "read-only sentinel must have been created mid-write");
             Assert.Equal(1, raceCreatedRo, "read-only sentinel must have been created mid-write");
             TestContext.SequenceEqual(raceSentinelRo, TestContext.ReadFile(roRaceTarget), "read-only sentinel content must be untouched");
             Assert.True((File.GetAttributes(roRaceTarget) & FileAttributes.ReadOnly) != 0, "unauthorized path must not clear the READONLY attribute");
@@ -6095,7 +6051,7 @@ internal static class EngineTests
     // ---------------------------------------------------------------------
 
     private static (Task Task, Action Stop, Func<bool> Ran, Func<Exception?> Error) StartWhenTempFileAppears(
-        string directory, string pattern, Action action)
+        string directory, string pattern, Action action, Func<bool>? readyCondition = null)
     {
         var stop = 0;
         var ran = 0;
@@ -6111,7 +6067,8 @@ internal static class EngineTests
                 {
                     try
                     {
-                        if (Directory.EnumerateFiles(directory, pattern).Any())
+                        if (Directory.EnumerateFiles(directory, pattern).Any() &&
+                            (readyCondition is null || readyCondition()))
                         {
                             action();
                             Interlocked.Exchange(ref ran, 1);
@@ -6121,6 +6078,10 @@ internal static class EngineTests
                     catch (IOException)
                     {
                         // The temp file may be renamed/removed while enumerating.
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        // The target may be mid-replace while its content is inspected.
                     }
                     spinner.SpinOnce();
                 }
