@@ -385,6 +385,9 @@ public partial class MainWindow : Window, IDisposable
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        // Keep the main window inside small/high-DPI work areas (e.g. 1366x768 at 150%) without
+        // changing its preferred size on normal displays; captures Min*/Max* after XAML load.
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         _session = session;
         _options = options;
         // --hash reads files directly in-process; skip session.GetEngine()'s worker warm-up so

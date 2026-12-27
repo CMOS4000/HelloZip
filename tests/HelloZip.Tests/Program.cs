@@ -86,6 +86,7 @@ internal static class Program
         Run("UI-02 single-item commands reject multi-selection in rules, menus and handlers", SingleItemCommandRulesAndMainWindowAvailability);
         Run("UI-04 inline rename is cancelled when the selection changes", InlineRenameIsCancelledWhenSelectionChanges);
         Run("UI-05/06 dialogs stay inside the work area and scroll long bodies", DialogWorkAreaAndScrollContracts);
+        Run("UI-05/06 main window stays inside 1366x768@150% work area without clipping", MainWindowWorkAreaConstraintBoundary);
         Run("UI-07 virtual archive folders fail fast before an inline rename", VirtualFolderRenameFailsFastAndArchiveAddressValidation);
         Run("UI-08 sort and refresh restore the selected rows", SortAndRefreshPreserveSelection);
         Run("UI-09 accessible names and keyboard help are wired into XAML", AccessibilityLabelContracts);
@@ -4471,6 +4472,90 @@ internal static class Program
         {
             probe.Close();
         }
+    }
+
+    private static void MainWindowWorkAreaConstraintBoundary()
+    {
+        var repo = FindRepoRoot();
+        var mainCode = File.ReadAllText(Path.Combine(repo, "src", "HelloZip", "MainWindow.xaml.cs"));
+        var ctorStart = mainCode.IndexOf(
+            "internal MainWindow(AppSession session, AppOptions options, IArchiveEngine? engineOverride)",
+            StringComparison.Ordinal);
+        Check(ctorStart >= 0, "MainWindow constructor must exist");
+        var ctorInit = mainCode.IndexOf("InitializeComponent();", ctorStart, StringComparison.Ordinal);
+        var ctorConstrain = mainCode.IndexOf(
+            "WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);", ctorInit, StringComparison.Ordinal);
+        var ctorSession = ctorInit >= 0
+            ? mainCode.IndexOf("_session = session;", ctorInit, StringComparison.Ordinal)
+            : -1;
+        Check(ctorInit > ctorStart && ctorConstrain > ctorInit && ctorSession > ctorConstrain,
+            "MainWindow must call ConstrainToWorkArea(capHeight: true) after InitializeComponent and before session field setup");
+
+        const double margin = WindowAppearanceHelper.DialogWorkAreaMargin;
+        Check(Math.Abs(margin - 16.0) < 0.001, "work-area safety margin stays 16 DIP");
+        var mainXaml = File.ReadAllText(Path.Combine(repo, "src", "HelloZip", "MainWindow.xaml"));
+        Check(mainXaml.Contains("Width=\"900\"", StringComparison.Ordinal) &&
+              mainXaml.Contains("Height=\"570\"", StringComparison.Ordinal) &&
+              mainXaml.Contains("MinWidth=\"760\"", StringComparison.Ordinal) &&
+              mainXaml.Contains("MinHeight=\"500\"", StringComparison.Ordinal),
+            "MainWindow declared preferred/minimum size stays unchanged");
+
+        // 1366x768 at 150% scaling with a 40 px taskbar:
+        // physical work area 1366x728 -> logical 910.67x485.33 DIP; allowed 878.67x453.33 DIP.
+        const double workWidth1366 = 1366 / 1.5;
+        const double workHeight768 = (768 - 40) / 1.5;
+        var allowedWidth1366 = WindowAppearanceHelper.LimitToWorkArea(double.PositiveInfinity, workWidth1366);
+        var allowedHeight768 = WindowAppearanceHelper.LimitToWorkArea(double.PositiveInfinity, workHeight768);
+        Check(Math.Abs(allowedWidth1366 - (workWidth1366 - 2 * margin)) < 0.001, "1366@150% allowed width excludes both margins");
+        Check(Math.Abs(allowedHeight768 - (workHeight768 - 2 * margin)) < 0.001, "768@150% allowed height excludes taskbar and both margins");
+
+        var tight = WindowAppearanceHelper.ComputeEffectiveLimits(
+            760, 500, double.PositiveInfinity, double.PositiveInfinity,
+            allowedWidth1366, allowedHeight768, capHeight: true);
+        Check(Math.Abs(tight.MinWidth - 760) < 0.001, "1366@150% keeps MinWidth 760 because it fits in 878.67 DIP");
+        Check(Math.Abs(tight.MaxWidth - allowedWidth1366) < 0.001, "1366@150% caps MaxWidth to the allowed width");
+        Check(Math.Abs(tight.MinHeight - allowedHeight768) < 0.001, "768@150% lowers MinHeight from 500 to the 453.33 DIP allowed height");
+        Check(Math.Abs(tight.MaxHeight - allowedHeight768) < 0.001, "768@150% caps MaxHeight to the allowed height");
+        Check(tight.MinHeight <= tight.MaxHeight + 0.001, "MinHeight must never exceed the capped MaxHeight");
+        var effectiveWidth1366 = Math.Min(900, tight.MaxWidth);
+        var effectiveHeight768 = Math.Min(570, tight.MaxHeight);
+        Check(effectiveWidth1366 <= workWidth1366 - 2 * margin + 0.001 &&
+              effectiveHeight768 <= workHeight768 - 2 * margin + 0.001,
+            "main window 900x570 is coerced inside the 1366x768@150% work area");
+        Check(effectiveHeight768 + 2 * margin <= workHeight768 + 0.001 &&
+              effectiveWidth1366 + 2 * margin <= workWidth1366 + 0.001,
+            "bottom/right edges plus margin stay inside the 1366x768@150% work area");
+
+        // Narrower 1024x768@150% (682.67 DIP wide) must also lower MinWidth instead of overflowing.
+        var narrowWorkWidth = 1024 / 1.5;
+        var narrowAllowed = WindowAppearanceHelper.LimitToWorkArea(double.PositiveInfinity, narrowWorkWidth);
+        var narrow = WindowAppearanceHelper.ComputeEffectiveLimits(
+            760, 500, double.PositiveInfinity, double.PositiveInfinity,
+            narrowAllowed, allowedHeight768, capHeight: true);
+        Check(Math.Abs(narrow.MinWidth - narrowAllowed) < 0.001, "1024@150% lowers MinWidth below 760 to the 650.67 DIP allowed width");
+        Check(Math.Abs(narrow.MaxWidth - narrowAllowed) < 0.001, "1024@150% caps MaxWidth to the allowed width");
+        Check(Math.Min(900, narrow.MaxWidth) + 2 * margin <= narrowWorkWidth + 0.001,
+            "1024x768@150% effective width stays inside the work area with margin");
+
+        // Normal 1920x1080@150% work area (1280x693.33 DIP): declared main size 900x570 is untouched.
+        var normalWorkWidth = 1920 / 1.5;
+        var normalWorkHeight = (1080 - 40) / 1.5;
+        var normal = WindowAppearanceHelper.ComputeEffectiveLimits(
+            760, 500, double.PositiveInfinity, double.PositiveInfinity,
+            WindowAppearanceHelper.LimitToWorkArea(double.PositiveInfinity, normalWorkWidth),
+            WindowAppearanceHelper.LimitToWorkArea(double.PositiveInfinity, normalWorkHeight),
+            capHeight: true);
+        Check(Math.Abs(normal.MinWidth - 760) < 0.001 && Math.Abs(normal.MinHeight - 500) < 0.001,
+            "normal work area restores declared MinWidth/MinHeight");
+        Check(Math.Min(900, normal.MaxWidth) == 900 && Math.Min(570, normal.MaxHeight) == 570,
+            "normal work area keeps the 900x570 preferred main-window size unchanged");
+
+        // Moving back from a small monitor to a large one restores the original minimums.
+        var restored = WindowAppearanceHelper.ComputeEffectiveLimits(
+            760, 500, double.PositiveInfinity, double.PositiveInfinity,
+            allowedWidth1366 + 400, allowedHeight768 + 300, capHeight: true);
+        Check(Math.Abs(restored.MinWidth - 760) < 0.001 && Math.Abs(restored.MinHeight - 500) < 0.001,
+            "declared minimums are restored when the work area grows again");
     }
 
     private static void VirtualFolderRenameFailsFastAndArchiveAddressValidation()
