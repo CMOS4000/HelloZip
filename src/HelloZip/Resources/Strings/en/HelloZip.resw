@@ -146,7 +146,7 @@ Alt+Right / mouse side button / browser Forward key  Go forward</value></data>
 
   <data name="Cmd.AddSelectFirst" xml:space="preserve"><value>Select files or folders to compress first.</value></data>
   <data name="Cmd.InputMissing" xml:space="preserve"><value>One or more input paths do not exist.</value></data>
-  <data name="Cmd.DeleteSourceSkippedInside" xml:space="preserve"><value>Skipped "Delete source after compressing": the output archive is inside (or identical to) a selected source path. Deleting the source would remove the new archive, so all source files were kept.</value></data>
+  <data name="Cmd.DeleteSourceSkippedInside" xml:space="preserve"><value>Skipped "Delete sources": the output archive is inside (or identical to) a selected source path. Deleting the source would remove the new archive, so all source files were kept.</value></data>
   <data name="Cmd.DeleteSourceSkippedMissing" xml:space="preserve"><value>The newly created output archive could not be found. Skipped deleting sources and kept all source files.</value></data>
 <data name="Cmd.DeleteSourceEmptyPath" xml:space="preserve"><value>The path is empty.</value></data>
 <data name="Cmd.DeleteSourceStillExists" xml:space="preserve"><value>The item still exists (it may be in use or access was denied).</value></data>
@@ -376,7 +376,7 @@ Continue?</value></data>
   <data name="Settings.ExpSmartExtractFolder" xml:space="preserve"><value>Smart extract to folder</value></data>
   <data name="Settings.ExpCompress" xml:space="preserve"><value>New archive</value></data>
   <data name="Settings.ExpHash" xml:space="preserve"><value>File hashes</value></data>
-  <data name="Settings.CompressSingle" xml:space="preserve"><value>Show "New archive" for a single archive</value></data>
+  <data name="Settings.CompressSingle" xml:space="preserve"><value>Also show "New archive" for a single archive</value></data>
   <data name="Settings.CascadedExplorerMenu" xml:space="preserve"><value>Cascade context menu</value></data>
   <data name="Settings.HideExplorerMenuIcons" xml:space="preserve"><value>Hide context menu icons</value></data>
   <data name="Settings.CascadedNote" xml:space="preserve"><value>Cascading applies only to the classic context menu ("Show more options" on Windows 11 or Windows 10).</value></data>
@@ -541,9 +541,9 @@ Permanent deletion does not use the Recycle Bin and cannot be undone.</value></d
   <data name="Create.ErrOutputSameAsInput" xml:space="preserve"><value>Output path cannot be the same as a source file:
 {0}
 Choose a different file name or folder.</value></data>
-  <data name="Create.ErrOutputInsideDeleted" xml:space="preserve"><value>"Delete sources after compressing" is enabled, but the output file is inside a source folder that would be deleted:
+  <data name="Create.ErrOutputInsideDeleted" xml:space="preserve"><value>"Delete sources" is enabled, but the output file is inside a source folder that would be deleted:
 {0}
-Choose another location or uncheck "Delete sources after compressing".</value></data>
+Choose another location or uncheck "Delete sources".</value></data>
 
   <!-- Advanced Options window -->
   <data name="Adv.Title" xml:space="preserve"><value>Advanced options</value></data>

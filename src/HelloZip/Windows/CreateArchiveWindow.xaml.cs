@@ -859,7 +859,7 @@ public partial class CreateArchiveWindow : Window
             }
             OutputPreviewText.Text = string.IsNullOrEmpty(folder)
                 ? string.Empty
-                : LocalizationService.F("Create.PreviewEachFmt", "将分别为 {0} 个项目生成独立 {1} 归档 → {2}", _inputPaths.Count, ext, folder) + flagSuffix;
+                : LocalizationService.F("Create.PreviewEachFmt", "将分别为 {0} 个项目生成独立 {1} 压缩包 → {2}", _inputPaths.Count, ext, folder) + flagSuffix;
             OutputPreviewText.ToolTip = folder;
             return;
         }
@@ -897,7 +897,7 @@ public partial class CreateArchiveWindow : Window
         var folder = TargetFolderBox.Text.Trim();
         var name = NameBox.Text.Trim();
         var each = CompressEachCheck.IsChecked == true;
-        var title = LocalizationService.T("Create.Title", "新建压缩文件");
+        var title = LocalizationService.T("Create.Title", "新建压缩包");
         if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
         {
             MessageDialog.Error(this, LocalizationService.T("Create.ErrFolderMissing", "请选择存在的输出文件夹。"), title);
@@ -905,7 +905,7 @@ public partial class CreateArchiveWindow : Window
         }
         if (!each && !PathNameRules.IsValidSubfolderName(name))
         {
-            MessageDialog.Error(this, LocalizationService.T("Create.ErrInvalidName", "请输入有效的压缩文件名（不能包含非法字符、结尾的点或空格、保留设备名，且长度不能超过 255 个字符）。"), title);
+            MessageDialog.Error(this, LocalizationService.T("Create.ErrInvalidName", "请输入有效的压缩包名称（不能包含非法字符、结尾的点或空格、保留设备名，且长度不能超过 255 个字符）。"), title);
             return;
         }
         var supportsPwd = ArchiveOptionBuilder.SupportsPassword(_format);
@@ -939,7 +939,7 @@ public partial class CreateArchiveWindow : Window
         if (!each && !string.IsNullOrEmpty(volume) &&
             (File.Exists(output) || Directory.Exists(output) || File.Exists(output + ".001")))
         {
-            MessageDialog.Error(this, LocalizationService.T("Create.ErrVolumeExists", "分卷创建要求目标归档路径尚不存在。"), title);
+            MessageDialog.Error(this, LocalizationService.T("Create.ErrVolumeExists", "分卷创建要求目标压缩包路径尚不存在。"), title);
             return;
         }
         var append = _advanced.AppendExisting && CanAppendNow();

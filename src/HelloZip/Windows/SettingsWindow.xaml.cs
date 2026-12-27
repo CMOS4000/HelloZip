@@ -56,7 +56,7 @@ public partial class SettingsWindow : Window
         new("Settings.MenuDelete", "删除", ContextMenuCommands.Delete),
         new("Settings.MenuCopyCutPaste", "复制 / 剪切 / 粘贴", ContextMenuCommands.Copy | ContextMenuCommands.Cut | ContextMenuCommands.Paste),
         new("Settings.MenuNewFolder", "新建文件夹", ContextMenuCommands.NewFolder),
-        new("Settings.MenuAddToArchive", "添加到压缩文件", ContextMenuCommands.AddToArchive),
+        new("Settings.MenuAddToArchive", "添加到压缩包", ContextMenuCommands.AddToArchive),
         new("Settings.MenuExtract", "解压（解压到 / 当前目录）", ContextMenuCommands.Extract | ContextMenuCommands.ExtractHere),
         new("Settings.MenuTest", "测试压缩包", ContextMenuCommands.TestArchive),
         new("Settings.MenuHash", "哈希校验", ContextMenuCommands.Hash),

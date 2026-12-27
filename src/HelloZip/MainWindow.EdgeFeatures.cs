@@ -674,7 +674,7 @@ public partial class MainWindow
                         lock (committedLock)
                             extractedPath = committed.FirstOrDefault() ?? Path.Combine(tempRoot, rel);
                         if (!File.Exists(extractedPath))
-                            throw new FileNotFoundException(LocalizationService.T("Msg.DragEntryMissing", "无法从压缩包提取拖出文件。"), extractedPath);
+                            throw new FileNotFoundException(LocalizationService.T("Msg.DragEntryMissing", "无法从压缩包解压拖出的文件。"), extractedPath);
                         // The actual output was marked in FileCommitted before returning the stream.
                         return new FileStream(extractedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
                     }

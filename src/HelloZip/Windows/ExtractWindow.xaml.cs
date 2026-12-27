@@ -60,7 +60,7 @@ public partial class ExtractWindow : Window
         SubfolderNameBox.Text = stem;
         ArchiveSummaryText.Text = selectedIndices is null
             ? LocalizationService.F("Extract.SummaryAll", "压缩包：{0}", fileName)
-            : LocalizationService.F("Extract.SummarySelected", "压缩包：{0} · 仅提取选中的 {1} 个项目", fileName, selectedIndices.Count);
+            : LocalizationService.F("Extract.SummarySelected", "压缩包：{0} · 仅解压选中的 {1} 个项目", fileName, selectedIndices.Count);
 
         StripFolderCheck.IsEnabled = singleTopFolder;
         StripFolderCheck.IsChecked = singleTopFolder;

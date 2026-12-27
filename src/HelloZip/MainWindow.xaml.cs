@@ -2195,7 +2195,7 @@ public partial class MainWindow : Window, IDisposable
         }
         else
         {
-            MessageDialog.Info(this, LocalizationService.T("Msg.DragAppendUnsupported", "当前压缩包不支持直接追加（仅 7z/zip 支持；分卷、SFX 或只读归档不可修改），或可拖入另一个压缩包切换查看。"), "HelloZip");
+            MessageDialog.Info(this, LocalizationService.T("Msg.DragAppendUnsupported", "当前压缩包不支持直接追加（仅 7z/zip 支持；分卷、SFX 或只读压缩包不可修改），或可拖入另一个压缩包切换查看。"), "HelloZip");
         }
     }
 

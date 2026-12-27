@@ -5250,7 +5250,7 @@ internal static class Program
                     "no rename target is set for the rejected virtual folder");
                 Equal(0, engine.RenameCalls, "no archive rename is attempted");
                 Check(errors.Count == 1, "one explicit explanation is shown");
-                Equal(LocalizationService.T("Cmd.RenameVirtualMissing", "该文件夹由归档中的文件路径推导而来，没有独立的目录条目，无法重命名。"), errors[0].Message,
+                Equal(LocalizationService.T("Cmd.RenameVirtualMissing", "该文件夹由压缩包中的文件路径推导而来，没有独立的目录条目，无法重命名。"), errors[0].Message,
                     "the explanation states why the virtual folder cannot be renamed");
 
                 var controller = ControllerOf(window);
@@ -6404,7 +6404,7 @@ internal static class Program
                 info.Clear();
                 InvokeAndPump(window, "HandleExtractCommandAsync");
                 Equal(1, info.Count, "direct extract invocation on two archives explains the limit instead of prompting for a folder");
-                Equal(LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持提取一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"), info[0].Message,
+                Equal(LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持解压一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"), info[0].Message,
                     "extract handler explains that only one archive is supported");
                 Equal(0, engine.OpenCalls, "extract handler does not silently open the first archive");
                 InvokeAndPump(window, "HandleTestCommandAsync");
@@ -6440,7 +6440,7 @@ internal static class Program
                 info.Clear();
                 InvokeAndPump(window, "HandleExtractCommandAsync");
                 Equal(1, info.Count, "direct extract on a non-archive file explains the limit");
-                Check(info[0].Message == LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持提取一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"),
+                Check(info[0].Message == LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持解压一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"),
                     "non-archive direct extract uses the same explicit explanation");
                 info.Clear();
 

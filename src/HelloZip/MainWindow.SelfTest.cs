@@ -355,7 +355,7 @@ public partial class MainWindow
             var progressCalls = 0;
             var engine = _engine;
             var dialog = new ProgressWindow(
-                this, "自检", "正在验证进度窗口、ZSTD 创建与提取流程",
+                this, "自检", "正在验证进度窗口、ZSTD 创建与解压流程",
                 ctx =>
                 {
                     engine.CreateArchive([input], archivePath, "7z", new CreateArchiveOptions
