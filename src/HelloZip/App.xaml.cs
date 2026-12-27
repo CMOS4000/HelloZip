@@ -145,7 +145,15 @@ public partial class Program : Application, IDisposable
 
         IRegistryBackend backend;
         string? tempDataDir = null;
-        if (dataDirectory is not null)
+        PortableStorageResolution? portableResolution = null;
+        if (explicitDataDirectory is null && !Options.SelfTest && portableDataDirectory is not null)
+        {
+            // portable.mode is present: use the normal portable profile when writable, otherwise
+            // degrade gracefully to %TEMP% or read-only memory instead of failing startup.
+            portableResolution = PortableStorageResolver.Resolve(AppContext.BaseDirectory);
+            backend = portableResolution.Backend;
+        }
+        else if (dataDirectory is not null)
         {
             try
             {
@@ -233,6 +241,8 @@ public partial class Program : Application, IDisposable
         }
         Session.ApplyResources();
         var mainWindow = new MainWindow(Session, Options);
+        if (portableResolution is { Mode: not PortableStorageMode.Portable })
+            mainWindow.ShowPortableFallbackNotice(portableResolution);
         MainWindow = mainWindow;
         if (!Options.SelfTest)
         {

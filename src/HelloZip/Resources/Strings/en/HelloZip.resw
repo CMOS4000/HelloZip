@@ -357,6 +357,9 @@ Continue?</value></data>
   <data name="Settings.NavAbout" xml:space="preserve"><value>About</value></data>
   <data name="Settings.PortableTitle" xml:space="preserve"><value>Installed Edition Integration</value></data>
   <data name="Settings.PortableDesc" xml:space="preserve"><value>Portable mode does not modify the system registry. Default file associations and the Explorer context menu are available only with the MSI installer.</value></data>
+  <data name="Portable.FallbackTitle" xml:space="preserve"><value>Portable mode notice</value></data>
+  <data name="Portable.FallbackTempMessage" xml:space="preserve"><value>The portable program folder is not writable. Settings are being saved in a temporary profile instead:&#10;{0}&#10;The app remains fully usable. To keep portable settings, move the app to a writable folder.&#10;The original portable folder was left untouched (reason: {1}).</value></data>
+  <data name="Portable.FallbackReadOnlyMessage" xml:space="preserve"><value>The portable program folder is not writable and a temporary profile could not be created. Started in read-only mode: settings changes will not be saved, while the rest of the app remains usable.&#10;The original portable folder was left untouched (reason: {0}).</value></data>
   <data name="Settings.DefaultAssocTitle" xml:space="preserve"><value>Default file associations</value></data>
   <data name="Settings.DefaultAssocDesc" xml:space="preserve"><value>Associate .7z, .zip, and other archive formats in Windows Settings.</value></data>
   <data name="Settings.OpenSystemSettings" xml:space="preserve"><value>Open Settings</value></data>

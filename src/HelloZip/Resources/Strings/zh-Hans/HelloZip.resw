@@ -357,6 +357,9 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.NavAbout" xml:space="preserve"><value>关于</value></data>
   <data name="Settings.PortableTitle" xml:space="preserve"><value>安装版集成功能</value></data>
   <data name="Settings.PortableDesc" xml:space="preserve"><value>当前为便携模式，不会写入系统注册表。默认文件关联与资源管理器右键菜单仅安装版（MSI）可用。</value></data>
+  <data name="Portable.FallbackTitle" xml:space="preserve"><value>便携模式提示</value></data>
+  <data name="Portable.FallbackTempMessage" xml:space="preserve"><value>当前便携程序目录不可写，已自动改用临时配置保存设置：&#10;{0}&#10;应用可继续正常使用；如需便携保存，请将程序移动到可写目录。&#10;原始便携目录未被写入（原因：{1}）。</value></data>
+  <data name="Portable.FallbackReadOnlyMessage" xml:space="preserve"><value>当前便携程序目录不可写，且无法创建临时配置，已以只读模式启动：设置修改不会被保存，应用其余功能仍可正常使用。&#10;原始便携目录未被写入（原因：{0}）。</value></data>
   <data name="Settings.DefaultAssocTitle" xml:space="preserve"><value>默认文件关联</value></data>
   <data name="Settings.DefaultAssocDesc" xml:space="preserve"><value>在系统设置中关联 .7z、.zip 等压缩格式。</value></data>
   <data name="Settings.OpenSystemSettings" xml:space="preserve"><value>打开系统设置</value></data>

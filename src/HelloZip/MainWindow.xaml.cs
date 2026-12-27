@@ -163,6 +163,8 @@ public partial class MainWindow : Window, IDisposable
     private bool? _appliedShowRealIcons;
     private uint? _appliedFileSizeUnit;
     private string? _appliedLocale;
+    private PortableStorageResolution? _portableFallback;
+    private bool _portableFallbackDismissed;
 
     // A visible main window owns every dialog, including dialogs opened by an Explorer-
     // forwarded one-shot command. That keeps the main window disabled while the dialog is
