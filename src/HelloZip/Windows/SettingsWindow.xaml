@@ -66,7 +66,7 @@
 
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="204" />
+                <ColumnDefinition Width="220" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
@@ -316,6 +316,8 @@
                                               Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
                                     <CheckBox x:Name="DeleteSourceToRecycleBinCheck" Content="{DynamicResource Loc.Settings.DeleteSourceToRecycleBin}" Style="{StaticResource SettingsCheckBoxStyle}"
                                               Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <TextBlock Text="{DynamicResource Loc.Settings.DeleteSourceToRecycleBinNote}"
+                                               Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" Margin="26,0,0,4" />
                                 </StackPanel>
                             </Border>
 

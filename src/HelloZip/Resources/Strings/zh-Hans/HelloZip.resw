@@ -269,6 +269,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Cmd.RenameFailedMsg" xml:space="preserve"><value>重命名失败：{0}</value></data>
   <data name="Cmd.OutputInsideInput" xml:space="preserve"><value>输出归档“{0}”已存在且位于待压缩的输入目录内，覆盖或追加会把旧归档包含进新归档。
 请将输出位置移到输入目录之外，或先移除旧文件。</value></data>
+  <data name="Cmd.OutputInsideInputEach" xml:space="preserve"><value>输出归档“{0}”已存在且位于输入目录内，覆盖会把旧归档包含进新归档。</value></data>
   <data name="FileOp.RenameFolderUnknown" xml:space="preserve"><value>无法确定重命名所在的文件夹。</value></data>
   <data name="Cmd.NewFolderTitle" xml:space="preserve"><value>新建文件夹</value></data>
   <data name="Cmd.NewFolderLabel" xml:space="preserve"><value>文件夹名称：</value></data>
@@ -399,7 +400,8 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.DefaultBehaviorTitle" xml:space="preserve"><value>默认行为</value></data>
   <data name="Settings.SuppressCompressPrompt" xml:space="preserve"><value>压缩完成后关闭提示</value></data>
   <data name="Settings.SuppressExtractPrompt" xml:space="preserve"><value>解压完成后关闭提示</value></data>
-  <data name="Settings.DeleteSourceToRecycleBin" xml:space="preserve"><value>删除源文件时放入回收站（关闭后永久删除，不进回收站）</value></data>
+  <data name="Settings.DeleteSourceToRecycleBin" xml:space="preserve"><value>删除源文件时放入回收站</value></data>
+  <data name="Settings.DeleteSourceToRecycleBinNote" xml:space="preserve"><value>关闭后永久删除，不进回收站。</value></data>
   <data name="Settings.PasswordBookTitle" xml:space="preserve"><value>密码本</value></data>
   <data name="Settings.ManagePasswordBook" xml:space="preserve"><value>管理密码本</value></data>
   <data name="Settings.PasswordCountFmt" xml:space="preserve"><value>已保存 {0} 条密码</value></data>

@@ -269,6 +269,7 @@ Please re-enter the password:</value></data>
   <data name="Cmd.RenameFailedMsg" xml:space="preserve"><value>Rename failed: {0}</value></data>
   <data name="Cmd.OutputInsideInput" xml:space="preserve"><value>The output archive "{0}" already exists inside the input folder being compressed; overwriting or appending would include the old archive in the new one.
 Move the output outside the input folder or remove the old file first.</value></data>
+  <data name="Cmd.OutputInsideInputEach" xml:space="preserve"><value>The output archive "{0}" already exists inside the input folder; overwriting would include the old archive in the new one.</value></data>
   <data name="FileOp.RenameFolderUnknown" xml:space="preserve"><value>Could not determine the folder being renamed.</value></data>
   <data name="Cmd.NewFolderTitle" xml:space="preserve"><value>New folder</value></data>
   <data name="Cmd.NewFolderLabel" xml:space="preserve"><value>Folder name:</value></data>
@@ -399,7 +400,8 @@ Continue?</value></data>
   <data name="Settings.DefaultBehaviorTitle" xml:space="preserve"><value>Default behavior</value></data>
   <data name="Settings.SuppressCompressPrompt" xml:space="preserve"><value>Disable completion prompt after compressing</value></data>
   <data name="Settings.SuppressExtractPrompt" xml:space="preserve"><value>Disable completion prompt after extracting</value></data>
-  <data name="Settings.DeleteSourceToRecycleBin" xml:space="preserve"><value>Move deleted sources to the Recycle Bin (off: permanently delete, no Recycle Bin)</value></data>
+  <data name="Settings.DeleteSourceToRecycleBin" xml:space="preserve"><value>Move deleted sources to Recycle Bin</value></data>
+  <data name="Settings.DeleteSourceToRecycleBinNote" xml:space="preserve"><value>When off, deleted sources are permanently removed and do not go to the Recycle Bin.</value></data>
   <data name="Settings.PasswordBookTitle" xml:space="preserve"><value>Password book</value></data>
   <data name="Settings.ManagePasswordBook" xml:space="preserve"><value>Manage passwords</value></data>
   <data name="Settings.PasswordCountFmt" xml:space="preserve"><value>{0} passwords saved</value></data>
@@ -416,7 +418,7 @@ Continue?</value></data>
   <data name="Settings.ZoneIdDesc" xml:space="preserve"><value>Preserve download source mark on extracted files</value></data>
   <data name="Settings.ZoneNo" xml:space="preserve"><value>No</value></data>
   <data name="Settings.ZoneYes" xml:space="preserve"><value>Yes</value></data>
-  <data name="Settings.ZoneOfficeExe" xml:space="preserve"><value>Office &amp; executable files only</value></data>
+  <data name="Settings.ZoneOfficeExe" xml:space="preserve"><value>Office &amp; executables</value></data>
   <data name="Settings.ExternalToolsTitle" xml:space="preserve"><value>External tools</value></data>
   <data name="Settings.ViewerLabel" xml:space="preserve"><value>Viewer:</value></data>
   <data name="Settings.EditorLabel" xml:space="preserve"><value>Editor:</value></data>
@@ -485,14 +487,14 @@ This resets font, appearance, menus, extraction strategy, work folder, and exter
   <data name="Create.VolumeSize" xml:space="preserve"><value>Split size:</value></data>
   <data name="Create.NoSplit" xml:space="preserve"><value>No split</value></data>
   <data name="Create.Password" xml:space="preserve"><value>Password:</value></data>
-  <data name="Create.EncryptHeaders" xml:space="preserve"><value>Encrypt file names</value></data>
+  <data name="Create.EncryptHeaders" xml:space="preserve"><value>Encrypt names</value></data>
   <data name="Create.CreateSfx" xml:space="preserve"><value>Create SFX archive</value></data>
   <data name="Create.CreateSfxTooltip" xml:space="preserve"><value>Creates a self-extracting .exe archive (requires external 7z.sfx / 7zCon.sfx)</value></data>
-  <data name="Create.DeleteAfter" xml:space="preserve"><value>Delete sources after</value></data>
-<data name="Create.DeleteAfterPermanent" xml:space="preserve"><value>Permanently delete sources after (no Recycle Bin)</value></data>
+  <data name="Create.DeleteAfter" xml:space="preserve"><value>Delete sources</value></data>
+<data name="Create.DeleteAfterPermanent" xml:space="preserve"><value>Delete sources (permanent)</value></data>
 <data name="Create.DeleteAfterTooltipRecycle" xml:space="preserve"><value>After compressing, source files are moved to the Recycle Bin and can be restored from there.</value></data>
 <data name="Create.DeleteAfterTooltipPermanent" xml:space="preserve"><value>After compressing, source files are permanently deleted: they do not go to the Recycle Bin and cannot be restored.</value></data>
-  <data name="Create.CompressEach" xml:space="preserve"><value>Compress each separately</value></data>
+  <data name="Create.CompressEach" xml:space="preserve"><value>Compress each</value></data>
   <data name="Create.CompressEachTooltip" xml:space="preserve"><value>Creates a separate archive for each file or folder in the list</value></data>
   <data name="Create.FormatSettingsFmt" xml:space="preserve"><value>{0} settings</value></data>
   <data name="Create.TarSettings" xml:space="preserve"><value>TAR settings</value></data>
@@ -541,7 +543,7 @@ Choose another location or uncheck "Delete sources after compressing".</value></
   <data name="Adv.BehaviorCard" xml:space="preserve"><value>Behavior &amp; encryption</value></data>
   <data name="Adv.UpdateMode" xml:space="preserve"><value>Update mode:</value></data>
   <data name="Adv.ModeReplace" xml:space="preserve"><value>Create or replace archive</value></data>
-  <data name="Adv.ModeAppend" xml:space="preserve"><value>Append to existing archive (keep contents)</value></data>
+  <data name="Adv.ModeAppend" xml:space="preserve"><value>Append to archive</value></data>
   <data name="Adv.Encryption" xml:space="preserve"><value>Encryption:</value></data>
   <data name="Adv.AesRecommended" xml:space="preserve"><value>AES-256 (Recommended)</value></data>
   <data name="Adv.ZipCryptoLegacy" xml:space="preserve"><value>ZipCrypto (Legacy compatibility)</value></data>

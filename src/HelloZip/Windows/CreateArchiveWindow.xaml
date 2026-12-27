@@ -418,40 +418,30 @@
                         </StackPanel>
                     </Grid>
 
-                    <!-- Evenly spaced bottom checkbox row with breathing room on both ends -->
-                    <Grid Margin="0,12,0,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="0.7*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="1*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="1*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="1*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="0.7*" />
-                        </Grid.ColumnDefinitions>
+                    <!-- WrapPanel keeps all four checkboxes fully readable in English, including
+                         the longer permanent-deletion label and larger UI font sizes. -->
+                    <WrapPanel Margin="0,12,0,0">
                         <CheckBox x:Name="CompressEachCheck"
-                                  Grid.Column="1"
+                                  Margin="0,0,20,4"
                                   VerticalAlignment="Center"
                                   Content="{DynamicResource Loc.Create.CompressEach}"
                                   ToolTip="{DynamicResource Loc.Create.CompressEachTooltip}"
                                   Checked="CompressEachCheck_Changed" Unchecked="CompressEachCheck_Changed" />
                         <CheckBox x:Name="DeleteAfterCheck"
-                                  Grid.Column="3"
+                                  Margin="0,0,20,4"
                                   VerticalAlignment="Center"
                                   Content="{DynamicResource Loc.Create.DeleteAfter}"
                                   Checked="DeleteAfterCheck_Changed" Unchecked="DeleteAfterCheck_Changed" />
                         <CheckBox x:Name="ShowPasswordCheck"
-                                  Grid.Column="5"
+                                  Margin="0,0,20,4"
                                   VerticalAlignment="Center"
                                   Content="{DynamicResource Loc.Common.ShowPassword}"
                                   Checked="ShowPassword_Changed" Unchecked="ShowPassword_Changed" />
                         <CheckBox x:Name="EncryptHeadersCheck"
-                                  Grid.Column="7"
+                                  Margin="0,0,20,4"
                                   VerticalAlignment="Center"
                                   Content="{DynamicResource Loc.Create.EncryptHeaders}" />
-                    </Grid>
+                    </WrapPanel>
                 </StackPanel>
             </Grid>
 

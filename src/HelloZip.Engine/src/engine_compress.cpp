@@ -1127,12 +1127,13 @@ HZ_EXPORT_TRY
                 return hr;
             if (info.isEncrypted) {
                 anyExistingEncrypted = true;
-            } else if (!info.isDir) {
-                // Any non-directory item that is not marked encrypted counts as plaintext
-                // data, regardless of headersEncrypted. Legacy mixed packages (for example
-                // a plain-to-encrypted append made by 1.2.0, or an externally built 7z with
-                // an encrypted header and a plaintext stream) would otherwise slip through
-                // the H2 append guard: 7-Zip copies such items verbatim.
+            } else if (!info.isDir && info.size > 0) {
+                // Any non-empty, non-directory item that is not marked encrypted counts as
+                // plaintext data, regardless of headersEncrypted. Legacy mixed packages (for
+                // example a plain-to-encrypted append made by 1.2.0, or an externally built 7z
+                // with an encrypted header and a plaintext stream) would otherwise slip through
+                // the H2 append guard: 7-Zip copies such items verbatim. Zero-byte items carry
+                // no data stream, so they cannot leak plaintext and must not block encryption.
                 anyExistingPlaintextData = true;
             }
             InputItem existing;

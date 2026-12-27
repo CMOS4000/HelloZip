@@ -543,6 +543,10 @@ internal static class CliApplication
         }
         else if (int.TryParse(rawLevel, NumberStyles.None, CultureInfo.InvariantCulture, out var level) && level is >= 0 and <= 22)
         {
+            if (!ArchiveOptionBuilder.UsesCompressionLevel(format, method))
+                throw new UsageException(L(
+                    $"格式 '{format}'（算法 '{method}'）不支持压缩等级，不能使用 -l。",
+                    $"Format '{format}' (method '{method}') does not support compression levels; -l cannot be used."));
             levelText = level.ToString(CultureInfo.InvariantCulture);
         }
         else
@@ -561,6 +565,10 @@ internal static class CliApplication
             throw new UsageException(L(
                 $"无效的字典大小 '{dictionary}'：应为正整数，可带 k/m/g/t 后缀（如 16m），且不能包含分号或换行。",
                 $"Invalid dictionary size '{dictionary}': expected a positive integer with optional k/m/g/t suffix (for example 16m) and no semicolon or newline."));
+        if (dictionary is not null && !ArchiveOptionBuilder.SupportsDictionary(format, method))
+            throw new UsageException(L(
+                $"格式 '{format}'（算法 '{method}'）不支持字典大小，不能使用 -d。",
+                $"Format '{format}' (method '{method}') does not support dictionary sizes; -d cannot be used."));
         var volume = args.Value("volume");
         if (volume is not null && string.IsNullOrWhiteSpace(volume))
             throw new UsageException(L("选项 '-v' 的值不能为空。", "Option '-v' must not be empty."));

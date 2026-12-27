@@ -18,7 +18,7 @@
                                     RuntimeType="desktop"
                                     Platform="x64"
                                     Version="10.0.0"
-                                    RollForward="major" />
+                                    RollForward="minor" />
     <Launch Condition="DOTNETDESKTOPRUNTIME = 0 OR Installed"
             Message="HelloZip 需要 .NET 10 Desktop Runtime（x64）。请先安装后重试：https://dotnet.microsoft.com/download/dotnet/10.0" />
     <?endif ?>
@@ -36,7 +36,15 @@
     <Icon Id="HelloZip.ico" SourceFile="$(var.IconFile)" />
     <Property Id="ARPPRODUCTICON" Value="HelloZip.ico" />
 
-    <!-- Remember the user's chosen install folder across upgrades. -->
+    <!-- Remember the user's chosen install folder across upgrades. PREVIOUSINSTALLFOLDER
+         mirrors the saved location so an upgrade can be pinned to the existing directory. -->
+    <Property Id="PREVIOUSINSTALLFOLDER">
+      <RegistrySearch Id="PreviousInstallDir"
+                      Root="HKCU"
+                      Key="Software\HelloZip\InstallerState"
+                      Name="InstallDir"
+                      Type="raw" />
+    </Property>
     <Property Id="INSTALLFOLDER">
       <RegistrySearch Id="SavedInstallDir"
                       Root="HKCU"
@@ -45,6 +53,18 @@
                       Type="raw" />
     </Property>
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+
+    <!-- R-01: with Schedule="afterInstallExecute", changing INSTALLFOLDER during an upgrade would
+         migrate fixed-GUID components to a new directory while the old version is still installed.
+         Pin INSTALLFOLDER to the directory recorded by the previous installation, including when
+         INSTALLFOLDER is passed on the command line. -->
+    <CustomAction Id="PinInstallFolderToPrevious" Property="INSTALLFOLDER" Value="[PREVIOUSINSTALLFOLDER]" />
+    <InstallUISequence>
+      <Custom Action="PinInstallFolderToPrevious" Before="CostFinalize" Condition="WIX_UPGRADE_DETECTED AND PREVIOUSINSTALLFOLDER" />
+    </InstallUISequence>
+    <InstallExecuteSequence>
+      <Custom Action="PinInstallFolderToPrevious" Before="CostFinalize" Condition="WIX_UPGRADE_DETECTED AND PREVIOUSINSTALLFOLDER" />
+    </InstallExecuteSequence>
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
@@ -68,8 +88,11 @@
          while skipping the unnecessary LicenseAgreementDlg screen. -->
     <UI>
       <ui:WixUI Id="WixUI_InstallDir" />
-      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="99" Condition="NOT Installed" />
+      <!-- R-01: upgrades keep the existing install folder, so skip the directory page. -->
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="99" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="98" Condition="NOT Installed AND WIX_UPGRADE_DETECTED" />
       <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="99" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="99" Condition="NOT Installed AND WIX_UPGRADE_DETECTED" />
     </UI>
   </Package>
   <?include Registry.wxi ?>

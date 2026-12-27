@@ -11,6 +11,7 @@ public sealed class LocalizationService
     public const string ResourcePrefix = "Loc.";
 
     private readonly ReswLocalizationStore _store;
+    private ResourceDictionary? _localizationDictionary;
 
     public LocalizationService(string? baseDirectory = null)
         : this(baseDirectory, initialLocale: null, uiOnly: false)
@@ -57,16 +58,28 @@ public sealed class LocalizationService
     public void ApplyToResources(ResourceDictionary resources)
     {
         Current = this;
-        var baseEntries = _store.GetBareEntries("zh-Hans");
-        foreach (var (key, value) in baseEntries)
-            resources[ResourcePrefix + key] = value;
+        var entries = new ResourceDictionary();
+        foreach (var (key, value) in _store.GetBareEntries("zh-Hans"))
+            entries[ResourcePrefix + key] = value;
 
         if (!string.Equals(_store.ActiveLocale, "zh-Hans", StringComparison.OrdinalIgnoreCase))
         {
-            var activeEntries = _store.GetBareEntries(_store.ActiveLocale);
-            foreach (var (key, value) in activeEntries)
-                resources[ResourcePrefix + key] = value;
+            foreach (var (key, value) in _store.GetBareEntries(_store.ActiveLocale))
+                entries[ResourcePrefix + key] = value;
         }
+
+        if (_localizationDictionary is not null)
+        {
+            var index = resources.MergedDictionaries.IndexOf(_localizationDictionary);
+            if (index >= 0)
+            {
+                resources.MergedDictionaries[index] = entries;
+                _localizationDictionary = entries;
+                return;
+            }
+        }
+        resources.MergedDictionaries.Add(entries);
+        _localizationDictionary = entries;
     }
 
     public static string T(string key, string fallback)

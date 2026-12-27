@@ -14,3 +14,7 @@ tools/.tools/
 /AUDIT_REPORT.md
 /FIX_REPORT.md
 /ROUND2_REPORT.md
+/night_reports/
+.screenshots/.tmp/
+TestResults/
+*.log
