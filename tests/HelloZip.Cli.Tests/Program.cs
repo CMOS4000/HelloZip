@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Reflection;
 using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Text;
@@ -8,7 +9,7 @@ using HelloZip.Core.Utilities;
 
 namespace HelloZip.Cli.Tests;
 
-internal static class Program
+internal static partial class Program
 {
     private sealed record CliResult(int ExitCode, string StandardOutput, string StandardError, string CommandLine)
     {
@@ -21,7 +22,7 @@ internal static class Program
     private static int _failed;
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
         var config = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).Parent?.Name ?? "Release";
@@ -35,7 +36,7 @@ internal static class Program
         _root = Path.Combine(Path.GetTempPath(), "HelloZip.Cli.Tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
 
-        var tests = new (string Name, Action Body)[]
+        var normalTests = new (string Name, Action Body)[]
         {
             ("help, version and usage errors", HelpAndUsageErrors),
             ("formats exposes merged dual-engine capabilities", FormatsCapabilities),
@@ -63,6 +64,60 @@ internal static class Program
             ("SFX containers: list/test/extract and read-only mutation exit codes", SfxCliReadbackAndReadOnlyBoundaries),
         };
 
+        // Stress tests are marked [Trait("Category", "Stress")] and are opt-in through
+        // --category Stress / HZ_TEST_CATEGORY=Stress so the default suite stays fast.
+        var category = Environment.GetEnvironmentVariable("HZ_TEST_CATEGORY");
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--category" && i + 1 < args.Length)
+                category = args[++i];
+            else if (args[i].StartsWith("--category=", StringComparison.Ordinal))
+                category = args[i]["--category=".Length..];
+        }
+        if (!string.IsNullOrWhiteSpace(category) && !string.Equals(category, "Stress", StringComparison.OrdinalIgnoreCase))
+        {
+            Console.Error.WriteLine($"Unknown test category '{category}'. Supported category: Stress.");
+            return 2;
+        }
+        var stressOnly = string.Equals(category, "Stress", StringComparison.OrdinalIgnoreCase);
+        (string Name, Action Body)[] tests;
+        if (stressOnly)
+        {
+            var discovered = new List<(string Name, Action Body)>();
+            foreach (var method in typeof(Program).GetMethods(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)
+                         .OrderBy(m => m.MetadataToken))
+            {
+                var trait = method.GetCustomAttribute<TraitAttribute>();
+                if (trait is null ||
+                    !string.Equals(trait.Name, "Category", StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(trait.Value, "Stress", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var captured = method;
+                Action body = () =>
+                {
+                    try
+                    {
+                        captured.Invoke(null, null);
+                    }
+                    catch (TargetInvocationException exception) when (exception.InnerException is not null)
+                    {
+                        throw exception.InnerException;
+                    }
+                };
+                discovered.Add((captured.Name, body));
+            }
+            tests = discovered.ToArray();
+            if (tests.Length == 0)
+            {
+                Console.Error.WriteLine("No tests marked Trait(\"Category\", \"Stress\") were found.");
+                return 2;
+            }
+        }
+        else
+        {
+            tests = normalTests;
+        }
+
         try
         {
             foreach (var (name, body) in tests)
@@ -89,10 +144,39 @@ internal static class Program
             if (Environment.GetEnvironmentVariable("HZ_KEEP_TEST_OUTPUT") != "1")
             {
                 try { Directory.Delete(_root, recursive: true); } catch { }
+                try
+                {
+                    var parent = Path.GetDirectoryName(_root);
+                    if (!string.IsNullOrEmpty(parent) && Directory.Exists(parent) &&
+                        !Directory.EnumerateFileSystemEntries(parent).Any())
+                        Directory.Delete(parent);
+                }
+                catch
+                {
+                    // best-effort empty parent cleanup
+                }
             }
             else
             {
                 Console.WriteLine("kept test output: " + _root);
+            }
+            if (Environment.GetEnvironmentVariable("HZ_KEEP_TEST_OUTPUT") != "1")
+            {
+                try
+                {
+                    // The CLI leaves an empty %TEMP%\HelloZip\Cli directory behind for stream formats;
+                    // remove it (and its parent) only when empty so the run leaves zero temp residue.
+                    var cliTemp = Path.Combine(Path.GetTempPath(), "HelloZip", "Cli");
+                    if (Directory.Exists(cliTemp) && !Directory.EnumerateFileSystemEntries(cliTemp).Any())
+                        Directory.Delete(cliTemp);
+                    var helloZipTemp = Path.Combine(Path.GetTempPath(), "HelloZip");
+                    if (Directory.Exists(helloZipTemp) && !Directory.EnumerateFileSystemEntries(helloZipTemp).Any())
+                        Directory.Delete(helloZipTemp);
+                }
+                catch
+                {
+                    // best-effort empty CLI temp directory cleanup
+                }
             }
         }
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed");
