@@ -82,6 +82,7 @@ internal static class Program
         Run("MainWindow More menu and shortcut help contracts", MoreMenuAndShortcutHelpContracts);
         Run("Theme and XAML accessibility contracts", AccessibilityStyleContracts);
         Run("Localization keys used by code and XAML exist in both resw files", LocalizationKeysConsistent);
+        Run("Code fallbacks match zh-Hans resources and retired keys stay removed", CodeFallbackTextsMatchZhHans);
         Run("UI-01 rejected mutation passwords are never cached", MutationPasswordFailuresAreNotCached);
         Run("UI-02 single-item commands reject multi-selection in rules, menus and handlers", SingleItemCommandRulesAndMainWindowAvailability);
         Run("UI-04 inline rename is cancelled when the selection changes", InlineRenameIsCancelledWhenSelectionChanges);
@@ -4080,6 +4081,41 @@ internal static class Program
         Check(used.Count > 400, $"localization scan should find the expected number of keys (found {used.Count})");
         Check(missing.Count == 0,
             "localization keys used by code/XAML must exist in both resw files: " + string.Join(", ", missing));
+    }
+
+    private static void CodeFallbackTextsMatchZhHans()
+    {
+        var root = FindRepoRoot();
+        var service = new LocalizationService();
+        var zh = service.GetBareEntries("zh-Hans");
+        var en = service.GetBareEntries("en");
+        Check(!zh.ContainsKey("Common.InvalidChars") && !en.ContainsKey("Common.InvalidChars"),
+            "retired Common.InvalidChars must stay removed from both resw files");
+        var sourceRoot = Path.Combine(root, "src", "HelloZip");
+        var callPattern = new System.Text.RegularExpressions.Regex(
+            "LocalizationService\\.[TF]\\(\\s*\"([A-Za-z0-9_.]+)\"\\s*,\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+        var parsed = 0;
+        var mismatches = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories))
+        {
+            if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+                file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var text = File.ReadAllText(file);
+            foreach (System.Text.RegularExpressions.Match match in callPattern.Matches(text))
+            {
+                var key = match.Groups[1].Value;
+                var fallback = System.Text.RegularExpressions.Regex.Unescape(match.Groups[2].Value);
+                if (!zh.TryGetValue(key, out var expected))
+                    continue;
+                parsed++;
+                if (!string.Equals(fallback, expected, StringComparison.Ordinal))
+                    mismatches.Add($"{Path.GetFileName(file)}:{key}: '{fallback}' != '{expected}'");
+            }
+        }
+        Check(parsed > 400, $"fallback scan should cover the expected calls (found {parsed})");
+        Check(mismatches.Count == 0,
+            "code fallbacks must match zh-Hans resources: " + string.Join(" | ", mismatches));
     }
 
     private static HashSet<string> ReadReswKeys(string path)

@@ -52,7 +52,6 @@
   <data name="Common.CopyDiagnosticsFailed" xml:space="preserve"><value>Copy failed</value></data>
   <data name="Common.BusyMessage" xml:space="preserve"><value>Another task is currently running. Please wait for it to finish.</value></data>
   <data name="Common.EmptyNotAllowed" xml:space="preserve"><value>This field cannot be empty.</value></data>
-  <data name="Common.InvalidChars" xml:space="preserve"><value>The name contains invalid characters.</value></data>
   <data name="Common.InvalidName" xml:space="preserve"><value>Invalid name: it cannot contain invalid characters, end with a dot or space, use a reserved device name, or exceed 255 characters.</value></data>
 
   <!-- Main window -->

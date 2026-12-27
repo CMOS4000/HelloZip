@@ -640,7 +640,7 @@ public partial class CreateArchiveWindow : Window
     {
         var dialog = new OpenFolderDialog
         {
-            Title = LocalizationService.T("Create.PickFolderTooltip", "选择保存压缩文件的文件夹"),
+            Title = LocalizationService.T("Create.PickFolderTooltip", "选择保存文件夹"),
             InitialDirectory = Directory.Exists(TargetFolderBox.Text) ? TargetFolderBox.Text : Environment.CurrentDirectory,
         };
         if (dialog.ShowDialog(this) == true)

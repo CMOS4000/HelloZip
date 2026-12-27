@@ -68,6 +68,6 @@ public partial class SmartExtractStrategyWindow : Window
     private void GroupHelp_Click(object sender, RoutedEventArgs e)
         => MessageDialog.Info(
             this,
-            LocalizationService.T("SmartStrategy.GroupTooltip", "勾选后，多个压缩包会先解压到同一个新建文件夹中，而不是各自新建文件夹。"),
+            LocalizationService.T("SmartStrategy.GroupTooltip", "勾选后，全部解压结果会先放入以目标目录命名的新文件夹。"),
             LocalizationService.T("SmartStrategy.GroupHelpName", "分组选项说明"));
 }

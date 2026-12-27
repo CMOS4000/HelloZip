@@ -2081,7 +2081,7 @@ public partial class MainWindow
     }
 
     private void MoreSplit_Click(object sender, RoutedEventArgs e)
-        => ExecuteExclusive(MoreSplitCore, LocalizationService.T("Cmd.SplitDoneTitle", "分卷"));
+        => ExecuteExclusive(MoreSplitCore, LocalizationService.T("Cmd.SplitDoneTitle", "分卷完成"));
 
     private void MoreSplitCore()
     {
@@ -2091,7 +2091,7 @@ public partial class MainWindow
         var selected = SelectedItems();
         if (!FileSelectionRules.CanSplit(mode, SelectionInfos(selected), selected.Count == 1 ? selected[0].Name : null))
         {
-            MessageDialog.Info(this, LocalizationService.T("Cmd.SplitSingleSelection", "分卷一次仅支持处理一个文件。请只选择一个非 .001 分卷的文件，或取消选择后使用文件选择器。"), LocalizationService.T("Cmd.SplitDoneTitle", "分卷"));
+            MessageDialog.Info(this, LocalizationService.T("Cmd.SplitSingleSelection", "分卷一次仅支持处理一个文件。请只选择一个非 .001 分卷的文件，或取消选择后使用文件选择器。"), LocalizationService.T("Cmd.SplitDoneTitle", "分卷完成"));
             return;
         }
         var file = selected.Count == 1 ? selected[0].FullPath : null;
@@ -2131,7 +2131,7 @@ public partial class MainWindow
     }
 
     private void MoreCombine_Click(object sender, RoutedEventArgs e)
-        => ExecuteExclusive(MoreCombineCore, LocalizationService.T("Cmd.CombineDoneTitle", "合并分卷"));
+        => ExecuteExclusive(MoreCombineCore, LocalizationService.T("Cmd.CombineDoneTitle", "合并完成"));
 
     private void MoreCombineCore()
     {
@@ -2141,7 +2141,7 @@ public partial class MainWindow
         var selected = SelectedItems();
         if (!FileSelectionRules.CanCombine(mode, SelectionInfos(selected), selected.Count == 1 ? selected[0].Name : null))
         {
-            MessageDialog.Info(this, LocalizationService.T("Cmd.CombineSingleSelection", "合并分卷一次仅支持选择一个 .001 起始分卷。请只选择一个 .001 文件，或取消选择后使用文件选择器。"), LocalizationService.T("Cmd.CombineDoneTitle", "合并分卷"));
+            MessageDialog.Info(this, LocalizationService.T("Cmd.CombineSingleSelection", "合并分卷一次仅支持选择一个 .001 起始分卷。请只选择一个 .001 文件，或取消选择后使用文件选择器。"), LocalizationService.T("Cmd.CombineDoneTitle", "合并完成"));
             return;
         }
         var file = selected.Count == 1 ? selected[0].FullPath : null;
@@ -2225,7 +2225,7 @@ public partial class MainWindow
     }
 
     private void HashSelected()
-        => ExecuteExclusive(HashSelectedCore, LocalizationService.T("Toolbar.Hash", "哈希"));
+        => ExecuteExclusive(HashSelectedCore, LocalizationService.T("Toolbar.Hash", "哈希校验"));
 
     private void HashSelectedCore()
     {
@@ -2236,7 +2236,7 @@ public partial class MainWindow
             // The command is disabled in these cases. Tell a caller that got here anyway (for
             // example a future shortcut) that no item was silently picked out of a multi-selection.
             if (mode == ViewMode.FileSystem && selected.Count > 0)
-                MessageDialog.Info(this, LocalizationService.T("Cmd.HashSingleOnly", "一次仅支持对一个文件计算哈希。请只选择一个文件。"), LocalizationService.T("Toolbar.Hash", "哈希"));
+                MessageDialog.Info(this, LocalizationService.T("Cmd.HashSingleOnly", "一次仅支持对一个文件计算哈希。请只选择一个文件。"), LocalizationService.T("Toolbar.Hash", "哈希校验"));
             return;
         }
         new HashWindow(this, selected[0].FullPath).ShowDialog();

@@ -52,7 +52,6 @@
   <data name="Common.CopyDiagnosticsFailed" xml:space="preserve"><value>复制失败</value></data>
   <data name="Common.BusyMessage" xml:space="preserve"><value>当前已有任务正在执行，请等待其完成。</value></data>
   <data name="Common.EmptyNotAllowed" xml:space="preserve"><value>内容不能为空。</value></data>
-  <data name="Common.InvalidChars" xml:space="preserve"><value>名称包含无效字符。</value></data>
   <data name="Common.InvalidName" xml:space="preserve"><value>名称无效：不能包含非法字符、结尾的点或空格、保留设备名，且长度不能超过 255 个字符。</value></data>
 
   <!-- Main window -->

@@ -786,7 +786,7 @@ public partial class MainWindow
         var hasDiff = !string.IsNullOrWhiteSpace(_session.Settings.DiffPath) && File.Exists(_session.Settings.DiffPath);
         var fileSelection = selected.Where(i => !i.IsDirectory).ToList();
         _externalEditMenuItem.Header = _sessionController.Mode == ViewMode.Archive
-            ? LocalizationService.T("Main.CtxExternalEditReadOnly", "使用外部编辑器打开（临时只读，不写回）")
+            ? LocalizationService.T("Main.CtxExternalEditReadOnly", "使用外部编辑器打开（临时副本，不写回）")
             : LocalizationService.T("Main.CtxExternalEdit", "使用外部编辑器打开");
         _externalEditMenuItem.Visibility = hasEditor ? Visibility.Visible : Visibility.Collapsed;
         _externalEditMenuItem.IsEnabled = hasEditor && fileSelection.Count == 1;
