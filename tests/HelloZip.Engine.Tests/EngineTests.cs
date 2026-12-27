@@ -2677,7 +2677,7 @@ internal static class EngineTests
         }
     }
 
-    public static void HeaderEncryptedMixedArchiveRejected(TestContext ctx)
+    public static void HeaderEncryptedZeroByteItemAllowsAppend(TestContext ctx)
     {
         const string right = "mixed-he-right-password";
         const string wrong = "mixed-he-wrong-password";
@@ -2690,11 +2690,31 @@ internal static class EngineTests
             new[] { data }, archive, "7z",
             new Hz.CreateArchiveOptions { Options = "level=1", Password = right, EncryptHeaders = true });
 
-        // Recreate the legacy 1.2.0 hazard without the old binary: append a zero-length
-        // file with the same password. 7z stores it without an encrypted stream, so the
-        // header-encrypted package now also contains a non-encrypted data entry.
+        // C20: appending a zero-length file to a header-encrypted archive must succeed.
+        // 7z stores it without an encrypted stream, so the package now also contains a
+        // non-encrypted data entry next to encrypted headers.
         ctx.Engine.CreateArchive(
             new[] { empty }, archive, "7z",
+            new Hz.CreateArchiveOptions { Options = "append=1;level=1", Password = right, EncryptHeaders = true });
+
+        using (var opened = ctx.Engine.OpenArchive(archive, () => right))
+        {
+            Assert.True(opened.HeadersEncrypted, "fixture must keep encrypted headers");
+            var entries = opened.GetEntries();
+            var plain = entries.Where(e => !e.IsDirectory && !e.IsEncrypted).ToList();
+            Assert.True(
+                plain.Count > 0 && plain.All(e => e.Size == 0),
+                "fixture should contain only zero-byte non-encrypted entries next to encrypted headers; entries: " +
+                string.Join(", ", entries.Select(e => $"{e.RelativePath}:enc={e.IsEncrypted}:dir={e.IsDirectory}:size={e.Size}")));
+            Assert.True(entries.Any(e => !e.IsDirectory && e.IsEncrypted), "fixture should also keep an encrypted data entry");
+        }
+
+        // Zero-byte entries carry no plaintext stream, so another credential-bearing append
+        // must succeed while keeping the original encrypted items intact.
+        var extra = ctx.PathOf("mixed-he-extra.txt");
+        TestContext.WriteText(extra, "appended after a zero-byte item");
+        ctx.Engine.CreateArchive(
+            new[] { extra }, archive, "7z",
             new Hz.CreateArchiveOptions { Options = "append=1;level=1", Password = right, EncryptHeaders = true });
 
         var sha = TestContext.Sha256(archive);
@@ -2702,42 +2722,24 @@ internal static class EngineTests
         uint encryptedIndex;
         using (var opened = ctx.Engine.OpenArchive(archive, () => right))
         {
-            Assert.True(opened.HeadersEncrypted, "fixture must keep encrypted headers");
+            Assert.True(opened.HeadersEncrypted, "header encryption must survive appending after a zero-byte item");
             var entries = opened.GetEntries();
             var plain = entries.Where(e => !e.IsDirectory && !e.IsEncrypted).ToList();
-            Assert.True(
-                plain.Count > 0,
-                "fixture should contain a non-encrypted data entry next to encrypted headers; entries: " +
-                string.Join(", ", entries.Select(e => $"{e.RelativePath}:enc={e.IsEncrypted}:dir={e.IsDirectory}")));
-            Assert.True(entries.Any(e => !e.IsDirectory && e.IsEncrypted), "fixture should also keep an encrypted data entry");
+            Assert.True(plain.Count > 0 && plain.All(e => e.Size == 0), "only the zero-byte entry stays non-encrypted");
+            var appended = entries.Single(e => e.RelativePath.Replace('\\', '/') == "mixed-he-extra.txt");
+            Assert.True(appended.IsEncrypted, "the appended non-empty item must be encrypted");
+            Assert.True(entries.Any(e => !e.IsDirectory && e.IsEncrypted && e.RelativePath.Replace('\\', '/') == "mixed-he-data.txt"),
+                "the original encrypted item must remain encrypted");
             plainIndex = plain[0].Index;
-            encryptedIndex = entries.Single(e => !e.IsDirectory && e.IsEncrypted).Index;
-        }
-
-        // Header-encrypted legacy mixed package: any credential-bearing append must be
-        // rejected by the plaintext guard before anything is written.
-        var extra = ctx.PathOf("mixed-he-extra.txt");
-        TestContext.WriteText(extra, "must not be appended to a mixed package");
-        var attempts = new (string Description, Hz.CreateArchiveOptions Options)[]
-        {
-            ("password only", new Hz.CreateArchiveOptions { Options = "append=1;level=1", Password = right }),
-            ("password + encryptHeaders", new Hz.CreateArchiveOptions { Options = "append=1;level=1", Password = right, EncryptHeaders = true }),
-            ("raw he=on + password", new Hz.CreateArchiveOptions { Options = "append=1;level=1;raw=he=on", Password = right }),
-        };
-        foreach (var (description, options) in attempts)
-        {
-            var error = Assert.Throws<Hz.HelloZipException>(
-                () => ctx.Engine.CreateArchive(new[] { extra }, archive, "7z", options),
-                $"header-encrypted mixed package: {description} append must be rejected");
-            Assert.Equal(unchecked((int)0x80004001), error.HResultCode, $"header-encrypted mixed package: {description} must fail with E_NOTIMPL");
-            Assert.True(error.Message.Contains("unencrypted items", StringComparison.OrdinalIgnoreCase), "error should mention unencrypted items: " + error.Message);
-            Assert.Equal(sha, TestContext.Sha256(archive), $"header-encrypted mixed package: {description} must leave bytes unchanged");
+            encryptedIndex = entries.Single(e => e.RelativePath.Replace('\\', '/') == "mixed-he-data.txt").Index;
         }
 
         // A wrong header password still fails at Open with HZ_E_CREDENTIAL_FAILURE and changes nothing.
+        var wrongExtra = ctx.PathOf("mixed-he-wrong-extra.txt");
+        TestContext.WriteText(wrongExtra, "must not be appended with the wrong password");
         var wrongError = Assert.Throws<Hz.HelloZipException>(
             () => ctx.Engine.CreateArchive(
-                new[] { extra }, archive, "7z",
+                new[] { wrongExtra }, archive, "7z",
                 new Hz.CreateArchiveOptions { Options = "append=1;level=1", Password = wrong, EncryptHeaders = true }),
             "wrong header password append must fail");
         Assert.Equal(unchecked((int)0x8007052E), wrongError.HResultCode, "wrong header password maps to HZ_E_CREDENTIAL_FAILURE");
@@ -2751,6 +2753,7 @@ internal static class EngineTests
         {
             var names = opened.GetEntries().Select(e => e.RelativePath.Replace('\\', '/')).ToList();
             Assert.True(names.Contains("mixed-he-renamed.txt"), "rename of the encrypted item with the correct password works on the mixed package");
+            Assert.True(names.Contains("mixed-he-extra.txt"), "the encrypted append survives rename/delete of the mixed package");
             Assert.True(!names.Contains("mixed-he-empty.txt"), "delete with the correct password works on the mixed package");
             Assert.True(opened.HeadersEncrypted, "header encryption stays on after rename/delete of the mixed package");
             var outDir = ctx.PathOf("mixed-he-out");
@@ -2759,6 +2762,7 @@ internal static class EngineTests
                 Callbacks = new Hz.ArchiveCallbacks { PasswordProvider = () => right },
             });
             Assert.Equal("encrypted with the right password", TestContext.ReadText(Path.Combine(outDir, "mixed-he-renamed.txt")), "encrypted content survives rename/delete of the mixed package");
+            Assert.Equal("appended after a zero-byte item", TestContext.ReadText(Path.Combine(outDir, "mixed-he-extra.txt")), "appended content survives rename/delete of the mixed package");
         }
     }
 
