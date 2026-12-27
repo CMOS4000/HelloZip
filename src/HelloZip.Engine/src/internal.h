@@ -485,7 +485,7 @@ HRESULT OpenVolumeSetStream(const std::wstring& baseArchivePath, hz::IInStream**
 // NtCreateFile returns STATUS_REPARSE_POINT_ENCOUNTERED and creates nothing
 // outside the guarded tree. Promotion and cleanup use the open file handle
 // (FILE_RENAME_INFO::RootDirectory / FileDispositionInfo), never a path.
-HRESULT OpenRootDirectory(const std::wstring& rootPath, HANDLE* outHandle) noexcept;
+HRESULT OpenRootDirectory(const std::wstring& rootPath, HANDLE* outHandle);
 HRESULT OpenDirectoryRelative(
     HANDLE parentDirectory, const std::wstring& leafName, bool createIfMissing,
     HANDLE* outHandle) noexcept;
@@ -493,7 +493,7 @@ HRESULT OpenDirectoryRelative(
 // component from the volume/share root (every component validated as a plain
 // directory) and returns the guarded directory handle.
 HRESULT OpenParentDirectoryForPath(
-    const std::wstring& absoluteFilePath, HANDLE* outHandle) noexcept;
+    const std::wstring& absoluteFilePath, HANDLE* outHandle);
 // Creates a regular file leaf relative to a guarded parent directory handle.
 // overwrite=false uses FILE_CREATE (exclusive; never overwrites an existing
 // file). overwrite=true uses FILE_OVERWRITE_IF (normal create/overwrite
@@ -525,7 +525,7 @@ HRESULT HResultFromNtStatus(long status) noexcept;
 // archive, and skipping it does not weaken the handle-relative rename guarantees.
 HRESULT RenameOutFileStreamHandle(
     HANDLE fileHandle, HANDLE parentDirectory, const std::wstring& leafName,
-    bool replace, bool flushData = true) noexcept;
+    bool replace, bool flushData = true);
 // Marks the open object for deletion on its last handle close (FileDispositionInfo;
 // falls back to FileDispositionInfoEx with IGNORE_READONLY_ATTRIBUTE so a temporary
 // hard link that inherited READONLY from its target can be removed without changing
@@ -563,12 +563,12 @@ HRESULT OpenLeafObjectRelative(
 // the returned handle to its final name with RenameOutFileStreamHandle.
 HRESULT CreateSymbolicLinkHandleRelative(
     HANDLE parentDirectory, const std::wstring& leafName,
-    const std::wstring& relativeTarget, HANDLE* outHandle) noexcept;
+    const std::wstring& relativeTarget, HANDLE* outHandle);
 // Creates a hard link leaf in parentDirectory pointing at the object behind
 // existingFileHandle (NtSetInformationFile FileLinkInformation with RootDirectory).
 HRESULT SetHardLinkRelative(
     HANDLE existingFileHandle, HANDLE parentDirectory, const std::wstring& leafName,
-    bool replaceIfExists) noexcept;
+    bool replaceIfExists);
 // Toggles only FILE_ATTRIBUTE_READONLY on a regular-file leaf that is opened
 // relative to the guarded parent directory handle. The leaf is opened with
 // FILE_OPEN_REPARSE_POINT | OBJ_DONT_REPARSE, so a symbolic link/junction is
@@ -582,8 +582,8 @@ HRESULT SetReadOnlyAttributeRelative(
 namespace hz {
 // Shared archive-relative path rules used by extraction (SanitizeEntryPath)
 // and by rename (HZ_RenameArchiveItemEx).
-bool IsReservedWindowsDeviceName(const std::wstring& segment) noexcept;
-bool ValidateArchivePathSegment(const std::wstring& segment, const wchar_t** outReason) noexcept;
+bool IsReservedWindowsDeviceName(const std::wstring& segment);
+bool ValidateArchivePathSegment(const std::wstring& segment, const wchar_t** outReason);
 bool ValidateStrictArchiveRelativePath(const std::wstring& path, std::wstring* outReason);
 // Unicode-aware simple uppercase folding (LCMapStringEx with
 // LOCALE_NAME_INVARIANT | LCMAP_UPPERCASE) for case-insensitive path keys, so

@@ -156,6 +156,28 @@ struct ScopedHandle
     }
 };
 
+// Owns the handle of an unpublished temporary leaf (extraction temp file or link).
+// Unless MarkPublished() was called after the successful promoting rename, the
+// destructor marks the leaf for deletion through its handle and closes it, so every
+// early return and exception unwinding removes the random temporary name (ENG-05).
+struct ScopedTempHandle
+{
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    bool pendingDelete = true;
+    ScopedTempHandle() = default;
+    ScopedTempHandle(const ScopedTempHandle&) = delete;
+    ScopedTempHandle& operator=(const ScopedTempHandle&) = delete;
+    ~ScopedTempHandle()
+    {
+        if (handle != INVALID_HANDLE_VALUE && handle != nullptr) {
+            if (pendingDelete)
+                DeleteFileByHandle(handle);
+            ::CloseHandle(handle);
+        }
+    }
+    void MarkPublished() noexcept { pendingDelete = false; }
+};
+
 // True when `path` (an absolute path returned by GetFullPathString) is lexically below
 // the extraction root `destBase` (the normalised destination base: no trailing
 // separator except a drive root, which was reduced to "C:"). Used as defence in depth
@@ -1397,6 +1419,11 @@ public:
         // absolute folded path is harmless (an archive entry can never match it).
         const std::wstring renamedOwnerKey =
             ComputeCommittedOwnerKey(chosenPath, destBase, rel, renamedFromCallback);
+        // Pre-copy the per-item state strings before charging the budget or creating the
+        // temporary file; the post-create commit below only swaps noexcept members (ENG-05).
+        std::wstring pendingPathAbs(chosenPath);
+        std::wstring pendingDisplayPath(rel);
+        std::wstring pendingOwnerKey(renamedOwnerKey);
 
         // Charge the cumulative disk budget only for bytes that are actually added. SKIP/SKIP_ALL
         // and CANCEL returned above. An authorised replace adds `newSize` (the temp file is
@@ -1477,23 +1504,44 @@ public:
             return FailItem(
                 E_FAIL, L"Could not allocate temporary output for '%s'", chosenPath.c_str());
         }
-        stream->AddRef();
-        currentStream_ = stream;
-        *outStream = static_cast<hz::ISequentialOutStream*>(stream);
+        // If anything between temp creation and the state commit throws, this guard
+        // removes the just-created temporary leaf through its handle and releases the
+        // stream instead of leaving an orphan hz-ext-*.tmp behind (ENG-05).
+        struct PendingTempCleanup
+        {
+            HANDLE handle;
+            hz::IOutStream* stream;
+            bool armed = true;
+            ~PendingTempCleanup()
+            {
+                if (!armed)
+                    return;
+                if (handle != INVALID_HANDLE_VALUE && handle != nullptr)
+                    DeleteFileByHandle(handle);
+                if (stream)
+                    stream->Release();
+            }
+        } pendingTemp{fileHandle, stream};
         {
             std::lock_guard<std::mutex> lock(progressMutex_);
-            currentPathAbs_ = chosenPath;
+            // Publish the handle/state fields first so an allocation failure while
+            // committing strings still leaves the destructor able to delete the temp.
+            currentFileHandle_ = fileHandle;
+            currentParentHandle_ = parentHandle;
             currentHasPendingTemp_ = true;
             currentReplaceAuthorized_ = replaceAuthorized;
-            currentDisplayPath_ = rel;
             currentRenamed_ = renamedFromCallback;
-            currentOwnerKey_ = renamedOwnerKey;
             currentIsDir_ = false;
             currentMetadata_ = metadata;
-            currentParentHandle_ = parentHandle;
-            currentFileHandle_ = fileHandle;
             currentReplacedTargetHandle_ = replacedTargetPin.Release();
+            currentPathAbs_.swap(pendingPathAbs);
+            currentDisplayPath_.swap(pendingDisplayPath);
+            currentOwnerKey_.swap(pendingOwnerKey);
+            stream->AddRef();
+            currentStream_ = stream;
         }
+        *outStream = static_cast<hz::ISequentialOutStream*>(stream);
+        pendingTemp.armed = false;
         return S_OK;
     }
 
@@ -2223,9 +2271,9 @@ public:
                 rel.c_str(), rawTarget.c_str(), FormatHResult(pinHr).c_str());
         }
 
-        HANDLE linkHandle = INVALID_HANDLE_VALUE;
+        ScopedTempHandle linkHandle;
         HRESULT createHr = E_FAIL;
-        for (uint32_t attempt = 0; attempt < 64 && linkHandle == INVALID_HANDLE_VALUE; ++attempt) {
+        for (uint32_t attempt = 0; attempt < 64 && linkHandle.handle == INVALID_HANDLE_VALUE; ++attempt) {
             std::wstring randomHex;
             if (!hz::GenerateRandomHex(&randomHex, 32)) {
                 return FailItem(
@@ -2234,8 +2282,8 @@ public:
             const std::wstring tempLeaf = L"hz-lnk-" +
                 std::to_wstring(::GetCurrentProcessId()) + L"-" +
                 std::to_wstring(++nextTempId_) + L"-" + randomHex + L".tmp";
-            createHr = CreateSymbolicLinkHandleRelative(parentHandle, tempLeaf, canonicalTarget, &linkHandle);
-            if (SUCCEEDED(createHr) && linkHandle != INVALID_HANDLE_VALUE)
+            createHr = CreateSymbolicLinkHandleRelative(parentHandle, tempLeaf, canonicalTarget, &linkHandle.handle);
+            if (SUCCEEDED(createHr) && linkHandle.handle != INVALID_HANDLE_VALUE)
                 break;
             const bool tempAlreadyExists =
                 createHr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) ||
@@ -2243,7 +2291,7 @@ public:
             if (!tempAlreadyExists)
                 break;
         }
-        if (FAILED(createHr) || linkHandle == INVALID_HANDLE_VALUE) {
+        if (FAILED(createHr) || linkHandle.handle == INVALID_HANDLE_VALUE) {
             const HRESULT failure = FAILED(createHr) ? createHr : E_FAIL;
             if (failure == HRESULT_FROM_WIN32(ERROR_PRIVILEGE_NOT_HELD)) {
                 return FailItem(
@@ -2261,29 +2309,28 @@ public:
         // object of the expected kind and every trusted hop must still carry exactly the
         // recorded relative target. Refuse to publish if anything changed.
         if (!targetPin.StillPlain() || !targetPin.HopsUnchanged()) {
-            DeleteFileByHandle(linkHandle);
-            ::CloseHandle(linkHandle);
             return FailItem(
                 HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE),
                 L"Refusing symbolic link '%s': its target or a trusted chain hop changed while the link was being created",
                 rel.c_str());
         }
         HRESULT promoteHr = RenameOutFileStreamHandle(
-            linkHandle, parentHandle, finalLeaf, replaceAuthorized, false);
+            linkHandle.handle, parentHandle, finalLeaf, replaceAuthorized, false);
         if (FAILED(promoteHr) && replaceAuthorized &&
             promoteHr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)) {
             bool cleared = false;
             const HRESULT clearHr = SetReadOnlyAttributeRelative(parentHandle, finalLeaf, false, &cleared);
             if (SUCCEEDED(clearHr) && cleared)
-                promoteHr = RenameOutFileStreamHandle(linkHandle, parentHandle, finalLeaf, true, false);
+                promoteHr = RenameOutFileStreamHandle(linkHandle.handle, parentHandle, finalLeaf, true, false);
         }
         if (FAILED(promoteHr)) {
-            DeleteFileByHandle(linkHandle);
-            ::CloseHandle(linkHandle);
             return FailItem(
                 promoteHr, L"Could not publish symbolic link '%s' (%s)",
                 rel.c_str(), FormatHResult(promoteHr).c_str());
         }
+        // The temp name is now the published final name; a later allocation failure must
+        // only close the handle, never delete the published link (ENG-05).
+        linkHandle.MarkPublished();
         const std::wstring ownerKey =
             ComputeCommittedOwnerKey(chosenPath, destBase, rel, renamedFromCallback);
         RememberCommittedPathKey(parentHandle, finalLeaf, ownerKey);
@@ -2292,7 +2339,6 @@ public:
         // extraction may point at it (a trusted chain). The record is keyed by the link
         // object's own resolved path and replaced/removed if a later item overwrites it.
         RememberCreatedSymlink(parentHandle, finalLeaf, canonicalTarget);
-        ::CloseHandle(linkHandle);
         return S_OK;
     }
 
@@ -2336,10 +2382,10 @@ public:
                 L"Hard link target '%s' for '%s' was not found in the extracted tree",
                 targetRel.c_str(), rel.c_str());
         }
-        HANDLE targetHandle = INVALID_HANDLE_VALUE;
+        ScopedHandle targetHandle;
         hr = OpenRegularFileRelativeValidated(
             targetParentHandle, LeafName(targetPath), FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-            &targetHandle);
+            &targetHandle.handle);
         if (FAILED(hr)) {
             return FailItem(
                 hr, L"Hard link target '%s' for '%s' is not a regular extracted file",
@@ -2350,8 +2396,7 @@ public:
         // example a read-only sentinel in the destination) is never bound into the
         // archive's link graph, so a later overwrite of the alias cannot touch that
         // object's inode or its attributes at all.
-        if (!IsOwnedFileIdentity(targetHandle)) {
-            ::CloseHandle(targetHandle);
+        if (!IsOwnedFileIdentity(targetHandle.handle)) {
             return FailItem(
                 HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED),
                 L"Hard link target '%s' for '%s' was not created by this extraction; "
@@ -2360,8 +2405,8 @@ public:
         }
 
         HRESULT result = S_OK;
-        HANDLE tempLinkHandle = INVALID_HANDLE_VALUE;
-        for (uint32_t attempt = 0; attempt < 64 && tempLinkHandle == INVALID_HANDLE_VALUE; ++attempt) {
+        ScopedTempHandle tempLinkHandle;
+        for (uint32_t attempt = 0; attempt < 64 && tempLinkHandle.handle == INVALID_HANDLE_VALUE; ++attempt) {
             std::wstring randomHex;
             if (!hz::GenerateRandomHex(&randomHex, 32)) {
                 result = FailItem(
@@ -2371,7 +2416,7 @@ public:
             const std::wstring tempLeaf = L"hz-lnk-" +
                 std::to_wstring(::GetCurrentProcessId()) + L"-" +
                 std::to_wstring(++nextTempId_) + L"-" + randomHex + L".tmp";
-            hr = SetHardLinkRelative(targetHandle, parentHandle, tempLeaf, false);
+            hr = SetHardLinkRelative(targetHandle.handle, parentHandle, tempLeaf, false);
             if (SUCCEEDED(hr)) {
                 if (HardLinkTempOpenFailureInjected()) {
                     // Test-only fault injection (see HardLinkTempOpenFailureInjected).
@@ -2379,7 +2424,7 @@ public:
                 } else {
                     hr = OpenRegularFileRelativeValidated(
                         parentHandle, tempLeaf, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-                        &tempLinkHandle);
+                        &tempLinkHandle.handle);
                 }
                 if (FAILED(hr)) {
                     // CORE-05: the temporary link exists, but no validating handle was
@@ -2401,7 +2446,7 @@ public:
             if (!tempAlreadyExists)
                 break;
         }
-        if (SUCCEEDED(result) && tempLinkHandle == INVALID_HANDLE_VALUE) {
+        if (SUCCEEDED(result) && tempLinkHandle.handle == INVALID_HANDLE_VALUE) {
             const HRESULT failure = FAILED(hr) ? hr : E_FAIL;
             result = FailItem(
                 failure, L"Could not create hard link '%s' (%s)",
@@ -2409,36 +2454,34 @@ public:
         }
         if (SUCCEEDED(result)) {
             HRESULT promoteHr = RenameOutFileStreamHandle(
-                tempLinkHandle, parentHandle, finalLeaf, replaceAuthorized, false);
+                tempLinkHandle.handle, parentHandle, finalLeaf, replaceAuthorized, false);
             if (FAILED(promoteHr) && replaceAuthorized &&
                 promoteHr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)) {
                 bool cleared = false;
                 const HRESULT clearHr = SetReadOnlyAttributeRelative(parentHandle, finalLeaf, false, &cleared);
                 if (SUCCEEDED(clearHr) && cleared)
-                    promoteHr = RenameOutFileStreamHandle(tempLinkHandle, parentHandle, finalLeaf, true, false);
+                    promoteHr = RenameOutFileStreamHandle(tempLinkHandle.handle, parentHandle, finalLeaf, true, false);
             }
             if (FAILED(promoteHr)) {
-                DeleteFileByHandle(tempLinkHandle);
                 result = FailItem(
                     promoteHr, L"Could not publish hard link '%s' (%s)",
                     rel.c_str(), FormatHResult(promoteHr).c_str());
             } else {
+                // The temp name is now the published final name; a later allocation
+                // failure must only close the handle, never delete the link (ENG-05).
+                tempLinkHandle.MarkPublished();
                 // A hard link published over a previously trusted symlink name is an
                 // ordinary file now; the old symlink record must not survive.
                 ForgetCreatedSymlink(parentHandle, finalLeaf);
                 // The published hard link is a regular file owned by this extraction
                 // (same inode as its target); record it so later hard-link entries may
                 // target it as well.
-                RememberOwnedFileIdentity(tempLinkHandle);
+                RememberOwnedFileIdentity(tempLinkHandle.handle);
                 const std::wstring ownerKey =
                     ComputeCommittedOwnerKey(chosenPath, destBase, rel, renamedFromCallback);
                 RememberCommittedPathKey(parentHandle, finalLeaf, ownerKey);
             }
         }
-        if (tempLinkHandle != INVALID_HANDLE_VALUE)
-            ::CloseHandle(tempLinkHandle);
-        if (targetHandle != INVALID_HANDLE_VALUE)
-            ::CloseHandle(targetHandle);
         return result;
     }
 
@@ -2507,6 +2550,10 @@ private:
         const FileIdentity& identity, const FileIdentity& parentIdentity,
         bool isRoot = false)
     {
+        // The cache only owns the handle after a successful insertion; until then the
+        // RAII guard closes it on every allocation failure (ENG-05).
+        ScopedHandle owned;
+        owned.handle = handle;
         const std::wstring key = hz::FoldUnicodeCase(path);
         auto found = heldCache_.find(key);
         if (found != heldCache_.end()) {
@@ -2522,17 +2569,23 @@ private:
                     ::CloseHandle(found->second.handle);
                 }
             }
-            found->second.handle = handle;
+            found->second.handle = owned.Release();
             found->second.identity = identity;
             found->second.parentIdentity = parentIdentity;
             heldLru_.splice(heldLru_.begin(), heldLru_, found->second.lruIt);
             found->second.lruIt = heldLru_.begin();
             return;
         }
+        heldLru_.push_front(key);
+        try {
+            heldCache_.emplace(key, HeldDirectoryCacheEntry{handle, heldLru_.begin(), identity, parentIdentity});
+        } catch (...) {
+            heldLru_.pop_front();
+            throw;
+        }
+        owned.Release();
         if (isRoot)
             rootKey_ = key;
-        heldLru_.push_front(key);
-        heldCache_.emplace(key, HeldDirectoryCacheEntry{handle, heldLru_.begin(), identity, parentIdentity});
         EvictHeldDirectories();
     }
 

@@ -519,7 +519,7 @@ HRESULT CreateInFileStreamFromHandle(
     return S_OK;
 }
 
-HRESULT OpenRootDirectory(const std::wstring& rootPath, HANDLE* outHandle) noexcept
+HRESULT OpenRootDirectory(const std::wstring& rootPath, HANDLE* outHandle)
 {
     if (!outHandle)
         return E_POINTER;
@@ -610,7 +610,7 @@ HRESULT OpenDirectoryRelative(
 }
 
 HRESULT OpenParentDirectoryForPath(
-    const std::wstring& absoluteFilePath, HANDLE* outHandle) noexcept
+    const std::wstring& absoluteFilePath, HANDLE* outHandle)
 {
     if (!outHandle)
         return E_POINTER;
@@ -771,7 +771,7 @@ long OpenLockFileRelative(
 
 HRESULT RenameOutFileStreamHandle(
     HANDLE fileHandle, HANDLE parentDirectory, const std::wstring& leafName,
-    bool replace, bool flushData) noexcept
+    bool replace, bool flushData)
 {
     if (fileHandle == INVALID_HANDLE_VALUE || fileHandle == nullptr ||
         parentDirectory == INVALID_HANDLE_VALUE || parentDirectory == nullptr ||
@@ -933,7 +933,7 @@ HRESULT OpenLeafObjectRelative(
 
 HRESULT CreateSymbolicLinkHandleRelative(
     HANDLE parentDirectory, const std::wstring& leafName,
-    const std::wstring& relativeTarget, HANDLE* outHandle) noexcept
+    const std::wstring& relativeTarget, HANDLE* outHandle)
 {
     if (!outHandle)
         return E_POINTER;
@@ -941,11 +941,6 @@ HRESULT CreateSymbolicLinkHandleRelative(
     if (relativeTarget.empty() || relativeTarget.size() > 4000 ||
         relativeTarget.find(L'\0') != std::wstring::npos)
         return E_INVALIDARG;
-    HANDLE handle = INVALID_HANDLE_VALUE;
-    const HRESULT createHr = CreateOutFileHandleRelative(
-        parentDirectory, leafName, /*overwrite=*/false, &handle, FILE_SHARE_READ);
-    if (FAILED(createHr))
-        return createHr;
 
     // IO_REPARSE_TAG_SYMLINK with SYMLINK_FLAG_RELATIVE. The substitute and print
     // names both carry the normalized relative target; the kernel resolves it
@@ -967,10 +962,10 @@ HRESULT CreateSymbolicLinkHandleRelative(
     const size_t targetChars = relativeTarget.size();
     const size_t oneNameBytes = (targetChars + 1) * sizeof(wchar_t);
     const size_t reparseDataLength = 12 + oneNameBytes * 2;
-    if (reparseDataLength > 0xFFF0 || 8 + reparseDataLength > 16384) {
-        ::CloseHandle(handle);
+    if (reparseDataLength > 0xFFF0 || 8 + reparseDataLength > 16384)
         return E_INVALIDARG;
-    }
+    // Build the reparse buffer before creating the placeholder handle so an
+    // allocation failure cannot leak an unpublished temporary link (ENG-05).
     std::vector<unsigned char> buffer(8 + reparseDataLength, 0);
     auto* reparse = reinterpret_cast<SymlinkReparseData*>(buffer.data());
     reparse->ReparseTag = IO_REPARSE_TAG_SYMLINK;
@@ -982,6 +977,12 @@ HRESULT CreateSymbolicLinkHandleRelative(
     reparse->Flags = 1; // SYMLINK_FLAG_RELATIVE
     std::memcpy(reparse->PathBuffer, relativeTarget.c_str(), oneNameBytes);
     std::memcpy(reparse->PathBuffer + targetChars + 1, relativeTarget.c_str(), oneNameBytes);
+
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    const HRESULT createHr = CreateOutFileHandleRelative(
+        parentDirectory, leafName, /*overwrite=*/false, &handle, FILE_SHARE_READ);
+    if (FAILED(createHr))
+        return createHr;
     DWORD returned = 0;
     if (!::DeviceIoControl(
             handle, FSCTL_SET_REPARSE_POINT, buffer.data(),
@@ -997,7 +998,7 @@ HRESULT CreateSymbolicLinkHandleRelative(
 
 HRESULT SetHardLinkRelative(
     HANDLE existingFileHandle, HANDLE parentDirectory, const std::wstring& leafName,
-    bool replaceIfExists) noexcept
+    bool replaceIfExists)
 {
     if (existingFileHandle == nullptr || existingFileHandle == INVALID_HANDLE_VALUE ||
         parentDirectory == nullptr || parentDirectory == INVALID_HANDLE_VALUE ||
@@ -1187,7 +1188,7 @@ bool hz::GenerateRandomHex(std::wstring* out, size_t hexDigits)
     return true;
 }
 
-bool hz::IsReservedWindowsDeviceName(const std::wstring& segment) noexcept
+bool hz::IsReservedWindowsDeviceName(const std::wstring& segment)
 {
     const size_t dot = segment.find(L'.');
     const std::wstring stem = (dot == std::wstring::npos) ? segment : segment.substr(0, dot);
@@ -1217,7 +1218,7 @@ bool hz::IsReservedWindowsDeviceName(const std::wstring& segment) noexcept
     return false;
 }
 
-bool hz::ValidateArchivePathSegment(const std::wstring& segment, const wchar_t** outReason) noexcept
+bool hz::ValidateArchivePathSegment(const std::wstring& segment, const wchar_t** outReason)
 {
     auto fail = [&](const wchar_t* reason) {
         if (outReason)

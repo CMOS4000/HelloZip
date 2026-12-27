@@ -7075,6 +7075,82 @@ internal static class EngineTests
             "stripped extraction should produce the safe relative path");
     }
 
+    private static string FindRepoRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "HelloZip.slnx")))
+                return directory.FullName;
+            directory = directory.Parent;
+        }
+        throw new Exception("Repository root (HelloZip.slnx) was not found above " + AppContext.BaseDirectory);
+    }
+
+    public static void EngineAuditExceptionSafetyContracts(TestContext ctx)
+    {
+        var root = FindRepoRoot();
+        string Read(params string[] parts) =>
+            File.ReadAllText(Path.Combine(new[] { root }.Concat(parts).ToArray()));
+        var streams = Read("src", "HelloZip.Engine", "src", "engine_streams.cpp");
+        var internalHeader = Read("src", "HelloZip.Engine", "src", "internal.h");
+        var open = Read("src", "HelloZip.Engine", "src", "engine_open.cpp");
+        var extract = Read("src", "HelloZip.Engine", "src", "engine_extract.cpp");
+
+        // ENG-03: functions that allocate inside their bodies must not be noexcept; a
+        // bad_alloc must unwind to the HZ_COM_TRY / HZ_EXPORT_TRY boundary instead of
+        // calling std::terminate.
+        var forbiddenNoexcept = new[]
+        {
+            "HRESULT OpenRootDirectory(const std::wstring& rootPath, HANDLE* outHandle) noexcept",
+            "const std::wstring& absoluteFilePath, HANDLE* outHandle) noexcept",
+            "bool replace, bool flushData = true) noexcept",
+            "bool replace, bool flushData) noexcept",
+            "const std::wstring& relativeTarget, HANDLE* outHandle) noexcept",
+            "bool replaceIfExists) noexcept",
+            "IsReservedWindowsDeviceName(const std::wstring& segment) noexcept",
+            "ValidateArchivePathSegment(const std::wstring& segment, const wchar_t** outReason) noexcept",
+        };
+        foreach (var signature in forbiddenNoexcept)
+        {
+            Assert.True(!streams.Contains(signature, StringComparison.Ordinal),
+                $"ENG-03: engine_streams.cpp must not keep noexcept on allocating function: {signature}");
+            Assert.True(!internalHeader.Contains(signature + ";", StringComparison.Ordinal) &&
+                        !internalHeader.Contains(signature, StringComparison.Ordinal),
+                $"ENG-03: internal.h must not keep noexcept on allocating function: {signature}");
+        }
+
+        // ENG-04: VolumeOpenCallback::GetProperty must wrap its allocating implementation
+        // in the COM exception boundary like GetStream does.
+        Assert.True(open.Contains(
+                "HRESULT STDMETHODCALLTYPE GetProperty(PROPID propID, PROPVARIANT* value) override\r\n    {\r\n        HZ_COM_TRY { return GetPropertyImpl(propID, value); }\r\n        HZ_COM_CATCH_HRESULT\r\n    }", StringComparison.Ordinal) ||
+            open.Contains(
+                "HRESULT STDMETHODCALLTYPE GetProperty(PROPID propID, PROPVARIANT* value) override\n    {\n        HZ_COM_TRY { return GetPropertyImpl(propID, value); }\n        HZ_COM_CATCH_HRESULT\n    }", StringComparison.Ordinal),
+            "ENG-04: VolumeOpenCallback::GetProperty must use HZ_COM_TRY/HZ_COM_CATCH_HRESULT");
+        Assert.True(open.Contains("HRESULT GetPropertyImpl(PROPID propID, PROPVARIANT* value)", StringComparison.Ordinal),
+            "ENG-04: GetProperty implementation must be split into GetPropertyImpl");
+
+        // ENG-05: extraction temp/link handles and held-directory cache ownership use RAII
+        // guards, and published names are marked before any later allocation can throw.
+        foreach (var required in new[]
+                 {
+                     "struct ScopedTempHandle",
+                     "ScopedTempHandle linkHandle;",
+                     "ScopedTempHandle tempLinkHandle;",
+                     "ScopedHandle targetHandle;",
+                     "ScopedHandle owned;",
+                     "std::wstring pendingPathAbs(chosenPath);",
+                     "currentPathAbs_.swap(pendingPathAbs);",
+                     "pendingTemp.armed = false;",
+                     "linkHandle.MarkPublished();",
+                     "tempLinkHandle.MarkPublished();",
+                 })
+        {
+            Assert.True(extract.Contains(required, StringComparison.Ordinal),
+                $"ENG-05: engine_extract.cpp missing RAII cleanup contract: {required}");
+        }
+    }
+
     private static int ReplaceBytes(byte[] buffer, byte[] find, byte[] replacement)
     {
         var count = 0;

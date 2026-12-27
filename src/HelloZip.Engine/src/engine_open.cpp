@@ -231,6 +231,12 @@ public:
 
     HRESULT STDMETHODCALLTYPE GetProperty(PROPID propID, PROPVARIANT* value) override
     {
+        HZ_COM_TRY { return GetPropertyImpl(propID, value); }
+        HZ_COM_CATCH_HRESULT
+    }
+
+    HRESULT GetPropertyImpl(PROPID propID, PROPVARIANT* value)
+    {
         if (!value)
             return E_POINTER;
         hz::InitProp(value);

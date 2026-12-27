@@ -137,6 +137,7 @@ internal static class Program
             ("fifth audit: encrypted append verifies data without extraction path rules", EngineTests.EncryptedAppendIgnoresExtractionPathRules),
             ("fifth audit: TAR '.' entry is skipped and never rewrites destination root metadata", EngineTests.TarDotEntryIsSkipped),
             ("fifth audit: strip accepts an illegal top folder name while unstripped extraction rejects it", EngineTests.StripAllowsIllegalTopFolderName),
+            ("engine audit P1: exception safety and temp cleanup contracts (ENG-03/04/05)", EngineTests.EngineAuditExceptionSafetyContracts),
             ("A3 handle-relative: concurrent target appearance is never overwritten", EngineTests.ConcurrentTargetAppearanceNotOverwrittenHandleRelative),
             ("A3 handle-relative: read-only target explicit overwrite/update", EngineTests.ReadOnlyTargetOverwriteHandleRelative),
             ("A3 handle-relative: volume publish order and failure rollback", EngineTests.VolumePublishOrderAndRollbackHandleRelative),
