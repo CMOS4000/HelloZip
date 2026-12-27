@@ -52,7 +52,6 @@
   <data name="Common.CopyDiagnosticsFailed" xml:space="preserve"><value>复制失败</value></data>
   <data name="Common.BusyMessage" xml:space="preserve"><value>当前已有任务正在执行，请等待其完成。</value></data>
   <data name="Common.EmptyNotAllowed" xml:space="preserve"><value>内容不能为空。</value></data>
-  <data name="Common.InvalidChars" xml:space="preserve"><value>名称包含无效字符。</value></data>
   <data name="Common.InvalidName" xml:space="preserve"><value>名称无效：不能包含非法字符、结尾的点或空格、保留设备名，且长度不能超过 255 个字符。</value></data>
 
   <!-- Main window -->
@@ -223,6 +222,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Cmd.ExtractSelectFirst" xml:space="preserve"><value>请先打开一个压缩包，或选择要解压的压缩包文件。</value></data>
   <data name="Cmd.ExtractSingleOnly" xml:space="preserve"><value>一次仅支持提取一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。</value></data>
   <data name="Cmd.NoExtractableItems" xml:space="preserve"><value>所选项目没有可提取的文件。</value></data>
+  <data name="Cmd.NoDeletableItems" xml:space="preserve"><value>所选项目没有可删除的文件数据。</value></data>
   <data name="Cmd.ExtractTitle" xml:space="preserve"><value>解压</value></data>
   <data name="Cmd.CreateDestFailed" xml:space="preserve"><value>无法创建目标文件夹：{0}</value></data>
   <data name="Cmd.ExtractingTitle" xml:space="preserve"><value>正在解压</value></data>
@@ -263,6 +263,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
 {0}</value></data>
 
   <data name="Cmd.RenameVirtualMissing" xml:space="preserve"><value>该文件夹由归档中的文件路径推导而来，没有独立的目录条目，无法重命名。</value></data>
+  <data name="Cmd.RenameReadOnlyArchive" xml:space="preserve"><value>当前压缩包为只读格式，无法重命名其中的项目。</value></data>
   <data name="Cmd.RenamingTitle" xml:space="preserve"><value>正在重命名条目</value></data>
   <data name="Cmd.RenameFailedTitle" xml:space="preserve"><value>重命名失败</value></data>
   <data name="Cmd.ItemExists" xml:space="preserve"><value>同名项目已存在。</value></data>
@@ -281,6 +282,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Cmd.ClipboardWriteFailed" xml:space="preserve"><value>无法写入剪贴板：{0}</value></data>
   <data name="Cmd.ClipboardReadFailed" xml:space="preserve"><value>无法读取剪贴板：{0}</value></data>
   <data name="Cmd.PasteTitle" xml:space="preserve"><value>粘贴</value></data>
+  <data name="Cmd.ClipboardNoFiles" xml:space="preserve"><value>剪贴板中没有可粘贴的文件。</value></data>
   <data name="Cmd.MoveOrCopyIntoSelf" xml:space="preserve"><value>不能将文件夹移动或复制到自身或自身的子目录中</value></data>
   <data name="Cmd.TargetFolderExists" xml:space="preserve"><value>目标文件夹已存在</value></data>
   <data name="Cmd.PastePartialFailed" xml:space="preserve"><value>部分项目无法粘贴：

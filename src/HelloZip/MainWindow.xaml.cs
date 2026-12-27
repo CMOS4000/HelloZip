@@ -579,6 +579,7 @@ public partial class MainWindow : Window, IDisposable
         ApplyLocalizedLabels();
         ApplyMenuMask();
         FitColumnsToViewport();
+        UpdateCommandAvailability();
         if ((iconsChanged || unitChanged || localeChanged) &&
             _engine is not null &&
             (_sessionController.Mode == ViewMode.Archive ? _sessionController.Archive is not null : Directory.Exists(_currentDirectory)))
@@ -801,6 +802,12 @@ public partial class MainWindow : Window, IDisposable
         }
         MessageDialog.Error(DialogOwner, message, title);
     }
+
+    private void ShowSettingsSaveFailed()
+        => MessageDialog.Error(
+            DialogOwner,
+            LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"),
+            LocalizationService.T("Settings.Title", "选项"));
 
     private FileSystemListOptions CaptureFileSystemListOptions()
         => new(
@@ -1311,18 +1318,14 @@ public partial class MainWindow : Window, IDisposable
             _savedModifiedWidth = column.Width;
         else if (column != TypeColumn)
             return;
-        _session.Settings.ColumnNameWidth = (uint)Math.Clamp(Math.Round(_savedNameWidth), 120.0, 2400.0);
-        _session.Settings.ColumnSizeWidth = (uint)Math.Clamp(Math.Round(_savedSizeWidth), 72.0, 800.0);
-        _session.Settings.ColumnModifiedWidth = (uint)Math.Clamp(Math.Round(_savedModifiedWidth), 100.0, 800.0);
+        var updated = _session.Settings.Clone();
+        updated.ColumnNameWidth = (uint)Math.Clamp(Math.Round(_savedNameWidth), 120.0, 2400.0);
+        updated.ColumnSizeWidth = (uint)Math.Clamp(Math.Round(_savedSizeWidth), 72.0, 800.0);
+        updated.ColumnModifiedWidth = (uint)Math.Clamp(Math.Round(_savedModifiedWidth), 100.0, 800.0);
         // Persist through the single settings entry point so a read-only profile reports
         // the same failure as every other option instead of failing silently.
-        if (!_session.PersistSettings(_session.Settings))
-        {
-            MessageDialog.Error(
-                this,
-                LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"),
-                LocalizationService.T("Settings.Title", "选项"));
-        }
+        if (!_session.PersistSettings(updated))
+            ShowSettingsSaveFailed();
     }
 
     private void SetDisplayMode(ListDisplayMode mode)
@@ -1379,24 +1382,46 @@ public partial class MainWindow : Window, IDisposable
         var typeToggle = new MenuItem { Header = LocalizationService.T("Main.ShowTypeColumn", "显示“类型”列"), IsCheckable = true, IsChecked = _showTypeColumn };
         typeToggle.Click += (_, _) =>
         {
-            _showTypeColumn = !_showTypeColumn;
-            _session.Settings.ShowTypeColumn = _showTypeColumn;
-            _session.PersistSettings(_session.Settings);
-            FitColumnsToViewport();
+            if (!TrySetShowTypeColumn(!_showTypeColumn))
+                typeToggle.IsChecked = _showTypeColumn;
         };
         menu.Items.Add(typeToggle);
         var realIconToggle = new MenuItem { Header = LocalizationService.T("Main.ShowRealIcons", "显示真实文件图标"), IsCheckable = true, IsChecked = _showRealIcons };
         realIconToggle.Click += (_, _) =>
         {
-            _showRealIcons = !_showRealIcons;
-            _session.Settings.ShowRealFileIcons = _showRealIcons;
-            _session.PersistSettings(_session.Settings);
-            ApplySettingsToUi();
+            if (!TrySetShowRealIcons(!_showRealIcons))
+                realIconToggle.IsChecked = _showRealIcons;
         };
         menu.Items.Add(realIconToggle);
         menu.PlacementTarget = ColumnLayoutButton;
         menu.Placement = PlacementMode.Bottom;
         menu.IsOpen = true;
+    }
+
+    private bool TrySetShowTypeColumn(bool value)
+    {
+        var updated = _session.Settings.Clone();
+        updated.ShowTypeColumn = value;
+        if (!_session.PersistSettings(updated))
+        {
+            ShowSettingsSaveFailed();
+            return false;
+        }
+        _showTypeColumn = _session.Settings.ShowTypeColumn;
+        return true;
+    }
+
+    private bool TrySetShowRealIcons(bool value)
+    {
+        var updated = _session.Settings.Clone();
+        updated.ShowRealFileIcons = value;
+        if (!_session.PersistSettings(updated))
+        {
+            ShowSettingsSaveFailed();
+            return false;
+        }
+        _showRealIcons = _session.Settings.ShowRealFileIcons;
+        return true;
     }
 
     private void ApplySort()

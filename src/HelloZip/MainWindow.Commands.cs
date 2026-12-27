@@ -1207,6 +1207,17 @@ public partial class MainWindow
         return false;
     }
 
+    private bool TryRememberSmartExtractFolder(string folder)
+    {
+        if (!HelloZip.Core.Settings.SettingsStore.SaveSmartExtractLastFolder(_session.Backend, folder))
+        {
+            ShowSettingsSaveFailed();
+            return false;
+        }
+        _session.Settings.SmartExtractLastFolder = folder;
+        return true;
+    }
+
     private async Task ExecuteSmartExtractAsync(IReadOnlyList<string> archivePaths, bool promptFolder = false)
     {
         if (_engine is null)
@@ -1238,8 +1249,7 @@ public partial class MainWindow
             if (picker.ShowDialog(DialogOwner) != true)
                 return;
             baseOut = picker.FolderName;
-            settings.SmartExtractLastFolder = baseOut;
-            HelloZip.Core.Settings.SettingsStore.SaveSmartExtractLastFolder(_session.Backend, baseOut);
+            TryRememberSmartExtractFolder(baseOut);
         }
         string? groupRoot = null;
         var success = 0;
@@ -1532,8 +1542,15 @@ public partial class MainWindow
             if (!_sessionController.CanMutateOpenArchive || engine is null || archive is null)
                 return;
             var indices = SelectedArchiveIndices();
-            if (indices is null || indices.Count == 0)
+            if (indices is null)
                 return;
+            if (indices.Count == 0)
+            {
+                MessageDialog.Info(this,
+                    LocalizationService.T("Cmd.NoDeletableItems", "所选项目没有可删除的文件数据。"),
+                    LocalizationService.T("Common.Delete", "删除"));
+                return;
+            }
             var needsPassword = _sessionController.NeedsPassword;
             var previouslyCachedPassword = _sessionController.ArchivePassword;
             var pwd = EnsureArchivePasswordForMutation();
@@ -1621,7 +1638,12 @@ public partial class MainWindow
         if (_sessionController.Mode == ViewMode.Archive)
         {
             if (!_sessionController.CanMutateOpenArchive)
+            {
+                MessageDialog.Info(this,
+                    LocalizationService.T("Cmd.RenameReadOnlyArchive", "当前压缩包为只读格式，无法重命名其中的项目。"),
+                    LocalizationService.T("Common.Rename", "重命名"));
                 return;
+            }
             // ZIPs commonly contain only "dir/file.txt" and no directory entry of their own.
             // The UI still projects "dir" as a folder, but there is no archive entry to rename
             // (and renaming would require prefix-rewriting every child). Fail fast with an
@@ -1859,7 +1881,12 @@ public partial class MainWindow
         try
         {
             if (!Clipboard.ContainsFileDropList())
+            {
+                MessageDialog.Info(this,
+                    LocalizationService.T("Cmd.ClipboardNoFiles", "剪贴板中没有可粘贴的文件。"),
+                    LocalizationService.T("Cmd.PasteTitle", "粘贴"));
                 return;
+            }
             var files = Clipboard.GetFileDropList();
             var cut = false;
             var effectData = Clipboard.GetData("Preferred DropEffect");
@@ -2081,7 +2108,7 @@ public partial class MainWindow
     }
 
     private void MoreSplit_Click(object sender, RoutedEventArgs e)
-        => ExecuteExclusive(MoreSplitCore, LocalizationService.T("Cmd.SplitDoneTitle", "分卷"));
+        => ExecuteExclusive(MoreSplitCore, LocalizationService.T("Cmd.SplitDoneTitle", "分卷完成"));
 
     private void MoreSplitCore()
     {
@@ -2091,7 +2118,7 @@ public partial class MainWindow
         var selected = SelectedItems();
         if (!FileSelectionRules.CanSplit(mode, SelectionInfos(selected), selected.Count == 1 ? selected[0].Name : null))
         {
-            MessageDialog.Info(this, LocalizationService.T("Cmd.SplitSingleSelection", "分卷一次仅支持处理一个文件。请只选择一个非 .001 分卷的文件，或取消选择后使用文件选择器。"), LocalizationService.T("Cmd.SplitDoneTitle", "分卷"));
+            MessageDialog.Info(this, LocalizationService.T("Cmd.SplitSingleSelection", "分卷一次仅支持处理一个文件。请只选择一个非 .001 分卷的文件，或取消选择后使用文件选择器。"), LocalizationService.T("Cmd.SplitDoneTitle", "分卷完成"));
             return;
         }
         var file = selected.Count == 1 ? selected[0].FullPath : null;
@@ -2131,7 +2158,7 @@ public partial class MainWindow
     }
 
     private void MoreCombine_Click(object sender, RoutedEventArgs e)
-        => ExecuteExclusive(MoreCombineCore, LocalizationService.T("Cmd.CombineDoneTitle", "合并分卷"));
+        => ExecuteExclusive(MoreCombineCore, LocalizationService.T("Cmd.CombineDoneTitle", "合并完成"));
 
     private void MoreCombineCore()
     {
@@ -2141,7 +2168,7 @@ public partial class MainWindow
         var selected = SelectedItems();
         if (!FileSelectionRules.CanCombine(mode, SelectionInfos(selected), selected.Count == 1 ? selected[0].Name : null))
         {
-            MessageDialog.Info(this, LocalizationService.T("Cmd.CombineSingleSelection", "合并分卷一次仅支持选择一个 .001 起始分卷。请只选择一个 .001 文件，或取消选择后使用文件选择器。"), LocalizationService.T("Cmd.CombineDoneTitle", "合并分卷"));
+            MessageDialog.Info(this, LocalizationService.T("Cmd.CombineSingleSelection", "合并分卷一次仅支持选择一个 .001 起始分卷。请只选择一个 .001 文件，或取消选择后使用文件选择器。"), LocalizationService.T("Cmd.CombineDoneTitle", "合并完成"));
             return;
         }
         var file = selected.Count == 1 ? selected[0].FullPath : null;
@@ -2225,7 +2252,7 @@ public partial class MainWindow
     }
 
     private void HashSelected()
-        => ExecuteExclusive(HashSelectedCore, LocalizationService.T("Toolbar.Hash", "哈希"));
+        => ExecuteExclusive(HashSelectedCore, LocalizationService.T("Toolbar.Hash", "哈希校验"));
 
     private void HashSelectedCore()
     {
@@ -2236,7 +2263,7 @@ public partial class MainWindow
             // The command is disabled in these cases. Tell a caller that got here anyway (for
             // example a future shortcut) that no item was silently picked out of a multi-selection.
             if (mode == ViewMode.FileSystem && selected.Count > 0)
-                MessageDialog.Info(this, LocalizationService.T("Cmd.HashSingleOnly", "一次仅支持对一个文件计算哈希。请只选择一个文件。"), LocalizationService.T("Toolbar.Hash", "哈希"));
+                MessageDialog.Info(this, LocalizationService.T("Cmd.HashSingleOnly", "一次仅支持对一个文件计算哈希。请只选择一个文件。"), LocalizationService.T("Toolbar.Hash", "哈希校验"));
             return;
         }
         new HashWindow(this, selected[0].FullPath).ShowDialog();
