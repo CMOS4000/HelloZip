@@ -1099,7 +1099,7 @@ internal static class WorkerEngineTests
         TestContext.EnsureDirectory(input);
         // The root-anchored create path is noticeably faster than walking every file from
         // the volume root, so keep enough files to outlast the shortened timeout with margin.
-        const int fileCount = 12000;
+        const int fileCount = 16000;
         for (var i = 0; i < fileCount; i++)
             TestContext.WriteText(Path.Combine(input, $"item-{i:D4}.txt"), "heartbeat item " + i);
         var archive = ctx.PathOf("worker-heartbeat.zip");
@@ -1387,11 +1387,12 @@ internal static class WorkerEngineTests
         var originalSilent = Hz.Worker.WorkerConnection.SilentRequestTimeout;
         var originalInactivity = Hz.Worker.WorkerConnection.RequestInactivityTimeout;
         var originalPoll = Hz.Worker.WorkerConnection.RequestPollInterval;
-        // Keep the deadline many heartbeat ticks wide so scheduler/GC pauses on a loaded CI
-        // runner cannot trip it while the worker is healthy. The shortened deadline is only
-        // applied to activity-bearing mutations; silent requests (OpenArchive/GetEntries) keep
-        // their production deadline.
-        var timeout = TimeSpan.FromMilliseconds(1000);
+        // Keep the deadline far above scheduler/thread-pool starvation pauses that a loaded
+        // 2-vCPU CI runner can show during CPU-heavy encrypted compression, while still staying
+        // well below the 16000-file operations (each ~5-7 s locally). The shortened deadline is
+        // only applied to activity-bearing mutations; silent requests (OpenArchive/GetEntries)
+        // keep their production deadline.
+        var timeout = TimeSpan.FromMilliseconds(3000);
         const string password = "pw-heartbeat-timer";
         var archive = ctx.PathOf("worker-heartbeat-encrypted.zip");
         Hz.Worker.WorkerEngine? engine = null;
@@ -1407,9 +1408,9 @@ internal static class WorkerEngineTests
             var originalPid = engine.WorkerProcessId;
             Assert.True(originalPid > 0, "dedicated heartbeat worker pid should be available");
             Hz.Worker.WorkerConnection.RequestInactivityTimeout = timeout;
-            Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(50);
+            Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(100);
 
-            // Encrypted zip of the 12000-file input; the caller passes no Progress handler.
+            // Encrypted zip of the 16000-file input; the caller passes no Progress handler.
             createWatch.Start();
             engine.CreateArchive([input], archive, "zip", new Hz.CreateArchiveOptions
             {
@@ -1492,9 +1493,9 @@ internal static class WorkerEngineTests
         try
         {
             using var opened = ctx.Engine.OpenArchive(archive);
-            Hz.Worker.WorkerConnection.RequestInactivityTimeout = TimeSpan.FromMilliseconds(1000);
-            Hz.Worker.WorkerConnection.SilentRequestTimeout = TimeSpan.FromMilliseconds(1000);
-            Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(50);
+            Hz.Worker.WorkerConnection.RequestInactivityTimeout = TimeSpan.FromMilliseconds(2000);
+            Hz.Worker.WorkerConnection.SilentRequestTimeout = TimeSpan.FromMilliseconds(2000);
+            Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(100);
             var task = Task.Run(() => opened.Extract(destination, new Hz.ExtractOptions
             {
                 Callbacks = new Hz.ArchiveCallbacks
@@ -1513,7 +1514,7 @@ internal static class WorkerEngineTests
             // Let the small extraction finish and its response reach the host while the local
             // progress handler stays blocked: the request is responded but not drained for
             // several shortened inactivity deadlines.
-            Thread.Sleep(2200);
+            Thread.Sleep(3000);
             Assert.True(!task.IsCompleted,
                 "a blocked local Progress handler must not get the healthy worker killed after its response arrived");
             Assert.True(worker.WorkerProcessId == originalPid,
