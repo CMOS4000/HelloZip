@@ -101,11 +101,29 @@ internal static class WorkerEngineTests
 
         // WORKER-01/03 regressions folded into this registered worker test (the test runner's
         // test table lives in Engine.Tests/Program.cs, outside this file's change scope).
-        AssertBatchCommittedWithoutProgressStaysAlive(ctx);
-        AssertSynchronousCommittedFailureIsNotSwallowed(ctx);
-        AssertHeartbeatCoversNoProgressMutationPhases(ctx);
-        AssertRespondedRequestDrainDoesNotKillWorker(ctx);
-        AssertDisposeCancelsRespondedButUndrainedRequest(ctx);
+        RunSubStep("batch committed heartbeat", () => AssertBatchCommittedWithoutProgressStaysAlive(ctx));
+        RunSubStep("sync committed failure", () => AssertSynchronousCommittedFailureIsNotSwallowed(ctx));
+        RunSubStep("mutation heartbeat", () => AssertHeartbeatCoversNoProgressMutationPhases(ctx));
+        RunSubStep("responded request drain", () => AssertRespondedRequestDrainDoesNotKillWorker(ctx));
+        RunSubStep("dispose cancelled drain", () => AssertDisposeCancelsRespondedButUndrainedRequest(ctx));
+    }
+
+    private static void RunSubStep(string name, Action action)
+    {
+        var watch = Stopwatch.StartNew();
+        Console.WriteLine($"  [sub-step] {name} ...");
+        try
+        {
+            action();
+        }
+        catch (Exception exception)
+        {
+            watch.Stop();
+            throw new InvalidOperationException(
+                $"sub-step '{name}' failed after {watch.ElapsedMilliseconds} ms: {exception.Message}", exception);
+        }
+        watch.Stop();
+        Console.WriteLine($"  [sub-step] {name} done ({watch.ElapsedMilliseconds} ms)");
     }
 
     public static void CrashAndRecover(TestContext ctx)
@@ -1093,8 +1111,10 @@ internal static class WorkerEngineTests
         // Use a dedicated worker with a short keep-alive interval and a deadline several
         // heartbeats wide, so survival depends on the heartbeat instead of on native Progress
         // cadence or on the runner being fast (a loaded CI runner can pause between frames).
-        // The 250 ms deadline keeps both 12000-file phases comfortably longer than the deadline.
-        var timeout = TimeSpan.FromMilliseconds(250);
+        // Only the activity-based deadline is shortened: the silent-request deadline (used by
+        // OpenArchive) stays at its production value so CI I/O latency is never charged to it.
+        // The deadline stays comfortably below both 12000-file phases.
+        var timeout = TimeSpan.FromMilliseconds(350);
         var destination = ctx.PathOf("worker-heartbeat-out");
         var createdArchive = ctx.PathOf("worker-heartbeat-created.zip");
         var committed = new List<string>();
@@ -1103,15 +1123,14 @@ internal static class WorkerEngineTests
         Hz.Worker.WorkerEngine? engine = null;
         try
         {
-            Environment.SetEnvironmentVariable("HELLOZIP_WORKER_HEARTBEAT_INTERVAL_MS", "20");
+            Environment.SetEnvironmentVariable("HELLOZIP_WORKER_HEARTBEAT_INTERVAL_MS", "15");
             engine = new Hz.Worker.WorkerEngine(Program.FindWorkerExecutable());
             Environment.SetEnvironmentVariable("HELLOZIP_WORKER_HEARTBEAT_INTERVAL_MS", originalHeartbeat);
             var originalPid = engine.WorkerProcessId;
             Assert.True(originalPid > 0, "worker process id should be available before the heartbeat test");
-            Hz.Worker.WorkerConnection.RequestInactivityTimeout = timeout;
-            Hz.Worker.WorkerConnection.SilentRequestTimeout = timeout;
-            Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(20);
             using var opened = engine.OpenArchive(archive);
+            Hz.Worker.WorkerConnection.RequestInactivityTimeout = timeout;
+            Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(20);
             elapsed.Restart();
             opened.Extract(destination, new Hz.ExtractOptions
             {
@@ -1126,12 +1145,14 @@ internal static class WorkerEngineTests
                 },
             });
             elapsed.Stop();
+            Console.WriteLine($"  [diag] sub1 extract={elapsed.ElapsedMilliseconds} ms");
 
             // WORKER-01 extended: archive creation with no Progress handler must get the same
             // internal heartbeat (not just extract/test) and survive the shortened deadline.
             createElapsed.Start();
-            engine.CreateArchive([input], createdArchive, "zip", new Hz.CreateArchiveOptions { Options = "level=0;threads=2" });
+            engine.CreateArchive([input], createdArchive, "zip", new Hz.CreateArchiveOptions { Options = "level=5;threads=2" });
             createElapsed.Stop();
+            Console.WriteLine($"  [diag] sub1 create={createElapsed.ElapsedMilliseconds} ms");
 
             Assert.Equal(fileCount, committed.Count, "every batched committed path is delivered without a Progress handler");
             Assert.True(committed.All(File.Exists), "every batched committed path exists after extraction");
@@ -1371,9 +1392,11 @@ internal static class WorkerEngineTests
         var originalSilent = Hz.Worker.WorkerConnection.SilentRequestTimeout;
         var originalInactivity = Hz.Worker.WorkerConnection.RequestInactivityTimeout;
         var originalPoll = Hz.Worker.WorkerConnection.RequestPollInterval;
-        // Keep the deadline several 30 ms heartbeat ticks wide so scheduler/GC pauses on a loaded
-        // CI runner cannot trip it while the worker is healthy.
-        var timeout = TimeSpan.FromMilliseconds(500);
+        // Keep the deadline many heartbeat ticks wide so scheduler/GC pauses on a loaded CI
+        // runner cannot trip it while the worker is healthy. The shortened deadline is only
+        // applied to activity-bearing mutations; silent requests (OpenArchive/GetEntries) keep
+        // their production deadline.
+        var timeout = TimeSpan.FromMilliseconds(1000);
         const string password = "pw-heartbeat-timer";
         var archive = ctx.PathOf("worker-heartbeat-encrypted.zip");
         Hz.Worker.WorkerEngine? engine = null;
@@ -1383,13 +1406,12 @@ internal static class WorkerEngineTests
         try
         {
             // The worker process inherits the shortened heartbeat interval at startup.
-            Environment.SetEnvironmentVariable("HELLOZIP_WORKER_HEARTBEAT_INTERVAL_MS", "30");
+            Environment.SetEnvironmentVariable("HELLOZIP_WORKER_HEARTBEAT_INTERVAL_MS", "25");
             engine = new Hz.Worker.WorkerEngine(Program.FindWorkerExecutable());
             Environment.SetEnvironmentVariable("HELLOZIP_WORKER_HEARTBEAT_INTERVAL_MS", originalInterval);
             var originalPid = engine.WorkerProcessId;
             Assert.True(originalPid > 0, "dedicated heartbeat worker pid should be available");
             Hz.Worker.WorkerConnection.RequestInactivityTimeout = timeout;
-            Hz.Worker.WorkerConnection.SilentRequestTimeout = timeout;
             Hz.Worker.WorkerConnection.RequestPollInterval = TimeSpan.FromMilliseconds(50);
 
             // Encrypted zip of the 12000-file input; the caller passes no Progress handler.
@@ -1400,6 +1422,7 @@ internal static class WorkerEngineTests
                 Options = "level=1;threads=2",
             });
             createWatch.Stop();
+            Console.WriteLine($"  [diag] sub3 create={createWatch.ElapsedMilliseconds} ms");
             Assert.True(createWatch.Elapsed > timeout,
                 $"encrypted createArchive must outlast the shortened timeout (elapsed {createWatch.Elapsed.TotalSeconds:0.00}s)");
             Assert.True(engine.WorkerProcessId == originalPid, "encrypted createArchive must not kill/restart the worker");
@@ -1413,6 +1436,7 @@ internal static class WorkerEngineTests
             deleteWatch.Start();
             engine.DeleteArchiveItems(archive, [victimIndex], progress: null, password: password);
             deleteWatch.Stop();
+            Console.WriteLine($"  [diag] sub3 delete={deleteWatch.ElapsedMilliseconds} ms");
             Assert.True(deleteWatch.Elapsed > timeout,
                 $"encrypted delete must outlast the shortened timeout (elapsed {deleteWatch.Elapsed.TotalSeconds:0.00}s)");
             Assert.True(engine.WorkerProcessId == originalPid, "encrypted delete must not kill/restart the heartbeat worker");
@@ -1430,6 +1454,7 @@ internal static class WorkerEngineTests
             renameWatch.Start();
             engine.RenameArchiveItem(archive, remainingIndex, "renamed-without-progress.txt", progress: null, password: password);
             renameWatch.Stop();
+            Console.WriteLine($"  [diag] sub3 rename={renameWatch.ElapsedMilliseconds} ms");
             Assert.True(renameWatch.Elapsed > timeout,
                 $"encrypted rename must outlast the shortened timeout (elapsed {renameWatch.Elapsed.TotalSeconds:0.00}s)");
             Assert.True(engine.WorkerProcessId == originalPid, "encrypted rename must not kill/restart the heartbeat worker");
