@@ -305,11 +305,19 @@ HRESULT CollectInputItems(
             return FailEngine(
                 engine, E_INVALIDARG, L"Input path %u is empty", i);
         }
-        const std::wstring absolute = GetFullPathString(inputPaths[i]);
+        const std::wstring requestedInput = inputPaths[i];
+        // Extended (\\?\) input paths are already absolute and must be kept verbatim:
+        // GetFullPathNameW strips a trailing space/dot and would silently resolve a
+        // sibling file instead of the requested object (Bug S1).
+        std::wstring absolute;
+        if (requestedInput.rfind(L"\\\\?\\", 0) == 0)
+            absolute = requestedInput;
+        else
+            absolute = GetFullPathString(requestedInput);
         if (absolute.empty()) {
             return FailEngine(
                 engine, HRESULT_FROM_WIN32(::GetLastError()),
-                L"Could not resolve input path '%s'", inputPaths[i]);
+                L"Could not resolve input path '%s'", requestedInput.c_str());
         }
         WIN32_FILE_ATTRIBUTE_DATA data{};
         if (!::GetFileAttributesExW(
@@ -325,6 +333,16 @@ HRESULT CollectInputItems(
             name.find(L':') != std::wstring::npos) {
             return FailEngine(
                 engine, E_INVALIDARG, L"Unsupported input root name in '%s'", absolute.c_str());
+        }
+        // Refuse archive-entry names that cannot be represented/extracted safely (for example
+        // a trailing space or dot created through \\?\). Fail closed instead of archiving a
+        // different file or writing an unextractable entry (Bug S1).
+        const wchar_t* nameReason = nullptr;
+        if (!hz::ValidateArchivePathSegment(name, &nameReason)) {
+            return FailEngine(
+                engine, HRESULT_FROM_WIN32(ERROR_INVALID_NAME),
+                L"Unsupported input root name in '%s' (%s)",
+                absolute.c_str(), nameReason ? nameReason : L"invalid name");
         }
         if ((data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
             return FailEngine(

@@ -62,6 +62,7 @@ internal static partial class Program
             ("delete/rename entries, combine volumes, quiet and progress", MaintenanceAndOutputOptions),
             ("mutation password sources and exit codes for d/rn", MutationPasswordSourcesAndExitCodes),
             ("SFX containers: list/test/extract and read-only mutation exit codes", SfxCliReadbackAndReadOnlyBoundaries),
+            ("trailing-space extended source path never archives a sibling (S1)", TrailingSpaceSourcePathExactMatch),
         };
 
         // Stress tests are marked [Trait("Category", "Stress")] and are opt-in through
@@ -472,6 +473,38 @@ internal static partial class Program
         Equal(guardedHash, Sha256File(archive), "operation failures must leave the archive unchanged");
         Check(!File.Exists(Path.Combine(dir, "..", "escape.txt")), "rejected traversal rename must not create a file outside the archive");
         Expect(0, "encrypted archive still tests cleanly after all failures", "t", archive, "-p", right);
+    }
+
+    private static void TrailingSpaceSourcePathExactMatch()
+    {
+        var dir = PathOf("trailing-space-s1");
+        Directory.CreateDirectory(dir);
+        var plain = Path.Combine(dir, "trail.txt");
+        var trailing = ExtendedPath(Path.Combine(dir, "trail.txt "));
+        WriteText(plain, "plain sibling must never be archived by mistake");
+        WriteText(trailing, "trailing-space payload");
+        Check(File.Exists(plain), "plain sibling fixture exists");
+        Check(File.Exists(trailing), "extended trailing-space fixture exists");
+
+        var archive = Path.Combine(dir, "out.zip");
+        var result = RunCli("a", archive, trailing, "-f", "zip", "--lang", "en");
+        Equal(1, result.ExitCode,
+            "trailing-space extended source path must fail closed instead of archiving the sibling\n" + result.Both);
+        Check(!File.Exists(archive), "rejected trailing-space source must not produce an archive");
+        Check(result.StandardError.Contains("trail.txt", StringComparison.Ordinal),
+            "error should identify the rejected source path: " + result.StandardError);
+        Check(!File.Exists(Path.Combine(dir, "out.zip")),
+            "no alternate archive may be written for a rejected trailing-space source");
+
+        // Also verify the exact same request without a sibling still fails closed cleanly.
+        var soloDir = Path.Combine(dir, "solo");
+        Directory.CreateDirectory(soloDir);
+        var soloTrailing = ExtendedPath(Path.Combine(soloDir, "only.txt "));
+        WriteText(soloTrailing, "solo trailing payload");
+        var soloArchive = Path.Combine(soloDir, "out.7z");
+        var solo = RunCli("a", soloArchive, soloTrailing, "-f", "7z", "--lang", "en");
+        Equal(1, solo.ExitCode, "solo trailing-space source must fail closed\n" + solo.Both);
+        Check(!File.Exists(soloArchive), "solo trailing-space source must not produce an archive");
     }
 
     private static void SfxCliReadbackAndReadOnlyBoundaries()
