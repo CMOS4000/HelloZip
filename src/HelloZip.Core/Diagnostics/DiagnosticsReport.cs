@@ -58,6 +58,13 @@ public static class DiagnosticsReport
         @"(?i)(?<prefix>(?<!\S)(?:--password|-p|/p)(?:\s*=\s*|\s+))(?<value>""(?:""""|\\.|`[\s\S]|[^""\\`])*""|'(?:''|[^'])*'|""[^\r\n]*|'[^\r\n]*|[^\s""']+)",
         RegexOptions.Compiled);
 
+    // Glued short option: -psecret (the value follows -p directly, without a space or '=').
+    // The first value character excludes '=' and whitespace/quotes so the spaced and
+    // equal forms above keep their own masked shape and a second pass stays idempotent.
+    private static readonly Regex GluedPasswordSwitch = new(
+        @"(?i)(?<![A-Za-z0-9_-])(?<prefix>-p)(?<value>[^\s=""'][^\s""']*)",
+        RegexOptions.Compiled);
+
     private static string MaskValue(Match match)
     {
         var prefix = match.Groups["prefix"].Value;
@@ -98,6 +105,7 @@ public static class DiagnosticsReport
             return string.Empty;
         var result = SecretAssignment.Replace(text, MaskValue);
         result = PasswordSwitch.Replace(result, MaskValue);
+        result = GluedPasswordSwitch.Replace(result, match => match.Groups["prefix"].Value + "***");
         if (!string.IsNullOrWhiteSpace(userProfilePath))
         {
             var trimmed = userProfilePath.TrimEnd('\\', '/');

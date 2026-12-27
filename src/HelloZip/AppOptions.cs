@@ -1,4 +1,5 @@
 using System.IO;
+using HelloZip.Core.Diagnostics;
 using HelloZip.Services;
 
 namespace HelloZip;
@@ -152,9 +153,10 @@ public sealed record AppOptions(
                     paths.Clear();
                     continue;
                 }
+                var safeArg = DiagnosticsReport.Redact(arg);
                 error ??= LocalizationService.StartupText(
-                    $"未知选项：{arg}",
-                    $"Unknown option: {arg}");
+                    $"未知选项：{safeArg}",
+                    $"Unknown option: {safeArg}");
                 continue;
             }
             if (command != CliCommand.None)

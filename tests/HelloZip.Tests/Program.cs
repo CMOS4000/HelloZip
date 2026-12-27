@@ -507,6 +507,16 @@ internal static class Program
         var missingDataDir = AppOptions.Parse(["--data-dir", "--open"]);
         Check(missingDataDir.Error is not null, "--data-dir followed by another option is missing a value");
         Equal((string?)null, missingDataDir.DataDirectory, "missing --data-dir value is not consumed as a path");
+
+        // CRED-01: the GUI unknown-option error feeds both the message box and the --self-test
+        // report, so password spellings must already be masked in Options.Error.
+        const string guiSecret = "topsecret-cred01-gui";
+        var passwordLike = AppOptions.Parse(["--self-test", "--password=" + guiSecret]);
+        Check(passwordLike.Error is not null, "--password=... is rejected as an unknown GUI option");
+        Check(!passwordLike.Error!.Contains(guiSecret, StringComparison.Ordinal),
+            "GUI option error must not contain the plaintext password: " + passwordLike.Error);
+        Check(passwordLike.Error.Contains("--password=***", StringComparison.Ordinal),
+            "GUI option error should mask the password value: " + passwordLike.Error);
     }
 
     private static void ArchiveOptionBuilderTar()

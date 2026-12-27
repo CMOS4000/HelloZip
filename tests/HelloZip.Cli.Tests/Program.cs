@@ -711,6 +711,29 @@ internal static partial class Program
         Check(helpWithTrailingLanguage.StandardOutput.Contains("Top-level help/version", StringComparison.Ordinal),
             "--help --lang en still works and prints the English tail-validation contract");
 
+        // CRED-01: unknown option and extra argument errors must mask password spellings
+        // instead of echoing --password=secret / -psecret in stdout/stderr.
+        const string echoedSecret = "topsecret-cred01";
+        var credentialEchoCases = new[]
+        {
+            new[] { "l", PathOf("missing.7z"), "--password=" + echoedSecret },
+            new[] { "l", PathOf("missing.7z"), "-p" + echoedSecret },
+            new[] { "--version", "--password=" + echoedSecret },
+            new[] { "--help", "--password=" + echoedSecret },
+            new[] { "--lang=--password=" + echoedSecret, "formats" },
+            new[] { "--password=" + echoedSecret },
+        };
+        foreach (var credentialArgs in credentialEchoCases)
+        {
+            var echo = RunCli(credentialArgs);
+            Equal(2, echo.ExitCode, "credential echo case must be a usage error: " + string.Join(" ", credentialArgs) + "\n" + echo.Both);
+            Check(!echo.StandardOutput.Contains(echoedSecret, StringComparison.Ordinal) &&
+                  !echo.StandardError.Contains(echoedSecret, StringComparison.Ordinal),
+                "password spelling must be masked in stdout/stderr: " + string.Join(" ", credentialArgs) + "\n" + echo.Both);
+            Check(echo.StandardError.Contains("***", StringComparison.Ordinal),
+                "masked credential should be shown as ***: " + string.Join(" ", credentialArgs) + "\n" + echo.Both);
+        }
+
         // The help documents both new contracts.
         Check(help.StandardOutput.Contains("重复选项", StringComparison.Ordinal) &&
               help.StandardOutput.Contains("顶层 help/version", StringComparison.Ordinal) &&

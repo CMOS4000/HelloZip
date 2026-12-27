@@ -136,28 +136,28 @@ internal static class CliApplication
         }
         catch (UsageException ex)
         {
-            Console.Error.WriteLine("hz: " + EscapeUntrustedText(ex.Message));
+            Console.Error.WriteLine("hz: " + SafeErrorText(ex.Message));
             Console.Error.WriteLine(L("使用 'hz --help' 查看用法。", "Run 'hz --help' for usage."));
             return ExitUsage;
         }
         catch (CliFailureException ex)
         {
-            Console.Error.WriteLine("hz: " + EscapeUntrustedText(ex.Message));
+            Console.Error.WriteLine("hz: " + SafeErrorText(ex.Message));
             return ExitFailure;
         }
         catch (CliCredentialException ex)
         {
-            Console.Error.WriteLine("hz: " + EscapeUntrustedText(ex.Message));
+            Console.Error.WriteLine("hz: " + SafeErrorText(ex.Message));
             return ExitPassword;
         }
         catch (HelloZipException ex)
         {
-            Console.Error.WriteLine("hz: " + EscapeUntrustedText(ex.Message));
+            Console.Error.WriteLine("hz: " + SafeErrorText(ex.Message));
             return IsPasswordFailure(ex) ? ExitPassword : ExitFailure;
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine("hz: " + EscapeUntrustedText(ex.Message));
+            Console.Error.WriteLine("hz: " + SafeErrorText(ex.Message));
             return ExitFailure;
         }
     }
@@ -167,11 +167,15 @@ internal static class CliApplication
     /// otherwise "--help --help" or "--help &lt;anything&gt;" would be silently accepted
     /// instead of following the single-occurrence / usage-error contract.
     /// </summary>
+    private static string SafeErrorText(string message)
+        => EscapeUntrustedText(DiagnosticsReport.Redact(message));
+
     private static int ShowTopLevelHelp(string[] args)
     {
-        foreach (var token in args.Skip(1))
+        foreach (var rawToken in args.Skip(1))
         {
-            if (token is "-h" or "--help" or "help")
+            var token = DiagnosticsReport.Redact(rawToken);
+            if (rawToken is "-h" or "--help" or "help")
             {
                 throw new UsageException(L(
                     $"选项 '{token}' 重复给出；help 最多只能指定一次。",
@@ -214,8 +218,8 @@ internal static class CliApplication
                     "--version cannot be combined with help."));
             }
             throw new UsageException(L(
-                $"--version 不支持参数 '{token}'（仅支持一次 --verbose）。",
-                $"Option '{token}' is not supported after --version (only one --verbose is accepted)."));
+                $"--version 不支持参数 '{DiagnosticsReport.Redact(token)}'（仅支持一次 --verbose）。",
+                $"Option '{DiagnosticsReport.Redact(token)}' is not supported after --version (only one --verbose is accepted)."));
         }
         Console.WriteLine("hz " + VersionText());
         if (verbose)
@@ -277,7 +281,8 @@ internal static class CliApplication
                         CliText.IsEnglish = false;
                         break;
                     default:
-                        throw new UsageException(L($"不支持的语言 '{language}'（可选：zh、en）。", $"Unsupported language '{language}' (allowed: zh, en)."));
+                        var safeLanguage = DiagnosticsReport.Redact(language);
+                        throw new UsageException(L($"不支持的语言 '{safeLanguage}'（可选：zh、en）。", $"Unsupported language '{safeLanguage}' (allowed: zh, en)."));
                 }
                 continue;
             }

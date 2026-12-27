@@ -4035,6 +4035,12 @@ internal static class Program
         Equal("run: -p *** --flag", DiagnosticsReport.Redact("run: -p mypass --flag"), "-p switch still masked");
         Equal("password: *** token=***", DiagnosticsReport.Redact("password: s3cr3t token=abc123"), "plain assignment still masked");
         Equal("prefix path/suffix", DiagnosticsReport.Redact("prefix path/suffix"), "/p inside a path is not treated as a switch");
+        Equal("Unknown option '--password=***'.", DiagnosticsReport.Redact("Unknown option '--password=topsecret'."),
+            "quoted --password=value is masked for error text");
+        Equal("Unknown option '-p***'.", DiagnosticsReport.Redact("Unknown option '-psecret'."),
+            "quoted glued -pvalue is masked for error text");
+        Equal("--password=*** -p***", DiagnosticsReport.Redact("--password=abc -pdef"),
+            "equals and glued password switches are masked together");
     }
 
     private static bool SettingsEqual(HelloZipSettings x, HelloZipSettings y)
