@@ -68,6 +68,8 @@ internal sealed class WorkerServer : IDisposable
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _callbackWaiters = new();
     private readonly Dictionary<int, Archive> _archives = new();
     private readonly ControlRegistry _controls = new();
+    private readonly ConcurrentDictionary<long, ArchiveControl> _activeControls = new();
+    private long _nextActiveControlId;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly object _progressLock = new();
     private readonly Dictionary<long, long> _lastProgressTicks = new();
@@ -141,6 +143,8 @@ internal sealed class WorkerServer : IDisposable
 
     private async Task<bool> ValidateHelloAsync(JsonElement frame)
     {
+        if (frame.ValueKind != JsonValueKind.Object)
+            return false;
         if (!frame.TryGetProperty("method", out var method) ||
             method.ValueKind != JsonValueKind.String || method.GetString() != "hello" ||
             !frame.TryGetProperty("id", out var idElement) || !idElement.TryGetInt64(out var id) ||
@@ -181,9 +185,21 @@ internal sealed class WorkerServer : IDisposable
         {
             while (!_lifetime.IsCancellationRequested)
             {
-                var frame = await _frames!.ReadAsync(_lifetime.Token).ConfigureAwait(false);
+                JsonElement? frame;
+                try
+                {
+                    frame = await _frames!.ReadAsync(_lifetime.Token).ConfigureAwait(false);
+                }
+                catch (JsonException)
+                {
+                    // The frame length was fully consumed before parsing, so the stream stays
+                    // aligned: ignore the malformed JSON and keep serving later frames.
+                    continue;
+                }
                 if (frame is null)
                     break;
+                if (frame.Value.ValueKind != JsonValueKind.Object)
+                    continue;
                 if (!frame.Value.TryGetProperty("type", out var typeElement) ||
                     typeElement.ValueKind != JsonValueKind.String)
                     continue;
@@ -499,12 +515,11 @@ internal sealed class WorkerServer : IDisposable
         var committedCallbackGate = new object();
         HelloZipException? committedFailure = null;
         var committedCallbackFailed = 0;
-        // Even when the caller supplied no control (the common Core API default), keep a
-        // local control so a sticky synchronous-commit failure can stop the native solver
-        // instead of writing every remaining file before the error is reported.
-        var suppliedControl = parameters.ControlId is int cid ? _controls.Get(cid) : null;
-        using var localControl = suppliedControl is null ? new ArchiveControl() : null;
-        var control = suppliedControl ?? localControl;
+        // Even when the caller supplied no control (the common Core API default), create a
+        // local control and register it in the active-control set so a transport close can
+        // cancel the native operation instead of letting it run to completion (IPC-02).
+        using var controlLease = AcquireActiveControl(parameters.ControlId);
+        var control = controlLease.Control;
 
         void OnSynchronousFileCommitted(string path)
         {
@@ -522,10 +537,9 @@ internal sealed class WorkerServer : IDisposable
                 if (failure is null) return;
                 lock (committedLock) committedFailure ??= failure;
                 Volatile.Write(ref committedCallbackFailed, 1);
-                // Ask the engine to stop early when the caller supplied a control. Any
-                // cancellation/secondary error this causes is replaced by the root-cause failure
-                // below so the host still sees why it failed.
-                try { control?.Cancel(); } catch { }
+                // Ask the engine to stop early. Any cancellation/secondary error this causes
+                // is replaced by the root-cause failure below so the host still sees why it failed.
+                try { control.Cancel(); } catch { }
             }
         }
 
@@ -701,7 +715,7 @@ internal sealed class WorkerServer : IDisposable
     {
         var parameters = Deserialize<WorkerCreateParams>(request.Params)
             ?? throw InvalidArgument("createArchive parameters are required.");
-        var control = parameters.ControlId is int cid ? _controls.Get(cid) : null;
+        using var controlLease = AcquireActiveControl(parameters.ControlId);
         var password = WorkerProtocol.DecodeSecretBase64(parameters.Password);
         RequireEngine().CreateArchive(
             parameters.Inputs, parameters.Output, parameters.Format,
@@ -710,7 +724,7 @@ internal sealed class WorkerServer : IDisposable
                 Options = parameters.Options,
                 Password = password,
                 EncryptHeaders = parameters.EncryptHeaders,
-                Control = control,
+                Control = controlLease.Control,
                 // With the host's heartbeat opt-in, progress notifications are also the liveness
                 // signal for a long archive creation even when the caller passed no Progress
                 // handler. Raw protocol clients that did not opt in keep the old behaviour of
@@ -727,10 +741,10 @@ internal sealed class WorkerServer : IDisposable
     {
         var parameters = Deserialize<WorkerDeleteParams>(request.Params)
             ?? throw InvalidArgument("deleteItems parameters are required.");
-        var control = parameters.ControlId is int cid ? _controls.Get(cid) : null;
+        using var controlLease = AcquireActiveControl(parameters.ControlId);
         var password = WorkerProtocol.DecodeSecretBase64(parameters.Password);
         RequireEngine().DeleteArchiveItems(
-            parameters.Path, parameters.Indices ?? [], control,
+            parameters.Path, parameters.Indices ?? [], controlLease.Control,
             parameters.ReportProgress || parameters.Heartbeat
                 ? progress => SendProgress(request.Id, progress)
                 : null,
@@ -743,10 +757,10 @@ internal sealed class WorkerServer : IDisposable
     {
         var parameters = Deserialize<WorkerRenameParams>(request.Params)
             ?? throw InvalidArgument("renameItem parameters are required.");
-        var control = parameters.ControlId is int cid ? _controls.Get(cid) : null;
+        using var controlLease = AcquireActiveControl(parameters.ControlId);
         var password = WorkerProtocol.DecodeSecretBase64(parameters.Password);
         RequireEngine().RenameArchiveItem(
-            parameters.Path, parameters.Index, parameters.NewRelativePath, control,
+            parameters.Path, parameters.Index, parameters.NewRelativePath, controlLease.Control,
             parameters.ReportProgress || parameters.Heartbeat
                 ? progress => SendProgress(request.Id, progress)
                 : null,
@@ -1085,7 +1099,7 @@ internal sealed class WorkerServer : IDisposable
     private void HandleTransportClosed()
     {
         if (Interlocked.Exchange(ref _transportClosed, 1) != 0) return;
-        _controls.CancelAll();
+        CancelAllActiveControls();
         _requests.Writer.TryComplete();
         // Complete the outbound channel too: after this point no callback request could ever be
         // delivered, so RequestHostAsync must fail immediately instead of waiting forever.
@@ -1109,7 +1123,7 @@ internal sealed class WorkerServer : IDisposable
         {
             try { await _readerTask.ConfigureAwait(false); } catch { }
         }
-        _controls.CancelAll();
+        CancelAllActiveControls();
         foreach (var archive in _archives.Values)
         {
             try { archive.Dispose(); } catch { }
@@ -1158,6 +1172,59 @@ internal sealed class WorkerServer : IDisposable
 
     private static HelloZipException InvalidArgument(string message) =>
         new(message, unchecked((int)0x80070057));
+
+    private void CancelAllActiveControls()
+    {
+        _controls.CancelAll();
+        foreach (var control in _activeControls.Values)
+        {
+            try { control.Cancel(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private ActiveControlLease AcquireActiveControl(int? controlId)
+    {
+        var supplied = controlId is int cid ? _controls.Get(cid) : null;
+        return supplied is not null
+            ? new ActiveControlLease(this, supplied, ownsControl: false)
+            : new ActiveControlLease(this, new ArchiveControl(), ownsControl: true);
+    }
+
+    /// <summary>
+    /// Registers one in-flight control (supplied through controlId or created locally) so
+    /// HandleTransportClosed can cancel every active operation when the pipe disappears.
+    /// </summary>
+    private sealed class ActiveControlLease : IDisposable
+    {
+        private readonly WorkerServer _owner;
+        private readonly long _leaseId;
+        private readonly bool _ownsControl;
+        private int _disposed;
+
+        public ActiveControlLease(WorkerServer owner, ArchiveControl control, bool ownsControl)
+        {
+            _owner = owner;
+            _ownsControl = ownsControl;
+            Control = control;
+            _leaseId = Interlocked.Increment(ref owner._nextActiveControlId);
+            owner._activeControls[_leaseId] = control;
+            if (Volatile.Read(ref owner._transportClosed) != 0)
+            {
+                try { control.Cancel(); } catch (ObjectDisposedException) { }
+            }
+        }
+
+        public ArchiveControl Control { get; }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+            _owner._activeControls.TryRemove(_leaseId, out _);
+            if (_ownsControl)
+                Control.Dispose();
+        }
+    }
 
     private sealed class ControlRegistry
     {

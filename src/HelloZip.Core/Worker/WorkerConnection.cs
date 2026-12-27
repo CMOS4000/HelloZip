@@ -432,13 +432,25 @@ internal sealed class WorkerConnection : IDisposable
         {
             while (!_lifetimeCts.IsCancellationRequested)
             {
-                var frame = await _frames.ReadAsync(_lifetimeCts.Token).ConfigureAwait(false);
+                JsonElement? frame;
+                try
+                {
+                    frame = await _frames.ReadAsync(_lifetimeCts.Token).ConfigureAwait(false);
+                }
+                catch (JsonException)
+                {
+                    // The frame length was fully consumed before parsing, so the stream stays
+                    // aligned: drop the malformed frame and keep reading instead of faulting.
+                    continue;
+                }
                 if (frame is null)
                 {
                     CompleteFault(null);
                     break;
                 }
                 Interlocked.Exchange(ref _lastActivityTicks, Environment.TickCount64);
+                if (frame.Value.ValueKind != JsonValueKind.Object)
+                    continue;
                 if (!frame.Value.TryGetProperty("type", out var typeElement) ||
                     typeElement.ValueKind != JsonValueKind.String)
                     continue;

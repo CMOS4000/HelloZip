@@ -840,6 +840,13 @@ HRESULT PublishStagedArchiveFile(
             engine, HRESULT_FROM_WIN32(ERROR_INVALID_NAME),
             L"Output path '%s' does not name a file", outputAbs.c_str());
     }
+    const HRESULT prepareHr = ClearDeleteOnClose(fileHandle);
+    if (FAILED(prepareHr)) {
+        return FailEngine(
+            engine, prepareHr,
+            L"Could not prepare staged archive '%s' for publishing: %s",
+            outputAbs.c_str(), FormatHResult(prepareHr).c_str());
+    }
     HRESULT hr = RenameOutFileStreamHandle(fileHandle, parentHandle, finalLeaf, replace);
     if (FAILED(hr) && replace && hr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)) {
         bool cleared = false;
@@ -898,7 +905,8 @@ HRESULT RewriteExistingArchiveAtomic(
 
     hz::ComPtr<hz::IOutStream> outStream;
     HANDLE fileHandle = INVALID_HANDLE_VALUE;
-    hr = CreateOutFileStreamRelative(parentHandle, tempLeaf, false, outStream.put(), &fileHandle);
+    hr = CreateOutFileStreamRelative(
+        parentHandle, tempLeaf, false, outStream.put(), &fileHandle, /*deleteOnClose=*/true);
     if (FAILED(hr))
         return FailEngine(engine, hr, L"Could not create temp archive '%s'", writeAbs.c_str());
 
@@ -1263,7 +1271,8 @@ HZ_EXPORT_TRY
 
     hz::ComPtr<hz::IOutStream> outStream;
     HANDLE fileHandle = INVALID_HANDLE_VALUE;
-    hr = CreateOutFileStreamRelative(parentHandle, tempLeaf, false, outStream.put(), &fileHandle);
+    hr = CreateOutFileStreamRelative(
+        parentHandle, tempLeaf, false, outStream.put(), &fileHandle, /*deleteOnClose=*/true);
     if (FAILED(hr)) {
         return FailEngine(
             engine, hr,

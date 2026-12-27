@@ -152,7 +152,8 @@ HRESULT SplitArchiveIntoVolumes(
             // Exclusive share mode (0) matches the previous temp-volume
             // behaviour; FILE_CREATE never overwrites an existing name.
             const HRESULT createHr = CreateOutFileHandleRelative(
-                parentDirectory, tempLeaf, /*overwrite=*/false, &destination, 0);
+                parentDirectory, tempLeaf, /*overwrite=*/false, &destination, 0,
+                /*deleteOnClose=*/true);
             if (FAILED(createHr)) {
                 if (i == 1 &&
                     (createHr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) ||
@@ -266,6 +267,12 @@ HRESULT SplitArchiveIntoVolumes(
             break;
         }
         StagedVolume& entry = staged[i - 1];
+        const HRESULT clearHr = ClearDeleteOnClose(entry.handle);
+        if (FAILED(clearHr)) {
+            publishError = clearHr;
+            publishPath = finalPaths[i - 1];
+            break;
+        }
         const HRESULT renameHr = RenameOutFileStreamHandle(
             entry.handle, parentDirectory, finalLeaves[i - 1], /*replace=*/false);
         if (FAILED(renameHr)) {
@@ -285,11 +292,17 @@ HRESULT SplitArchiveIntoVolumes(
             publishCancelled = true;
         } else {
             StagedVolume& entry = staged[0];
-            const HRESULT renameHr = RenameOutFileStreamHandle(
-                entry.handle, parentDirectory, finalLeaves[0], /*replace=*/false);
-            if (FAILED(renameHr)) {
-                publishError = renameHr;
+            const HRESULT clearHr = ClearDeleteOnClose(entry.handle);
+            if (FAILED(clearHr)) {
+                publishError = clearHr;
                 publishPath = finalPaths[0];
+            } else {
+                const HRESULT renameHr = RenameOutFileStreamHandle(
+                    entry.handle, parentDirectory, finalLeaves[0], /*replace=*/false);
+                if (FAILED(renameHr)) {
+                    publishError = renameHr;
+                    publishPath = finalPaths[0];
+                }
             }
         }
     }

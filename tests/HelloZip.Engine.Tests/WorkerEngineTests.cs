@@ -565,13 +565,16 @@ internal static class WorkerEngineTests
         string? inProgress = null;
         while (DateTime.UtcNow < deadline && !createTask.IsCompleted)
         {
+            // The staged file is armed with delete disposition, so its directory-entry length
+            // stays 0 while it is delete-pending; detect it by name and let the worker write
+            // for a short moment before killing it mid-compression.
             inProgress = Directory.EnumerateFiles(archiveDir, ".hz-tmp-*", SearchOption.TopDirectoryOnly)
-                .FirstOrDefault(path =>
-                {
-                    try { return new FileInfo(path).Length > 0; }
-                    catch { return false; }
-                });
-            if (inProgress is not null) break;
+                .FirstOrDefault();
+            if (inProgress is not null)
+            {
+                Thread.Sleep(100);
+                break;
+            }
             Thread.Sleep(5);
         }
         Assert.True(inProgress is not null && !createTask.IsCompleted,
@@ -598,6 +601,8 @@ internal static class WorkerEngineTests
         // The final archive name must never hold a half-written archive after the kill.
         Assert.True(!File.Exists(archive),
             "killed plain 7z creation must not leave a partial archive under the final output name");
+        Assert.True(!Directory.EnumerateFiles(archiveDir, ".hz-tmp-*", SearchOption.TopDirectoryOnly).Any(),
+            "delete-on-close staging must leave no .hz-tmp-* temp file after the worker is killed");
         Assert.True(string.Equals(Path.GetDirectoryName(inProgress)!, archiveDir, StringComparison.OrdinalIgnoreCase),
             "the in-progress output should be a sibling of the final path: " + inProgress);
 
@@ -882,6 +887,12 @@ internal static class WorkerEngineTests
             var hello = frames.ReadAsync().GetAwaiter().GetResult();
             Assert.True(hello.HasValue && hello.Value.GetProperty("ok").ValueKind == JsonValueKind.True, "raw worker hello must succeed");
 
+            // IPC-01: non-Object roots and invalid JSON frames are ignored without faulting the
+            // transport; the frame length prefix has already been consumed so the stream stays aligned.
+            WriteRawFrame(pipe, "[]");
+            WriteRawFrame(pipe, "42");
+            WriteRawFrame(pipe, "null");
+            WriteRawFrame(pipe, "{\"broken\":");
             // Non-string "type" is ignored; the transport stays usable.
             frames.WriteAsync(new { type = 123 }).GetAwaiter().GetResult();
             // Non-string "method" is ignored as well.
@@ -899,6 +910,122 @@ internal static class WorkerEngineTests
                 "worker acknowledges shutdown after malformed frames");
             Assert.True(proc.WaitForExit(5000), "worker exits cleanly");
             Assert.Equal(0, proc.ExitCode, "worker exit code is 0");
+        }
+        finally
+        {
+            try { if (!proc.HasExited) proc.Kill(true); } catch { }
+        }
+    }
+
+    private static void WriteRawFrame(Stream stream, string payload)
+    {
+        var bytes = Encoding.UTF8.GetBytes(payload);
+        var length = BitConverter.GetBytes(bytes.Length);
+        stream.Write(length, 0, length.Length);
+        stream.Write(bytes, 0, bytes.Length);
+        stream.Flush();
+    }
+
+    /// <summary>
+    /// IPC-01 host side: malformed worker frames (non-Object JSON roots and invalid JSON) must be
+    /// dropped by WorkerConnection's read loop without faulting or tearing down the transport.
+    /// </summary>
+    public static void HostIgnoresMalformedWorkerFrames(TestContext ctx)
+    {
+        var previous = Environment.GetEnvironmentVariable("HELLOZIP_TEST_MALFORMED_FRAMES");
+        var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
+        Hz.Worker.WorkerEngine? fake = null;
+        try
+        {
+            Environment.SetEnvironmentVariable("HELLOZIP_TEST_MALFORMED_FRAMES", "1");
+            fake = new Hz.Worker.WorkerEngine(Environment.ProcessPath!, enginePath, officialPath);
+            var formats = fake.GetFormats();
+            Assert.Equal(0, formats.Count, "host reads the valid response after ignoring malformed frames");
+            Assert.True(fake.WorkerProcessId > 0, "host connection remains usable after malformed worker frames");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HELLOZIP_TEST_MALFORMED_FRAMES", previous);
+            fake?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// IPC-02/IPC-03: a raw client that starts a long createArchive without controlId and then
+    /// closes the pipe must make the worker cancel the in-flight local control, stop promptly,
+    /// exit cleanly and remove its delete-on-close staging temp file.
+    /// </summary>
+    public static void WorkerTransportCloseCancelsLocalControl(TestContext ctx)
+    {
+        var workerExe = Program.FindWorkerExecutable();
+        var zsDll = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var officialDll = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
+        var input = ctx.PathOf("close-cancel-input.bin");
+        var bytes = new byte[32 * 1024 * 1024];
+        new Random(20261228).NextBytes(bytes);
+        TestContext.WriteFile(input, bytes);
+        var archive = ctx.PathOf("close-cancel-output.7z");
+        var pipeName = "HelloZip.Test." + Guid.NewGuid().ToString("N");
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var psi = new ProcessStartInfo(workerExe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+        };
+        psi.ArgumentList.Add("--pipe");
+        psi.ArgumentList.Add(pipeName);
+        psi.Environment["HELLOZIP_WORKER_TOKEN"] = token;
+        using var proc = Process.Start(psi) ?? throw new Exception("could not start worker directly");
+        try
+        {
+            var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            try
+            {
+                pipe.Connect(5000);
+                using var frames = new Hz.Worker.JsonFrameStream(pipe);
+                frames.WriteAsync(new { type = "request", id = 1, method = "hello", @params = new { protocolVersion = 1, token } }).GetAwaiter().GetResult();
+                var hello = frames.ReadAsync().GetAwaiter().GetResult();
+                Assert.True(hello.HasValue && hello.Value.GetProperty("ok").ValueKind == JsonValueKind.True, "raw worker hello must succeed");
+                frames.WriteAsync(new { type = "request", id = 2, method = "createEngine", @params = new { zsPath = zsDll, officialPath = officialDll } }).GetAwaiter().GetResult();
+                var engineReply = frames.ReadAsync().GetAwaiter().GetResult();
+                Assert.True(engineReply.HasValue && engineReply.Value.GetProperty("ok").ValueKind == JsonValueKind.True, "raw worker createEngine must succeed");
+                // No controlId: the worker must create and register a local active control.
+                frames.WriteAsync(new
+                {
+                    type = "request",
+                    id = 3,
+                    method = "createArchive",
+                    @params = new { inputs = new[] { input }, output = archive, format = "7z", options = "level=9;threads=1" },
+                }).GetAwaiter().GetResult();
+                var deadline = DateTime.UtcNow.AddSeconds(30);
+                string? inProgress = null;
+                while (DateTime.UtcNow < deadline && !proc.HasExited)
+                {
+                    // A delete-pending staging file has length 0 in the directory entry; detect
+                    // it by name and give the worker a moment to enter the compression loop.
+                    inProgress = Directory.EnumerateFiles(ctx.Root, ".hz-tmp-*", SearchOption.TopDirectoryOnly)
+                        .FirstOrDefault();
+                    if (inProgress is not null)
+                    {
+                        Thread.Sleep(100);
+                        break;
+                    }
+                    Thread.Sleep(5);
+                }
+                Assert.True(inProgress is not null, "createArchive without controlId should create a staged temp output before the pipe closes");
+            }
+            finally
+            {
+                pipe.Dispose();
+            }
+            Assert.True(proc.WaitForExit(15000), "closing the pipe must cancel the local control and let the worker exit promptly");
+            Assert.Equal(0, proc.ExitCode, "worker exits cleanly after transport close cancellation");
+            Assert.True(!File.Exists(archive), "cancelled createArchive must not publish a final archive");
+            Assert.True(!Directory.EnumerateFiles(ctx.Root, ".hz-tmp-*", SearchOption.TopDirectoryOnly).Any(),
+                "cancelled createArchive must remove its delete-on-close staging temp file");
         }
         finally
         {

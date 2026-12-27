@@ -268,7 +268,8 @@ public:
     // DELETE access for handle-based promotion/cleanup, while the share mode
     // excludes FILE_SHARE_DELETE so nobody else can rename or replace the file
     // while it is being written.
-    bool OpenRelative(HANDLE parentDirectory, const std::wstring& leafName, bool overwrite)
+    bool OpenRelative(
+        HANDLE parentDirectory, const std::wstring& leafName, bool overwrite)
     {
         const NTSTATUS status = CreateRelative(
             parentDirectory, leafName, kTransactionalFileAccess,
@@ -703,7 +704,7 @@ HRESULT PinAncestorDirectories(
 
 HRESULT CreateOutFileHandleRelative(
     HANDLE parentDirectory, const std::wstring& leafName, bool overwrite,
-    HANDLE* outHandle, ULONG share) noexcept
+    HANDLE* outHandle, ULONG share, bool deleteOnClose) noexcept
 {
     if (!outHandle)
         return E_POINTER;
@@ -721,12 +722,24 @@ HRESULT CreateOutFileHandleRelative(
         *outHandle = INVALID_HANDLE_VALUE;
         return HResultFromNtStatus(status);
     }
+    if (deleteOnClose) {
+        // Arm delete-on-close through the normal delete disposition (not the NT
+        // FILE_DELETE_ON_CLOSE flag, which cannot be cleared later): a killed process
+        // closes the handle and the kernel removes the staging file; ClearDeleteOnClose
+        // removes the disposition right before a successful publish.
+        const HRESULT arm = DeleteFileByHandle(*outHandle);
+        if (FAILED(arm)) {
+            ::CloseHandle(*outHandle);
+            *outHandle = INVALID_HANDLE_VALUE;
+            return arm;
+        }
+    }
     return S_OK;
 }
 
 HRESULT CreateOutFileStreamRelative(
     HANDLE parentDirectory, const std::wstring& leafName, bool overwrite,
-    hz::IOutStream** outStream, HANDLE* outHandle)
+    hz::IOutStream** outStream, HANDLE* outHandle, bool deleteOnClose)
 {
     if (!outStream || !outHandle)
         return E_POINTER;
@@ -742,6 +755,13 @@ HRESULT CreateOutFileStreamRelative(
         const NTSTATUS status = stream->LastStatus();
         stream->Release();
         return HResultFromNtStatus(status);
+    }
+    if (deleteOnClose) {
+        const HRESULT arm = DeleteFileByHandle(stream->NativeHandle());
+        if (FAILED(arm)) {
+            stream->Release();
+            return arm;
+        }
     }
     *outHandle = stream->NativeHandle();
     *outStream = stream;
@@ -845,6 +865,18 @@ HRESULT DeleteFileByHandle(HANDLE fileHandle) noexcept
                 fileHandle, FileDispositionInfoEx, &dispositionEx, sizeof(dispositionEx)))
             return HRESULT_FROM_WIN32(::GetLastError());
     }
+    return S_OK;
+}
+
+HRESULT ClearDeleteOnClose(HANDLE fileHandle)
+{
+    if (fileHandle == INVALID_HANDLE_VALUE || fileHandle == nullptr)
+        return E_INVALIDARG;
+    FILE_DISPOSITION_INFO disposition{};
+    disposition.DeleteFile = FALSE;
+    if (!::SetFileInformationByHandle(
+            fileHandle, FileDispositionInfo, &disposition, sizeof(disposition)))
+        return HRESULT_FROM_WIN32(::GetLastError());
     return S_OK;
 }
 

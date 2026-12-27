@@ -501,12 +501,12 @@ HRESULT OpenParentDirectoryForPath(
 // promoted by RenameOutFileStreamHandle or removed by DeleteFileByHandle.
 HRESULT CreateOutFileHandleRelative(
     HANDLE parentDirectory, const std::wstring& leafName, bool overwrite,
-    HANDLE* outHandle, ULONG share = FILE_SHARE_READ) noexcept;
+    HANDLE* outHandle, ULONG share = FILE_SHARE_READ, bool deleteOnClose = false) noexcept;
 // Same as CreateOutFileHandleRelative, wrapped in an IOutStream that owns the
 // handle until released.
 HRESULT CreateOutFileStreamRelative(
     HANDLE parentDirectory, const std::wstring& leafName, bool overwrite,
-    hz::IOutStream** outStream, HANDLE* outHandle);
+    hz::IOutStream** outStream, HANDLE* outHandle, bool deleteOnClose = false);
 HRESULT CreateTransactionalOutFileStreamRelative(
     HANDLE parentDirectory, const std::wstring& leafName,
     hz::IOutStream** outStream, HANDLE* outHandle);
@@ -531,6 +531,9 @@ HRESULT RenameOutFileStreamHandle(
 // hard link that inherited READONLY from its target can be removed without changing
 // the READONLY bit on the shared inode).
 HRESULT DeleteFileByHandle(HANDLE fileHandle) noexcept;
+// Clears FILE_DELETE_ON_CLOSE / delete disposition on a staging handle before it is
+// renamed to its final name. Must succeed before publishing a delete-on-close temp file.
+HRESULT ClearDeleteOnClose(HANDLE fileHandle);
 // Removes the leaf with the given name below an already-guarded parent directory
 // handle. The leaf is opened relative to that handle without following reparse
 // points (OBJ_DONT_REPARSE + FILE_OPEN_REPARSE_POINT) and deleted through the opened

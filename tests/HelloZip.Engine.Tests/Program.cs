@@ -29,6 +29,11 @@ internal static class Program
             Environment.GetEnvironmentVariable("HELLOZIP_TEST_STALL_SILENT_REQUEST") == "1")
             return StallSilentRequestWorker(args[1]);
 
+        if (args.Length >= 2 && args[0] == "--pipe" &&
+            Environment.GetEnvironmentVariable("HELLOZIP_WORKER_TOKEN") is { Length: 64 } &&
+            Environment.GetEnvironmentVariable("HELLOZIP_TEST_MALFORMED_FRAMES") == "1")
+            return MalformedFrameWorker(args[1]);
+
         var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
         var officialEnginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         if (!File.Exists(enginePath) || !File.Exists(officialEnginePath))
@@ -161,6 +166,8 @@ internal static class Program
             ("worker silent request timeout kills a wedged worker", WorkerEngineTests.SilentRequestTimeoutKillsWedgedWorker),
             ("worker host callback wait is bounded", WorkerEngineTests.HostCallbackWaitIsBounded),
             ("worker ignores malformed frames without terminating the transport", WorkerEngineTests.MalformedFramesDoNotKillWorker),
+            ("worker host ignores malformed worker frames", WorkerEngineTests.HostIgnoresMalformedWorkerFrames),
+            ("worker transport close cancels local control and cleans staging", WorkerEngineTests.WorkerTransportCloseCancelsLocalControl),
             ("worker language sync follows CoreText across a live worker", WorkerEngineTests.LanguageSyncWithWorker),
         };
 
@@ -286,6 +293,64 @@ internal static class Program
             if (method == "shutdown")
                 return 0;
         }
+    }
+
+    /// <summary>
+    /// Fake worker used by the host-side IPC-01 test: answers the handshake and, for getFormats,
+    /// emits malformed raw frames (non-Object roots and invalid JSON) before the valid response.
+    /// </summary>
+    private static int MalformedFrameWorker(string pipeName)
+    {
+        using var server = new System.IO.Pipes.NamedPipeServerStream(
+            pipeName, System.IO.Pipes.PipeDirection.InOut, 1, System.IO.Pipes.PipeTransmissionMode.Byte,
+            System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly);
+        server.WaitForConnection();
+        using var frames = new Hz.Worker.JsonFrameStream(server);
+        while (true)
+        {
+            var frame = frames.ReadAsync().GetAwaiter().GetResult();
+            if (frame is null) return 0;
+            if (frame.Value.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+            if (!frame.Value.TryGetProperty("type", out var typeElement) ||
+                typeElement.ValueKind != System.Text.Json.JsonValueKind.String ||
+                typeElement.GetString() != "request") continue;
+            if (!frame.Value.TryGetProperty("id", out var idElement) || !idElement.TryGetInt64(out var id)) continue;
+            var method = frame.Value.TryGetProperty("method", out var methodElement) &&
+                         methodElement.ValueKind == System.Text.Json.JsonValueKind.String
+                ? methodElement.GetString() : null;
+            if (method == "getFormats")
+            {
+                WriteRawFrame(server, "[]");
+                WriteRawFrame(server, "42");
+                WriteRawFrame(server, "null");
+                WriteRawFrame(server, "{\"broken\":");
+                frames.WriteAsync(new
+                {
+                    type = "response",
+                    id,
+                    ok = true,
+                    result = new { formats = Array.Empty<object>() },
+                }).GetAwaiter().GetResult();
+                continue;
+            }
+            frames.WriteAsync(new
+            {
+                type = "response",
+                id,
+                ok = true,
+                result = new { protocolVersion = Hz.Worker.WorkerProtocol.Version },
+            }).GetAwaiter().GetResult();
+            if (method == "shutdown") return 0;
+        }
+    }
+
+    private static void WriteRawFrame(Stream stream, string payload)
+    {
+        var bytes = Encoding.UTF8.GetBytes(payload);
+        var length = BitConverter.GetBytes(bytes.Length);
+        stream.Write(length, 0, length.Length);
+        stream.Write(bytes, 0, bytes.Length);
+        stream.Flush();
     }
 
     internal static string FindWorkerExecutable()
