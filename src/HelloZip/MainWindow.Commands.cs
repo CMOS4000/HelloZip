@@ -1542,8 +1542,15 @@ public partial class MainWindow
             if (!_sessionController.CanMutateOpenArchive || engine is null || archive is null)
                 return;
             var indices = SelectedArchiveIndices();
-            if (indices is null || indices.Count == 0)
+            if (indices is null)
                 return;
+            if (indices.Count == 0)
+            {
+                MessageDialog.Info(this,
+                    LocalizationService.T("Cmd.NoDeletableItems", "所选项目没有可删除的文件数据。"),
+                    LocalizationService.T("Common.Delete", "删除"));
+                return;
+            }
             var needsPassword = _sessionController.NeedsPassword;
             var previouslyCachedPassword = _sessionController.ArchivePassword;
             var pwd = EnsureArchivePasswordForMutation();
@@ -1631,7 +1638,12 @@ public partial class MainWindow
         if (_sessionController.Mode == ViewMode.Archive)
         {
             if (!_sessionController.CanMutateOpenArchive)
+            {
+                MessageDialog.Info(this,
+                    LocalizationService.T("Cmd.RenameReadOnlyArchive", "当前压缩包为只读格式，无法重命名其中的项目。"),
+                    LocalizationService.T("Common.Rename", "重命名"));
                 return;
+            }
             // ZIPs commonly contain only "dir/file.txt" and no directory entry of their own.
             // The UI still projects "dir" as a folder, but there is no archive entry to rename
             // (and renaming would require prefix-rewriting every child). Fail fast with an
@@ -1869,7 +1881,12 @@ public partial class MainWindow
         try
         {
             if (!Clipboard.ContainsFileDropList())
+            {
+                MessageDialog.Info(this,
+                    LocalizationService.T("Cmd.ClipboardNoFiles", "剪贴板中没有可粘贴的文件。"),
+                    LocalizationService.T("Cmd.PasteTitle", "粘贴"));
                 return;
+            }
             var files = Clipboard.GetFileDropList();
             var cut = false;
             var effectData = Clipboard.GetData("Preferred DropEffect");

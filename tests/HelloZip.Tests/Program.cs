@@ -86,6 +86,10 @@ internal static class Program
         Run("UI-01 rejected mutation passwords are never cached", MutationPasswordFailuresAreNotCached);
         Run("Settings window rolls back and reports repeated save failures", SettingsWindowSaveFailuresRollbackAndReport);
         Run("Main window settings persistence failures are reported", MainWindowSettingsSaveFailuresAreReported);
+        Run("Archive empty-folder delete explains instead of silently returning", ArchiveEmptyFolderDeleteExplains);
+        Run("Read-only archive F2 rename explains instead of silently returning", ReadOnlyArchiveRenameExplains);
+        Run("Empty clipboard paste explains instead of silently returning", EmptyClipboardPasteExplains);
+        Run("Toolbar command availability refreshes before the first directory load", ToolbarAvailabilityRefreshesBeforeFirstLoad);
         Run("UI-02 single-item commands reject multi-selection in rules, menus and handlers", SingleItemCommandRulesAndMainWindowAvailability);
         Run("UI-04 inline rename is cancelled when the selection changes", InlineRenameIsCancelledWhenSelectionChanges);
         Run("UI-05/06 dialogs stay inside the work area and scroll long bodies", DialogWorkAreaAndScrollContracts);
@@ -5183,6 +5187,187 @@ internal static class Program
             ResetFlowTestHooks();
             SynchronizationContext.SetSynchronizationContext(previousContext);
             DeleteTestRoot(root);
+        }
+    }
+
+    private static void ArchiveEmptyFolderDeleteExplains()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var info = new List<(string Message, string Title)>();
+        var errors = new List<(string Message, string Title)>();
+        MessageDialog.InfoSink = (message, title) => info.Add((message, title));
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        var root = CreateTestRoot("archive-empty-folder-delete");
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            var archivePath = Path.Combine(root, "empty.zip");
+            File.WriteAllText(archivePath, "placeholder", new UTF8Encoding(false));
+            var engine = new FakeArchiveEngine
+            {
+                OpenHandler = (_, _) => new FakeArchiveSession
+                {
+                    FormatName = "zip",
+                    Entries = [TestEntry(0, "empty", isDirectory: true)],
+                },
+            };
+            var window = new MainWindow(session, AppOptions.Parse([]), engine);
+            try
+            {
+                window.TestUiMode = true;
+                var open = window.OpenArchiveWithPromptAsync(archivePath);
+                PumpUntil(open);
+                Check(open.GetAwaiter().GetResult(), "the archive with an empty folder opens");
+                window.SelectFileByName("empty");
+                InvokeAndPump(window, "DeleteSelectedCoreAsync");
+                Equal(1, info.Count, "deleting an empty archive folder shows one information notice");
+                Equal(LocalizationService.T("Cmd.NoDeletableItems", "所选项目没有可删除的文件数据。"), info[0].Message,
+                    "the empty archive folder delete explanation is localized");
+                Equal(LocalizationService.T("Common.Delete", "删除"), info[0].Title, "the explanation uses the Delete title");
+                Equal(0, engine.DeleteCalls, "no archive rewrite is attempted for an empty folder selection");
+                Equal(0, errors.Count, "the empty folder delete does not report an error");
+            }
+            finally
+            {
+                window.Close();
+                ResetFlowTestHooks();
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void ReadOnlyArchiveRenameExplains()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var info = new List<(string Message, string Title)>();
+        MessageDialog.InfoSink = (message, title) => info.Add((message, title));
+        MessageDialog.ErrorSink = (_, _) => { };
+        var root = CreateTestRoot("readonly-archive-rename");
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            var archivePath = Path.Combine(root, "readonly.rar");
+            File.WriteAllText(archivePath, "placeholder", new UTF8Encoding(false));
+            var engine = new FakeArchiveEngine
+            {
+                OpenHandler = (_, _) => new FakeArchiveSession
+                {
+                    FormatName = "rar",
+                    Entries = [TestEntry(0, "a.txt", size: 1)],
+                },
+            };
+            var window = new MainWindow(session, AppOptions.Parse([]), engine);
+            try
+            {
+                window.TestUiMode = true;
+                var open = window.OpenArchiveWithPromptAsync(archivePath);
+                PumpUntil(open);
+                Check(open.GetAwaiter().GetResult(), "the read-only archive opens");
+                Check(!ControllerOf(window).CanMutateOpenArchive, "the rar archive is read-only for mutations");
+                window.SelectFileByName("a.txt");
+                window.RenameSelectedCore();
+                Equal(1, info.Count, "F2 on a read-only archive shows one information notice");
+                Equal(LocalizationService.T("Cmd.RenameReadOnlyArchive", "当前压缩包为只读格式，无法重命名其中的项目。"), info[0].Message,
+                    "the read-only rename explanation is localized");
+                Equal(LocalizationService.T("Common.Rename", "重命名"), info[0].Title, "the explanation uses the Rename title");
+                Equal(Visibility.Collapsed, window.RenameBar.Visibility, "no inline rename editor opens for a read-only archive");
+                Check(typeof(MainWindow).GetField("_renameTarget", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(window) is null,
+                    "no rename target is retained for a read-only archive");
+                Equal(0, engine.RenameCalls, "no archive rename is attempted for a read-only archive");
+            }
+            finally
+            {
+                window.Close();
+                ResetFlowTestHooks();
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void EmptyClipboardPasteExplains()
+    {
+        var commandsSource = Read("src", "HelloZip", "MainWindow.Commands.cs");
+        Check(commandsSource.Contains("Cmd.ClipboardNoFiles", StringComparison.Ordinal),
+            "PasteClipboardCore reports an empty-file clipboard instead of returning silently");
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var info = new List<(string Message, string Title)>();
+        MessageDialog.InfoSink = (message, title) => info.Add((message, title));
+        MessageDialog.ErrorSink = (_, _) => { };
+        var root = CreateTestRoot("empty-clipboard-paste");
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            var window = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
+            try
+            {
+                window.TestUiMode = true;
+                var load = window.LoadFileSystemAsync(root);
+                PumpUntil(load);
+                Check(load.GetAwaiter().GetResult(), "the paste target directory loads");
+                bool clipboardHasFiles;
+                try { clipboardHasFiles = Clipboard.ContainsFileDropList(); }
+                catch { clipboardHasFiles = true; }
+                if (!clipboardHasFiles)
+                {
+                    InvokeAndPump(window, "PasteClipboardCore");
+                    Equal(1, info.Count, "pasting with an empty clipboard shows one information notice");
+                    Equal(LocalizationService.T("Cmd.ClipboardNoFiles", "剪贴板中没有可粘贴的文件。"), info[0].Message,
+                        "the empty clipboard explanation is localized");
+                    Equal(LocalizationService.T("Cmd.PasteTitle", "粘贴"), info[0].Title, "the explanation uses the Paste title");
+                }
+            }
+            finally
+            {
+                window.Close();
+                ResetFlowTestHooks();
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void ToolbarAvailabilityRefreshesBeforeFirstLoad()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        var window = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
+        try
+        {
+            window.TestUiMode = true;
+            var service = new ControlledFileSystemListService();
+            window.FileSystemList = service;
+            window.PreloadStartupDirectory();
+            Equal(1, service.Requests.Count, "the startup directory load is still pending");
+            Check(window.AddButton.IsEnabled, "Add stays available in file-system mode before the first load completes");
+            Check(!window.ExtractButton.IsEnabled, "Extract is disabled while the first directory load is pending");
+            Check(!window.TestButton.IsEnabled, "Test is disabled while the first directory load is pending");
+            Check(!window.DeleteButton.IsEnabled, "Delete is disabled while the first directory load is pending");
+            Check(window.OptionsButton.IsEnabled, "Options remains available before the first directory load");
+            window.CancelPendingViewRequests();
+        }
+        finally
+        {
+            window.Close();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
         }
     }
 

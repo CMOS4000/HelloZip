@@ -579,6 +579,7 @@ public partial class MainWindow : Window, IDisposable
         ApplyLocalizedLabels();
         ApplyMenuMask();
         FitColumnsToViewport();
+        UpdateCommandAvailability();
         if ((iconsChanged || unitChanged || localeChanged) &&
             _engine is not null &&
             (_sessionController.Mode == ViewMode.Archive ? _sessionController.Archive is not null : Directory.Exists(_currentDirectory)))
