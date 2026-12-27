@@ -893,7 +893,7 @@ public partial class MainWindow
         var editor = _session.Settings.EditorPath;
         if (string.IsNullOrWhiteSpace(editor) || !File.Exists(editor))
         {
-            MessageDialog.Error(this, LocalizationService.T("Tool.EditorNotConfigured", "请先在“选项 → 文件与工具”中配置有效的编辑器路径。"), LocalizationService.T("Tool.EditorTitle", "外部编辑器"));
+            MessageDialog.Error(this, LocalizationService.T("Tool.EditorNotConfigured", "请先在“设置 → 工具与高级”中配置有效的编辑器路径。"), LocalizationService.T("Tool.EditorTitle", "外部编辑器"));
             return;
         }
         var file = SelectedItems().FirstOrDefault(i => !i.IsDirectory);
@@ -932,7 +932,7 @@ public partial class MainWindow
         var diff = _session.Settings.DiffPath;
         if (string.IsNullOrWhiteSpace(diff) || !File.Exists(diff))
         {
-            MessageDialog.Error(this, LocalizationService.T("Tool.DiffNotConfigured", "请先在“选项 → 文件与工具”中配置有效的文件比较工具路径。"), LocalizationService.T("Tool.DiffTitle", "文件比较"));
+            MessageDialog.Error(this, LocalizationService.T("Tool.DiffNotConfigured", "请先在“设置 → 工具与高级”中配置有效的文件比较工具路径。"), LocalizationService.T("Tool.DiffTitle", "文件比较"));
             return;
         }
         var files = SelectedItems().Where(i => !i.IsDirectory).ToList();

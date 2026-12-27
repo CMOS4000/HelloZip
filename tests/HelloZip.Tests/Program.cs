@@ -87,6 +87,7 @@ internal static class Program
         Run("Code fallbacks match zh-Hans resources and retired keys stay removed", CodeFallbackTextsMatchZhHans);
         Run("UI-01 rejected mutation passwords are never cached", MutationPasswordFailuresAreNotCached);
         Run("Settings window rolls back and reports repeated save failures", SettingsWindowSaveFailuresRollbackAndReport);
+        Run("Settings window exposes seven pages in order", SettingsWindowSevenPagesContract);
         Run("Main window settings persistence failures are reported", MainWindowSettingsSaveFailuresAreReported);
         Run("GridView column order skips rebuild when the desired sequence already matches", GridViewColumnOrderSkipsRebuildWhenUnchanged);
         Run("Async diagnostics generation shows error dialog immediately and cancels on close", AsyncDiagnosticsGenerationInDialogAndSettings);
@@ -5790,6 +5791,107 @@ internal static class Program
         {
             try { window?.Close(); } catch { }
             ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private static void SettingsWindowSevenPagesContract()
+    {
+        var root = FindRepoRoot();
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine(new[] { root }.Concat(parts).ToArray()));
+        var xaml = Read("src", "HelloZip", "Windows", "SettingsWindow.xaml");
+        var code = Read("src", "HelloZip", "Windows", "SettingsWindow.xaml.cs");
+
+        var navStart = xaml.IndexOf("<ListBox x:Name=\"NavList\"", StringComparison.Ordinal);
+        var navEnd = navStart >= 0 ? xaml.IndexOf("</ListBox>", navStart, StringComparison.Ordinal) : -1;
+        Check(navStart >= 0 && navEnd > navStart, "SettingsWindow.xaml must define NavList");
+        var navBlock = xaml[navStart..navEnd];
+        var navKeys = System.Text.RegularExpressions.Regex.Matches(
+                navBlock, "Content=\"\\{DynamicResource Loc\\.Settings\\.(Nav[A-Za-z]+)\\}\"")
+            .Select(m => m.Groups[1].Value).ToArray();
+        Check(navKeys.SequenceEqual(new[]
+            {
+                "NavGeneral", "NavAppearance", "NavCompress", "NavIntegration",
+                "NavPasswords", "NavFilesTools", "NavAbout",
+            }),
+            "SettingsWindow NavList must contain the 7 navigation items in order: " + string.Join(",", navKeys));
+
+        foreach (var panel in new[]
+                 {
+                     "GeneralPanel", "AppearancePanel", "CompressPanel", "IntegrationPanel",
+                     "PasswordsPanel", "FilesAndToolsPanel", "AboutPanel",
+                 })
+            Check(xaml.Contains("x:Name=\"" + panel + "\"", StringComparison.Ordinal),
+                "SettingsWindow.xaml must define " + panel);
+
+        Check(!xaml.Contains("ShowTypeColumnCheck", StringComparison.Ordinal) &&
+              !xaml.Contains("ShowRealIconsCheck", StringComparison.Ordinal) &&
+              !code.Contains("ShowTypeColumnCheck", StringComparison.Ordinal) &&
+              !code.Contains("ShowRealIconsCheck", StringComparison.Ordinal),
+            "SettingsWindow must not duplicate the column-layout view toggles");
+        Check(code.Contains("TextWrapping = TextWrapping.Wrap", StringComparison.Ordinal) &&
+              code.Contains("AutomationProperties.SetName", StringComparison.Ordinal),
+            "context menu checkboxes must use wrapped TextBlock content with an accessible name");
+
+        foreach (var key in new[]
+                 {
+                     "Settings.NavIntegration", "Settings.NavPasswords", "Settings.ResetMenu",
+                     "Settings.ResetAllButton", "Settings.SmartExtractStrategyNote",
+                 })
+            Check(xaml.Contains("Loc." + key, StringComparison.Ordinal) || code.Contains(key, StringComparison.Ordinal),
+                "SettingsWindow must use the new key " + key);
+
+        foreach (var locale in new[] { "zh-Hans", "en" })
+        {
+            var resw = Read("src", "HelloZip", "Resources", "Strings", locale, "HelloZip.resw");
+            foreach (var retired in new[] { "Main.MoreOptions", "Settings.ShowRealIcons", "Settings.ShowTypeColumn" })
+                Check(!resw.Contains("name=\"" + retired + "\"", StringComparison.Ordinal),
+                    locale + " resw must not define retired key " + retired);
+            foreach (var key in new[]
+                     {
+                         "Settings.NavIntegration", "Settings.NavPasswords", "Settings.ResetMenu",
+                         "Settings.ResetAllButton", "Settings.SmartExtractStrategyNote",
+                     })
+                Check(resw.Contains("name=\"" + key + "\"", StringComparison.Ordinal),
+                    locale + " resw must define " + key);
+        }
+
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        SettingsWindow? window = null;
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            window = new SettingsWindow(null!, session);
+            Equal(7, window.NavList.Items.Count, "NavList exposes seven settings pages");
+            var panels = new (string Name, UIElement Panel)[]
+            {
+                ("General", window.GeneralPanel), ("Appearance", window.AppearancePanel),
+                ("Compress", window.CompressPanel), ("Integration", window.IntegrationPanel),
+                ("Passwords", window.PasswordsPanel), ("FilesAndTools", window.FilesAndToolsPanel),
+                ("About", window.AboutPanel),
+            };
+            Check(panels[0].Panel.Visibility == Visibility.Visible, "settings opens on the General page");
+            for (var index = 0; index < panels.Length; index++)
+            {
+                window.SelectSection(index);
+                Equal(index, window.NavList.SelectedIndex, "SelectSection selects index " + index);
+                for (var other = 0; other < panels.Length; other++)
+                    Equal(other == index ? Visibility.Visible : Visibility.Collapsed,
+                        panels[other].Panel.Visibility,
+                        $"page {index} shows only {panels[index].Name} (checked {panels[other].Name})");
+            }
+            window.SelectSection(99);
+            Equal(6, window.NavList.SelectedIndex, "SelectSection clamps to the last page");
+            Check(window.AboutPanel.Visibility == Visibility.Visible, "clamped upper section shows the About page");
+            window.SelectSection(-5);
+            Equal(0, window.NavList.SelectedIndex, "SelectSection clamps to the first page");
+            Check(window.GeneralPanel.Visibility == Visibility.Visible, "clamped lower section shows the General page");
+        }
+        finally
+        {
+            try { window?.Close(); } catch { }
             SynchronizationContext.SetSynchronizationContext(previousContext);
         }
     }

@@ -331,7 +331,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
 
 请重新输入密码：</value></data>
   <data name="Tool.EditorTitle" xml:space="preserve"><value>外部编辑器</value></data>
-  <data name="Tool.EditorNotConfigured" xml:space="preserve"><value>请先在“选项 → 文件与工具”中配置有效的编辑器路径。</value></data>
+  <data name="Tool.EditorNotConfigured" xml:space="preserve"><value>请先在“设置 → 工具与高级”中配置有效的编辑器路径。</value></data>
   <data name="Tool.EditorLaunchFailed" xml:space="preserve"><value>无法启动外部编辑器：{0}</value></data>
   <data name="Tool.EditorArchiveReadOnlyConfirm" xml:space="preserve"><value>当前处于压缩包浏览模式：文件将被解压到临时目录供查看（临时副本，不是压缩包内文件）。
 
@@ -345,7 +345,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
 
 是否继续？</value></data>
   <data name="Tool.DiffTitle" xml:space="preserve"><value>文件比较</value></data>
-  <data name="Tool.DiffNotConfigured" xml:space="preserve"><value>请先在“选项 → 文件与工具”中配置有效的文件比较工具路径。</value></data>
+  <data name="Tool.DiffNotConfigured" xml:space="preserve"><value>请先在“设置 → 工具与高级”中配置有效的文件比较工具路径。</value></data>
   <data name="Tool.DiffSelectTwo" xml:space="preserve"><value>请同时选中两个文件后再执行比较。</value></data>
   <data name="Tool.DiffLaunchFailed" xml:space="preserve"><value>无法启动文件比较工具：{0}</value></data>
 
@@ -353,8 +353,10 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.Title" xml:space="preserve"><value>设置</value></data>
   <data name="Settings.NavGeneral" xml:space="preserve"><value>常规</value></data>
   <data name="Settings.NavAppearance" xml:space="preserve"><value>外观</value></data>
-  <data name="Settings.NavCompress" xml:space="preserve"><value>压缩与密码</value></data>
-  <data name="Settings.NavFilesTools" xml:space="preserve"><value>文件与工具</value></data>
+  <data name="Settings.NavCompress" xml:space="preserve"><value>压缩与解压</value></data>
+  <data name="Settings.NavIntegration" xml:space="preserve"><value>菜单与集成</value></data>
+  <data name="Settings.NavPasswords" xml:space="preserve"><value>密码本</value></data>
+  <data name="Settings.NavFilesTools" xml:space="preserve"><value>工具与高级</value></data>
   <data name="Settings.NavAbout" xml:space="preserve"><value>关于</value></data>
   <data name="Settings.PortableTitle" xml:space="preserve"><value>安装版集成功能</value></data>
   <data name="Settings.PortableDesc" xml:space="preserve"><value>当前为便携模式，不会写入系统注册表。默认文件关联与资源管理器右键菜单仅安装版（MSI）可用。</value></data>
@@ -370,6 +372,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.ExpTest" xml:space="preserve"><value>测试压缩包</value></data>
   <data name="Settings.ExpSmartExtract" xml:space="preserve"><value>智能解压</value></data>
   <data name="Settings.SmartExtractStrategyBtn" xml:space="preserve"><value>解压策略</value></data>
+  <data name="Settings.SmartExtractStrategyNote" xml:space="preserve"><value>适用于所有智能解压操作（包括应用内与资源管理器右键菜单）。</value></data>
   <data name="Settings.ExpSmartExtractFolder" xml:space="preserve"><value>智能解压到文件夹</value></data>
   <data name="Settings.ExpCompress" xml:space="preserve"><value>新建压缩包</value></data>
   <data name="Settings.ExpHash" xml:space="preserve"><value>哈希校验</value></data>
@@ -415,7 +418,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.WorkPathPlaceholder" xml:space="preserve"><value>选择自定义临时工作目录</value></data>
   <data name="Settings.WorkRemovableOnly" xml:space="preserve"><value>仅用于可移动设备</value></data>
   <data name="Settings.PickWorkFolder" xml:space="preserve"><value>选择工作文件夹</value></data>
-  <data name="Settings.OpenSecurityTitle" xml:space="preserve"><value>打开与安全</value></data>
+  <data name="Settings.OpenSecurityTitle" xml:space="preserve"><value>解压与安全</value></data>
   <data name="Settings.ExtractOnOpen" xml:space="preserve"><value>打开压缩包时直接解压（按住 Shift 跳过）</value></data>
   <data name="Settings.ZoneIdTitle" xml:space="preserve"><value>传播 Zone.Identifier 标记</value></data>
   <data name="Settings.ZoneIdDesc" xml:space="preserve"><value>解压时保留下载来源标记</value></data>
@@ -429,6 +432,8 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.PickExternalTool" xml:space="preserve"><value>选择外部程序</value></data>
   <data name="Settings.ExeFilter" xml:space="preserve"><value>可执行文件 (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|所有文件 (*.*)|*.*</value></data>
   <data name="Settings.ResetAllTitle" xml:space="preserve"><value>恢复默认设置</value></data>
+  <data name="Settings.ResetMenu" xml:space="preserve"><value>恢复菜单默认</value></data>
+  <data name="Settings.ResetAllButton" xml:space="preserve"><value>恢复全部默认设置</value></data>
   <data name="Settings.ResetAllDesc" xml:space="preserve"><value>将外观、字体、菜单、解压策略、工作文件夹及外部工具等恢复为出厂默认值（保留已保存的密码本）。</value></data>
   <data name="Settings.ResetAllConfirm" xml:space="preserve"><value>确定要将所有设置恢复为出厂默认值吗？
 

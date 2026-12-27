@@ -331,7 +331,7 @@ Modified: {0}</value></data>
 
 Please re-enter the password:</value></data>
   <data name="Tool.EditorTitle" xml:space="preserve"><value>External editor</value></data>
-  <data name="Tool.EditorNotConfigured" xml:space="preserve"><value>Configure a valid editor path under Options → Files &amp; Tools first.</value></data>
+  <data name="Tool.EditorNotConfigured" xml:space="preserve"><value>Configure a valid editor path under Settings → Tools &amp; advanced first.</value></data>
   <data name="Tool.EditorLaunchFailed" xml:space="preserve"><value>Unable to launch external editor: {0}</value></data>
   <data name="Tool.EditorArchiveReadOnlyConfirm" xml:space="preserve"><value>You are browsing inside an archive: the file will be extracted to a temporary folder as a temporary copy (not the file inside the archive).
 
@@ -345,7 +345,7 @@ Changes to the temporary copy will NOT be saved back to the archive, and the tem
 
 Continue?</value></data>
   <data name="Tool.DiffTitle" xml:space="preserve"><value>Compare files</value></data>
-  <data name="Tool.DiffNotConfigured" xml:space="preserve"><value>Configure a valid diff tool path under Options → Files &amp; Tools first.</value></data>
+  <data name="Tool.DiffNotConfigured" xml:space="preserve"><value>Configure a valid diff tool path under Settings → Tools &amp; advanced first.</value></data>
   <data name="Tool.DiffSelectTwo" xml:space="preserve"><value>Select exactly two files to compare.</value></data>
   <data name="Tool.DiffLaunchFailed" xml:space="preserve"><value>Unable to launch diff tool: {0}</value></data>
 
@@ -353,8 +353,10 @@ Continue?</value></data>
   <data name="Settings.Title" xml:space="preserve"><value>Settings</value></data>
   <data name="Settings.NavGeneral" xml:space="preserve"><value>General</value></data>
   <data name="Settings.NavAppearance" xml:space="preserve"><value>Appearance</value></data>
-  <data name="Settings.NavCompress" xml:space="preserve"><value>Compression &amp; Passwords</value></data>
-  <data name="Settings.NavFilesTools" xml:space="preserve"><value>Files &amp; Tools</value></data>
+  <data name="Settings.NavCompress" xml:space="preserve"><value>Compress &amp; extract</value></data>
+  <data name="Settings.NavIntegration" xml:space="preserve"><value>Menus &amp; integration</value></data>
+  <data name="Settings.NavPasswords" xml:space="preserve"><value>Passwords</value></data>
+  <data name="Settings.NavFilesTools" xml:space="preserve"><value>Tools &amp; advanced</value></data>
   <data name="Settings.NavAbout" xml:space="preserve"><value>About</value></data>
   <data name="Settings.PortableTitle" xml:space="preserve"><value>Installed Edition Integration</value></data>
   <data name="Settings.PortableDesc" xml:space="preserve"><value>Portable mode does not modify the system registry. Default file associations and the Explorer context menu are available only with the MSI installer.</value></data>
@@ -370,6 +372,7 @@ Continue?</value></data>
   <data name="Settings.ExpTest" xml:space="preserve"><value>Test archive</value></data>
   <data name="Settings.ExpSmartExtract" xml:space="preserve"><value>Smart extract</value></data>
   <data name="Settings.SmartExtractStrategyBtn" xml:space="preserve"><value>Strategy</value></data>
+  <data name="Settings.SmartExtractStrategyNote" xml:space="preserve"><value>Applies to all smart extraction (in-app and Explorer context menu).</value></data>
   <data name="Settings.ExpSmartExtractFolder" xml:space="preserve"><value>Smart extract to folder</value></data>
   <data name="Settings.ExpCompress" xml:space="preserve"><value>New archive</value></data>
   <data name="Settings.ExpHash" xml:space="preserve"><value>File hashes</value></data>
@@ -415,7 +418,7 @@ Continue?</value></data>
   <data name="Settings.WorkPathPlaceholder" xml:space="preserve"><value>Choose a custom temporary work folder</value></data>
   <data name="Settings.WorkRemovableOnly" xml:space="preserve"><value>Only for removable drives</value></data>
   <data name="Settings.PickWorkFolder" xml:space="preserve"><value>Choose work folder</value></data>
-  <data name="Settings.OpenSecurityTitle" xml:space="preserve"><value>Open &amp; security</value></data>
+  <data name="Settings.OpenSecurityTitle" xml:space="preserve"><value>Extract &amp; security</value></data>
   <data name="Settings.ExtractOnOpen" xml:space="preserve"><value>Extract archives directly on open (hold Shift to browse)</value></data>
   <data name="Settings.ZoneIdTitle" xml:space="preserve"><value>Propagate Zone.Identifier</value></data>
   <data name="Settings.ZoneIdDesc" xml:space="preserve"><value>Preserve download source mark on extracted files</value></data>
@@ -429,6 +432,8 @@ Continue?</value></data>
   <data name="Settings.PickExternalTool" xml:space="preserve"><value>Select external program</value></data>
   <data name="Settings.ExeFilter" xml:space="preserve"><value>Executables (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|All files (*.*)|*.*</value></data>
   <data name="Settings.ResetAllTitle" xml:space="preserve"><value>Reset to defaults</value></data>
+  <data name="Settings.ResetMenu" xml:space="preserve"><value>Reset menu</value></data>
+  <data name="Settings.ResetAllButton" xml:space="preserve"><value>Reset all settings</value></data>
   <data name="Settings.ResetAllDesc" xml:space="preserve"><value>Restore appearance, font, menus, extraction strategy, work folder, and external tools to factory defaults. Saved passwords are kept.</value></data>
   <data name="Settings.ResetAllConfirm" xml:space="preserve"><value>Reset all settings to factory defaults?
 

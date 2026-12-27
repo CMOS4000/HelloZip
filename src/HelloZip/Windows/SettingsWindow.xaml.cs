@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Navigation;
@@ -112,13 +113,15 @@ public partial class SettingsWindow : Window
 
         foreach (var item in SimplifiedMenuItems)
         {
+            var label = LocalizationService.T(item.LocKey, item.FallbackLabel);
             var box = new CheckBox
             {
-                Content = LocalizationService.T(item.LocKey, item.FallbackLabel),
+                Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap },
                 Tag = item.Flags,
                 Margin = new Thickness(0, 2, 14, 2),
                 Style = (Style)FindResource("SettingsCheckBoxStyle"),
             };
+            AutomationProperties.SetName(box, label);
             box.Checked += ContextBox_Changed;
             box.Unchecked += ContextBox_Changed;
             _menuBoxes.Add(box);
@@ -193,7 +196,14 @@ public partial class SettingsWindow : Window
         try
         {
             for (var i = 0; i < SimplifiedMenuItems.Length && i < _menuBoxes.Count; i++)
-                _menuBoxes[i].Content = LocalizationService.T(SimplifiedMenuItems[i].LocKey, SimplifiedMenuItems[i].FallbackLabel);
+            {
+                var label = LocalizationService.T(SimplifiedMenuItems[i].LocKey, SimplifiedMenuItems[i].FallbackLabel);
+                if (_menuBoxes[i].Content is TextBlock textBlock)
+                    textBlock.Text = label;
+                else
+                    _menuBoxes[i].Content = label;
+                AutomationProperties.SetName(_menuBoxes[i], label);
+            }
 
             var selectable = _session.Localization.SelectableLocales;
             for (var i = 0; i < _languageChoices.Length && i < selectable.Count; i++)
@@ -241,7 +251,7 @@ public partial class SettingsWindow : Window
             _smartMulti = _working.SmartExtractMultiMode;
             _smartGroup = _working.SmartExtractGroupIntoFolder;
 
-            // 0: 常规
+            // 3: 菜单与集成
             ExpOpenCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.Open) != 0;
             ExpTestCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.Test) != 0;
             ExpSmartExtractCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.SmartExtract) != 0;
@@ -258,12 +268,14 @@ public partial class SettingsWindow : Window
                 box.IsChecked = (_contextMenuMask & flags) != 0;
             }
 
-            // 1: 外观
-            SizeUnitCombo.SelectedItem = SizeUnitCombo.ItemsSource.Cast<Choice>().FirstOrDefault(c => c.Value == _working.FileSizeUnit.ToString())
-                                         ?? SizeUnitCombo.ItemsSource.Cast<Choice>().First();
+            // 0: 常规 — 界面语言
             var wantedLang = NormalizeSelectableLanguage(_working.Language);
             LanguageCombo.SelectedItem = _languageChoices.FirstOrDefault(c => string.Equals(c.Value, wantedLang, StringComparison.OrdinalIgnoreCase))
                                          ?? _languageChoices[0];
+
+            // 1: 外观
+            SizeUnitCombo.SelectedItem = SizeUnitCombo.ItemsSource.Cast<Choice>().FirstOrDefault(c => c.Value == _working.FileSizeUnit.ToString())
+                                         ?? SizeUnitCombo.ItemsSource.Cast<Choice>().First();
 
             var fonts = FontHelper.EnumerateDisplayFontFamilies().ToList();
             var resolvedCurrent = FontHelper.Resolve(_working.FontFamily, _working.FontSizeTenths * 96.0 / 720.0);
@@ -275,12 +287,12 @@ public partial class SettingsWindow : Window
             PopulateFontWeights(resolvedCurrent.FamilyName, resolvedCurrent.Weight);
             FontSizeSlider.Value = Math.Clamp(_working.FontSizeTenths / 10.0, 6.0, 32.0);
 
-            // 2: 压缩与密码本
+            // 2: 压缩与解压
             SuppressCompressPromptCheck.IsChecked = _working.SuppressCompressCompletePrompt;
             SuppressExtractPromptCheck.IsChecked = _working.SuppressExtractCompletePrompt;
             DeleteSourceToRecycleBinCheck.IsChecked = _working.DeleteSourceToRecycleBin;
 
-            // 3: 文件与工具
+            // 5: 工具与高级
             WorkTempRadio.IsChecked = _working.WorkFolderMode == 0;
             WorkCurrentRadio.IsChecked = _working.WorkFolderMode == 1;
             WorkCustomRadio.IsChecked = _working.WorkFolderMode == 2;
@@ -305,7 +317,7 @@ public partial class SettingsWindow : Window
 
     internal void SelectSection(int index)
     {
-        NavList.SelectedIndex = Math.Clamp(index, 0, 4);
+        NavList.SelectedIndex = Math.Clamp(index, 0, 6);
         ShowSection(NavList.SelectedIndex);
         ContentScrollViewer.ScrollToHome();
     }
@@ -331,8 +343,10 @@ public partial class SettingsWindow : Window
         GeneralPanel.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
         AppearancePanel.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
         CompressPanel.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
-        FilesAndToolsPanel.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
-        AboutPanel.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
+        IntegrationPanel.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
+        PasswordsPanel.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
+        FilesAndToolsPanel.Visibility = index == 5 ? Visibility.Visible : Visibility.Collapsed;
+        AboutPanel.Visibility = index == 6 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void Window_KeyDown(object sender, KeyEventArgs e)

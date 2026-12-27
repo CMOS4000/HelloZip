@@ -248,10 +248,10 @@ public partial class MainWindow
                     };
                     if (window is SettingsWindow settingsWindow)
                     {
-                        for (var tab = 0; tab < 5; tab++)
+                        for (var tab = 0; tab < 7; tab++)
                         {
                             settingsWindow.SelectSection(tab);
-                            CaptureWindowPreview(settingsWindow, $"settings-tab-{tab}", closeAfter: tab == 4);
+                            CaptureWindowPreview(settingsWindow, $"settings-tab-{tab}", closeAfter: tab == 6);
                         }
                     }
                     else if (previewName is not null)
