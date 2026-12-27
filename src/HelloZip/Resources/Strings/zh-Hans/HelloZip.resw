@@ -358,7 +358,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.NavPasswords" xml:space="preserve"><value>密码本</value></data>
   <data name="Settings.NavFilesTools" xml:space="preserve"><value>工具与高级</value></data>
   <data name="Settings.NavAbout" xml:space="preserve"><value>关于</value></data>
-  <data name="Settings.PortableTitle" xml:space="preserve"><value>安装版集成功能</value></data>
+  <data name="Settings.PortableTitle" xml:space="preserve"><value>便携模式限制</value></data>
   <data name="Settings.PortableDesc" xml:space="preserve"><value>当前为便携模式，不会写入系统注册表。默认文件关联与资源管理器右键菜单仅安装版（MSI）可用。</value></data>
   <data name="Portable.FallbackTitle" xml:space="preserve"><value>便携模式提示</value></data>
   <data name="Portable.FallbackTempMessage" xml:space="preserve"><value>当前便携程序目录不可写，已自动改用临时配置保存设置：&#10;{0}&#10;应用可继续正常使用；如需便携保存，请将程序移动到可写目录。&#10;原始便携目录未被写入（原因：{1}）。</value></data>
@@ -381,14 +381,14 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.HideExplorerMenuIcons" xml:space="preserve"><value>右键菜单不显示图标</value></data>
   <data name="Settings.CascadedNote" xml:space="preserve"><value>层叠开关仅影响经典右键菜单（Win11“显示更多选项”或旧版菜单）。</value></data>
   <data name="Settings.AppMenuTitle" xml:space="preserve"><value>软件内右键菜单</value></data>
-  <data name="Settings.AppMenuNote" xml:space="preserve"><value>此处仅控制文件列表的右键菜单；工具栏“更多”菜单与快捷键始终可用，分卷、对比等操作按选中文件自动显示。</value></data>
+  <data name="Settings.AppMenuNote" xml:space="preserve"><value>此处仅控制文件列表的右键菜单；工具栏“更多”菜单与快捷键始终可用，分卷、文件比较等操作按选中文件自动显示。</value></data>
   <data name="Settings.MenuOpen" xml:space="preserve"><value>打开</value></data>
   <data name="Settings.MenuRename" xml:space="preserve"><value>重命名</value></data>
   <data name="Settings.MenuDelete" xml:space="preserve"><value>删除</value></data>
   <data name="Settings.MenuCopyCutPaste" xml:space="preserve"><value>复制 / 剪切 / 粘贴</value></data>
   <data name="Settings.MenuNewFolder" xml:space="preserve"><value>新建文件夹</value></data>
   <data name="Settings.MenuAddToArchive" xml:space="preserve"><value>添加到压缩包</value></data>
-  <data name="Settings.MenuExtract" xml:space="preserve"><value>解压（解压到 / 当前目录）</value></data>
+  <data name="Settings.MenuExtract" xml:space="preserve"><value>解压（解压到 / 当前文件夹）</value></data>
   <data name="Settings.MenuTest" xml:space="preserve"><value>测试压缩包</value></data>
   <data name="Settings.MenuHash" xml:space="preserve"><value>哈希校验</value></data>
   <data name="Settings.MenuProperties" xml:space="preserve"><value>属性 / 压缩包信息</value></data>
@@ -403,8 +403,8 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.PreviewLabel" xml:space="preserve"><value>预览</value></data>
   <data name="Settings.PreviewSample" xml:space="preserve"><value>HelloZip 字体预览 0123456789 · 压缩与解压</value></data>
   <data name="Settings.DefaultBehaviorTitle" xml:space="preserve"><value>默认行为</value></data>
-  <data name="Settings.SuppressCompressPrompt" xml:space="preserve"><value>压缩完成后关闭提示</value></data>
-  <data name="Settings.SuppressExtractPrompt" xml:space="preserve"><value>解压完成后关闭提示</value></data>
+  <data name="Settings.SuppressCompressPrompt" xml:space="preserve"><value>压缩完成后不显示完成提示</value></data>
+  <data name="Settings.SuppressExtractPrompt" xml:space="preserve"><value>解压完成后不显示完成提示</value></data>
   <data name="Settings.DeleteSourceToRecycleBin" xml:space="preserve"><value>删除源文件时放入回收站</value></data>
   <data name="Settings.DeleteSourceToRecycleBinNote" xml:space="preserve"><value>关闭后永久删除，不进回收站。</value></data>
   <data name="Settings.PasswordBookTitle" xml:space="preserve"><value>密码本</value></data>
@@ -416,7 +416,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.WorkCurrent" xml:space="preserve"><value>当前文件夹</value></data>
   <data name="Settings.WorkCustom" xml:space="preserve"><value>指定位置</value></data>
   <data name="Settings.WorkPathPlaceholder" xml:space="preserve"><value>选择自定义临时工作目录</value></data>
-  <data name="Settings.WorkRemovableOnly" xml:space="preserve"><value>仅用于可移动设备</value></data>
+  <data name="Settings.WorkRemovableOnly" xml:space="preserve"><value>仅对可移动设备上的压缩包使用</value></data>
   <data name="Settings.PickWorkFolder" xml:space="preserve"><value>选择工作文件夹</value></data>
   <data name="Settings.OpenSecurityTitle" xml:space="preserve"><value>解压与安全</value></data>
   <data name="Settings.ExtractOnOpen" xml:space="preserve"><value>打开压缩包时直接解压（按住 Shift 跳过）</value></data>
@@ -434,10 +434,10 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.ResetAllTitle" xml:space="preserve"><value>恢复默认设置</value></data>
   <data name="Settings.ResetMenu" xml:space="preserve"><value>恢复菜单默认</value></data>
   <data name="Settings.ResetAllButton" xml:space="preserve"><value>恢复全部默认设置</value></data>
-  <data name="Settings.ResetAllDesc" xml:space="preserve"><value>将外观、字体、菜单、解压策略、工作文件夹及外部工具等恢复为出厂默认值（保留已保存的密码本）。</value></data>
+  <data name="Settings.ResetAllDesc" xml:space="preserve"><value>将语言、外观、字体、压缩与解压、菜单、工作文件夹及外部工具等恢复为出厂默认值（保留已保存的密码本）。</value></data>
   <data name="Settings.ResetAllConfirm" xml:space="preserve"><value>确定要将所有设置恢复为出厂默认值吗？
 
-此操作会重置字体、外观、右键菜单、解压策略、工作文件夹与外部工具等选项；已保存的密码本会保留。</value></data>
+此操作会重置语言、字体、外观、菜单、压缩与解压、工作文件夹与外部工具等设置；已保存的密码本会保留。</value></data>
   <data name="Settings.ResetAllFailed" xml:space="preserve"><value>恢复默认设置失败：配置存储不可写。</value></data>
   <data name="Settings.SaveFailed" xml:space="preserve"><value>保存设置失败：配置存储不可写。</value></data>
   <data name="Settings.AboutVersionFmt" xml:space="preserve"><value>HelloZip {0}.{1}.{2}（x64）</value></data>

@@ -57,7 +57,7 @@ public partial class SettingsWindow : Window
         new("Settings.MenuCopyCutPaste", "复制 / 剪切 / 粘贴", ContextMenuCommands.Copy | ContextMenuCommands.Cut | ContextMenuCommands.Paste),
         new("Settings.MenuNewFolder", "新建文件夹", ContextMenuCommands.NewFolder),
         new("Settings.MenuAddToArchive", "添加到压缩包", ContextMenuCommands.AddToArchive),
-        new("Settings.MenuExtract", "解压（解压到 / 当前目录）", ContextMenuCommands.Extract | ContextMenuCommands.ExtractHere),
+        new("Settings.MenuExtract", "解压（解压到 / 当前文件夹）", ContextMenuCommands.Extract | ContextMenuCommands.ExtractHere),
         new("Settings.MenuTest", "测试压缩包", ContextMenuCommands.TestArchive),
         new("Settings.MenuHash", "哈希校验", ContextMenuCommands.Hash),
         new("Settings.MenuProperties", "属性 / 压缩包信息", ContextMenuCommands.Properties),
@@ -534,6 +534,9 @@ public partial class SettingsWindow : Window
         var enabled = WorkCustomRadio.IsChecked == true;
         WorkPathBox.IsEnabled = enabled;
         WorkBrowseButton.IsEnabled = enabled;
+        // The removable-drive restriction only applies when the work folder is not the system temp folder;
+        // keep the stored value while the control is disabled so switching modes never loses it.
+        WorkRemovableCheck.IsEnabled = WorkCurrentRadio.IsChecked == true || WorkCustomRadio.IsChecked == true;
     }
 
     private void BrowseWorkFolder_Click(object sender, RoutedEventArgs e)
@@ -704,7 +707,7 @@ public partial class SettingsWindow : Window
                 this,
                 LocalizationService.T(
                     "Settings.ResetAllConfirm",
-                    "确定要将所有设置恢复为出厂默认值吗？\n\n此操作会重置字体、外观、右键菜单、解压策略、工作文件夹与外部工具等选项；已保存的密码本会保留。"),
+                    "确定要将所有设置恢复为出厂默认值吗？\n\n此操作会重置语言、字体、外观、菜单、压缩与解压、工作文件夹与外部工具等设置；已保存的密码本会保留。"),
                 LocalizationService.T("Settings.ResetAllTitle", "恢复默认设置"),
                 LocalizationService.T("Common.ResetDefault", "恢复默认")))
         {

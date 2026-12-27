@@ -88,6 +88,8 @@ internal static class Program
         Run("UI-01 rejected mutation passwords are never cached", MutationPasswordFailuresAreNotCached);
         Run("Settings window rolls back and reports repeated save failures", SettingsWindowSaveFailuresRollbackAndReport);
         Run("Settings window exposes seven pages in order", SettingsWindowSevenPagesContract);
+        Run("Settings removable-only option follows the work folder mode", SettingsWorkRemovableCheckFollowsWorkFolderMode);
+        Run("zh-Hans UI terminology follows the unified glossary", TerminologyForbiddenWordsGuard);
         Run("Main window settings persistence failures are reported", MainWindowSettingsSaveFailuresAreReported);
         Run("GridView column order skips rebuild when the desired sequence already matches", GridViewColumnOrderSkipsRebuildWhenUnchanged);
         Run("Async diagnostics generation shows error dialog immediately and cancels on close", AsyncDiagnosticsGenerationInDialogAndSettings);
@@ -5894,6 +5896,70 @@ internal static class Program
             try { window?.Close(); } catch { }
             SynchronizationContext.SetSynchronizationContext(previousContext);
         }
+    }
+
+    private static void SettingsWorkRemovableCheckFollowsWorkFolderMode()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        SettingsWindow? window = null;
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            session.Settings.WorkFolderMode = 1;
+            session.Settings.WorkFolderRemovableOnly = true;
+            window = new SettingsWindow(null!, session);
+            Check(window.WorkRemovableCheck.IsChecked == true, "stored removable-only value is loaded");
+            Check(window.WorkRemovableCheck.IsEnabled, "removable-only is enabled in current-folder mode");
+
+            window.WorkTempRadio.IsChecked = true;
+            Check(!window.WorkRemovableCheck.IsEnabled, "removable-only is disabled in system temp mode");
+            Check(window.WorkRemovableCheck.IsChecked == true, "stored removable-only value is kept while disabled");
+            Equal(0u, session.Settings.WorkFolderMode, "switching to temp mode persists the mode");
+            Check(session.Settings.WorkFolderRemovableOnly, "switching to temp mode keeps the removable-only setting");
+
+            window.WorkCustomRadio.IsChecked = true;
+            Check(window.WorkRemovableCheck.IsEnabled, "removable-only is enabled in custom folder mode");
+            Check(window.WorkRemovableCheck.IsChecked == true, "stored removable-only value survives mode changes");
+
+            window.WorkCurrentRadio.IsChecked = true;
+            Check(window.WorkRemovableCheck.IsEnabled, "removable-only is enabled in current-folder mode again");
+        }
+        finally
+        {
+            try { window?.Close(); } catch { }
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private static void TerminologyForbiddenWordsGuard()
+    {
+        var service = new LocalizationService();
+        var zh = service.GetBareEntries("zh-Hans");
+        Check(zh.Count > 400, "zh-Hans resw should expose all UI entries");
+        var optionWhitelist = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Adv.Title", "Create.AdvancedBtn", "Create.ErrInvalidOptions",
+            "Adv.MetadataNote", "SmartStrategy.GroupHelpName", "Settings.CascadedNote",
+        };
+        var violations = new List<string>();
+        foreach (var (key, value) in zh)
+        {
+            if (value.Contains("提取", StringComparison.Ordinal))
+                violations.Add(key + ": 提取");
+            if (value.Contains("归档", StringComparison.Ordinal))
+                violations.Add(key + ": 归档");
+            if (key != "Create.StreamTarHint" && value.Contains("压缩文件", StringComparison.Ordinal))
+                violations.Add(key + ": 压缩文件");
+            // "所选项目" contains the 选项 substring but is not the word "option(s)".
+            var withoutSelectedItems = value.Replace("所选项目", string.Empty, StringComparison.Ordinal);
+            if (!optionWhitelist.Contains(key) && withoutSelectedItems.Contains("选项", StringComparison.Ordinal))
+                violations.Add(key + ": 选项");
+        }
+        Check(violations.Count == 0,
+            "zh-Hans UI strings must follow the unified terminology: " + string.Join(" | ", violations));
+        Check(zh.ContainsKey("Create.StreamTarHint"), "the whitelisted Create.StreamTarHint entry stays present");
     }
 
     private static void AsyncDiagnosticsGenerationInDialogAndSettings()
