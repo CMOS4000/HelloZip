@@ -4,7 +4,7 @@
 > 基线：`0.1.0` 工作树（297 次自动化测试执行 / 231 个用例、WPF 自检通过、三模式 fuzz、可复现构建与静态分析门禁）
 > 定位：借鉴 NanaZip、Bandizip、7-Zip、PeaZip、WinRAR、Keka 等成熟项目的**架构与工程实践**，补强 HelloZip 的底层能力。
 > 约束：**保持开源、免费、纯净；不新增用户功能**。本计划只做结构、流程、基础设施、质量与发布工程，不新增格式、按钮、对话框、设置项、CLI 子命令或付费分层。
-> 关系：发布缺口与发布前整改以 `docs/PRE_RELEASE_REVIEW.md` 为准；本计划承接其后的架构与工程能力建设，不重复其已完成项。
+> 关系：发布缺口与发布前整改以 `docs/archive/PRE_RELEASE_REVIEW.md` 为准；本计划承接其后的架构与工程能力建设，不重复其已完成项。
 
 ---
 
@@ -174,7 +174,7 @@
 
 #### [C2] 运行时前置与分发工程
 - **借鉴**：NanaZip MSIX 自带依赖；Bandizip MSIX/WinGet/Store 多入口；HelloZip 现有 Burn/MSI。
-- **动作**：0.1.0 已提供内含 .NET 10 运行时的自包含安装版（见 `docs/PRE_RELEASE_REVIEW.md` R-4）；后续生成 Winget manifest 模板；评估免费 MSIX/Store 上架的技术前置（身份、签名、文件关联/右键的包内声明），结论写入 ADR。
+- **动作**：0.1.0 已提供内含 .NET 10 运行时的自包含安装版（见 `docs/archive/PRE_RELEASE_REVIEW.md` R-4）；后续生成 Winget manifest 模板；评估免费 MSIX/Store 上架的技术前置（身份、签名、文件关联/右键的包内声明），结论写入 ADR。
 - **交付**：安装器/运行时分发方案 + Winget 清单 + ADR。
 - **验收**：干净环境仅运行安装包即可启动并通过基本压缩/解压/卸载；不引入任何付费分层或广告。
 

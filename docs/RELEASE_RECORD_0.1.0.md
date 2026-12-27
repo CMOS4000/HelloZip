@@ -6,7 +6,7 @@
 - **构建机**：Windows 11 IoT 企业版 LTSC `10.0.26100`（x64）；Intel Core Ultra 5 228V；31.5 GiB RAM
 - **工具链**：.NET SDK `11.0.101`（`global.json`）、MSVC `PlatformToolset v145`（VS 18）、Windows SDK `10.0.26100.0`、WiX `5.0.2`、Python `3.14.10`
 - **产物目录**：`artifacts\package\`（`artifacts/` 不入库）
-- **填写说明**：本记录按 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) 填写。自动化/脚本可验证项均已执行并记录实际结果；纯桌面人工项（慢 UNC 共享、GUI 点击/取消/暂停、Explorer 右键菜单视觉可见性、安装版 GUI 人工点击等）及用户明确暂缓的签名仍列为“未执行（需发布者人工确认）”，不影响自动化门禁结论。发布前问题清单与整改记录见 [PRE_RELEASE_REVIEW.md](PRE_RELEASE_REVIEW.md)。
+- **填写说明**：本记录按 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) 填写。自动化/脚本可验证项均已执行并记录实际结果；纯桌面人工项（慢 UNC 共享、GUI 点击/取消/暂停、Explorer 右键菜单视觉可见性、安装版 GUI 人工点击等）及用户明确暂缓的签名仍列为“未执行（需发布者人工确认）”，不影响自动化门禁结论。发布前问题清单与整改记录见 [PRE_RELEASE_REVIEW.md](archive/PRE_RELEASE_REVIEW.md)。
 
 ---
 
@@ -146,4 +146,4 @@
 - **已通过 computer-use 桌面实测补充的项目**：安装版主窗口文件浏览与子目录进入、中文/English 语言即时切换并切回、新建压缩对话框打开/取消、正常退出；Explorer 对普通文件的 HelloZip 层叠右键菜单（新建压缩包/哈希校验）可见；卸载后用户配置（Options/FM/FontSettings）保留且安装写入项全部清除（验收后已恢复原环境）。
 - **仍未人工执行/环境项（已记录为待发布者确认，非自动化失败）**：签名（用户明确暂缓）、慢盘/UNC 共享、文件夹/多选右键及菜单设置切换/卸载后视觉复查、安装版 GUI 重交互（解压/暂停/取消/SFX 默认模块交互）逐项点击（由自动化测试与 WPF 自检覆盖）、0.0.1→0.1.0 跨版本升级（旧版产物已清理）、无 .NET 运行时的干净机自包含安装验证。
 - **发布决定**：☑ 有条件通过 —— 自动化门禁、打包、校验和、双变体安装/卸载闭环全部 PASS；发布者完成上述桌面人工项确认后，执行最终 `git commit`、`git tag -a v0.1.0`、`git push`（需明确授权），并按 `docs\RELEASING.md` 在最终提交后重建 `artifacts\package` 与校验和。当前产物基于未提交工作树（`HEAD fae574f` + 未提交改动），`InformationalVersion` 仍带旧提交信息，因此最终提交后必须重建。
-- **备注**：验证日志与截图位于 `artifacts\verify\`（不入库）；本记录、`docs\PRE_RELEASE_REVIEW.md` 与本轮改动随仓库提交。
+- **备注**：验证日志与截图位于 `artifacts\verify\`（不入库）；本记录、`docs\archive\PRE_RELEASE_REVIEW.md` 与本轮改动随仓库提交。
