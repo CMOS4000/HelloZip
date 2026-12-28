@@ -1,0 +1,5 @@
+{
+  "schemaVersion": 1,
+  "description": "Minimal regression corpus for confirmed night-fuzz findings; see README.md.",
+  "cases": []
+}

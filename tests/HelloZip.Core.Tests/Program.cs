@@ -19,9 +19,11 @@ internal static class Program
     private static int _passed;
     private static readonly List<string> Failures = [];
 
-    private static int Main()
+    private static int Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
+        if (FuzzMode.IsRequested(args))
+            return FuzzMode.Run(args);
         Run(nameof(SettingsDefaultsAndRoundtrip), SettingsDefaultsAndRoundtrip);
         Run(nameof(SettingsPreviousValues), SettingsPreviousValues);
         Run(nameof(FileRegistryBackendPersists), FileRegistryBackendPersists);

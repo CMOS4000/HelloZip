@@ -43,6 +43,9 @@ internal static class Program
             return 2;
         }
 
+        if (FuzzMode.IsRequested(args))
+            return FuzzMode.Run(args, enginePath, officialEnginePath);
+
         if (args.Length >= 2 && args[0] == "--inspect")
         {
             try

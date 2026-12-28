@@ -33,6 +33,9 @@ internal static partial class Program
             Console.Error.WriteLine($"hz.exe not found at '{_hzPath}'.");
             return 2;
         }
+        if (FuzzMode.IsRequested(args))
+            return FuzzMode.Run(args, _hzPath);
+
         _root = Path.Combine(Path.GetTempPath(), "HelloZip.Cli.Tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
 
