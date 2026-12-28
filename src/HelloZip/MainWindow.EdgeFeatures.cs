@@ -578,7 +578,7 @@ public partial class MainWindow
         }
         catch (Exception exception)
         {
-            MessageDialog.Error(this, LocalizationService.F("Msg.DragExtractFailed", "拖出失败：{0}", exception.Message), LocalizationService.T("Msg.DragDropTitle", "拖放"));
+            MessageDialog.Error(DialogOwner, LocalizationService.F("Msg.DragExtractFailed", "拖出失败：{0}", exception.Message), LocalizationService.T("Msg.DragDropTitle", "拖放"));
         }
     }
 
@@ -827,7 +827,7 @@ public partial class MainWindow
             var committedLock = new object();
             var zoneFailures = 0;
             var progress = CreateEngineProgressWindow(
-                this, LocalizationService.T("Tool.PreparingTitle", "正在准备文件"), item.Name,
+                DialogOwner, LocalizationService.T("Tool.PreparingTitle", "正在准备文件"), item.Name,
                 ctx =>
                 {
                     using var archive = engine.OpenArchive(archivePath, passwordProvider, codePage);
@@ -870,16 +870,16 @@ public partial class MainWindow
                 !CredentialErrors.IsCredentialFailure(progress.ErrorHResult, progress.ErrorMessage, _sessionController.NeedsPassword))
             {
                 if (progress.ErrorMessage is not null)
-                    MessageDialog.Error(this, progress.ErrorMessage, LocalizationService.T("Tool.ExternalToolTitle", "外部工具"));
+                    MessageDialog.Error(DialogOwner, progress.ErrorMessage, LocalizationService.T("Tool.ExternalToolTitle", "外部工具"));
                 return null;
             }
             var retry = TextInputDialog.Prompt(
-                this, LocalizationService.T("Common.WrongPasswordTitle", "密码可能不正确"),
+                DialogOwner, LocalizationService.T("Common.WrongPasswordTitle", "密码可能不正确"),
                 LocalizationService.F("Tool.PrepareRetryPassword", "无法准备文件“{0}”：{1}\n\n请重新输入密码：", item.Name, progress.ErrorMessage),
                 isPassword: true);
             if (retry is null)
             {
-                MessageDialog.Error(this, progress.ErrorMessage, LocalizationService.T("Tool.ExternalToolTitle", "外部工具"));
+                MessageDialog.Error(DialogOwner, progress.ErrorMessage, LocalizationService.T("Tool.ExternalToolTitle", "外部工具"));
                 return null;
             }
             _sessionController.ArchivePassword = retry;
@@ -895,7 +895,7 @@ public partial class MainWindow
         var editor = _session.Settings.EditorPath;
         if (string.IsNullOrWhiteSpace(editor) || !File.Exists(editor))
         {
-            MessageDialog.Error(this, LocalizationService.T("Tool.EditorNotConfigured", "请先在“设置 → 工具与高级”中配置有效的编辑器路径。"), LocalizationService.T("Tool.EditorTitle", "外部编辑器"));
+            MessageDialog.Error(DialogOwner, LocalizationService.T("Tool.EditorNotConfigured", "请先在“设置 → 工具与高级”中配置有效的编辑器路径。"), LocalizationService.T("Tool.EditorTitle", "外部编辑器"));
             return;
         }
         var file = SelectedItems().FirstOrDefault(i => !i.IsDirectory);
@@ -904,7 +904,7 @@ public partial class MainWindow
         if (_sessionController.Mode == ViewMode.Archive)
         {
             var confirmed = MessageDialog.Confirm(
-                this,
+                DialogOwner,
                 LocalizationService.T(
                     "Tool.EditorArchiveReadOnlyConfirm",
                     "当前处于压缩包浏览模式：文件将被解压到临时目录供查看（临时副本，不是压缩包内文件）。\n\n在外部编辑器中做的修改不会写回压缩包，退出 HelloZip 后临时目录会被清理。\n\n是否仍要继续？"),
@@ -922,7 +922,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            MessageDialog.Error(this, LocalizationService.F("Tool.EditorLaunchFailed", "无法启动外部编辑器：{0}", ex.Message), LocalizationService.T("Tool.EditorTitle", "外部编辑器"));
+            MessageDialog.Error(DialogOwner, LocalizationService.F("Tool.EditorLaunchFailed", "无法启动外部编辑器：{0}", ex.Message), LocalizationService.T("Tool.EditorTitle", "外部编辑器"));
         }
     }
 
@@ -934,13 +934,13 @@ public partial class MainWindow
         var diff = _session.Settings.DiffPath;
         if (string.IsNullOrWhiteSpace(diff) || !File.Exists(diff))
         {
-            MessageDialog.Error(this, LocalizationService.T("Tool.DiffNotConfigured", "请先在“设置 → 工具与高级”中配置有效的文件比较工具路径。"), LocalizationService.T("Tool.DiffTitle", "文件比较"));
+            MessageDialog.Error(DialogOwner, LocalizationService.T("Tool.DiffNotConfigured", "请先在“设置 → 工具与高级”中配置有效的文件比较工具路径。"), LocalizationService.T("Tool.DiffTitle", "文件比较"));
             return;
         }
         var files = SelectedItems().Where(i => !i.IsDirectory).ToList();
         if (files.Count != 2)
         {
-            MessageDialog.Info(this, LocalizationService.T("Tool.DiffSelectTwo", "请同时选中两个文件后再执行比较。"), LocalizationService.T("Tool.DiffTitle", "文件比较"));
+            MessageDialog.Info(DialogOwner, LocalizationService.T("Tool.DiffSelectTwo", "请同时选中两个文件后再执行比较。"), LocalizationService.T("Tool.DiffTitle", "文件比较"));
             return;
         }
         var left = MaterializeForTool(files[0]);
@@ -953,7 +953,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            MessageDialog.Error(this, LocalizationService.F("Tool.DiffLaunchFailed", "无法启动文件比较工具：{0}", ex.Message), LocalizationService.T("Tool.DiffTitle", "文件比较"));
+            MessageDialog.Error(DialogOwner, LocalizationService.F("Tool.DiffLaunchFailed", "无法启动文件比较工具：{0}", ex.Message), LocalizationService.T("Tool.DiffTitle", "文件比较"));
         }
     }
 

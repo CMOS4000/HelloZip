@@ -108,6 +108,7 @@ internal static class Program
         Run("UI-05/06 main window stays inside 1366x768@150% work area without clipping", MainWindowWorkAreaConstraintBoundary);
         Run("main window placement restore/clamp and settings roundtrip", MainWindowPlacementRestoreAndClamp);
         Run("dialog owner minimization, unified ownership and work-area position clamp", DialogOwnerAndWorkAreaPositionClampBoundaries);
+        Run("window placement edge matrix and minimized dialog ownership (S13)", WindowPlacementEdgeMatrixAndMinimizedDialogOwnership);
         Run("Portable read-only folder falls back to temp profile and saves settings", PortableReadOnlyFallbackTempProfileAndSave);
         Run("Portable read-only fallback degrades to memory read-only and shows localized notice", PortableReadOnlyFallbackMemoryAndNotice);
         Run("Password book unreadable state, rebuild confirmation and settings summary", PasswordBookReadOnlyUiAndRebuild);
@@ -6497,6 +6498,198 @@ internal static class Program
             "DisplaySettingsChanged is subscribed and unsubscribed on close");
         Check(helper.Contains("GetDpiForMonitor(monitor, MdtEffectiveDpi", StringComparison.Ordinal),
             "work-area DPI prefers the target monitor instead of the window's stale DPI");
+    }
+
+    private static void WindowPlacementEdgeMatrixAndMinimizedDialogOwnership()
+    {
+        const double margin = WindowPlacementHelper.WorkAreaMargin;
+        static bool IsInside(WindowBounds bounds, Rect workArea, double margin)
+            => bounds.Left >= workArea.Left + margin - 0.001 &&
+               bounds.Top >= workArea.Top + margin - 0.001 &&
+               bounds.Left + bounds.Width <= workArea.Right - margin + 0.001 &&
+               bounds.Top + bounds.Height <= workArea.Bottom - margin + 0.001;
+        static bool IsTitleBarReachable(WindowBounds bounds, Rect workArea, double margin)
+            => IsInside(bounds, workArea, margin) &&
+               bounds.Top >= workArea.Top + margin - 0.001 &&
+               bounds.Left >= workArea.Left + margin - 0.001 &&
+               bounds.Top <= workArea.Bottom - margin + 0.001 &&
+               bounds.Left <= workArea.Right - margin + 0.001;
+
+        var primary = new Rect(0, 0, 1920, 1040);
+        var leftSecondary = new Rect(-1920, 40, 1920, 1000);
+        var negativeAreas = new[] { primary, leftSecondary };
+
+        // Negative-coordinate secondary monitor still connected: exact placement is preserved.
+        var negativeSaved = WindowPlacementHelper.Resolve(-1600, 120, 1000, 700, false, negativeAreas);
+        Check(negativeSaved.Left == -1600 && negativeSaved.Top == 120 &&
+              negativeSaved.Width == 1000 && negativeSaved.Height == 700,
+            "negative-coordinate secondary placement is preserved while connected");
+        Check(IsInside(negativeSaved, leftSecondary, margin) && IsTitleBarReachable(negativeSaved, leftSecondary, margin),
+            "negative-coordinate secondary window and title bar stay reachable");
+
+        // Negative edges clamp inside the left secondary monitor.
+        var negativeEdge = WindowPlacementHelper.Resolve(-2300, -80, 1000, 700, false, negativeAreas);
+        Check(negativeEdge.Left == -1920 + margin && negativeEdge.Top == 40 + margin,
+            "negative work-area left/top edges clamp to the secondary margin");
+        Check(IsInside(negativeEdge, leftSecondary, margin) && IsTitleBarReachable(negativeEdge, leftSecondary, margin),
+            "negative-edge placement keeps the title bar reachable");
+
+        // Saved rect straddles two monitors: the work area with the largest intersection wins even
+        // when it is not the first candidate in the list.
+        var secondary = new Rect(1920, 0, 1280, 984);
+        var straddle = WindowPlacementHelper.Resolve(1600, 100, 1000, 700, false, new[] { primary, secondary });
+        Equal(1936.0, straddle.Left, "largest-overlap secondary monitor is selected and clamped into it");
+        Check(IsInside(straddle, secondary, margin) && !IsInside(straddle, primary, 0),
+            "largest-overlap placement goes to the monitor with more overlap, not the first candidate");
+        var topMonitor = new Rect(0, -1080, 1920, 1040);
+        var verticalStraddle = WindowPlacementHelper.Resolve(100, -400, 900, 570, false, new[] { primary, topMonitor });
+        Equal(-626.0, verticalStraddle.Top, "largest vertical overlap selects the top monitor and clamps it inside");
+        Check(IsInside(verticalStraddle, topMonitor, margin) && IsTitleBarReachable(verticalStraddle, topMonitor, margin),
+            "top-monitor vertical overlap keeps the title bar reachable");
+
+        // Unplugged display with several remaining candidates: the nearest work area is chosen by
+        // edge distance, independent of candidate ordering.
+        var left = new Rect(-1920, 0, 1920, 1040);
+        var right = new Rect(1920, 0, 1280, 984);
+        var farLeftWindow = WindowPlacementHelper.Resolve(-3400, 100, 900, 600, false, new[] { right, primary, left });
+        Check(IsInside(farLeftWindow, left, margin) && farLeftWindow.Left == -1920 + margin,
+            "unplugged display with three candidates selects the nearest negative-coordinate monitor (third in list)");
+        var farRightWindow = WindowPlacementHelper.Resolve(3300, 100, 900, 570, false, new[] { left, topMonitor, primary });
+        Equal(1004.0, farRightWindow.Left, "unplugged display with three candidates selects the nearest primary monitor (third in list)");
+        Equal(100.0, farRightWindow.Top, "nearest primary placement preserves the saved top when it fits");
+        Check(IsInside(farRightWindow, primary, margin) && IsTitleBarReachable(farRightWindow, primary, margin),
+            "nearest-candidate placement keeps the title bar reachable");
+
+        // Small work area: clamp dimensions and maximize flag, keeping the entire title bar inside.
+        var small = new Rect(0, 0, 853, 440);
+        var smallMaximized = WindowPlacementHelper.Resolve(100, 100, 900, 570, true, new[] { small });
+        Equal(853 - 2 * margin, smallMaximized.Width, "small work area constrains the restored width");
+        Equal(440 - 2 * margin, smallMaximized.Height, "small work area constrains the restored height");
+        Check(smallMaximized.IsMaximized, "maximized restart flag is preserved when clamped into a small work area");
+        Check(IsInside(smallMaximized, small, margin) && IsTitleBarReachable(smallMaximized, small, margin),
+            "small maximized restore keeps the title bar reachable");
+        var smallNegative = new Rect(-853, -440, 853, 440);
+        var smallNegativeResolved = WindowPlacementHelper.Resolve(-100, -100, 900, 570, false, new[] { smallNegative });
+        Check(IsInside(smallNegativeResolved, smallNegative, margin) &&
+              IsTitleBarReachable(smallNegativeResolved, smallNegative, margin),
+            "small negative-origin work area keeps the title bar reachable");
+
+        // Minimized close must not overwrite the previously saved placement.
+        Check(WindowPlacementHelper.ShouldPersistPlacement(false, true, WindowState.Normal),
+            "visible normal window may persist placement");
+        Check(WindowPlacementHelper.ShouldPersistPlacement(false, true, WindowState.Maximized),
+            "visible maximized window may persist placement");
+        Check(!WindowPlacementHelper.ShouldPersistPlacement(false, true, WindowState.Minimized),
+            "minimized close must not overwrite the saved placement");
+        Check(!WindowPlacementHelper.ShouldPersistPlacement(false, false, WindowState.Normal),
+            "hidden window must not overwrite the saved placement");
+        Check(!WindowPlacementHelper.ShouldPersistPlacement(true, true, WindowState.Normal),
+            "headless/test window must not overwrite the saved placement");
+
+        // Actual MainWindow restore constructor applies a seeded maximized placement, and a
+        // minimized/hidden save attempt preserves the original settings.
+        EnsureWpfApplication();
+        var workAreas = WindowAppearanceHelper.GetWorkAreasInDips();
+        Check(workAreas.Count > 0, "test host exposes at least one work area for the main-window restore check");
+        if (workAreas.Count > 0)
+        {
+            var hostWorkArea = workAreas[0];
+            var seedLeft = hostWorkArea.Left + 24;
+            var seedTop = hostWorkArea.Top + 24;
+            const double seedWidth = 870;
+            const double seedHeight = 550;
+            var expected = WindowPlacementHelper.Resolve(
+                seedLeft, seedTop, seedWidth, seedHeight, true, workAreas);
+            var backend = new InMemoryRegistryBackend();
+            var store = new SettingsStore(backend);
+            var seed = store.Load();
+            seed.MainWindowLeft = seedLeft;
+            seed.MainWindowTop = seedTop;
+            seed.MainWindowWidth = seedWidth;
+            seed.MainWindowHeight = seedHeight;
+            seed.MainWindowIsMaximized = true;
+            Check(store.Save(seed), "maximized placement seed saves");
+            using (var session = new AppSession(backend))
+            {
+                var window = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
+                try
+                {
+                    Check(window.WindowStartupLocation == WindowStartupLocation.Manual,
+                        "restored main window uses manual placement");
+                    Equal(expected.Left, window.Left, "main window restores resolved left");
+                    Equal(expected.Top, window.Top, "main window restores resolved top");
+                    Equal(expected.Width, window.Width, "main window restores resolved width");
+                    Equal(expected.Height, window.Height, "main window restores resolved height");
+                    Equal(WindowState.Maximized, window.WindowState,
+                        "maximized restart sets WindowState after restoring normal bounds");
+                    window.Left = 17;
+                    window.Top = 19;
+                    window.Width = 765;
+                    window.Height = 505;
+                    window.WindowState = WindowState.Minimized;
+                    typeof(MainWindow)
+                        .GetMethod("SavePersistedWindowPlacement", BindingFlags.NonPublic | BindingFlags.Instance)!
+                        .Invoke(window, null);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+            var persisted = new SettingsStore(backend).Load();
+            Equal(seedLeft, persisted.MainWindowLeft, "minimized exit preserves original left");
+            Equal(seedTop, persisted.MainWindowTop, "minimized exit preserves original top");
+            Equal(seedWidth, persisted.MainWindowWidth, "minimized exit preserves original width");
+            Equal(seedHeight, persisted.MainWindowHeight, "minimized exit preserves original height");
+            Check(persisted.MainWindowIsMaximized, "minimized exit preserves the original maximized flag");
+        }
+
+        // Actual owner helper behavior on unshown windows: hidden/minimized owners are not attached
+        // and the dialog stays reachable, standalone and centered.
+        Check(!WindowAppearanceHelper.IsValidDialogOwner(true, WindowState.Minimized),
+            "minimized main window is rejected as a dialog owner");
+        using (var dialogSession = new AppSession(new InMemoryRegistryBackend()))
+        {
+            var owner = new Window { Width = 400, Height = 300, WindowState = WindowState.Minimized };
+            var dialog = new SettingsWindow(null!, dialogSession);
+            try
+            {
+                WindowAppearanceHelper.ApplyDialogOwner(dialog, owner);
+                Check(dialog.Owner is null, "minimized/hidden owner is never attached to the dialog");
+                Check(dialog.ShowInTaskbar, "dialog with a minimized/hidden owner stays reachable in the taskbar");
+                Equal(WindowStartupLocation.CenterScreen, dialog.WindowStartupLocation,
+                    "dialog with a minimized/hidden owner centers as a standalone window");
+                WindowAppearanceHelper.ApplyDialogOwner(dialog, null);
+                Check(dialog.Owner is null && dialog.ShowInTaskbar,
+                    "null owner keeps the dialog standalone");
+            }
+            finally
+            {
+                dialog.Close();
+                owner.Close();
+            }
+        }
+
+        // Every non-selftest MainWindow dialog/prompt/progress call honors DialogOwner instead of
+        // bypassing it with the main window instance.
+        foreach (var file in new[] { "MainWindow.xaml.cs", "MainWindow.Commands.cs", "MainWindow.EdgeFeatures.cs" })
+        {
+            var code = Read("src", "HelloZip", file);
+            Check(!System.Text.RegularExpressions.Regex.IsMatch(
+                    code, @"MessageDialog\.(?:Info|Error|Confirm)\(\s*this\b"),
+                file + " must not pass this as a MessageDialog owner");
+            Check(!System.Text.RegularExpressions.Regex.IsMatch(
+                    code, @"new\s+\w+Window\(\s*this\b"),
+                file + " must not pass this as a WPF dialog owner");
+            Check(!System.Text.RegularExpressions.Regex.IsMatch(
+                    code, @"(?:ShowDialog|TextInputDialog\.Prompt|CreateLocalProgressWindow|CreateEngineProgressWindow)\(\s*this\b"),
+                file + " must not pass this to a dialog/prompt/progress owner call");
+        }
+        var mainCode = Read("src", "HelloZip", "MainWindow.xaml.cs");
+        Check(mainCode.Contains(
+                "WindowPlacementHelper.ShouldPersistPlacement(TestUiMode, IsVisible, WindowState)",
+                StringComparison.Ordinal),
+            "MainWindow save path uses WindowPlacementHelper.ShouldPersistPlacement");
     }
 
     private static void PortableReadOnlyFallbackTempProfileAndSave()

@@ -34,6 +34,13 @@ public static class WindowPlacementHelper
            width > 0 && height > 0;
 
     /// <summary>
+    /// True when closing should persist the window placement. Hidden/headless/test windows and
+    /// minimized windows have no meaningful restore bounds, so the previous placement is kept.
+    /// </summary>
+    public static bool ShouldPersistPlacement(bool testUiMode, bool isVisible, WindowState windowState)
+        => !testUiMode && isVisible && windowState != WindowState.Minimized;
+
+    /// <summary>
     /// Resolves the saved main-window placement against the currently available work areas.
     /// A saved window keeps its size/maximized state when possible, is clamped into the work area
     /// with the largest overlap (or the nearest work area after a secondary display was removed),

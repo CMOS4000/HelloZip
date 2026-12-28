@@ -427,7 +427,7 @@ public partial class MainWindow : Window, IDisposable
             Dispatcher.BeginInvoke(() =>
             {
                 MessageDialog.Error(
-                    this,
+                    DialogOwner,
                     _session.EngineError ?? LocalizationService.T("Common.EngineLoadFailed", "无法加载 7z.dll 引擎。"),
                     LocalizationService.T("Common.EngineTitle", "HelloZip 引擎"));
             });
@@ -481,7 +481,7 @@ public partial class MainWindow : Window, IDisposable
     {
         // Hidden/headless/test windows and minimized windows have no meaningful restore bounds;
         // keep the previous placement instead of overwriting it with transient coordinates.
-        if (TestUiMode || !IsVisible || WindowState == WindowState.Minimized)
+        if (!WindowPlacementHelper.ShouldPersistPlacement(TestUiMode, IsVisible, WindowState))
             return;
         Rect bounds;
         if (WindowState == WindowState.Maximized)
@@ -2067,7 +2067,7 @@ public partial class MainWindow : Window, IDisposable
         }
         catch (Exception exception)
         {
-            MessageDialog.Error(this, LocalizationService.F("Msg.OpenFileFailed", "无法打开文件：{0}", exception.Message), LocalizationService.T("Msg.OpenFileTitle", "打开文件"));
+            MessageDialog.Error(DialogOwner, LocalizationService.F("Msg.OpenFileFailed", "无法打开文件：{0}", exception.Message), LocalizationService.T("Msg.OpenFileTitle", "打开文件"));
         }
     }
 
@@ -2214,7 +2214,7 @@ public partial class MainWindow : Window, IDisposable
         if (workItems.Count > 0)
         {
             var progress = CreateLocalProgressWindow(
-                this,
+                DialogOwner,
                 LocalizationService.T("Msg.DragDropTitle", "拖放"),
                 currentDirectory,
                 ctx =>
@@ -2248,7 +2248,7 @@ public partial class MainWindow : Window, IDisposable
         }
         _ = LoadFileSystemAsync(currentDirectory);
         if (failed.Count > 0)
-            MessageDialog.Error(this, LocalizationService.F("Msg.DragFailed", "部分项目无法拖入：\n{0}", string.Join("\n", failed)), LocalizationService.T("Msg.DragDropTitle", "拖放"));
+            MessageDialog.Error(DialogOwner, LocalizationService.F("Msg.DragFailed", "部分项目无法拖入：\n{0}", string.Join("\n", failed)), LocalizationService.T("Msg.DragDropTitle", "拖放"));
     }
 
     private async void EncodingMenuItem_Click(object sender, RoutedEventArgs e)
@@ -2309,7 +2309,7 @@ public partial class MainWindow : Window, IDisposable
         {
             if (_sessionController.ArchiveCodePage != 0)
             {
-                MessageDialog.Info(this,
+                MessageDialog.Info(DialogOwner,
                     LocalizationService.T(
                         "Cmd.MutateLegacyEncodingUnsupported",
                         "当前压缩包使用自定义文件名编码打开，暂不支持直接修改；请先以“自动”编码重新打开，或解压后再修改。"),
@@ -2317,7 +2317,7 @@ public partial class MainWindow : Window, IDisposable
                 return;
             }
             if (MessageDialog.Confirm(
-                    this,
+                    DialogOwner,
                     LocalizationService.F("Msg.DragAppendConfirm", "是否将拖入的 {0} 个项目追加到当前压缩包？", paths.Count),
                     LocalizationService.T("Msg.DragAppendTitle", "追加到压缩包"),
                     LocalizationService.T("Common.Add", "添加")))
@@ -2338,7 +2338,7 @@ public partial class MainWindow : Window, IDisposable
         }
         else
         {
-            MessageDialog.Info(this, LocalizationService.T("Msg.DragAppendUnsupported", "当前压缩包不支持直接追加（仅 7z/zip 支持；分卷、SFX 或只读压缩包不可修改），或可拖入另一个压缩包切换查看。"), "HelloZip");
+            MessageDialog.Info(DialogOwner, LocalizationService.T("Msg.DragAppendUnsupported", "当前压缩包不支持直接追加（仅 7z/zip 支持；分卷、SFX 或只读压缩包不可修改），或可拖入另一个压缩包切换查看。"), "HelloZip");
         }
     }
 
