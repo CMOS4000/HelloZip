@@ -20,13 +20,109 @@ internal static class FuzzMode
     {
         var seconds = Math.Max(1, GetInt(args, "--seconds", 10));
         var seed = GetInt(args, "--seed", 20261228);
-        var workDir = GetOption(args, "--work-dir") ?? Path.Combine(Path.GetTempPath(), "HelloZip.Fuzz", "core-" + seed);
-        Directory.CreateDirectory(workDir);
-        var protocolSeconds = Math.Max(1, seconds / 2);
-        var docsSeconds = Math.Max(1, seconds - protocolSeconds);
-        var anomalies = RunProtocolFuzz(workDir, seed ^ 0x0F05, protocolSeconds);
-        anomalies += RunCoreDocsFuzz(workDir, seed ^ 0x0F06, docsSeconds);
-        return anomalies == 0 ? 0 : 1;
+        var (workDir, selfCreated, parentDir, parentCreated) = PrepareWorkDirectory(args, seed, "core");
+        var succeeded = false;
+        try
+        {
+            var protocolSeconds = Math.Max(1, seconds / 2);
+            var docsSeconds = Math.Max(1, seconds - protocolSeconds);
+            var anomalies = RunProtocolFuzz(workDir, seed ^ 0x0F05, protocolSeconds);
+            anomalies += RunCoreDocsFuzz(workDir, seed ^ 0x0F06, docsSeconds);
+            succeeded = anomalies == 0;
+            return anomalies == 0 ? 0 : 1;
+        }
+        finally
+        {
+            CleanupOwnedWorkDirectory(workDir, selfCreated, parentDir, parentCreated, succeeded);
+        }
+    }
+
+    private static (string WorkDir, bool SelfCreated, string? ParentDir, bool ParentCreated) PrepareWorkDirectory(
+        string[] args, int seed, string stage)
+    {
+        var explicitWorkDir = GetOption(args, "--work-dir");
+        if (explicitWorkDir is not null)
+        {
+            // Caller-owned directory: the runner never deletes it.
+            Directory.CreateDirectory(explicitWorkDir);
+            return (explicitWorkDir, false, null, false);
+        }
+
+        var parentDir = Path.Combine(Path.GetTempPath(), "HelloZip.Fuzz");
+        var parentExisted = Directory.Exists(parentDir);
+        Directory.CreateDirectory(parentDir);
+        var workDir = Path.Combine(parentDir, stage + "-" + seed);
+        var selfCreated = false;
+        if (!Directory.Exists(workDir))
+        {
+            // Claim the default directory atomically: create a unique sibling and rename it onto the
+            // final name. The rename fails if another process created the same default path first,
+            // so pre-existing or concurrent foreign directories are never treated as ours.
+            var staging = workDir + ".create-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                Directory.CreateDirectory(staging);
+                try
+                {
+                    Directory.Move(staging, workDir);
+                    selfCreated = true;
+                }
+                catch (IOException)
+                {
+                    // Someone else owns this default directory; leave it untouched.
+                }
+            }
+            finally
+            {
+                TryRemoveDirectory(staging);
+            }
+            if (!Directory.Exists(workDir))
+                Directory.CreateDirectory(workDir);
+        }
+        return (workDir, selfCreated, parentDir, !parentExisted);
+    }
+
+    private static void CleanupOwnedWorkDirectory(
+        string workDir, bool selfCreated, string? parentDir, bool parentCreated, bool succeeded)
+    {
+        if (!selfCreated) return;
+        if (!succeeded)
+        {
+            // Keep findings as failure evidence.
+            Console.WriteLine($"FUZZ_WORKDIR retained={workDir}");
+            return;
+        }
+        if (!TryRemoveDirectory(workDir)) return;
+        if (parentCreated && parentDir is not null)
+        {
+            try
+            {
+                if (Directory.Exists(parentDir) && !Directory.EnumerateFileSystemEntries(parentDir).Any())
+                    Directory.Delete(parentDir);
+            }
+            catch
+            {
+                // Best-effort parent cleanup; an unrelated entry keeps the parent alive.
+            }
+        }
+    }
+
+    private static bool TryRemoveDirectory(string path)
+    {
+        try
+        {
+            if (!Directory.Exists(path)) return true;
+            foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+            {
+                try { File.SetAttributes(file, FileAttributes.Normal); } catch { }
+            }
+            Directory.Delete(path, recursive: true);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static int RunProtocolFuzz(string workDir, int seed, int seconds)

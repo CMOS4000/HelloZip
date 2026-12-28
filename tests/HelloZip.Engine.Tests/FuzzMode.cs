@@ -17,17 +17,114 @@ internal static class FuzzMode
     {
         var seconds = GetInt(args, "--seconds", 10);
         var seed = GetInt(args, "--seed", 20261228);
-        var workDir = GetOption(args, "--work-dir") ?? Path.Combine(Path.GetTempPath(), "HelloZip.Fuzz", "engine-" + seed);
         if (seconds < 1) seconds = 1;
-        Directory.CreateDirectory(workDir);
-        var findings = Path.Combine(workDir, "findings");
-        var pathSeconds = Math.Max(1, seconds / 2);
-        var optionSeconds = Math.Max(1, seconds - pathSeconds);
-        var totalAnomalies = 0;
-        using var engine = Hz.ArchiveEngineFactory.CreateInProcess(enginePath, officialPath);
-        totalAnomalies += RunPathFuzz(engine, workDir, findings, seed ^ 0x51A7, pathSeconds);
-        totalAnomalies += RunOptionFuzz(engine, workDir, findings, seed ^ 0x0F71, optionSeconds);
-        return totalAnomalies == 0 ? 0 : 1;
+        var (workDir, selfCreated, parentDir, parentCreated) = PrepareWorkDirectory(args, seed, "engine");
+        var succeeded = false;
+        try
+        {
+            var findings = Path.Combine(workDir, "findings");
+            var pathSeconds = Math.Max(1, seconds / 2);
+            var optionSeconds = Math.Max(1, seconds - pathSeconds);
+            var totalAnomalies = 0;
+            using var engine = Hz.ArchiveEngineFactory.CreateInProcess(enginePath, officialPath);
+            totalAnomalies += RunPathFuzz(engine, workDir, findings, seed ^ 0x51A7, pathSeconds);
+            totalAnomalies += RunOptionFuzz(engine, workDir, findings, seed ^ 0x0F71, optionSeconds);
+            succeeded = totalAnomalies == 0;
+            return totalAnomalies == 0 ? 0 : 1;
+        }
+        finally
+        {
+            CleanupOwnedWorkDirectory(workDir, selfCreated, parentDir, parentCreated, succeeded);
+        }
+    }
+
+    private static (string WorkDir, bool SelfCreated, string? ParentDir, bool ParentCreated) PrepareWorkDirectory(
+        string[] args, int seed, string stage)
+    {
+        var explicitWorkDir = GetOption(args, "--work-dir");
+        if (explicitWorkDir is not null)
+        {
+            // Caller-owned directory: the runner never deletes it.
+            Directory.CreateDirectory(explicitWorkDir);
+            return (explicitWorkDir, false, null, false);
+        }
+
+        var parentDir = Path.Combine(Path.GetTempPath(), "HelloZip.Fuzz");
+        var parentExisted = Directory.Exists(parentDir);
+        Directory.CreateDirectory(parentDir);
+        var workDir = Path.Combine(parentDir, stage + "-" + seed);
+        var selfCreated = false;
+        if (!Directory.Exists(workDir))
+        {
+            // Claim the default directory atomically: create a unique sibling and rename it onto the
+            // final name. The rename fails if another process created the same default path first,
+            // so pre-existing or concurrent foreign directories are never treated as ours.
+            var staging = workDir + ".create-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                Directory.CreateDirectory(staging);
+                try
+                {
+                    Directory.Move(staging, workDir);
+                    selfCreated = true;
+                }
+                catch (IOException)
+                {
+                    // Someone else owns this default directory; leave it untouched.
+                }
+            }
+            finally
+            {
+                TryRemoveDirectory(staging);
+            }
+            if (!Directory.Exists(workDir))
+                Directory.CreateDirectory(workDir);
+        }
+        return (workDir, selfCreated, parentDir, !parentExisted);
+    }
+
+    private static void CleanupOwnedWorkDirectory(
+        string workDir, bool selfCreated, string? parentDir, bool parentCreated, bool succeeded)
+    {
+        if (!selfCreated) return;
+        if (!succeeded)
+        {
+            // Keep findings as failure evidence.
+            Console.WriteLine($"FUZZ_WORKDIR retained={workDir}");
+            return;
+        }
+        if (!TryRemoveDirectory(workDir)) return;
+        if (parentCreated && parentDir is not null)
+        {
+            try
+            {
+                if (Directory.Exists(parentDir) && !Directory.EnumerateFileSystemEntries(parentDir).Any())
+                    Directory.Delete(parentDir);
+            }
+            catch
+            {
+                // Best-effort parent cleanup; an unrelated entry keeps the parent alive.
+            }
+        }
+    }
+
+    private static bool TryRemoveDirectory(string path)
+    {
+        try
+        {
+            var extended = TestContext.Extended(path);
+            if (!Directory.Exists(extended)) return true;
+            foreach (var file in Directory.EnumerateFiles(extended, "*", SearchOption.AllDirectories))
+            {
+                try { File.SetAttributes(file, FileAttributes.Normal); } catch { }
+            }
+            Directory.Delete(extended, recursive: true);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static int RunPathFuzz(Hz.IArchiveEngine engine, string workDir, string findings, int seed, int seconds)
