@@ -6896,6 +6896,15 @@ internal static class Program
             confirms.Add((message, title));
             return confirmResult;
         };
+        static int Occurrences(string text, string value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return 0;
+            var count = 0;
+            for (var index = 0; (index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0; index += value.Length)
+                count++;
+            return count;
+        }
         try
         {
             var backend = new InMemoryRegistryBackend();
@@ -6936,6 +6945,8 @@ internal static class Program
                 Equal(1, errors.Count, "saving a read-only book reports the save failure");
                 Check(errors[0].Message.Contains(session.PasswordBook.ProtectedLoadError ?? "\0", StringComparison.Ordinal),
                     "save failure includes the real read-only reason: " + errors[0].Message);
+                Equal(1, Occurrences(errors[0].Message, session.PasswordBook.ProtectedLoadError ?? "\0"),
+                    "decrypt-failure save error includes the reason exactly once");
                 Equal(oldCipher, backend.GetString("Software\\HelloZip\\PasswordBook", "EntriesProtected"),
                     "failed read-only save leaves the original ciphertext untouched");
                 errors.Clear();
@@ -6966,7 +6977,6 @@ internal static class Program
             finally
             {
                 window.Close();
-                ResetFlowTestHooks();
             }
 
             // Read failure (not decrypt failure): the backend cannot read the value. Load returns
@@ -6999,11 +7009,58 @@ internal static class Program
                       !banner.Contains("只显示旧版明文", StringComparison.Ordinal) &&
                       banner.Contains("simulated read failure", StringComparison.Ordinal),
                     "read-failure banner uses read-failure wording and includes the backend reason: " + banner);
+                var readLegacyBefore = readFailInner.GetString("Software\\HelloZip\\PasswordBook", "Entries");
+                Check(!string.IsNullOrEmpty(readLegacyBefore), "read-failure fixture keeps its original legacy record");
+                var errorsBeforeReadOk = errors.Count;
+                readFailWindow.OkButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Equal(errorsBeforeReadOk + 1, errors.Count, "OK on a read-failure book reports the save failure once");
+                var readReason = readFailSession.PasswordBook.ProtectedLoadError ?? "\0";
+                Check(errors[^1].Message.Contains(readReason, StringComparison.Ordinal) &&
+                      Occurrences(errors[^1].Message, readReason) == 1,
+                    "read-failure save error includes the read reason exactly once");
+                Equal(readLegacyBefore, readFailInner.GetString("Software\\HelloZip\\PasswordBook", "Entries"),
+                    "read-failure OK click leaves the original record untouched");
+                Check(!errors.Skip(errorsBeforeReadOk).Any(error =>
+                        error.Message.Contains("legacy-secret", StringComparison.Ordinal) ||
+                        error.Title.Contains("legacy-secret", StringComparison.Ordinal)),
+                    "read-failure dialog must not echo stored entry passwords");
+                Check(readFailWindow.ReadOnlyBanner.Visibility == Visibility.Visible,
+                    "failed read-only OK keeps the banner visible");
             }
             finally
             {
                 readFailWindow.Close();
-                ResetFlowTestHooks();
+            }
+
+            // Save failure on a readable book: backend refuses writes, original protected value remains.
+            var saveFailInner = new InMemoryRegistryBackend();
+            var seedStore = new PasswordBookStore(saveFailInner);
+            Check(seedStore.Save([new PasswordEntry("fictional-site", "fictional-password-77")]),
+                "fictional password book seed saves for the save-failure fixture");
+            var originalProtected = saveFailInner.GetString("Software\\HelloZip\\PasswordBook", "EntriesProtected");
+            Check(!string.IsNullOrEmpty(originalProtected), "seed protected record exists");
+            using var saveFailSession = new AppSession(new SimulatedReadOnlyRegistryBackend(saveFailInner));
+            Check(!saveFailSession.PasswordBook.ProtectedLoadFailed,
+                "readable password book loads before the simulated write failure");
+            var saveFailWindow = new PasswordBookWindow(null!, saveFailSession);
+            try
+            {
+                var saveErrorsBefore = errors.Count;
+                saveFailWindow.OkButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Equal(saveErrorsBefore + 1, errors.Count, "save failure reports one error");
+                Check(errors[^1].Message.Contains("simulated read-only profile", StringComparison.Ordinal) &&
+                      Occurrences(errors[^1].Message, "simulated read-only profile") == 1,
+                    "save failure includes the backend reason exactly once");
+                Equal(originalProtected, saveFailInner.GetString("Software\\HelloZip\\PasswordBook", "EntriesProtected"),
+                    "failed save leaves the original protected record untouched");
+                Check(!errors.Skip(saveErrorsBefore).Any(error =>
+                        error.Message.Contains("fictional-password-77", StringComparison.Ordinal) ||
+                        error.Title.Contains("fictional-password-77", StringComparison.Ordinal)),
+                    "save failure dialog must not echo entry passwords");
+            }
+            finally
+            {
+                saveFailWindow.Close();
             }
         }
         finally
@@ -7018,7 +7075,8 @@ internal static class Program
         EnsureWpfApplication();
         var previousContext = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
-        MessageDialog.ErrorSink = (_, _) => { };
+        var dialogErrors = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => dialogErrors.Add((message, title));
         MessageDialog.InfoSink = (_, _) => { };
         var root = CreateTestRoot("password-dialog-clear");
         try
@@ -7035,6 +7093,7 @@ internal static class Program
                 Equal(secret, entryDialog.PasswordPlain.Text, "showing the password copies it once to the visible box");
                 entryDialog.ShowPasswordCheck.IsChecked = false;
                 Check(entryDialog.PasswordPlain.Text.Length == 0, "hiding the password clears the plain-text box");
+                Equal(secret, entryDialog.PasswordInput.Password, "hiding keeps the masked password after clearing plaintext");
             }
             finally
             {
@@ -7050,6 +7109,11 @@ internal static class Program
             {
                 Equal(secret, extractWindow.PasswordInput.Password, "extract window receives the initial password in the masked box");
                 Equal(string.Empty, extractWindow.PasswordPlain.Text, "extract window hidden plain-text box is not mirrored");
+                extractWindow.ShowPasswordCheck.IsChecked = true;
+                Equal(secret, extractWindow.PasswordPlain.Text, "extract window showing mirrors the masked password");
+                extractWindow.ShowPasswordCheck.IsChecked = false;
+                Check(extractWindow.PasswordPlain.Text.Length == 0, "extract window hiding clears the plain-text box");
+                Equal(secret, extractWindow.PasswordInput.Password, "extract window hiding keeps the masked password");
             }
             finally
             {
@@ -7070,6 +7134,7 @@ internal static class Program
                 Equal(secret, createWindow.PasswordPlain.Text, "showing the password mirrors the visible box");
                 createWindow.ShowPasswordCheck.IsChecked = false;
                 Check(createWindow.PasswordPlain.Text.Length == 0, "hiding the password clears the plain-text box");
+                Equal(secret, createWindow.PasswordInput.Password, "hiding keeps the masked password in create window");
             }
             finally
             {
@@ -7077,6 +7142,41 @@ internal static class Program
             }
             Check(createWindow.PasswordInput.Password.Length == 0 && createWindow.PasswordPlain.Text.Length == 0,
                 "closing CreateArchiveWindow clears both password controls");
+
+            // Focus transfer policy: only the editor that actually held keyboard focus moves;
+            // focus on other controls is never stolen when toggling visibility.
+            Check(PasswordRevealFocus.ShouldTransfer(true, true, false), "show moves focus from focused masked editor");
+            Check(!PasswordRevealFocus.ShouldTransfer(true, false, false), "show keeps focus outside when masked editor unfocused");
+            Check(!PasswordRevealFocus.ShouldTransfer(true, false, true), "show ignores stale plaintext focus");
+            Check(PasswordRevealFocus.ShouldTransfer(false, false, true), "hide moves focus from focused plaintext editor");
+            Check(!PasswordRevealFocus.ShouldTransfer(false, false, false), "hide keeps focus outside when plaintext editor unfocused");
+            Check(!PasswordRevealFocus.ShouldTransfer(false, true, false), "hide ignores masked focus");
+            Check(!ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, entryDialog.PasswordPlain) &&
+                  !ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, entryDialog.PasswordInput) &&
+                  !ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, extractWindow.PasswordPlain) &&
+                  !ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, extractWindow.PasswordInput) &&
+                  !ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, createWindow.PasswordPlain) &&
+                  !ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, createWindow.PasswordInput),
+                "unfocused unshown dialogs do not acquire keyboard focus on toggle");
+            Check(dialogErrors.Count == 0, "password toggle test emits no error dialog");
+            Check(dialogErrors.All(error =>
+                    !error.Message.Contains(secret, StringComparison.Ordinal) &&
+                    !error.Title.Contains(secret, StringComparison.Ordinal)),
+                "password dialog errors never echo input content");
+
+            var repoRoot = FindRepoRoot();
+            foreach (var fileName in new[] { "PasswordEntryDialog.xaml.cs", "CreateArchiveWindow.xaml.cs", "ExtractWindow.xaml.cs" })
+            {
+                var code = File.ReadAllText(Path.Combine(repoRoot, "src", "HelloZip", "Windows", fileName));
+                var start = code.IndexOf("private void ShowPassword_Changed", StringComparison.Ordinal);
+                Check(start >= 0, fileName + " defines ShowPassword_Changed");
+                var next = code.IndexOf("private void ", start + 10, StringComparison.Ordinal);
+                var handler = next > start ? code[start..next] : code[start..];
+                Check(handler.Contains("PasswordRevealFocus.ShouldTransfer(", StringComparison.Ordinal) &&
+                      handler.Contains("IsKeyboardFocusWithin", StringComparison.Ordinal) &&
+                      handler.Contains("if (transferFocus)", StringComparison.Ordinal),
+                    fileName + " must transfer focus only when the previous editor held keyboard focus");
+            }
         }
         finally
         {

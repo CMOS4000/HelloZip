@@ -192,8 +192,11 @@ public partial class ExtractWindow : Window
     {
         if (PasswordPlain is null || PasswordInput is null)
             return;
+        var show = ShowPasswordCheck.IsChecked == true;
+        var transferFocus = PasswordRevealFocus.ShouldTransfer(
+            show, PasswordInput.IsKeyboardFocusWithin, PasswordPlain.IsKeyboardFocusWithin);
         _updatingPassword = true;
-        if (ShowPasswordCheck.IsChecked == true)
+        if (show)
         {
             PasswordPlain.Text = PasswordInput.Password;
             PasswordPlain.Visibility = Visibility.Visible;
@@ -207,6 +210,13 @@ public partial class ExtractWindow : Window
             PasswordPlain.Visibility = Visibility.Collapsed;
         }
         _updatingPassword = false;
+        if (transferFocus)
+        {
+            if (show)
+                PasswordPlain.Focus();
+            else
+                PasswordInput.Focus();
+        }
     }
 
     private void SplitDestCheck_Changed(object sender, RoutedEventArgs e)

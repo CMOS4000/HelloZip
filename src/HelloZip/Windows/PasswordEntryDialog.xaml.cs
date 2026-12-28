@@ -63,8 +63,11 @@ public partial class PasswordEntryDialog : Window
     private void ShowPassword_Changed(object sender, RoutedEventArgs e)
     {
         if (PasswordPlain is null || PasswordInput is null) return;
+        var show = ShowPasswordCheck.IsChecked == true;
+        var transferFocus = PasswordRevealFocus.ShouldTransfer(
+            show, PasswordInput.IsKeyboardFocusWithin, PasswordPlain.IsKeyboardFocusWithin);
         _updating = true;
-        if (ShowPasswordCheck.IsChecked == true)
+        if (show)
         {
             PasswordPlain.Text = PasswordInput.Password;
             PasswordPlain.Visibility = Visibility.Visible;
@@ -78,6 +81,13 @@ public partial class PasswordEntryDialog : Window
             PasswordPlain.Visibility = Visibility.Collapsed;
         }
         _updating = false;
+        if (transferFocus)
+        {
+            if (show)
+                PasswordPlain.Focus();
+            else
+                PasswordInput.Focus();
+        }
     }
 
     private void Save_Click(object sender, RoutedEventArgs e)
@@ -92,4 +102,12 @@ public partial class PasswordEntryDialog : Window
         Result = new PasswordEntry(name, password);
         DialogResult = true;
     }
+}
+
+internal static class PasswordRevealFocus
+{
+    // Move focus between the masked and visible editors only when the editor being hidden
+    // actually held keyboard focus; never steal focus from another control.
+    public static bool ShouldTransfer(bool showingPlaintext, bool maskedEditorHadFocus, bool plainEditorHadFocus)
+        => showingPlaintext ? maskedEditorHadFocus : plainEditorHadFocus;
 }

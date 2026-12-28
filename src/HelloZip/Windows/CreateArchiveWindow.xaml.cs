@@ -737,6 +737,8 @@ public partial class CreateArchiveWindow : Window
         if (PasswordPlain is null || PasswordInput is null)
             return;
         var show = ShowPasswordCheck.IsChecked == true;
+        var transferFocus = PasswordRevealFocus.ShouldTransfer(
+            show, PasswordInput.IsKeyboardFocusWithin, PasswordPlain.IsKeyboardFocusWithin);
         _updatingPassword = true;
         if (show)
         {
@@ -752,6 +754,13 @@ public partial class CreateArchiveWindow : Window
             PasswordInput.Visibility = Visibility.Visible;
         }
         _updatingPassword = false;
+        if (transferFocus)
+        {
+            if (show)
+                PasswordPlain.Focus();
+            else
+                PasswordInput.Focus();
+        }
         if (!_initializing)
             UpdateOptionsUi();
     }
