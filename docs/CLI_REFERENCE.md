@@ -1,6 +1,6 @@
 # HelloZip 命令行工具 `hz.exe` 用户手册
 
-适用范围：HelloZip `0.1.4`（源码与预构建包中的 `hz.exe`）。`hz.exe` 不依赖 WPF：归档解析、校验、解压、创建与改写通过隔离的 `HelloZip.Worker.exe` 调用双 7-Zip 原生引擎；`h` 与 `combine` 由 Core 托管代码在 CLI 进程内完成；`diag`、`help`、`version` 不启动 Worker（`diag` 只直接读取 `engine\` 下 DLL 计算 SHA-256，DLL 缺失时对应字段显示 `(missing)` 但仍退出 `0`）。
+适用范围：HelloZip `0.2.0`（源码与预构建包中的 `hz.exe`）。`hz.exe` 不依赖 WPF：归档解析、校验、解压、创建与改写通过隔离的 `HelloZip.Worker.exe` 调用双 7-Zip 原生引擎；`h` 与 `combine` 由 Core 托管代码在 CLI 进程内完成；`diag`、`help`、`version` 不启动 Worker（`diag` 只直接读取 `engine\` 下 DLL 计算 SHA-256，DLL 缺失时对应字段显示 `(missing)` 但仍退出 `0`）。
 
 > **部署提示**：`hz.exe` 必须与 `HelloZip.Worker.exe`、`hz.dll`、`hz.deps.json`、`hz.runtimeconfig.json` 及 `engine\`（含 `HelloZip.Engine.dll`、`7z.dll`、`7z-official.dll`、`7z.sfx`、`7zCon.sfx`）保持在同一目录结构中，不能单独复制 `hz.exe` 使用。安装版位于 `%LOCALAPPDATA%\Programs\HelloZip\hz.exe`（未自动加入 `PATH`）；便携版位于解压目录根部。只有归档命令（`l`/`t`/`x`/`a`/`d`/`rn`）与 `formats` 会启动 `HelloZip.Worker.exe`；`h`、`combine`、`diag`、`help`、`version` 不依赖 Worker（`h`/`combine` 仍依赖 `hz.exe` 自身的运行库文件）。
 

@@ -230,7 +230,7 @@ HZ_API uint32_t HZ_GetArchiveBackendName(
 
 /*
  * Diagnostic for routing tests: number of handler-open attempts made on a backend
- * (0 = ZS, non-zero = official). A failed CAB open must still report zero ZS attempts.
+ * (0 = ZS, non-zero = official). A failed LZX-capable format open must still report zero ZS attempts.
  */
 HZ_API uint64_t HZ_GetBackendAttemptCount(HZ_Engine* engine, int32_t official);
 

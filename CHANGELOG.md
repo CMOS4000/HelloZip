@@ -1,5 +1,31 @@
 # 更新日志 / Changelog
 
+## 0.2.0 (2026-12-28)
+
+> 发布产物：`artifacts\package\HelloZip-0.2.0-x64-portable.zip`、`HelloZip-0.2.0-x64.msi`、`HelloZip-0.2.0-x64-setup.exe`、`HelloZip-0.2.0-x64-selfcontained.msi`、`HelloZip-0.2.0-x64-selfcontained-setup.exe`、两个安装清单、`SHA256SUMS.txt`、`SIGNING.txt`（默认未签名披露）。本次版本的发布验收记录见 [docs/RELEASE_RECORD_0.2.0.md](docs/RELEASE_RECORD_0.2.0.md)，打包/可复现核验与人工 VM 验收清单分别见 `night_reports/v0.2.0_packaging_and_repro.md` 与 `night_reports/v0.2.0_vm_checklist.md`。
+
+### 0.2.0 主要变更
+
+**中文**
+- **版本与可复现构建**：`Directory.Build.props` 的版本字段统一升至 `0.2.0` / `0.2.0.0`；托管项目统一启用 `ContinuousIntegrationBuild=true`、`PathMap` 与 Release `DebugType=none`，原生 Engine / ShellExtension 增加 `/PDBALTPATH:%_PDB%`，消除发布二进制中的本机绝对路径与 PDB 路径泄露；安装器缺 .NET 10 Desktop Runtime 的条件页文案统一为英文以匹配 en-us Burn 主题。
+- **安全与数据完整性加固**：全部 LZX 格式（CAB、CHM、HXS/LIT、WIM/SWM/ESD/PPKG，按扩展名/魔数/handler 识别）锁定官方 7-Zip 26.06 后端，失败不降级且 ZS 26.05 不调用任何 LZX handler；解压磁盘预算与实时空间检查按实际写入字节硬上限执行，空间查询失败 fail-closed；压缩扫描遇到 reparse point（junction/符号链接/云占位）fail-closed，绝不静默跳过后再删除源目录；分别压缩部分失败时禁止删除任何源文件；CLI `--password-stdin` 支持重定向 UTF-8（含中文/Emoji）并剥离行首 BOM，接入 `Console.CancelKeyPress` 触发优雅取消、清理临时文件并以退出码 `3` 退出；CLI 文档与实码退出码/`HZ_PASSWORD`/`--he` 矩阵/仅数据加密 `l` 等条目 100% 对齐。
+- **稳定性与资源边界**：包含原计划 v0.1.5 的修复（CRED-01~04 凭据路径与清零/脱敏、SHELL-01/03 大批量多选路径清单与异常隔离、S1 尾随空格扩展路径精确匹配、CLI-SFX 只读/读写边界、压测套件与 Core 测试扩充等）；Worker 畸形帧/超时/取消/后台优先级与临时资源清理加固；密码本读取失败进入只读保护并区分读取失败与解密失败提示，禁止覆盖原密文；便携目录只读时温和降级至 `%TEMP%` 临时配置或内存只读模式并给出双语提示；归档原地更新与分卷发布保持临时文件 + 原子替换/回滚；解压小文件取消逐文件强制 Flush 提升性能。
+- **界面、高 DPI 与信息架构**：主窗口增加工作区边界约束，适配低分辨率高缩放；设置页由 5 类重组为 7 个分类（常规/外观/压缩与解压/菜单与集成/密码本/工具与高级/关于），工具栏清理重复项并全站统一术语（“解压”“压缩包”“设置”）；GridView 列顺序/可见性未变化时跳过重建，错误弹窗诊断信息改为后台异步生成；对话框工作区约束、焦点与 Esc/无障碍标签改进（覆盖窗口初始焦点落在非破坏性取消、进度窗口 Esc 取消、主窗口初始聚焦文件列表、密码/文本输入框 `LabeledBy`）；新增多语言防截断检查与本地化一致性守卫。
+- **安装器与发布链路**：升级路径固定旧安装目录、移除旧产品时保持用户配置；`Package-HelloZip.ps1 -Clean` 统一产出便携 ZIP、框架依赖版/自包含版 MSI 与 Burn Setup、两份 payload 清单、逐产物 `.sha256`、`SHA256SUMS.txt` 与 `SIGNING.txt`；打包后核对固定后端哈希、运行自包含运行时校验与内嵌 MSI 一致性检查。
+
+**English**
+- **Version and reproducible builds**: all version fields in `Directory.Build.props` are unified at `0.2.0` / `0.2.0.0`. Managed projects enable `ContinuousIntegrationBuild=true`, `PathMap`, and Release `DebugType=none`; native Engine/ShellExtension add `/PDBALTPATH:%_PDB%`, removing local absolute paths and PDB paths from release binaries. The installer's missing .NET 10 Desktop Runtime condition message is now English to match the en-us Burn theme.
+- **Security and data-integrity hardening**: every LZX-capable format (CAB, CHM, HXS/LIT, WIM/SWM/ESD/PPKG, matched by extension/magic/handler) is pinned to the official 7-Zip 26.06 backend, with no ZS fallback and no ZS LZX handler invocation. Extraction budget and live free-space checks use a hard cap on actual bytes written and fail closed when the free-space query fails. Directory scans fail closed on reparse points (junctions, symlinks, cloud placeholders) instead of silently skipping sources later deleted. Partial failure in individual compression now blocks deletion of every source. CLI `--password-stdin` decodes redirected UTF-8 (Chinese/Emoji) and strips a leading UTF-8 BOM; `Console.CancelKeyPress` triggers graceful cancellation, temp cleanup, and exit code `3`. The CLI reference is aligned with actual exit codes, `HZ_PASSWORD`, the `--he` matrix, and data-only-encrypted `l` behavior.
+- **Stability and resource bounds**: includes the originally planned v0.1.5 fixes (CRED-01..04 credential handling/zeroing/redaction, SHELL-01/03 large-selection path lists and exception isolation, S1 trailing-space extended-path exact matching, CLI-SFX read/read-write boundaries, expanded stress and Core suites), hardened Worker malformed frames/timeouts/cancellation/background priority/temp cleanup, fail-closed password-book read protection that distinguishes read failure from decryption failure without overwriting ciphertext, portable read-only fallback to a `%TEMP%` profile or read-only memory mode with bilingual notices, atomic in-place archive updates/split-volume publishing, and faster small-file extraction without per-file forced flushes.
+- **UI, high DPI, and information architecture**: the main window is constrained to the work area for small/high-DPI screens; Settings is reorganized from 5 to 7 pages (General/Appearance/Compress & Extract/Menus & Integration/Passwords/Tools & Advanced/About), the toolbar removes duplicate entries, and terminology is unified site-wide. GridView skips column rebuilds when order/visibility is unchanged, and error-dialog diagnostics are generated asynchronously. Dialog work-area constraints, initial focus, Esc handling, and accessibility labels are improved (Overwrite defaults focus to safe Cancel, Progress supports Esc cancel, MainWindow starts on FileList, password/text inputs have `LabeledBy`), with new localization and regression guards.
+- **Installer and release pipeline**: upgrade pins the previous install folder and preserves user settings on removal/upgrade; `Package-HelloZip.ps1 -Clean` produces the portable ZIP, framework-dependent/self-contained MSI and Burn Setup, both payload manifests, per-artifact `.sha256`, `SHA256SUMS.txt`, and `SIGNING.txt`, with pinned-backend checks, self-contained runtime validation, and embedded-MSI consistency checks.
+
+### 验证（0.2.0 RC）
+
+- 原生 Engine + ShellExtension（MSVC `/analyze`）与全部 9 个托管项目 Release x64 干净重建：**0 Warning / 0 Error**。
+- 5 个测试 runner 全绿：**367 passed / 0 failed**（Engine 168 / Core 62 / App 101 / CLI 27 / ShellExtension 9）；`Invoke-StressSuite.ps1` **8/8 通过、0 残留**。
+- 三形态 Clean 打包验证：`artifacts/package/` 全部 `0.2.0` 资产、DLL 绝对路径扫描 0 命中、跨路径/重复干净构建可复现核对通过；工具链与哈希记录见 `night_reports/v0.2.0_packaging_and_repro.md`，干净 VM 照单验收清单见 `night_reports/v0.2.0_vm_checklist.md`。
+
 ## 0.1.4 (2026-12-27)
 
 > 发布产物：`artifacts\package\HelloZip-0.1.4-x64-portable.zip`、`HelloZip-0.1.4-x64.msi`、`HelloZip-0.1.4-x64-setup.exe`、`HelloZip-0.1.4-x64-selfcontained.msi`、`HelloZip-0.1.4-x64-selfcontained-setup.exe`、两个安装清单、`SHA256SUMS.txt`、`SIGNING.txt`（默认未签名披露）。本次发版前修复记录见 [docs/RELEASE_RECORD_0.1.4.md](docs/RELEASE_RECORD_0.1.4.md)；0.1.3 的发布记录见 [docs/RELEASE_RECORD_0.1.3.md](docs/RELEASE_RECORD_0.1.3.md)。

@@ -33,7 +33,7 @@ struct AncestorDirectoryPins
 
 // These pins are intentionally enforced in the native loader as well as by the
 // packaging/verification scripts. A renamed copy of the ZS DLL must never be
-// accepted into the "official" slot, because CAB/MSCF routing trusts that slot.
+// accepted into the "official" slot, because all LZX-capable format routing trusts that slot.
 constexpr std::array<unsigned char, 32> kExpectedZsSha256 = {
     0xd4, 0x80, 0xe5, 0xf7, 0xac, 0xf0, 0x31, 0x83,
     0xdc, 0x8c, 0xd9, 0xfe, 0x34, 0x1a, 0x06, 0xd3,
@@ -231,7 +231,7 @@ HRESULT LoadBackendModule(
         if (isOfficial) {
             SetStartupError(
                 L"The official backend '%s' does not match the pinned 7-Zip 26.06 SHA-256 "
-                L"(a renamed or different binary is rejected so CAB/MSCF can never silently run on ZS). "
+                L"(a renamed or different binary is rejected so LZX-capable formats can never silently run on ZS). "
                 L"Refusing to start.",
                 absolute.c_str());
         } else {

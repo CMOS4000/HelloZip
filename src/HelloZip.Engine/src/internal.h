@@ -387,7 +387,7 @@ struct HZ_BackendIndex
 struct HZ_Engine
 {
     // Both backends are mandatory. 7-Zip ZS supplies the additional codecs,
-    // while the official upstream build owns CAB/LZX and the standard formats.
+    // while the official upstream build owns all LZX-capable formats (CAB/CHM/HXS/LIT/WIM/SWM/ESD/PPKG) and the standard formats.
     HZ_Backend zs;
     HZ_Backend official;
     std::vector<HZ_BackendIndex> formats;
