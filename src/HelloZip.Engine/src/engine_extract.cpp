@@ -460,6 +460,34 @@ bool TestFailFreeSpaceQuery()
     return TestHooksEnabled() && EnvFlagIsOne(L"HELLOZIP_ENGINE_TEST_FAIL_FREE_SPACE_QUERY");
 }
 
+// Test-only: simulate an archive handler that queries the extraction output stream for
+// IOutStream and tries to raise its logical size without writing bytes (SetSize) or to
+// seek past EOF and write a single byte (which NTFS expands with a zero-filled hole).
+// The budget wrapper must reject both attempts exactly like an oversized Write.
+enum class TestOutStreamBypass
+{
+    None,
+    SetSize,
+    SeekWrite,
+};
+
+TestOutStreamBypass ReadTestOutStreamBypass()
+{
+    if (!TestHooksEnabled())
+        return TestOutStreamBypass::None;
+    wchar_t value[32]{};
+    const DWORD length = ::GetEnvironmentVariableW(
+        L"HELLOZIP_ENGINE_TEST_OUTSTREAM_BYPASS", value, _countof(value));
+    if (length == 0 || length >= _countof(value))
+        return TestOutStreamBypass::None;
+    const std::wstring mode(value, length);
+    if (mode == L"setsize")
+        return TestOutStreamBypass::SetSize;
+    if (mode == L"seek-write")
+        return TestOutStreamBypass::SeekWrite;
+    return TestOutStreamBypass::None;
+}
+
 // Metadata read from the archive for one item (files and directories alike).
 struct ItemMetadata
 {
@@ -747,13 +775,28 @@ public:
             return E_POINTER;
         if (size == 0)
             return S_OK;
-        const HRESULT allowHr = sink_->AllowWriteBytes(size);
+        const uint64_t requestedSize = static_cast<uint64_t>(size);
+        if (position_ > UINT64_MAX - requestedSize)
+            return E_INVALIDARG;
+        // Charge logical growth rather than only the payload length: seeking past EOF and
+        // then writing extends the file with a zero-filled hole whose bytes also occupy disk.
+        const uint64_t requestedEnd = position_ + requestedSize;
+        const uint64_t requestedGrowth = requestedEnd > length_ ? requestedEnd - length_ : 0;
+        const HRESULT allowHr = sink_->AllowWriteBytes(requestedGrowth);
         if (FAILED(allowHr))
             return allowHr;
         UInt32 written = 0;
         const HRESULT hr = inner_->Write(data, size, &written);
-        if (SUCCEEDED(hr) && written > 0)
-            sink_->CommitWrittenBytes(written);
+        if (SUCCEEDED(hr) && written > 0) {
+            const uint64_t writtenPos = position_ + static_cast<uint64_t>(written);
+            const uint64_t newEnd = writtenPos > length_ ? writtenPos : length_;
+            const uint64_t growth = newEnd - length_;
+            if (growth > 0) {
+                sink_->CommitWrittenBytes(growth);
+                length_ = newEnd;
+            }
+            position_ = writtenPos;
+        }
         if (processedSize)
             *processedSize = written;
         return hr;
@@ -762,18 +805,41 @@ public:
     HRESULT STDMETHODCALLTYPE Seek(
         Int64 offset, UInt32 seekOrigin, UInt64* newPosition) override
     {
-        return inner_->Seek(offset, seekOrigin, newPosition);
+        UInt64 position = 0;
+        const HRESULT hr = inner_->Seek(offset, seekOrigin, &position);
+        if (SUCCEEDED(hr)) {
+            position_ = position;
+            if (newPosition)
+                *newPosition = position;
+        }
+        return hr;
     }
 
     HRESULT STDMETHODCALLTYPE SetSize(UInt64 newSize) override
     {
-        return inner_->SetSize(newSize);
+        if (newSize > static_cast<UInt64>(INT64_MAX))
+            return E_INVALIDARG;
+        // Growing the file through SetSize allocates / reserves the same bytes a Write
+        // would; shrinking is deliberately not refunded (fail closed).
+        const uint64_t growth = newSize > length_ ? newSize - length_ : 0;
+        const HRESULT allowHr = sink_->AllowWriteBytes(growth);
+        if (FAILED(allowHr))
+            return allowHr;
+        const HRESULT hr = inner_->SetSize(newSize);
+        if (SUCCEEDED(hr)) {
+            if (growth > 0)
+                sink_->CommitWrittenBytes(growth);
+            length_ = newSize;
+        }
+        return hr;
     }
 
 private:
     std::atomic<ULONG> refs_{1};
     hz::IOutStream* inner_ = nullptr;
     WriteBudgetSink* sink_ = nullptr;
+    uint64_t position_ = 0;
+    uint64_t length_ = 0;
 };
 
 class ExtractCallback final : public hz::IArchiveExtractCallback,
@@ -1635,6 +1701,34 @@ public:
                 E_OUTOFMEMORY, L"Could not allocate temporary output for '%s'", chosenPath.c_str());
         }
         hz::IOutStream* stream = budgetedStream;
+        const TestOutStreamBypass bypass = ReadTestOutStreamBypass();
+        if (bypass != TestOutStreamBypass::None) {
+            hz::IOutStream* rawProbe = nullptr;
+            HRESULT probeHr = stream->QueryInterface(
+                hz::iid::IOutStream, reinterpret_cast<void**>(&rawProbe));
+            if (SUCCEEDED(probeHr) && rawProbe) {
+                hz::ComPtr<hz::IOutStream> probe(rawProbe);
+                if (bypass == TestOutStreamBypass::SetSize) {
+                    probeHr = probe->SetSize(64ULL * 1024ULL * 1024ULL);
+                } else {
+                    UInt64 position = 0;
+                    probeHr = probe->Seek(4LL * 1024LL * 1024LL, 0 /* FILE_BEGIN */, &position);
+                    if (SUCCEEDED(probeHr)) {
+                        const char filler = 0;
+                        UInt32 written = 0;
+                        probeHr = probe->Write(&filler, 1, &written);
+                    }
+                }
+            } else if (SUCCEEDED(probeHr)) {
+                probeHr = E_NOINTERFACE;
+            }
+            if (FAILED(probeHr)) {
+                DeleteFileByHandle(fileHandle);
+                budgetedStream->Release();
+                RefundCurrentBudget();
+                return probeHr;
+            }
+        }
         // If anything between temp creation and the state commit throws, this guard
         // removes the just-created temporary leaf through its handle and releases the
         // stream instead of leaving an orphan hz-ext-*.tmp behind (ENG-05).

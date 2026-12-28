@@ -1845,6 +1845,56 @@ internal static class EngineTests
             "no item may be extracted when the free-space query failed");
     }
 
+    public static void ExtractOutStreamBudgetBypassBlocked(TestContext ctx)
+    {
+        var input = ctx.PathOf("bypass-input.bin");
+        var payload = new byte[4096];
+        Array.Fill(payload, (byte)0x5A);
+        TestContext.WriteFile(input, payload);
+        var zipArchive = ctx.PathOf("bypass.zip");
+        ctx.Engine.CreateArchive(new[] { input }, zipArchive, "zip");
+        var gzipArchive = ctx.PathOf("bypass.gz");
+        ctx.Engine.CreateArchive(new[] { input }, gzipArchive, "gzip");
+
+        // A handler that queries IOutStream and raises the logical file size without
+        // writing bytes (SetSize) or seeks beyond EOF and writes one byte (zero-filled
+        // hole) must hit the same actual-write budget hard cap as an oversized Write.
+        foreach (var archive in new[] { zipArchive, gzipArchive })
+        {
+            foreach (var mode in new[] { "setsize", "seek-write" })
+            {
+                var label = $"{Path.GetFileName(archive)}/{mode}";
+                var outDir = ctx.PathOf("bypass-out-" + Path.GetFileName(archive) + "-" + mode);
+                var (hr, error) = NativeExtractWithTestHooks(
+                    archive, outDir,
+                    ("HELLOZIP_ENGINE_TEST_DISK_BUDGET_BYTES", (64 * 1024).ToString()),
+                    ("HELLOZIP_ENGINE_TEST_OUTSTREAM_BYPASS", mode));
+                Assert.True(hr < 0, $"{label} must not bypass the actual-write budget: {error}");
+                Assert.True(error.Contains("disk space", StringComparison.OrdinalIgnoreCase),
+                    $"{label} should report disk space exhaustion: {error}");
+                Assert.True(!Directory.Exists(outDir) ||
+                            !Directory.EnumerateFiles(outDir, "*", SearchOption.AllDirectories).Any(),
+                    $"{label} must leave no target file");
+                Assert.True(!Directory.Exists(outDir) ||
+                            !Directory.EnumerateFiles(outDir, "hz-ext-*.tmp", SearchOption.AllDirectories).Any(),
+                    $"{label} must leave no temporary hz-ext-* file");
+            }
+        }
+
+        // Control: the same archives extract normally when the bypass hook is not set.
+        foreach (var archive in new[] { zipArchive, gzipArchive })
+        {
+            var controlOut = ctx.PathOf("bypass-control-" + Path.GetFileName(archive));
+            var (controlHr, controlError) = NativeExtractWithTestHooks(
+                archive, controlOut,
+                ("HELLOZIP_ENGINE_TEST_DISK_BUDGET_BYTES", (64 * 1024).ToString()),
+                ("HELLOZIP_ENGINE_TEST_OUTSTREAM_BYPASS", null));
+            Assert.Equal(0, controlHr, $"{Path.GetFileName(archive)} normal extraction under budget: {controlError}");
+            Assert.True(Directory.EnumerateFiles(controlOut, "*", SearchOption.AllDirectories).Any(),
+                $"{Path.GetFileName(archive)} control extraction produced an output file");
+        }
+    }
+
     public static void EncryptionTriStateAndLimits(TestContext ctx)
     {
         var fileA = ctx.PathOf("enc-content-a.txt");
@@ -2273,8 +2323,13 @@ internal static class EngineTests
     /// </summary>
     private static (int Hr, string Error) NativeExtractWithTestHook(
         string archivePath, string destination, string variable, string? value)
+        => NativeExtractWithTestHooks(
+            archivePath, destination, (variable, value));
+
+    private static (int Hr, string Error) NativeExtractWithTestHooks(
+        string archivePath, string destination, params (string Variable, string? Value)[] hooks)
     {
-        var previous = Environment.GetEnvironmentVariable(variable);
+        var previous = new Dictionary<string, string?>(StringComparer.Ordinal);
         var previousMasterSwitch = Environment.GetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS");
         var engineHr = NativeExtractApi.HZ_CreateEngine(SevenZipDllPath(), OfficialSevenZipDllPath(), out var engine);
         Assert.Equal(0, engineHr, "native engine creation for the hooked extraction");
@@ -2286,7 +2341,12 @@ internal static class EngineTests
             {
                 // The native test-only hooks require the explicit master switch as well.
                 Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS", "1");
-                Environment.SetEnvironmentVariable(variable, value);
+                foreach (var (variable, value) in hooks)
+                {
+                    if (!previous.ContainsKey(variable))
+                        previous[variable] = Environment.GetEnvironmentVariable(variable);
+                    Environment.SetEnvironmentVariable(variable, value);
+                }
                 var hr = NativeExtractApi.HZ_ExtractArchiveEx(
                     archive, null, 0, destination, 0, 0, IntPtr.Zero, IntPtr.Zero,
                     IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
@@ -2297,7 +2357,8 @@ internal static class EngineTests
             }
             finally
             {
-                Environment.SetEnvironmentVariable(variable, previous);
+                foreach (var pair in previous)
+                    Environment.SetEnvironmentVariable(pair.Key, pair.Value);
                 Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS", previousMasterSwitch);
                 NativeExtractApi.HZ_CloseArchive(archive);
             }

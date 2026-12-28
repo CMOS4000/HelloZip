@@ -97,6 +97,7 @@ internal static class Program
             ("errors and safety", EngineTests.ErrorsAndSafety),
             ("transactional extraction (corrupt/canceled overwrite)", EngineTests.TransactionalExtraction),
             ("extraction actual-write disk budget hard cap and fail-closed query", EngineTests.ExtractActualWriteBudgetHardCap),
+            ("extraction output stream SetSize/Seek cannot bypass the disk budget", EngineTests.ExtractOutStreamBudgetBypassBlocked),
             ("encryption header tri-state and password bounds", EngineTests.EncryptionTriStateAndLimits),
             ("volume-set mutations rejected safely", EngineTests.VolumeSetMutationRejected),
             ("plain archive + encrypted append rejected", EngineTests.AppendEncryptionBoundary),
