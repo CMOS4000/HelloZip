@@ -754,26 +754,19 @@ internal static partial class Program
         Check(!wrong.StandardError.Contains("q\"u'o\\te;eq=1%PATH%", StringComparison.Ordinal),
             "wrong-password stderr must not echo the supplied password");
 
-        // Embedded NUL over --password-stdin: the native password callback is NUL-terminated, so
-        // the current build accepts the line and truncates it at NUL. This is recorded as a
-        // known gap in the M-4 report; the regression accepts either a future explicit usage
-        // rejection (exit 2) or the current deterministic no-crash behavior.
+        // Embedded NUL over --password-stdin (PW-01): must be rejected explicitly as a usage
+        // error instead of silently truncating at NUL (exit 2, no archive, no password echo).
         var nulArchive = Path.Combine(dir, "nul-stdin.7z");
         var nulCreate = RunCliWithRawInput(
             Encoding.UTF8.GetBytes("abc\0def\n"), null, null,
             "a", nulArchive, input, "--password-stdin", "--lang", "en");
-        if (nulCreate.ExitCode == 0)
-        {
-            var truncatedOpen = RunCli("t", nulArchive, "-p", "abc", "--lang", "en");
-            Equal(0, truncatedOpen.ExitCode,
-                "current NUL input truncates to its prefix (recorded gap); prefix must still open deterministically\n" +
-                truncatedOpen.Both);
-        }
-        else
-        {
-            Equal(2, nulCreate.ExitCode, "a future NUL rejection must be a localized usage error\n" + nulCreate.Both);
-            Check(!File.Exists(nulArchive), "rejected NUL password must not create an archive");
-        }
+        Equal(2, nulCreate.ExitCode, "embedded NUL password must be a localized usage error (exit 2)\n" + nulCreate.Both);
+        Check(!File.Exists(nulArchive), "rejected NUL password must not create an archive");
+        Check(nulCreate.StandardError.Contains("NUL", StringComparison.OrdinalIgnoreCase),
+            "NUL rejection must explicitly mention NUL: " + nulCreate.StandardError);
+        Check(!nulCreate.StandardError.Contains("abc", StringComparison.Ordinal) &&
+              !nulCreate.StandardError.Contains("def", StringComparison.Ordinal),
+            "NUL rejection must not echo password content: " + nulCreate.StandardError);
     }
 
     private static void LegacyZipEncodingOptionAndErrors()

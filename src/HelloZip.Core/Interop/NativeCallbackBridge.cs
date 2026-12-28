@@ -2,14 +2,43 @@ using System.Runtime.InteropServices;
 
 namespace HelloZip.Core.Interop;
 
+internal sealed class PasswordValidation
+{
+    private int _invalidNullCharacter;
+
+    /// <summary>True when the password provider returned a string containing an embedded NUL.</summary>
+    public bool InvalidNullCharacter => Volatile.Read(ref _invalidNullCharacter) != 0;
+
+    public static bool ContainsNullCharacter(string? password)
+        => password is not null && password.Contains('\0');
+
+    public void Observe(string? password)
+    {
+        if (ContainsNullCharacter(password))
+            Volatile.Write(ref _invalidNullCharacter, 1);
+    }
+
+    public static void ThrowIfInvalid(string? password)
+    {
+        if (ContainsNullCharacter(password))
+            throw CreateException();
+    }
+
+    public static HelloZipException CreateException() => new(
+        CoreText.L("密码不能包含空字符（NUL）。", "Passwords must not contain a null character (NUL)."),
+        unchecked((int)0x80070057));
+}
+
 internal static unsafe class NativeCallbackBridge
 {
     internal static IntPtr CreatePassword(
-        Func<string?>? provider, out NativePasswordCallback? callback)
+        Func<string?>? provider, out NativePasswordCallback? callback, out PasswordValidation validation)
     {
         callback = null;
+        validation = new PasswordValidation();
         if (provider is null)
             return IntPtr.Zero;
+        var state = validation;
         NativePasswordCallback local = (IntPtr _, char* outPassword, uint maxChars) =>
         {
             if (outPassword is null || maxChars == 0)
@@ -17,6 +46,12 @@ internal static unsafe class NativeCallbackBridge
             try
             {
                 var value = provider();
+                state.Observe(value);
+                // A password with an embedded NUL must never reach the native NUL-terminated
+                // buffer: std::wcslen would silently truncate it. The caller re-checks
+                // validation.InvalidNullCharacter after the native call and throws explicitly.
+                if (PasswordValidation.ContainsNullCharacter(value))
+                    return 0;
                 return value is not null && TryWriteUnicode(outPassword, maxChars, value) ? 1 : 0;
             }
             catch

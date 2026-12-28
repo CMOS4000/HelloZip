@@ -62,6 +62,7 @@ hz l archive.7z --lang=zh
 - **校验顺序**：`x`/`a` 等命令的纯参数校验（`-o` 空值、覆盖策略互斥、`--quiet`+`--progress`、`--append`+`--overwrite`、`-v` 冲突、`--he` 用于非 7z、流式格式 `--append`、空/空白位置参数、`--files-from` 清单错误等）先于读取密码执行；即使同时给出 `--password-stdin` 且 stdin 管道未关闭，错误用法也会立即退出 `2`，不会阻塞等待密码。
 - **`HZ_PASSWORD` 全局作用域警告**：`a` 新建归档时也会读取 `HZ_PASSWORD`。若环境变量全局注入，`a` 新建非 `7z`/`zip` 格式（如 `tar`、`zstd`）会因格式不支持加密退出 `2`；对未加密归档执行 `--append` 并带密码会被引擎拒绝（退出 `1`）。脚本应在不需要密码的命令前清除该变量（例如显式移除环境变量）。
 - 密码最大长度为 **4096 个字符**，超长退出 `2`。
+- 密码不得包含嵌入的空字符 `NUL`（`\0`，例如 `--password-stdin` 读到含 NUL 的一行）：所有密码来源统一显式拒绝并本地化报用法错误，退出 `2`，不会截断到 NUL 前的前缀。
 - 密码从不回显到 `stdout`/`stderr`；Worker 子进程的环境变量中会移除 `HZ_PASSWORD`。
 - 需要密码但未提供，或提供的密码错误时，退出码为 `3`；归档在失败时保持不变。
 - 提示：`-p` 可能留在 shell 历史或进程列表中；自动化场景优先使用 `--password-stdin`（或由可信环境注入 `HZ_PASSWORD`）。通过 PowerShell 管道传递非 ASCII 密码时请确保发送端为 UTF-8（PowerShell 7 默认 UTF-8 无 BOM；Windows PowerShell 5.1 的 `Set-Content -Encoding UTF8` 会带 BOM，CLI 会剥离行首 BOM）。

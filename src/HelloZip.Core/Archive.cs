@@ -148,7 +148,7 @@ public sealed class Archive : IDisposable
         }
         var callbacks = options.Callbacks;
         var passwordPointer = NativeCallbackBridge.CreatePassword(
-            callbacks?.PasswordProvider, out var nativePassword);
+            callbacks?.PasswordProvider, out var nativePassword, out var passwordValidation);
         var progressPointer = NativeCallbackBridge.CreateProgress(
             callbacks?.Progress, out var nativeProgress);
         var overwritePointer = NativeCallbackBridge.CreateOverwrite(
@@ -184,6 +184,8 @@ public sealed class Archive : IDisposable
         GC.KeepAlive(nativeOverwrite);
         GC.KeepAlive(nativeFileCommitted);
         GC.KeepAlive(options.Control);
+        if (passwordValidation.InvalidNullCharacter)
+            throw PasswordValidation.CreateException();
         _engine.ThrowIfFailed(hr, testOnly ? "Archive test failed" : "Archive extraction failed");
     }
 

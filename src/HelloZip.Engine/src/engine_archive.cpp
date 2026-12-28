@@ -129,6 +129,15 @@ HRESULT PasswordFromCallback(
     }
     buffer[kMaxPasswordChars - 1] = L'\0';
     const size_t length = std::wcslen(buffer);
+    // The buffer is zeroed before the callback and a well-formed callback writes exactly one
+    // terminator; any non-zero unit after the first NUL means the host supplied a password with
+    // an embedded NUL, which wcslen would otherwise silently truncate. Reject it explicitly.
+    for (size_t i = length + 1; i < kMaxPasswordChars; ++i) {
+        if (buffer[i] != L'\0') {
+            ::SecureZeroMemory(buffer, sizeof(buffer));
+            return E_INVALIDARG;
+        }
+    }
     *outPassword = SysAllocStringLen(buffer, static_cast<UINT>(length));
     ::SecureZeroMemory(buffer, sizeof(buffer));
     return *outPassword ? S_OK : E_OUTOFMEMORY;

@@ -91,6 +91,7 @@ internal static class Program
             ("split volumes (7z / zip)", EngineTests.SplitVolumesRoundtrip),
             ("split volume missing/corrupt matrix (7z / zip)", EngineTests.SplitVolumeMissingAndCorruptMatrix),
             ("AES-256 encryption and password retry", EngineTests.EncryptionAndPasswordRetry),
+            ("embedded NUL password explicitly rejected", EngineTests.NullPasswordExplicitlyRejected),
             ("overwrite / skip / rename", EngineTests.OverwriteSkipRename),
             ("pause / resume / cancel", EngineTests.PauseResumeAndCancel),
             ("long path and Unicode", EngineTests.LongPathAndUnicode),

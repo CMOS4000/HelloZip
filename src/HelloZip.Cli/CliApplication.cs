@@ -1191,6 +1191,10 @@ internal static class CliApplication
                 return null;
             }
         }
+        if (password.Contains('\0'))
+            throw new UsageException(L(
+                "密码不能包含空字符（NUL）。",
+                "Password must not contain a null character (NUL)."));
         if (password.Length > MaxPasswordLength)
             throw new UsageException(L(
                 $"密码过长（最多 {MaxPasswordLength} 个字符）。",

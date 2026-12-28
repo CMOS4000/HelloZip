@@ -81,10 +81,13 @@ public sealed class Engine : IDisposable
     {
         var handle = RequireHandle();
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
-        var passwordPointer = NativeCallbackBridge.CreatePassword(passwordProvider, out var nativePassword);
+        var passwordPointer = NativeCallbackBridge.CreatePassword(
+            passwordProvider, out var nativePassword, out var passwordValidation);
         var hr = NativeMethods.HZ_OpenArchive(
             handle, archivePath, passwordPointer, IntPtr.Zero, out var archiveHandle);
         GC.KeepAlive(nativePassword);
+        if (passwordValidation.InvalidNullCharacter)
+            throw PasswordValidation.CreateException();
         if (hr < 0)
             ThrowIfFailed(hr, $"Could not open archive '{archivePath}'");
         if (codePage != 0)
@@ -127,6 +130,7 @@ public sealed class Engine : IDisposable
             throw new ArgumentException("At least one input path is required.", nameof(inputPaths));
         if (paths.Any(string.IsNullOrWhiteSpace))
             throw new ArgumentException("Input paths cannot be null or empty.", nameof(inputPaths));
+        PasswordValidation.ThrowIfInvalid(options?.Password);
 
         var nativePaths = new IntPtr[paths.Length];
         NativeProgressCallback? nativeProgress = null;
@@ -194,6 +198,7 @@ public sealed class Engine : IDisposable
         ArgumentNullException.ThrowIfNull(indices);
         if (indices.Count == 0)
             throw new ArgumentException("At least one entry index is required.", nameof(indices));
+        PasswordValidation.ThrowIfInvalid(password);
         var array = indices.ToArray();
         var progressPointer = NativeCallbackBridge.CreateProgress(progress, out var nativeProgress);
         NativeControl nativeControl = default;
@@ -224,6 +229,7 @@ public sealed class Engine : IDisposable
         var handle = RequireHandle();
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(newRelativePath);
+        PasswordValidation.ThrowIfInvalid(password);
         var progressPointer = NativeCallbackBridge.CreateProgress(progress, out var nativeProgress);
         NativeControl nativeControl = default;
         NativeControl* controlPointer = null;

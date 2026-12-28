@@ -639,6 +639,100 @@ internal static class EngineTests
         }
     }
 
+    public static void NullPasswordExplicitlyRejected(TestContext ctx)
+    {
+        const int eInvalidArg = unchecked((int)0x80070057);
+        var payload = CreatePayload(ctx, "nul-password-payload");
+        var archive = ctx.PathOf("nul-password.7z");
+        ctx.Engine.CreateArchive(
+            new[] { payload.Directory },
+            archive,
+            "7z",
+            new Hz.CreateArchiveOptions { Password = "abc", EncryptHeaders = true });
+
+        // Direct password fields on create / delete / rename reject embedded NUL explicitly.
+        var rejectedCreate = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.CreateArchive(
+                new[] { payload.Directory },
+                ctx.PathOf("nul-created.7z"),
+                "7z",
+                new Hz.CreateArchiveOptions { Password = "abc\0def" }),
+            "create archive with embedded NUL password");
+        Assert.Equal(eInvalidArg, rejectedCreate.HResultCode, "create NUL password HRESULT");
+        Assert.True(rejectedCreate.Message.Contains("NUL", StringComparison.OrdinalIgnoreCase),
+            "create NUL password error must mention NUL: " + rejectedCreate.Message);
+        Assert.True(!TestContext.FileExists(ctx.PathOf("nul-created.7z")),
+            "rejected NUL password must not create an archive");
+
+        var rejectedDelete = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.DeleteArchiveItems(archive, [0], password: "abc\0def"),
+            "delete with embedded NUL password");
+        Assert.Equal(eInvalidArg, rejectedDelete.HResultCode, "delete NUL password HRESULT");
+        var rejectedRename = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.RenameArchiveItem(archive, 0, "renamed.txt", password: "abc\0def"),
+            "rename with embedded NUL password");
+        Assert.Equal(eInvalidArg, rejectedRename.HResultCode, "rename NUL password HRESULT");
+
+        // Password callback on open/test/extract: the NUL-bearing value must never be silently
+        // truncated to its "abc" prefix (which would successfully open the archive below).
+        var rejectedOpen = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.OpenArchive(archive, () => "abc\0def"),
+            "open encrypted archive with embedded NUL password callback");
+        Assert.Equal(eInvalidArg, rejectedOpen.HResultCode, "open NUL password HRESULT");
+        Assert.True(rejectedOpen.Message.Contains("NUL", StringComparison.OrdinalIgnoreCase),
+            "open NUL password error must mention NUL: " + rejectedOpen.Message);
+
+        using (var opened = ctx.Engine.OpenArchive(archive, () => "abc"))
+        {
+            var rejectedTest = Assert.Throws<Hz.HelloZipException>(
+                () => opened.Test(new Hz.ExtractOptions
+                {
+                    Callbacks = new Hz.ArchiveCallbacks { PasswordProvider = () => "abc\0def" },
+                }),
+                "test with embedded NUL password callback");
+            Assert.Equal(eInvalidArg, rejectedTest.HResultCode, "test NUL password HRESULT");
+            Assert.True(rejectedTest.Message.Contains("NUL", StringComparison.OrdinalIgnoreCase),
+                "test NUL password error must mention NUL: " + rejectedTest.Message);
+
+            var dest = ctx.PathOf("nul-password-out");
+            var rejectedExtract = Assert.Throws<Hz.HelloZipException>(
+                () => opened.Extract(dest, new Hz.ExtractOptions
+                {
+                    Callbacks = new Hz.ArchiveCallbacks { PasswordProvider = () => "abc\0def" },
+                }),
+                "extract with embedded NUL password callback");
+            Assert.Equal(eInvalidArg, rejectedExtract.HResultCode, "extract NUL password HRESULT");
+            Assert.True(!Directory.Exists(dest) || !Directory.EnumerateFiles(dest, "*", SearchOption.AllDirectories).Any(),
+                "rejected NUL password extraction must commit zero files");
+        }
+
+        // Native callback boundary: a host that still writes an embedded NUL into the
+        // NUL-terminated buffer is rejected instead of truncated to "abc" and opened.
+        var nativeEngineHr = NativeExtractApi.HZ_CreateEngine(
+            SevenZipDllPath(), OfficialSevenZipDllPath(), out var nativeEngine);
+        Assert.Equal(0, nativeEngineHr, "native engine creation for NUL callback check");
+        try
+        {
+            NativeExtractApi.PasswordCallback callback = (_, outPassword, _) =>
+            {
+                var chars = "abc\0def".ToCharArray();
+                Marshal.Copy(chars, 0, outPassword, chars.Length);
+                return 1;
+            };
+            var callbackPointer = Marshal.GetFunctionPointerForDelegate(callback);
+            var nativeHr = NativeExtractApi.HZ_OpenArchive(
+                nativeEngine, archive, callbackPointer, IntPtr.Zero, out var nativeArchive);
+            if (nativeArchive != IntPtr.Zero)
+                NativeExtractApi.HZ_CloseArchive(nativeArchive);
+            Assert.True(nativeHr < 0, $"native open must reject embedded NUL password (hr=0x{nativeHr:X8})");
+            GC.KeepAlive(callback);
+        }
+        finally
+        {
+            NativeExtractApi.HZ_DestroyEngine(nativeEngine);
+        }
+    }
+
     public static void OverwriteSkipRename(TestContext ctx)
     {
         var payload = CreatePayload(ctx, "overwrite-payload");
