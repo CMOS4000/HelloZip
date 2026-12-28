@@ -19,7 +19,7 @@ public partial class PasswordBookWindow : Window
         WindowAppearanceHelper.ApplyModernChrome(this);
         // EntriesList scrolls in the star-sized row; the footer stays outside it.
         WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
-        Owner = owner;
+        WindowAppearanceHelper.ApplyDialogOwner(this, owner);
         _session = session;
         _entries = session.PasswordBook.Load().ToList();
         _readOnly = session.PasswordBook.ProtectedLoadFailed;
@@ -63,7 +63,7 @@ public partial class PasswordBookWindow : Window
     {
         if (_readOnly)
             return;
-        var dialog = new PasswordEntryDialog(this, LocalizationService.T("PwdBook.AddTitle", "添加密码")) { Owner = this };
+        var dialog = new PasswordEntryDialog(this, LocalizationService.T("PwdBook.AddTitle", "添加密码"));
         if (dialog.ShowDialog() != true || dialog.Result is not { } entry)
             return;
         var existing = _entries.FindIndex(item => string.Equals(item.Name, entry.Name, StringComparison.OrdinalIgnoreCase));
@@ -99,7 +99,7 @@ public partial class PasswordBookWindow : Window
         if (index < 0 || index >= _entries.Count)
             return;
         var current = _entries[index];
-        var dialog = new PasswordEntryDialog(this, LocalizationService.T("PwdBook.EditTitle", "编辑密码"), current.Name, current.Password) { Owner = this };
+        var dialog = new PasswordEntryDialog(this, LocalizationService.T("PwdBook.EditTitle", "编辑密码"), current.Name, current.Password);
         if (dialog.ShowDialog() != true || dialog.Result is not { } entry)
             return;
         var duplicate = _entries.FindIndex(item =>

@@ -102,6 +102,7 @@ internal static class Program
         Run("UI-05/06 dialogs stay inside the work area and scroll long bodies", DialogWorkAreaAndScrollContracts);
         Run("UI-05/06 main window stays inside 1366x768@150% work area without clipping", MainWindowWorkAreaConstraintBoundary);
         Run("main window placement restore/clamp and settings roundtrip", MainWindowPlacementRestoreAndClamp);
+        Run("dialog owner minimization, unified ownership and work-area position clamp", DialogOwnerAndWorkAreaPositionClampBoundaries);
         Run("Portable read-only folder falls back to temp profile and saves settings", PortableReadOnlyFallbackTempProfileAndSave);
         Run("Portable read-only fallback degrades to memory read-only and shows localized notice", PortableReadOnlyFallbackMemoryAndNotice);
         Run("Password book unreadable state, rebuild confirmation and settings summary", PasswordBookReadOnlyUiAndRebuild);
@@ -5111,6 +5112,82 @@ internal static class Program
                bounds.Top + bounds.Height <= workArea.Bottom - margin + 0.001;
     }
 
+    private static void DialogOwnerAndWorkAreaPositionClampBoundaries()
+    {
+        // Owner rule: only a visible, non-minimized window may own modal dialogs.
+        Check(WindowAppearanceHelper.IsValidDialogOwner(true, WindowState.Normal), "visible normal owner is valid");
+        Check(WindowAppearanceHelper.IsValidDialogOwner(true, WindowState.Maximized), "visible maximized owner is valid");
+        Check(!WindowAppearanceHelper.IsValidDialogOwner(true, WindowState.Minimized), "minimized owner is rejected");
+        Check(!WindowAppearanceHelper.IsValidDialogOwner(false, WindowState.Normal), "hidden owner is rejected");
+
+        const double margin = WindowAppearanceHelper.DialogWorkAreaMargin;
+        var primary = new Rect(0, 0, 1920, 1040);
+        // Right/bottom edge clamp.
+        var right = WindowAppearanceHelper.ClampPositionToWorkArea(1800, 100, 400, 300, primary);
+        Equal(1920 - margin - 400, right.Left, "right edge position is clamped");
+        Equal(100.0, right.Top, "top stays unchanged when already inside");
+        var bottom = WindowAppearanceHelper.ClampPositionToWorkArea(100, 900, 400, 300, primary);
+        Equal(100.0, bottom.Left, "left stays unchanged when already inside");
+        Equal(1040 - margin - 300, bottom.Top, "bottom edge position is clamped");
+        var topLeft = WindowAppearanceHelper.ClampPositionToWorkArea(-200, -100, 400, 300, primary);
+        Equal(margin, topLeft.Left, "negative left is clamped to the margin");
+        Equal(margin, topLeft.Top, "negative top is clamped to the margin");
+        // Larger than the work area: pin the top-left corner so the title bar stays reachable.
+        var oversized = WindowAppearanceHelper.ClampPositionToWorkArea(100, 100, 3000, 2000, primary);
+        Equal(margin, oversized.Left, "oversized window pins left to the margin");
+        Equal(margin, oversized.Top, "oversized window pins top to the margin");
+        // Secondary monitor offset (including negative virtual-screen coordinates).
+        var secondary = new Rect(1920, 40, 1280, 984);
+        var onSecondary = WindowAppearanceHelper.ClampPositionToWorkArea(1500, -20, 400, 300, secondary);
+        Equal(1920 + margin, onSecondary.Left, "window clamped onto the secondary work area left edge");
+        Equal(40 + margin, onSecondary.Top, "window clamped onto the secondary work area top edge");
+        var leftMonitor = new Rect(-1920, 0, 1920, 1040);
+        var onLeft = WindowAppearanceHelper.ClampPositionToWorkArea(-2000, 100, 400, 300, leftMonitor);
+        Equal(-1920 + margin, onLeft.Left, "negative-coordinate monitor position is clamped");
+        // Invalid inputs are left untouched.
+        Equal(1234.0, WindowAppearanceHelper.ClampPositionToWorkArea(1234, 100, 400, 300, Rect.Empty).Left,
+            "empty work area leaves position unchanged");
+        Equal(double.NaN, WindowAppearanceHelper.ClampPositionToWorkArea(double.NaN, 100, 400, 300, primary).Left,
+            "non-finite left leaves position unchanged");
+
+        // Every dialog that used to bypass ApplyDialogOwner now uses the shared owner path,
+        // PasswordBookWindow no longer double-assigns PasswordEntryDialog.Owner, and the main
+        // window never hands a minimized window to CenterOwner dialogs.
+        var expectedOwnedDialogs = new[]
+        {
+            "SettingsWindow", "SmartExtractStrategyWindow", "SplitWindow", "PasswordBookWindow",
+            "PasswordEntryDialog", "ArchiveInfoWindow", "AdvancedOptionsWindow",
+        };
+        foreach (var dialogName in expectedOwnedDialogs)
+        {
+            var code = Read("src", "HelloZip", "Windows", dialogName + ".xaml.cs");
+            Check(code.Contains("WindowAppearanceHelper.ApplyDialogOwner(this, owner);", StringComparison.Ordinal),
+                dialogName + " must use the unified ApplyDialogOwner path");
+            Check(!code.Contains("Owner = owner;", StringComparison.Ordinal),
+                dialogName + " must not assign Owner directly");
+        }
+        var passwordBook = Read("src", "HelloZip", "Windows", "PasswordBookWindow.xaml.cs");
+        Check(!passwordBook.Contains("{ Owner = this }", StringComparison.Ordinal),
+            "PasswordBookWindow must not duplicate PasswordEntryDialog.Owner assignment");
+        var mainCode = Read("src", "HelloZip", "MainWindow.xaml.cs");
+        Check(mainCode.Contains("IsVisible && WindowState != WindowState.Minimized ? this : null;", StringComparison.Ordinal),
+            "MainWindow.DialogOwner rejects a minimized main window");
+        var helper = Read("src", "HelloZip", "Services", "WindowAppearanceHelper.cs");
+        Check(helper.Contains("IsValidDialogOwner(owner.IsVisible, owner.WindowState)", StringComparison.Ordinal),
+            "ApplyDialogOwner checks owner visibility and minimized state");
+        Check(helper.Contains("window.Left = clampedLeft;", StringComparison.Ordinal) &&
+              helper.Contains("window.Top = clampedTop;", StringComparison.Ordinal),
+            "ApplyWorkAreaConstraint clamps Left/Top as well as Min/Max limits");
+        Check(helper.Contains("DispatcherTimer", StringComparison.Ordinal) &&
+              helper.Contains("WorkAreaRecomputeThrottleMs", StringComparison.Ordinal),
+            "LocationChanged/DpiChanged recomputation is debounced/throttled");
+        Check(helper.Contains("SystemEvents.DisplaySettingsChanged +=", StringComparison.Ordinal) &&
+              helper.Contains("SystemEvents.DisplaySettingsChanged -=", StringComparison.Ordinal),
+            "DisplaySettingsChanged is subscribed and unsubscribed on close");
+        Check(helper.Contains("GetDpiForMonitor(monitor, MdtEffectiveDpi", StringComparison.Ordinal),
+            "work-area DPI prefers the target monitor instead of the window's stale DPI");
+    }
+
     private static void PortableReadOnlyFallbackTempProfileAndSave()
     {
         var root = CreateTestRoot("portable-ro-temp");
@@ -5970,8 +6047,8 @@ internal static class Program
         Check(main.Contains("ArchiveSessionController.DirectoryPrefixForRelativePath(item.RelativePath)", StringComparison.Ordinal) &&
               main.Contains("ArchivePrefixExists(_sessionController.ArchiveEntries, nextPrefix)", StringComparison.Ordinal),
             "folder double-click derives and validates its target from the clicked row");
-        Check(main.Contains("private Window? DialogOwner => IsVisible ? this : null;", StringComparison.Ordinal),
-            "a visible main window owns dialogs from forwarded Explorer commands");
+        Check(main.Contains("IsVisible && WindowState != WindowState.Minimized ? this : null;", StringComparison.Ordinal),
+            "a visible, non-minimized main window owns dialogs from forwarded Explorer commands");
         Check(main.Contains("IsVisible && (_activeHeadlessCommands > 0 || _externalActionDepth > 0)", StringComparison.Ordinal),
             "closing the visible main window is blocked while a forwarded command is active");
         Check(main.Contains("item.ArchiveIndex?.ToString(CultureInfo.InvariantCulture)", StringComparison.Ordinal) &&

@@ -168,7 +168,8 @@ public partial class MainWindow : Window, IDisposable
     // A visible main window owns every dialog, including dialogs opened by an Explorer-
     // forwarded one-shot command. That keeps the main window disabled while the dialog is
     // modal, so the user cannot close it and tear down the engine mid-command.
-    private Window? DialogOwner => IsVisible ? this : null;
+    private Window? DialogOwner =>
+        IsVisible && WindowState != WindowState.Minimized ? this : null;
 
     /// <summary>
     /// Background-mode hook for progress windows whose work runs in the isolated worker process,

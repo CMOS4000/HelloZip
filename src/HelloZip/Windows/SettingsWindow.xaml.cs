@@ -94,7 +94,7 @@ public partial class SettingsWindow : Window
         // monitor work area so a 520-DIP MinHeight/660-DIP Height cannot exceed a small or
         // high-DPI work area. At normal 100% sizes the declared values stay unchanged.
         WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
-        Owner = owner;
+        WindowAppearanceHelper.ApplyDialogOwner(this, owner);
         _session = session;
         _working = session.Settings.Clone();
         _debouncedCommitTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };

@@ -20,7 +20,7 @@ public partial class SmartExtractStrategyWindow : Window
         WindowAppearanceHelper.ApplyModernChrome(this);
         // The strategy options scroll inside the star row when the work area is very short.
         WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
-        Owner = owner;
+        WindowAppearanceHelper.ApplyDialogOwner(this, owner);
         _onChanged = onChanged;
 
         SingleCombo.ItemsSource = new[]

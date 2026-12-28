@@ -3,6 +3,8 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Threading;
+using Microsoft.Win32;
 
 namespace HelloZip.Services;
 
@@ -22,6 +24,7 @@ public static class WindowAppearanceHelper
     private const uint MonitorDefaultToNearest = 2;
     private const uint MonitorInfoPrimary = 1;
     private const int MdtEffectiveDpi = 0;
+    private const int WorkAreaRecomputeThrottleMs = 120;
 
     /// <summary>Minimum gap (DIPs) kept between a constrained dialog and the work area edges.</summary>
     public const double DialogWorkAreaMargin = 16;
@@ -39,6 +42,9 @@ public static class WindowAppearanceHelper
         public double DeclaredMinHeight;
         public double DeclaredMaxWidth = double.PositiveInfinity;
         public double DeclaredMaxHeight = double.PositiveInfinity;
+        public DispatcherTimer? RecomputeTimer;
+        public EventHandler? DisplaySettingsHandler;
+        public bool DisplaySettingsSubscribed;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -206,12 +212,21 @@ public static class WindowAppearanceHelper
     }
 
     /// <summary>
-    /// Attaches a dialog to a visible owner window, or promotes it to a standalone
-    /// centered taskbar window when invoked headlessly (e.g. from Explorer context menus).
+    /// True when an existing window is safe to use as a dialog owner: it must be visible and not
+    /// minimized (a minimized owner makes CenterOwner place dialogs at unstable/off-screen
+    /// coordinates and its owned window can be hidden behind the taskbar).
+    /// </summary>
+    public static bool IsValidDialogOwner(bool isVisible, WindowState state)
+        => isVisible && state != WindowState.Minimized;
+
+    /// <summary>
+    /// Attaches a dialog to a visible, non-minimized owner window, or promotes it to a
+    /// standalone centered taskbar window when invoked headlessly (e.g. from Explorer context
+    /// menus) or when the owner is minimized.
     /// </summary>
     public static void ApplyDialogOwner(Window dialog, Window? owner)
     {
-        if (owner is { IsVisible: true })
+        if (owner is { IsVisible: true } && IsValidDialogOwner(owner.IsVisible, owner.WindowState))
         {
             dialog.Owner = owner;
             dialog.ShowInTaskbar = false;
@@ -223,6 +238,36 @@ public static class WindowAppearanceHelper
             dialog.ShowInTaskbar = true;
             dialog.WindowStartupLocation = WindowStartupLocation.CenterScreen;
         }
+    }
+
+    /// <summary>
+    /// Pure position clamp used by <see cref="ConstrainToWorkArea"/>: keeps the full window inside
+    /// the work area minus the safety margin. When the window is larger than the allowed extent,
+    /// the top-left corner is pinned to the margin so the title bar stays reachable.
+    /// </summary>
+    public static (double Left, double Top) ClampPositionToWorkArea(
+        double left,
+        double top,
+        double width,
+        double height,
+        Rect workArea,
+        double margin = DialogWorkAreaMargin)
+    {
+        if (workArea.Width <= 1 || workArea.Height <= 1 ||
+            !double.IsFinite(left) || !double.IsFinite(top) ||
+            !double.IsFinite(width) || !double.IsFinite(height))
+            return (left, top);
+        if (double.IsNaN(margin) || margin < 0 || !double.IsFinite(margin))
+            margin = 0;
+        var allowedWidth = Math.Max(1.0, workArea.Width - 2 * margin);
+        var allowedHeight = Math.Max(1.0, workArea.Height - 2 * margin);
+        var effectiveWidth = Math.Min(Math.Max(1.0, width), allowedWidth);
+        var effectiveHeight = Math.Min(Math.Max(1.0, height), allowedHeight);
+        var minLeft = workArea.Left + margin;
+        var minTop = workArea.Top + margin;
+        var maxLeft = Math.Max(minLeft, workArea.Right - margin - effectiveWidth);
+        var maxTop = Math.Max(minTop, workArea.Bottom - margin - effectiveHeight);
+        return (Math.Clamp(left, minLeft, maxLeft), Math.Clamp(top, minTop, maxTop));
     }
 
     /// <summary>
@@ -254,11 +299,17 @@ public static class WindowAppearanceHelper
         {
             state.Attached = true;
             window.SourceInitialized += (_, _) => ApplyWorkAreaConstraint(window, state);
-            window.Loaded += (_, _) => ApplyWorkAreaConstraint(window, state);
-            window.DpiChanged += (_, _) => ApplyWorkAreaConstraint(window, state);
+            window.Loaded += (_, _) =>
+            {
+                ApplyWorkAreaConstraint(window, state);
+                SubscribeDisplaySettings(window, state);
+            };
             // Moving between monitors with the same DPI does not raise DpiChanged, so follow the
-            // window position too; the current monitor's work area is recomputed each time.
-            window.LocationChanged += (_, _) => ApplyWorkAreaConstraint(window, state);
+            // window position too. LocationChanged/DpiChanged are debounced so per-frame drag
+            // events and WM_DPICHANGED timing skew cannot cause repeated layout thrash.
+            window.DpiChanged += (_, _) => ScheduleWorkAreaConstraint(window, state);
+            window.LocationChanged += (_, _) => ScheduleWorkAreaConstraint(window, state);
+            window.Closed += (_, _) => DetachWorkAreaConstraint(state);
         }
         // No handle yet: do not fall back to the primary monitor and permanently mask a dialog
         // that will actually open on another display. SourceInitialized/Loaded will apply it.
@@ -307,6 +358,74 @@ public static class WindowAppearanceHelper
             maxHeight);
     }
 
+    private static void ScheduleWorkAreaConstraint(Window window, WorkAreaConstraintState state)
+    {
+        if (state.Applying)
+            return;
+        state.RecomputeTimer ??= CreateRecomputeTimer(window, state);
+        state.RecomputeTimer.Stop();
+        state.RecomputeTimer.Start();
+    }
+
+    private static DispatcherTimer CreateRecomputeTimer(Window window, WorkAreaConstraintState state)
+    {
+        var timer = new DispatcherTimer(DispatcherPriority.Background, window.Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(WorkAreaRecomputeThrottleMs),
+        };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            ApplyWorkAreaConstraint(window, state);
+        };
+        return timer;
+    }
+
+    private static void SubscribeDisplaySettings(Window window, WorkAreaConstraintState state)
+    {
+        if (state.DisplaySettingsSubscribed)
+            return;
+        state.DisplaySettingsHandler = (_, _) =>
+        {
+            try
+            {
+                if (window.Dispatcher.HasShutdownStarted || window.Dispatcher.HasShutdownFinished)
+                    return;
+                window.Dispatcher.BeginInvoke(
+                    new Action(() => ApplyWorkAreaConstraint(window, state)),
+                    DispatcherPriority.Normal);
+            }
+            catch
+            {
+                // The window may already be closing while the system event is dispatched.
+            }
+        };
+        SystemEvents.DisplaySettingsChanged += state.DisplaySettingsHandler;
+        state.DisplaySettingsSubscribed = true;
+    }
+
+    private static void DetachWorkAreaConstraint(WorkAreaConstraintState state)
+    {
+        if (state.RecomputeTimer is { } timer)
+        {
+            timer.Stop();
+            state.RecomputeTimer = null;
+        }
+        if (state.DisplaySettingsSubscribed && state.DisplaySettingsHandler is { } handler)
+        {
+            try
+            {
+                SystemEvents.DisplaySettingsChanged -= handler;
+            }
+            catch
+            {
+                // Best effort; SystemEvents teardown may already be in progress at shutdown.
+            }
+            state.DisplaySettingsSubscribed = false;
+            state.DisplaySettingsHandler = null;
+        }
+    }
+
     private static void ApplyWorkAreaConstraint(Window window, WorkAreaConstraintState state)
     {
         if (state.Applying || !state.DeclaredCaptured)
@@ -335,12 +454,29 @@ public static class WindowAppearanceHelper
                 window.MaxHeight = limits.MaxHeight;
             // Never assign window.Width/Height here: they are the declared preferred size. Max*
             // and Min* coerce the actual size and release that coercion again on a larger monitor.
+            if (window.WindowState == WindowState.Normal)
+            {
+                var width = window.ActualWidth > 0 ? window.ActualWidth : window.Width;
+                var height = window.ActualHeight > 0 ? window.ActualHeight : window.Height;
+                if (double.IsFinite(width) && width > 0 && double.IsFinite(height) && height > 0)
+                {
+                    var (clampedLeft, clampedTop) = ClampPositionToWorkArea(
+                        window.Left, window.Top, width, height, workArea);
+                    if (!NearlyEqual(window.Left, clampedLeft))
+                        window.Left = clampedLeft;
+                    if (!NearlyEqual(window.Top, clampedTop))
+                        window.Top = clampedTop;
+                }
+            }
         }
         finally
         {
             state.Applying = false;
         }
     }
+
+    private static bool NearlyEqual(double a, double b)
+        => Math.Abs(a - b) < 0.01;
 
     /// <summary>
     /// Work area of the monitor nearest to the window's handle, converted from physical pixels
@@ -357,7 +493,18 @@ public static class WindowAppearanceHelper
                 var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
                 if (GetMonitorInfoW(monitor, ref info))
                 {
-                    var dpi = GetDpiForWindow(hwnd);
+                    // Prefer the target monitor's effective DPI. GetDpiForWindow can still report
+                    // the old monitor's DPI when LocationChanged arrives before WM_DPICHANGED.
+                    var dpi = 96u;
+                    if (GetDpiForMonitor(monitor, MdtEffectiveDpi, out var dpiX, out _) != 0 || dpiX == 0)
+                    {
+                        var windowDpi = GetDpiForWindow(hwnd);
+                        dpi = windowDpi > 0 ? windowDpi : 96;
+                    }
+                    else
+                    {
+                        dpi = dpiX;
+                    }
                     var scale = dpi > 0 ? dpi / 96.0 : 1.0;
                     return new Rect(
                         info.rcWork.Left / scale,

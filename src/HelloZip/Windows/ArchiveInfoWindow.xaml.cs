@@ -15,7 +15,7 @@ public partial class ArchiveInfoWindow : Window
         WindowAppearanceHelper.ApplyModernChrome(this);
         // The info card scrolls in the star row; the Close button stays fixed in the footer.
         WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
-        Owner = owner;
+        WindowAppearanceHelper.ApplyDialogOwner(this, owner);
         PathText.Text = path;
         FormatText.Text = formatName;
         CountsText.Text = LocalizationService.F("ArchiveInfo.ItemsFmt", "{0} 个项目（{1} 个文件，{2} 个文件夹）", itemCount, fileCount, directoryCount);

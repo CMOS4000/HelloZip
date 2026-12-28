@@ -15,7 +15,7 @@ public partial class PasswordEntryDialog : Window
         WindowAppearanceHelper.ApplyModernChrome(this);
         // The form scrolls; Save/Cancel stay fixed in the footer.
         WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
-        Owner = owner;
+        WindowAppearanceHelper.ApplyDialogOwner(this, owner);
         Title = title;
         DialogTitleText.Text = title;
         _updating = true;
