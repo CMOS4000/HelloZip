@@ -5,11 +5,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
-    <!-- Reproducible binaries: map checkout/source paths so compiler/analyzer output never
+    <!-- Reproducible Release binaries: map checkout/source paths so compiler/analyzer output never
          embeds this machine's absolute paths or user name, and build as a CI build.
-         Release shipped binaries carry no PDB path either (DebugType none). -->
-    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
-    <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+         Release shipped binaries carry no PDB path either (DebugType none). Debug keeps local
+         source paths so breakpoints and source lookup work in the debugger. -->
+    <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>
+    <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildThisFileDirectory)=/_/</PathMap>
     <Version>0.2.0</Version>
     <VersionPrefix>0.2.0</VersionPrefix>
     <AssemblyVersion>0.2.0.0</AssemblyVersion>
