@@ -16,7 +16,7 @@ HelloZip 是一款面向 Windows 10/11（x64）的桌面压缩与解压工具。
 </p>
 <p align="center"><sub>主界面 · 本地文件、压缩包与常用操作一屏完成</sub></p>
 
-> **版本说明**：当前版本号为 `0.2.0`，预构建安装包发布在 [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest)，当前采用**未签名 + `SHA256SUMS.txt` 哈希披露**路线（见“[校验发布产物（SHA-256）](#校验发布产物sha-256)”）。完整变更见 [CHANGELOG.md](CHANGELOG.md)，发布流程与后续路线见 [docs/RELEASING.md](docs/RELEASING.md) 与 [docs/archive/ARCHITECTURE_ROADMAP.md](docs/archive/ARCHITECTURE_ROADMAP.md)。
+> **版本说明**：当前版本号为 `0.2.0`，预构建安装包发布在 [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest)，当前采用**未签名 + `SHA256SUMS.txt` 哈希披露**路线（见“[校验发布产物（SHA-256）](#校验发布产物sha-256)”）。完整变更见 [CHANGELOG.md](CHANGELOG.md)，发布流程与后续路线见 [docs/RELEASING.md](docs/RELEASING.md) 与 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ---
 
