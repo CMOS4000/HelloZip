@@ -2798,6 +2798,7 @@ internal static partial class Program
         var listArchive = Path.Combine(dir, "from-list.zip");
         var listCreate = RunCli("a", listArchive, "--files-from", list);
         Equal(0, listCreate.ExitCode, "a --files-from with only the output positional must succeed\n" + listCreate.Both);
+        Check(File.Exists(list), "CLI user --files-from list is retained after successful compression");
         using (var doc = Json(Expect(0, "list files-from archive", "l", listArchive, "--json")))
         {
             Equal(3, doc.RootElement.GetProperty("count").GetInt32(), "all three listed inputs are archived");
@@ -2814,7 +2815,16 @@ internal static partial class Program
         var mixedArchive = Path.Combine(dir, "mixed.zip");
         Expect(0, "a mixes positional inputs and --files-from", "a", mixedArchive, p1, "--files-from", oneEntryList);
         using (var doc = Json(Expect(0, "list mixed archive", "l", mixedArchive, "--json")))
+        {
             Equal(2, doc.RootElement.GetProperty("count").GetInt32(), "positional and listed inputs are combined");
+            var mixedPaths = doc.RootElement.GetProperty("entries").EnumerateArray()
+                .Select(e => e.GetProperty("path").GetString() ?? string.Empty).ToList();
+            Check(mixedPaths[0].EndsWith("first.txt", StringComparison.Ordinal),
+                "positional input comes before --files-from entries: " + mixedPaths[0]);
+            Check(mixedPaths[1].EndsWith("第二 个.txt", StringComparison.Ordinal),
+                "--files-from entry follows positional input in order: " + mixedPaths[1]);
+        }
+        Check(File.Exists(oneEntryList), "CLI --files-from list is retained after mixed input compression");
 
         // A list whose command-line equivalent would exceed 32K characters still works.
         var largeInputDir = Path.Combine(dir, "large");
@@ -2847,6 +2857,7 @@ internal static partial class Program
         var invalidUtf8 = Path.Combine(dir, "bad-utf8.lst");
         File.WriteAllBytes(invalidUtf8, new byte[] { 0x41, 0xFF, 0x42, 0x0A });
         Equal(2, RunCli("a", outputNever, "--files-from", invalidUtf8).ExitCode, "invalid UTF-8 list exits 2");
+        Check(File.Exists(invalidUtf8), "CLI user --files-from list is retained after invalid UTF-8 error");
         Equal(2, RunCli("a", outputNever, "--files-from", Path.Combine(dir, "missing.lst")).ExitCode,
             "missing --files-from file exits 2");
         Equal(2, RunCli("a", outputNever, "--files-from", dir).ExitCode, "directory as --files-from exits 2");
@@ -2901,6 +2912,7 @@ internal static partial class Program
         var exactResult = RunCli("a", exactArchive, "--files-from", exactList);
         Equal(0, exactResult.ExitCode, "a --files-from list of exactly 32 MiB must succeed\n" + exactResult.Both);
         Check(File.Exists(exactArchive), "exact 32 MiB list must create the archive");
+        Check(File.Exists(exactList), "CLI user --files-from list is retained after exact 32 MiB success");
         using (var doc = Json(Expect(0, "list exact 32 MiB list archive", "l", exactArchive, "--json")))
             Equal(1, doc.RootElement.GetProperty("count").GetInt32(), "exact 32 MiB list archives its single input");
         var overList = Path.Combine(limitDir, "over-32mib.lst");
@@ -2909,6 +2921,7 @@ internal static partial class Program
         var overResult = RunCli("a", overArchive, "--files-from", overList);
         Equal(2, overResult.ExitCode, "32 MiB + 1 byte list must be rejected (exit 2)\n" + overResult.Both);
         Check(!File.Exists(overArchive), "oversized list must not create an archive");
+        Check(File.Exists(overList), "CLI user --files-from list is retained after oversized error");
 
         // Combined entry limit: 100000 listed entries plus one positional input exceeds 100000.
         var combinedLimitList = Path.Combine(dir, "combined-limit.lst");
@@ -2918,6 +2931,7 @@ internal static partial class Program
         Equal(2, combinedLimitResult.ExitCode,
             "100000 listed entries plus a positional input exceed the combined limit (exit 2)\n" + combinedLimitResult.Both);
         Check(!File.Exists(combinedLimitArchive), "combined-limit rejection must not create an archive");
+        Check(File.Exists(combinedLimitList), "CLI user --files-from list is retained after combined-limit error");
 
         // Pure --files-from validation must run before --password-stdin waits for input.
         var stdinBadList = Path.Combine(dir, "stdin-bad.lst");
@@ -2928,6 +2942,7 @@ internal static partial class Program
         Equal(2, stdinResult.ExitCode,
             "invalid --files-from with --password-stdin must exit 2 without waiting for stdin\n" + stdinResult.Both);
         Check(!File.Exists(stdinBadArchive), "stdin pre-password --files-from failure must not create an archive");
+        Check(File.Exists(stdinBadList), "CLI user --files-from list is retained after pre-password usage error");
 
         // Usage errors must never echo a supplied password.
         const string filesFromSecret = "FilesFromSecretValue42";
@@ -2946,6 +2961,7 @@ internal static partial class Program
         var tooManyResult = RunCli("a", outputNever, "--files-from", tooManyList);
         Equal(2, tooManyResult.ExitCode, "too many --files-from entries exits 2\n" + tooManyResult.Both);
         Check(!File.Exists(outputNever), "rejected --files-from lists must not create an archive");
+        Check(File.Exists(tooManyList), "CLI user --files-from list is retained after entry-count error");
 
         // Output/input alias protection also covers paths coming from the list file.
         var selfOutput = Path.Combine(dir, "self-list.zip");
