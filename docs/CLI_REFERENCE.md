@@ -105,11 +105,12 @@ hz l archive.7z --lang=zh
 ### 5.1 `hz l` — 列出归档条目
 
 ```text
-hz l <archive> [-p <pwd> | --password-stdin] [--json] [-h|--help]
+hz l <archive> [-p <pwd> | --password-stdin] [--encoding <cp|name>] [--json] [-h|--help]
 ```
 
 - **位置参数**：恰好 1 个，归档路径。
-- **选项**：`-p` / `--password`、`--password-stdin`、`--json`、`-h` / `--help`。
+- **选项**：`-p` / `--password`、`--password-stdin`、`--encoding <cp|name>`、`--json`、`-h` / `--help`。
+- **文件名编码 `--encoding`**：仅用于 `l`/`t`/`x` 三个只读/解压入口，覆盖传统 ZIP 中不带 UTF-8 flag（`0x0800`）且无有效 Info-ZIP Unicode Path（`0x7075`）的条目名编码；可用 `auto`、`utf-8`、`gbk`、`shift-jis`、`big5`、`euc-kr`、`cp437`、`windows-1252`，或代码页 `0`/`437`/`932`/`936`/`949`/`950`/`1252`/`65001`（忽略大小写/首尾空白）。`auto`/`0` 保持 7-Zip 默认启发式；带 UTF-8 flag 或有效 `0x7075` 的条目始终优先按自身编码解码；非法/表外值为用法错误退出 `2`；非 ZIP 归档使用非 0 编码退出 `1`。
 - **人类可读输出**：首行显示 `格式 | 后端 | 条目数`，随后是类型、大小、修改时间与路径。类型列首位 `d` 表示目录、`-` 表示文件；加密条目会再追加一个 `e`（例如 `-e` 表示加密文件、`de` 表示加密目录）。
 - **`--json` 输出字段**：
 
@@ -157,16 +158,17 @@ hz l <archive> [-p <pwd> | --password-stdin] [--json] [-h|--help]
 | `entries[].mtimeUtcFileTime` | number | 修改时间的 Windows FILETIME（UTC）；超过 IEEE-754 安全整数范围，JS/jq 请改用 `mtimeUtc` |
 | `entries[].mtimeUtc` | string \| null | 修改时间的 ISO-8601 UTC 字符串（`O` 格式，以 `Z` 结尾）；0 或越界时间为 `null` |
 
-- **退出码**：`0` 成功；`1` 归档不存在、无法打开或格式无效；`2` 用法错误（含空/空白归档路径、未知/重复选项）；`3` 仅当归档头/文件名被加密（`headersEncrypted=true`）且需要密码但缺失/错误或密码回调取消时，或操作被 Ctrl+C 取消。
+- **退出码**：`0` 成功；`1` 归档不存在、无法打开、格式无效或对非 ZIP 指定非 0 `--encoding`；`2` 用法错误（含空/空白归档路径、未知/重复选项、非法/不支持的 `--encoding`）；`3` 仅当归档头/文件名被加密（`headersEncrypted=true`）且需要密码但缺失/错误或密码回调取消时，或操作被 Ctrl+C 取消。
 - **仅数据加密的归档**：对仅加密条目数据、未加密头/文件名的 7z/zip，无密码或密码错误时 `l` 通常仍退出 `0` 并列出条目（`isEncrypted` 为 `true`）；只有 `t`、`x`、`a`（追加到加密归档）、`d`、`rn` 才需要数据密码并以 `3` 报告密码错误。
 
 ### 5.2 `hz t` — 校验归档完整性
 
 ```text
-hz t <archive> [-p <pwd> | --password-stdin] [--quiet | --progress] [-h|--help]
+hz t <archive> [-p <pwd> | --password-stdin] [--encoding <cp|name>] [--quiet | --progress] [-h|--help]
 ```
 
 - **位置参数**：恰好 1 个，归档路径。
+- **选项**：`--encoding <cp|name>` 语义与取值同 5.1（仅影响 ZIP 传统条目名解码）。
 - **行为**：在 Worker 中读取并测试全部条目，不写入目标目录，也不修改归档。
 - **输出**：成功时输出 `校验通过: <archive>`（`--lang en` 时为 `Test passed: <archive>`）；`--quiet` 时不输出成功行。
 - **退出码**：`0` 校验通过；`1` 校验失败、归档损坏或不存在；`2` 用法错误；`3` 需要密码/密码错误/取消。
@@ -175,7 +177,7 @@ hz t <archive> [-p <pwd> | --password-stdin] [--quiet | --progress] [-h|--help]
 ### 5.3 `hz x` — 解压归档
 
 ```text
-hz x <archive> [-o <dir>] [-p <pwd> | --password-stdin] [--strip]
+hz x <archive> [-o <dir>] [-p <pwd> | --password-stdin] [--encoding <cp|name>] [--strip]
      [--overwrite | --skip | --rename] [--quiet | --progress] [-h|--help]
 ```
 
@@ -183,6 +185,7 @@ hz x <archive> [-o <dir>] [-p <pwd> | --password-stdin] [--strip]
 |---|---|
 | `-o <dir>`、`--output <dir>` | 输出目录；未指定时为当前目录 `.`。目录值不能为空/空白（退出 2）。目标目录不存在时会创建。 |
 | `-p` / `--password`、`--password-stdin` | 归档密码（见第 2 节）。 |
+| `--encoding <cp|name>` | 仅对传统 ZIP 条目生效，解码后的文件名用于输出路径；重名/非法名仍走既有覆盖策略与路径安全规则。取值与语义同 5.1。 |
 | `--strip` | 若归档所有条目位于同一个顶层文件夹下，解压时去掉该顶层文件夹。 |
 | `--overwrite` | 目标文件已存在时覆盖。 |
 | `--skip` | 目标文件已存在时跳过。 |
@@ -366,8 +369,8 @@ hz --version --verbose
 | 退出码 | 含义 | 典型情形 |
 |---|---|---|
 | `0` | 成功 | 命令完成；`l`/`formats` 正常输出；`--help`、`--version`、`help`、`version` 正常输出；`l --json --help`/`formats --json --help` 输出帮助并退出 `0` |
-| `1` | 操作或校验失败 | 归档/文件不存在；归档损坏或格式无效；`t` 校验失败；`x` 目标冲突但未给 `--overwrite`/`--skip`/`--rename` 或重命名失败；`a` 输出已存在但未给覆盖选项、`--append` 目标不存在/格式不符/不支持加密组合/引擎拒绝、并发锁冲突 `0x80070020`；`d`/`rn` 索引越界、格式不支持、未加密归档使用 `--he`、SFX/多分卷被拒绝；`rn` 引擎重复路径、目录树冲突、目录移入自身子孙；`combine` 分卷缺失/不完整/长度不符/内容校验失败/输出已存在；`h` 一致性检查失败；Worker 或引擎运行失败 |
-| `2` | 用法/参数错误 | 不带参数运行（帮助写 stdout 并退出 `2`）；未知子命令或选项；位置参数数量不对；选项重复（含短/长别名重复）；互斥选项同时出现；选项缺少值；非法索引/等级/线程数/字典/分卷值；对不支持压缩等级或字典的格式/方法使用 `-l`/`-d`；未知或冲突语言；`-f` 与输出扩展名不一致或格式不支持（含输出扩展名指向只读/不支持格式）；对不支持加密的格式指定密码；`a` 的 `--he` 缺少密码或用于非 7z；显式 `-v`（含 off/none/0）与 `--append`/`--overwrite` 同时使用；流式格式使用 `--append`；所有命令的空/空白位置参数（含 `l`/`t`/`x`/`h` 路径、`a` 输出与全部输入、`d`/`rn` 归档路径）；`rn` 新路径为空/空白或纯语法不合法（`..`、绝对路径、冒号/ADS、通配符、非法字符、尾点/尾空格、保留设备名、空段）；`combine` 路径空/空白或缺少 `.001`；`--files-from` 值为空、文件缺失/目录/不可读、非法 UTF-8、空清单、条目过多、单行过长或含 NUL、清单条目为空/空白；空密码（`-p ""` 或 `--password-stdin` 空行/仅 BOM/EOF）；密码超过 4096 字符；未知哈希算法；`formats`/`diag` 带位置参数；`help`/`--version` 尾部多余参数 |
+| `1` | 操作或校验失败 | 归档/文件不存在；归档损坏或格式无效；对非 ZIP 归档指定非 0 `--encoding`；`t` 校验失败；`x` 目标冲突但未给 `--overwrite`/`--skip`/`--rename` 或重命名失败；`a` 输出已存在但未给覆盖选项、`--append` 目标不存在/格式不符/不支持加密组合/引擎拒绝、并发锁冲突 `0x80070020`；`d`/`rn` 索引越界、格式不支持、未加密归档使用 `--he`、SFX/多分卷被拒绝；`rn` 引擎重复路径、目录树冲突、目录移入自身子孙；`combine` 分卷缺失/不完整/长度不符/内容校验失败/输出已存在；`h` 一致性检查失败；Worker 或引擎运行失败 |
+| `2` | 用法/参数错误 | 不带参数运行（帮助写 stdout 并退出 `2`）；未知子命令或选项；位置参数数量不对；选项重复（含短/长别名重复）；互斥选项同时出现；选项缺少值；非法索引/等级/线程数/字典/分卷值；对不支持压缩等级或字典的格式/方法使用 `-l`/`-d`；未知或冲突语言；`-f` 与输出扩展名不一致或格式不支持（含输出扩展名指向只读/不支持格式）；对不支持加密的格式指定密码；`a` 的 `--he` 缺少密码或用于非 7z；显式 `-v`（含 off/none/0）与 `--append`/`--overwrite` 同时使用；流式格式使用 `--append`；所有命令的空/空白位置参数（含 `l`/`t`/`x`/`h` 路径、`a` 输出与全部输入、`d`/`rn` 归档路径）；`rn` 新路径为空/空白或纯语法不合法（`..`、绝对路径、冒号/ADS、通配符、非法字符、尾点/尾空格、保留设备名、空段）；`combine` 路径空/空白或缺少 `.001`；`--files-from` 值为空、文件缺失/目录/不可读、非法 UTF-8、空清单、条目过多、单行过长或含 NUL、清单条目为空/空白；非法或不支持的 `--encoding` 值、重复/缺值，或对 `a`/`d`/`rn`/`combine`/`h`/`formats`/`diag` 使用 `--encoding`；空密码（`-p ""` 或 `--password-stdin` 空行/仅 BOM/EOF）；密码超过 4096 字符；未知哈希算法；`formats`/`diag` 带位置参数；`help`/`--version` 尾部多余参数 |
 | `3` | 密码错误或取消 | 加密归档（含仅数据加密的 `t`/`x`/`a` 追加/`d`/`rn`）未提供密码或密码错误；`l` 仅在头/文件名加密且缺密码/密码错误时退出 `3`；`d`/`rn` 对加密归档使用 `--he` 但缺密码；首次 Ctrl+C 优雅取消长耗时命令（`t`/`x`/`a`/`d`/`rn`/`combine`/`h`）、只读命令（`l`/`formats`/`diag`）以及 `--password-stdin` 等待输入阶段，清理临时文件（如有）后退出 `3`。注意：对部分仅加密数据的 7z，密码错误与密文损坏底层都报告 data error，都会被映射为 `3`，无法总是区分 |
 
 补充说明：
@@ -387,6 +390,10 @@ hz --version --verbose
 ```powershell
 # 1) 列出归档内容并输出 JSON（便于脚本处理；JSON 字符串按不可信数据处理）
 hz l archive.7z --json
+
+# 1b) 传统非 UTF-8 ZIP 文件名：按 GBK / Shift-JIS 代码页列出、校验或解压
+hz l legacy-gbk.zip --encoding gbk --json
+hz x legacy-sjis.zip -o D:\restore --encoding 932
 
 # 2) 校验完整性并显示进度到 stderr
 hz t archive.7z --progress
@@ -449,6 +456,7 @@ hz --version --verbose
 - **加密 7z 的错误分类**：仅数据加密的 7z 在密码错误或密文损坏时都可能表现为 data error，并以退出码 `3` 结束；但其 `l` 列表无需数据密码，可正常退出 `0`。
 - **并发更新**：同一归档的并发更新由跨进程更新锁串行化，冲突返回 HRESULT `0x80070020`（退出码 `1`），稍后重试即可。
 - **Ctrl+C 取消**：首次 Ctrl+C/Ctrl+Break 触发优雅取消，CLI 通过共享控制对象通知 Worker/引擎中止当前操作并清理临时文件（包括压缩 staging `.hz-tmp-*`、解压 `hz-ext-*`、合并 `.hz-merge-*`、TAR 包装 `.hz-tar-*` 等），随后以退出码 `3` 退出并输出 `hz: 操作已取消。`；该行为同样覆盖 `--password-stdin` 阻塞等待输入阶段与 `l`/`formats`/`diag` 只读命令。取消期间第二次 Ctrl+C 改为由系统强制终止进程（Worker 由 Job Object 清理，但可能残留临时文件）。
+- **传统 ZIP 文件名编码（`--encoding`）**：仅 `l`/`t`/`x` 支持；`auto`/`0` 保持默认启发式；仅 ZIP 归档，非 ZIP 使用非 0 编码退出 `1`；带 UTF-8 flag（`0x0800`）或有效 Info-ZIP Unicode Path（`0x7075`）的条目始终按自身编码优先于 `--encoding`；`65001` 仅覆盖无 flag/无 `0x7075` 条目的默认 HostOS 启发式；非法字节按代码页解码为 `U+FFFD` 后继续走既有路径安全与覆盖策略；`a`/`d`/`rn`/`combine`/`h`/`formats`/`diag` 不接受 `--encoding`（退出 `2`），GUI 侧对自定义编码会话也禁止删除/重命名/追加。
 - **`--files-from` 清单**：仅 `a` 可用，单次清单与位置输入合计上限 100000 个；清单文件大小上限 32 MiB、单行最多 32767 字符且不得含 NUL；非法 UTF-8、空清单与非法条目退出 `2`；以 `#` 开头的路径不可放入清单（会被当作注释忽略），请改用位置参数；清单不进行 shell 展开或去重。
 - **临时文件**：进程被强杀、第二次 Ctrl+C 或断电可能留下 `.hz-tmp-*`、`.hz-vol-*`、`hz-ext-*`、`.hz-merge-*`、`.hz-tar-*` 等临时文件或缺少 `.001` 的分卷片段；重试前请清理。
 - **本地化范围**：`--lang` 不翻译原生引擎详情、.NET 框架异常与部分 Core 硬编码消息（如部分合并错误）；脚本只应依赖退出码。

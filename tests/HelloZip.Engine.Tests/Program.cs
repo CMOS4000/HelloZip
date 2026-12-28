@@ -87,6 +87,7 @@ internal static class Program
             ("zip and tar roundtrip", EngineTests.ZipAndTarRoundtrip),
             ("7z + ZSTD roundtrip", EngineTests.ZstdRoundtrip),
             ("incremental append (7z / zip)", EngineTests.IncrementalAppend),
+            ("legacy ZIP code page override", EngineTests.LegacyZipCodePageOverride),
             ("split volumes (7z / zip)", EngineTests.SplitVolumesRoundtrip),
             ("split volume missing/corrupt matrix (7z / zip)", EngineTests.SplitVolumeMissingAndCorruptMatrix),
             ("AES-256 encryption and password retry", EngineTests.EncryptionAndPasswordRetry),

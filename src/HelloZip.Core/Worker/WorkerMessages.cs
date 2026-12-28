@@ -153,6 +153,10 @@ public sealed class WorkerOpenParams
     public string Path { get; set; } = string.Empty;
     public bool AskPassword { get; set; }
     public int ArchiveId { get; set; }
+
+    /// <summary>0 = automatic/default. Omitted from the wire when 0 so existing frames stay byte-identical.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public uint CodePage { get; set; }
 }
 
 public sealed class WorkerEntriesParams

@@ -81,6 +81,10 @@ internal static unsafe class NativeMethods
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.I4)]
+    internal static extern int HZ_SetArchiveCodePage(IntPtr archive, uint codePage);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.I4)]
     internal static extern int HZ_GetItemCount(IntPtr archive, out uint count);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]

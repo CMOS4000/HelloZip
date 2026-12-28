@@ -204,6 +204,25 @@ HZ_API int32_t HZ_OpenArchive(
     void* userData,
     HZ_Archive** outArchive);
 
+/*
+ * Overrides the code page used to decode legacy ZIP entry names that do not carry
+ * the UTF-8 flag (0x0800) and have no valid Info-ZIP Unicode Path (0x7075) extra
+ * field. Must be called after HZ_OpenArchive succeeded and before reading entry
+ * paths (HZ_GetItemInfo / HZ_HasSingleTopLevelItem) or extracting. It applies to
+ * the already-open handler and never reopens or modifies the archive file.
+ *
+ * codePage == 0 is a no-op that keeps 7-Zip's default automatic heuristic and is
+ * never forwarded to the handler (forwarding cp=0 would force CP_ACP).
+ * Supported non-zero Windows code pages: 437, 932, 936, 949, 950, 1252, 65001.
+ * Entries with the UTF-8 flag or a valid Info-ZIP Unicode Path keep their own
+ * encoding regardless of codePage.
+ *
+ * Returns S_OK on success; E_NOTIMPL for non-ZIP formats or a handler without
+ * ISetProperties; E_INVALIDARG for a null archive or unsupported/unavailable
+ * code page. On failure the archive stays open and usable.
+ */
+HZ_API int32_t HZ_SetArchiveCodePage(HZ_Archive* archive, uint32_t codePage);
+
 HZ_API int32_t HZ_GetItemCount(HZ_Archive* archive, uint32_t* outCount);
 
 HZ_API int32_t HZ_GetItemInfo(

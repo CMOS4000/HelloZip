@@ -598,6 +598,22 @@ HRESULT OpenOnBackend(
     return S_OK;
 }
 
+bool IsSupportedZipCodePage(uint32_t codePage)
+{
+    switch (codePage) {
+    case 437:
+    case 932:
+    case 936:
+    case 949:
+    case 950:
+    case 1252:
+    case 65001:
+        return true;
+    default:
+        return false;
+    }
+}
+
 } // namespace
 
 extern "C" {
@@ -852,6 +868,53 @@ int32_t HZ_OpenArchive(
 HZ_EXPORT_TRY
 {
     return HZ_OpenArchiveInternal(engine, archivePath, pwdCb, userData, outArchive, false);
+}
+HZ_EXPORT_CATCH_INT32
+
+int32_t HZ_SetArchiveCodePage(HZ_Archive* archive, uint32_t codePage)
+HZ_EXPORT_TRY
+{
+    if (!archive || !archive->iface || !archive->engine)
+        return E_INVALIDARG;
+    // 0 keeps 7-Zip's default heuristic. It must NOT be forwarded as ISetProperties("cp", 0):
+    // the ZIP handler treats cp=0 as CP_ACP, not as "automatic".
+    if (codePage == 0)
+        return S_OK;
+    if (_wcsicmp(archive->formatName.c_str(), L"zip") != 0)
+        return FailEngine(
+            archive->engine, E_NOTIMPL,
+            L"File name code page override is supported only for ZIP archives (format: %s)",
+            archive->formatName.c_str());
+    if (!IsSupportedZipCodePage(codePage) ||
+        !::IsValidCodePage(static_cast<UINT>(codePage)))
+        return FailEngine(
+            archive->engine, E_INVALIDARG,
+            L"Unsupported ZIP file name code page %u "
+            L"(supported: 437, 932, 936, 949, 950, 1252, 65001)",
+            codePage);
+
+    hz::ISetProperties* rawSetProps = nullptr;
+    HRESULT hr = archive->iface->QueryInterface(
+        hz::iid::ISetProperties, reinterpret_cast<void**>(&rawSetProps));
+    if (FAILED(hr) || !rawSetProps)
+        return FailEngine(
+            archive->engine, E_NOTIMPL,
+            L"ZIP handler '%s' does not expose ISetProperties for the 'cp' property",
+            archive->formatName.c_str());
+    hz::ComPtr<hz::ISetProperties> setProps(rawSetProps);
+    const wchar_t* names[] = {L"cp"};
+    hz::PropGuard value;
+    hz::SetPropU32(&value.value, codePage);
+    hr = setProps->SetProperties(names, &value.value, 1);
+    if (FAILED(hr))
+        return FailEngine(
+            archive->engine, hr,
+            L"ZIP handler rejected file name code page %u", codePage);
+
+    // A changed code page can change the decoded path set; drop derived state.
+    archive->singleTopFolderCache = -1;
+    archive->borrowedPath.clear();
+    return S_OK;
 }
 HZ_EXPORT_CATCH_INT32
 

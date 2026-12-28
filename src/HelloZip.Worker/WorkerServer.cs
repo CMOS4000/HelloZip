@@ -403,8 +403,8 @@ internal sealed class WorkerServer : IDisposable
                     if (parameters.ArchiveId <= 0 || _archives.ContainsKey(parameters.ArchiveId))
                         throw InvalidArgument("openArchive requires a unique positive archiveId from the host.");
                     var archive = parameters.AskPassword
-                        ? RequireEngine().OpenArchive(parameters.Path, () => RequestPassword(request.Id))
-                        : RequireEngine().OpenArchive(parameters.Path);
+                        ? RequireEngine().OpenArchive(parameters.Path, () => RequestPassword(request.Id), parameters.CodePage)
+                        : RequireEngine().OpenArchive(parameters.Path, null, parameters.CodePage);
                     var id = parameters.ArchiveId;
                     try
                     {

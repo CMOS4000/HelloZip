@@ -24,6 +24,7 @@ internal static class Program
         Console.OutputEncoding = new UTF8Encoding(false);
         if (FuzzMode.IsRequested(args))
             return FuzzMode.Run(args);
+        Run(nameof(ZipEncodingCatalogContracts), ZipEncodingCatalogContracts);
         Run(nameof(SettingsDefaultsAndRoundtrip), SettingsDefaultsAndRoundtrip);
         Run(nameof(SettingsPreviousValues), SettingsPreviousValues);
         Run(nameof(FileRegistryBackendPersists), FileRegistryBackendPersists);
@@ -121,6 +122,51 @@ internal static class Program
     {
         if (!EqualityComparer<T>.Default.Equals(expected, actual))
             throw new Exception($"Assertion failed ({message}): expected '{expected}', got '{actual}'");
+    }
+
+    private static void ZipEncodingCatalogContracts()
+    {
+        Equal(8, ZipEncodingCatalog.Entries.Count, "eight ZIP encoding entries including auto");
+        Equal("auto", ZipEncodingCatalog.CanonicalName(0), "auto canonical name");
+        foreach (var (alias, expected) in new (string, uint)[]
+                 {
+                     ("auto", 0), ("default", 0), ("0", 0), ("utf-8", 65001), ("utf8", 65001), ("65001", 65001),
+                     ("gbk", 936), ("GB2312", 936), ("cp936", 936), ("936", 936),
+                     ("shift-jis", 932), ("shift_jis", 932), ("sjis", 932), ("cp932", 932), ("932", 932),
+                     ("big5", 950), ("cp950", 950), ("950", 950), ("euc-kr", 949), ("euckr", 949), ("cp949", 949), ("949", 949),
+                     ("cp437", 437), ("ibm437", 437), ("oem", 437), ("437", 437),
+                     ("windows-1252", 1252), ("cp1252", 1252), ("1252", 1252),
+                     ("  GBK  ", 936),
+                 })
+        {
+            Check(ZipEncodingCatalog.TryParse(alias, out var parsed), $"alias '{alias}' should parse");
+            Equal(expected, parsed, $"alias '{alias}' maps to expected code page");
+        }
+        foreach (var invalid in new[] { null, "", "   ", "foo", "1250", "65000", "-1", "+936", "936abc", "0x3A8", "99999" })
+        {
+            Check(!ZipEncodingCatalog.TryParse(invalid, out _), $"invalid encoding '{invalid ?? "<null>"}' must be rejected");
+        }
+        Check(ZipEncodingCatalog.IsSupported(0) && ZipEncodingCatalog.IsSupported(936) && ZipEncodingCatalog.IsSupported(1252),
+            "supported code pages include auto and catalog entries");
+        Check(!ZipEncodingCatalog.IsSupported(1250) && !ZipEncodingCatalog.IsSupported(65000) && !ZipEncodingCatalog.IsSupported(12345),
+            "out-of-table code pages are unsupported");
+        var nativeSource = File.ReadAllText(Path.Combine(
+            FindRepoRoot(), "src", "HelloZip.Engine", "src", "engine_open.cpp"));
+        foreach (var cp in ZipEncodingCatalog.Entries.Where(e => e.CodePage != 0).Select(e => e.CodePage))
+            Check(nativeSource.Contains($"case {cp}:", StringComparison.Ordinal),
+                $"native whitelist must contain code page {cp}");
+    }
+
+    private static string FindRepoRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "HelloZip.slnx")))
+                return directory.FullName;
+            directory = directory.Parent;
+        }
+        throw new Exception("Repository root not found");
     }
 
     private static void SettingsDefaultsAndRoundtrip()
@@ -3074,7 +3120,7 @@ internal static class Program
         public string OfficialBackendPath => "fake-official";
         public IReadOnlyList<FormatInfo> GetFormats() => [];
         public IReadOnlyList<MethodInfo> GetMethods() => [];
-        public IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null) => throw new NotSupportedException();
+        public IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0) => throw new NotSupportedException();
         public void DeleteArchiveItems(string archivePath, IReadOnlyList<uint> indices, ArchiveControl? control = null,
             Action<ArchiveProgress>? progress = null, string? password = null, int encryptHeaders = -1) => throw new NotSupportedException();
         public void RenameArchiveItem(string archivePath, uint index, string newRelativePath, ArchiveControl? control = null,

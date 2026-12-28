@@ -34,11 +34,13 @@ internal static class CliApplication
     private static readonly Dictionary<string, (string Canonical, bool TakesValue)> ListSpecs = Specs(
         ("-p", "password", true), ("--password", "password", true),
         ("--password-stdin", "passwordStdin", false),
+        ("--encoding", "encoding", true),
         ("--json", "json", false), ("-h", "help", false), ("--help", "help", false));
 
     private static readonly Dictionary<string, (string Canonical, bool TakesValue)> TestSpecs = Specs(
         ("-p", "password", true), ("--password", "password", true),
         ("--password-stdin", "passwordStdin", false),
+        ("--encoding", "encoding", true),
         ("--quiet", "quiet", false), ("--progress", "progress", false),
         ("-h", "help", false), ("--help", "help", false));
 
@@ -46,6 +48,7 @@ internal static class CliApplication
         ("-o", "output", true), ("--output", "output", true),
         ("-p", "password", true), ("--password", "password", true),
         ("--password-stdin", "passwordStdin", false),
+        ("--encoding", "encoding", true),
         ("--strip", "strip", false), ("--overwrite", "overwrite", false),
         ("--skip", "skip", false), ("--rename", "rename", false),
         ("--quiet", "quiet", false), ("--progress", "progress", false),
@@ -93,7 +96,7 @@ internal static class CliApplication
     {
         "-p", "--password", "-o", "--output", "-f", "--format", "-m", "--method",
         "-l", "--level", "-d", "--dict", "-t", "--threads", "--volume",
-        "-a", "--algo",
+        "-a", "--algo", "--encoding",
     };
 
     /// <summary>
@@ -434,10 +437,11 @@ internal static class CliApplication
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
         RequirePositionals(args, 1, "l <archive>");
         RequireNonBlankPositional(args.Positionals[0], "归档路径不能为空。", "The archive path must not be empty.");
+        var codePage = ResolveEncoding(args);
         cancellation.ThrowIfCancellationRequested();
         var password = ReadPassword(args, cancellation);
         using var engine = OpenEngine();
-        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password));
+        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password), codePage);
         cancellation.ThrowIfCancellationRequested();
         var entries = archive.GetEntries();
         cancellation.ThrowIfCancellationRequested();
@@ -491,12 +495,13 @@ internal static class CliApplication
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
         RequirePositionals(args, 1, "t <archive>");
         RequireNonBlankPositional(args.Positionals[0], "归档路径不能为空。", "The archive path must not be empty.");
+        var codePage = ResolveEncoding(args);
         var showProgress = ValidateOutputOptions(args);
         var quiet = args.Has("quiet");
         var reporter = new ProgressPrinter(showProgress);
         var password = ReadPassword(args, cancellation);
         using var engine = OpenEngine();
-        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password));
+        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password), codePage);
         try
         {
             archive.Test(new ExtractOptions
@@ -535,6 +540,7 @@ internal static class CliApplication
         var output = args.Value("output");
         if (output is not null && string.IsNullOrWhiteSpace(output))
             throw new UsageException(L("选项 '-o' 的目录不能为空。", "The directory for option '-o' must not be empty."));
+        var codePage = ResolveEncoding(args);
         var policies = (args.Has("overwrite") ? 1 : 0) + (args.Has("skip") ? 1 : 0) + (args.Has("rename") ? 1 : 0);
         if (policies > 1)
             throw new UsageException(L("--overwrite、--skip、--rename 只能选择其中一个。", "Only one of --overwrite, --skip, or --rename may be specified."));
@@ -588,7 +594,7 @@ internal static class CliApplication
         };
 
         using var engine = OpenEngine();
-        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password));
+        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password), codePage);
         try
         {
             archive.Extract(destination, new ExtractOptions
@@ -1120,6 +1126,21 @@ internal static class CliApplication
     /// <c>--password-stdin</c> (one line from standard input), then the <c>HZ_PASSWORD</c>
     /// environment variable. The value is never echoed to stdout/stderr.
     /// </summary>
+    private static uint ResolveEncoding(CliArguments args)
+    {
+        var raw = args.Value("encoding");
+        if (raw is null)
+            return ZipEncodingCatalog.Auto;
+        if (!ZipEncodingCatalog.TryParse(raw, out var codePage))
+        {
+            var safe = DiagnosticsReport.Redact(raw);
+            throw new UsageException(L(
+                $"不支持的编码 '{safe}'。可用值：auto、utf-8、gbk、shift-jis、big5、euc-kr、cp437、windows-1252，或代码页 0/437/932/936/949/950/1252/65001。",
+                $"Unsupported encoding '{safe}'. Allowed: auto, utf-8, gbk, shift-jis, big5, euc-kr, cp437, windows-1252, or code page 0/437/932/936/949/950/1252/65001."));
+        }
+        return codePage;
+    }
+
     private static string? ReadPassword(CliArguments args, RunCancellation cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
@@ -1461,11 +1482,11 @@ internal static class CliApplication
                 HelloZip standalone command-line tool hz
 
                 Usage:
-                  hz l <archive> [-p <pwd>] [--json]
+                  hz l <archive> [-p <pwd>] [--encoding <cp|name>] [--json]
                       List archive entries; --json prints machine-readable JSON.
-                  hz t <archive> [-p <pwd>] [--quiet|--progress]
+                  hz t <archive> [-p <pwd>] [--encoding <cp|name>] [--quiet|--progress]
                       Test archive integrity.
-                  hz x <archive> [-o <dir>] [-p <pwd>] [--strip]
+                  hz x <archive> [-o <dir>] [-p <pwd>] [--encoding <cp|name>] [--strip]
                        [--overwrite|--skip|--rename] [--quiet|--progress]
                       Extract (default output: current directory). If targets exist, choose one of --overwrite, --skip, or --rename.
                   hz a <output> <inputs...> [-f <fmt>] [-m <method>] [-l <level>]
@@ -1496,6 +1517,7 @@ internal static class CliApplication
                   --lang zh|en  Select output language (default: zh).
                   --quiet       Suppress success status messages and progress (exit codes still report results).
                   --progress    Print a compact progress indicator to stderr (cannot be combined with --quiet).
+                  --encoding <cp|name>  Decode legacy ZIP entry names with the given code page (l/t/x only): auto, utf-8, gbk, shift-jis, big5, euc-kr, cp437, windows-1252, or 0/437/932/936/949/950/1252/65001.
                   --files-from <file>  Only for a: read additional input paths from a UTF-8 text file (one path per line).
                   Repeated options  Each option may be given at most once; short/long aliases (for example -o and --output)
                                 are the same option. Repeating one is a usage error (exit 2); values are never silently overwritten.
@@ -1524,11 +1546,11 @@ internal static class CliApplication
             HelloZip 独立命令行工具 hz
 
             用法:
-              hz l <archive> [-p <pwd>] [--json]
+              hz l <archive> [-p <pwd>] [--encoding <编码>] [--json]
                   列出归档条目；--json 输出机器可读 JSON。
-              hz t <archive> [-p <pwd>] [--quiet|--progress]
+              hz t <archive> [-p <pwd>] [--encoding <编码>] [--quiet|--progress]
                   校验归档完整性。
-              hz x <archive> [-o <dir>] [-p <pwd>] [--strip]
+              hz x <archive> [-o <dir>] [-p <pwd>] [--encoding <编码>] [--strip]
                    [--overwrite|--skip|--rename] [--quiet|--progress]
                   解压（默认输出到当前目录）。目标已存在时必须三选一：覆盖、跳过或自动重命名。
               hz a <output> <inputs...> [-f <fmt>] [-m <method>] [-l <level>]
@@ -1559,6 +1581,7 @@ internal static class CliApplication
               --lang zh|en  选择输出语言（默认 zh）。
               --quiet       静默模式：不输出成功状态与进度（退出码仍表示结果）。
               --progress    向 stderr 输出紧凑进度（不能与 --quiet 同时使用）。
+              --encoding <编码>  l/t/x 专用：按指定代码页解码传统 ZIP 条目名（auto、utf-8、gbk、shift-jis、big5、euc-kr、cp437、windows-1252，或 0/437/932/936/949/950/1252/65001）。
               --files-from <file>  仅 a 子命令：从 UTF-8 文本文件读取额外输入路径（每行一个路径）。
               重复选项      每个选项最多指定一次；短/长别名（如 -o 与 --output）视为同一选项，重复给出按用法错误退出 2，
                             不会静默覆盖先前的值。

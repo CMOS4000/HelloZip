@@ -11,7 +11,7 @@ public interface IArchiveEngine : IDisposable
     IReadOnlyList<FormatInfo> GetFormats();
     IReadOnlyList<MethodInfo> GetMethods();
 
-    IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null);
+    IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0);
 
     void CreateArchive(
         IEnumerable<string> inputPaths,
@@ -86,8 +86,8 @@ public sealed class InProcessEngine : IArchiveEngine
     public IReadOnlyList<FormatInfo> GetFormats() => _engine.GetFormats();
     public IReadOnlyList<MethodInfo> GetMethods() => _engine.GetMethods();
 
-    public IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null) =>
-        new InProcessArchiveSession(_engine.OpenArchive(archivePath, passwordProvider));
+    public IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0) =>
+        new InProcessArchiveSession(_engine.OpenArchive(archivePath, passwordProvider, codePage));
 
     public void CreateArchive(
         IEnumerable<string> inputPaths,

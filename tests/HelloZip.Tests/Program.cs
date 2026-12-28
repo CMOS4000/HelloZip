@@ -3025,6 +3025,7 @@ internal static class Program
         public int RenameCalls { get; private set; }
         public int CreateCalls { get; private set; }
         public List<string?> PasswordsSeen { get; } = [];
+        public List<uint> CodePagesSeen { get; } = [];
         public List<string?> DeletePasswords { get; } = [];
         public List<string?> RenamePasswords { get; } = [];
         public List<string?> CreatePasswords { get; } = [];
@@ -3034,11 +3035,12 @@ internal static class Program
         public IReadOnlyList<FormatInfo> GetFormats() => [];
         public IReadOnlyList<HelloZip.Core.MethodInfo> GetMethods() => [];
 
-        public IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null)
+        public IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0)
         {
             OpenCalls++;
             var password = passwordProvider?.Invoke();
             PasswordsSeen.Add(password);
+            CodePagesSeen.Add(codePage);
             return OpenHandler(archivePath, password);
         }
 

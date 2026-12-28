@@ -74,6 +74,9 @@ internal static class NativeExtractApi
     internal static extern void HZ_CloseArchive(IntPtr archive);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern int HZ_SetArchiveCodePage(IntPtr archive, uint codePage);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     internal static extern int HZ_ExtractArchiveEx(
         IntPtr archive,
         [In] uint[]? indices,

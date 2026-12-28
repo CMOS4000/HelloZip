@@ -77,7 +77,7 @@ public sealed class Engine : IDisposable
         return methods;
     }
 
-    public Archive OpenArchive(string archivePath, Func<string?>? passwordProvider = null)
+    public Archive OpenArchive(string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0)
     {
         var handle = RequireHandle();
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
@@ -85,7 +85,23 @@ public sealed class Engine : IDisposable
         var hr = NativeMethods.HZ_OpenArchive(
             handle, archivePath, passwordPointer, IntPtr.Zero, out var archiveHandle);
         GC.KeepAlive(nativePassword);
-        ThrowIfFailed(hr, $"Could not open archive '{archivePath}'");
+        if (hr < 0)
+            ThrowIfFailed(hr, $"Could not open archive '{archivePath}'");
+        if (codePage != 0)
+        {
+            var setHr = NativeMethods.HZ_SetArchiveCodePage(archiveHandle, codePage);
+            if (setHr < 0)
+            {
+                var nativeDetail = GetLastError();
+                NativeMethods.HZ_CloseArchive(archiveHandle);
+                var message = setHr == unchecked((int)0x80004001)
+                    ? CoreText.L("仅 ZIP 压缩包支持指定文件名编码。", "Specifying a file name encoding is supported only for ZIP archives.")
+                    : setHr == unchecked((int)0x80070057)
+                        ? CoreText.L("不支持的文件名编码。", "The file name encoding is not supported.")
+                        : CoreText.L("无法应用文件名编码。", "Could not apply the file name encoding.");
+                throw new HelloZipException(message, setHr, nativeDetail);
+            }
+        }
         return new Archive(this, archiveHandle);
     }
 

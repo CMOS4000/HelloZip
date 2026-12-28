@@ -273,6 +273,141 @@ internal static class EngineTests
         }
     }
 
+    public static void LegacyZipCodePageOverride(TestContext ctx)
+    {
+        var content = LegacyZipFixture.LegacyContent;
+        var gbkZip = ctx.PathOf("legacy-gbk.zip");
+        TestContext.WriteFile(gbkZip, LegacyZipFixture.BuildSingleEntry(LegacyZipFixture.GbkChinese, content));
+        var sjisZip = ctx.PathOf("legacy-sjis.zip");
+        TestContext.WriteFile(sjisZip, LegacyZipFixture.BuildSingleEntry(LegacyZipFixture.ShiftJisJapanese, content));
+        var big5Zip = ctx.PathOf("legacy-big5.zip");
+        TestContext.WriteFile(big5Zip, LegacyZipFixture.BuildSingleEntry(LegacyZipFixture.Big5Chinese, content));
+        var eucKrZip = ctx.PathOf("legacy-euckr.zip");
+        TestContext.WriteFile(eucKrZip, LegacyZipFixture.BuildSingleEntry(LegacyZipFixture.EucKrKorean, content));
+        var cp437Zip = ctx.PathOf("legacy-cp437.zip");
+        TestContext.WriteFile(cp437Zip, LegacyZipFixture.BuildSingleEntry(LegacyZipFixture.Cp437Cafe, content));
+        var cp1252Zip = ctx.PathOf("legacy-cp1252.zip");
+        TestContext.WriteFile(cp1252Zip, LegacyZipFixture.BuildSingleEntry(LegacyZipFixture.Cp1252Cafe, content));
+        var utf8NoFlagZip = ctx.PathOf("legacy-utf8-noflag.zip");
+        TestContext.WriteFile(utf8NoFlagZip, LegacyZipFixture.BuildSingleEntry(LegacyZipFixture.Utf8Chinese, content));
+        var unixUtf8Zip = ctx.PathOf("legacy-unix-utf8.zip");
+        TestContext.WriteFile(unixUtf8Zip, LegacyZipFixture.BuildSingleEntry(LegacyZipFixture.Utf8Chinese, content, hostOs: 3));
+        var utf8FlagZip = ctx.PathOf("legacy-utf8-flag.zip");
+        TestContext.WriteFile(utf8FlagZip,
+            LegacyZipFixture.BuildSingleEntry(LegacyZipFixture.Utf8Chinese, content, flags: 0x0800));
+        var upExtra = LegacyZipFixture.BuildUnicodePathExtra(LegacyZipFixture.GbkChinese, LegacyZipFixture.Utf8Chinese);
+        var upZip = ctx.PathOf("legacy-up.zip");
+        TestContext.WriteFile(upZip,
+            LegacyZipFixture.BuildSingleEntry(LegacyZipFixture.GbkChinese, content, localExtra: upExtra, centralExtra: upExtra));
+        var upCorruptZip = ctx.PathOf("legacy-up-corrupt.zip");
+        var upBad = LegacyZipFixture.BuildUnicodePathExtra(LegacyZipFixture.GbkChinese, LegacyZipFixture.Utf8Chinese, corruptCrc: true);
+        TestContext.WriteFile(upCorruptZip,
+            LegacyZipFixture.BuildSingleEntry(LegacyZipFixture.GbkChinese, content, localExtra: upBad, centralExtra: upBad));
+
+        string SingleName(string path, uint codePage)
+        {
+            using var opened = ctx.Engine.OpenArchive(path, null, codePage);
+            var entries = opened.GetEntries();
+            Assert.Equal(1, entries.Count, $"{Path.GetFileName(path)} entry count");
+            return entries[0].RelativePath;
+        }
+
+        Assert.Equal("中文.txt", SingleName(gbkZip, 936), "E1 GBK 936 decoding");
+        Assert.Equal("日本語.txt", SingleName(sjisZip, 932), "E3 Shift-JIS 932 decoding");
+        Assert.Equal("中文.txt", SingleName(big5Zip, 950), "E4 Big5 950 decoding");
+        Assert.Equal("한글.txt", SingleName(eucKrZip, 949), "E5 EUC-KR 949 decoding");
+        Assert.Equal("café.txt", SingleName(cp437Zip, 437), "E6 CP437 decoding");
+        Assert.Equal("café.txt", SingleName(cp1252Zip, 1252), "E6 Windows-1252 decoding");
+        Assert.True(SingleName(gbkZip, 932) != "中文.txt", "E2 code page is actually forwarded (932 differs from GBK)");
+        Assert.True(SingleName(gbkZip, 950) != "中文.txt", "E2 Big5 differs for GBK bytes");
+        Assert.True(SingleName(gbkZip, 437) != "中文.txt", "E2 CP437 differs for GBK bytes");
+
+        using (var gbkOpen = ctx.Engine.OpenArchive(gbkZip, null, 936))
+        {
+            gbkOpen.Test();
+            var dest = ctx.PathOf("legacy-gbk-out");
+            gbkOpen.Extract(dest);
+            Assert.Equal("legacy-content", TestContext.ReadText(Path.Combine(dest, "中文.txt")),
+                "E7 extracted name and content use the selected code page");
+        }
+
+        Assert.Equal("中文.txt", SingleName(utf8NoFlagZip, 65001), "E8 explicit UTF-8 65001 on no-flag FAT zip");
+        Assert.True(SingleName(utf8NoFlagZip, 936) != "中文.txt", "E8 GBK differs for UTF-8 bytes");
+        Assert.Equal("中文.txt", SingleName(unixUtf8Zip, 0), "E9 default Unix HostOS heuristic decodes UTF-8");
+        Assert.Equal("中文.txt", SingleName(unixUtf8Zip, 65001), "E9 explicit 65001 matches Unix heuristic");
+        Assert.True(SingleName(unixUtf8Zip, 936) != "中文.txt", "E9 explicit cp overrides Unix heuristic");
+        Assert.Equal("中文.txt", SingleName(utf8FlagZip, 932), "E10 UTF-8 flag wins over codePage");
+        Assert.Equal("中文.txt", SingleName(upZip, 936), "E11 valid 0x7075 wins over GBK cp");
+        Assert.Equal("中文.txt", SingleName(upZip, 932), "E11 valid 0x7075 wins over mis-matching cp");
+        Assert.Equal("中文.txt", SingleName(upCorruptZip, 936), "E11 invalid 0x7075 CRC falls back to GBK");
+        Assert.True(SingleName(upCorruptZip, 932) != "中文.txt", "E11 invalid 0x7075 CRC does not win over cp");
+
+        // E15: ZS-routed ZIP handler also accepts the cp property (UTF-8 flag keeps its name).
+        var zsInputDir = ctx.PathOf("legacy-zs-dir");
+        TestContext.EnsureDirectory(zsInputDir);
+        TestContext.WriteText(Path.Combine(zsInputDir, "中文.txt"),
+            string.Concat(Enumerable.Repeat("zs routing payload 0123456789\r\n", 500)));
+        var zsZip = ctx.PathOf("legacy-zs.zip");
+        ctx.Engine.CreateArchive([Path.Combine(zsInputDir, "中文.txt")], zsZip, "zip",
+            new Hz.CreateArchiveOptions { Options = "method=ZSTD;level=3" });
+        using (var zsOpened = ctx.Engine.OpenArchive(zsZip, null, 936))
+        {
+            Assert.Equal("zs", zsOpened.BackendName.ToLowerInvariant(), "E15 ZSTD zip routes to ZS");
+            Assert.True(zsOpened.GetEntries().Any(e => e.RelativePath == "中文.txt"),
+                "E15 ZS handler applies cp without breaking UTF-8-flagged names");
+        }
+
+        // E13 native boundaries.
+        Assert.Equal(3u, NativeExtractApi.HZ_GetAbiVersion(), "E14 ABI version stays 3");
+        Assert.Equal(3u, Hz.Engine.SupportedAbiVersion, "E14 managed ABI constant stays 3");
+        Assert.Equal(unchecked((int)0x80070057), NativeExtractApi.HZ_SetArchiveCodePage(IntPtr.Zero, 936),
+            "E13 null archive is E_INVALIDARG");
+        var engineHr = NativeExtractApi.HZ_CreateEngine(SevenZipDllPath(), OfficialSevenZipDllPath(), out var rawEngine);
+        Assert.Equal(0, engineHr, "E13 native engine creation");
+        try
+        {
+            var openHr = NativeExtractApi.HZ_OpenArchive(rawEngine, gbkZip, IntPtr.Zero, IntPtr.Zero, out var rawArchive);
+            Assert.Equal(0, openHr, "E13 native open GBK zip");
+            try
+            {
+                Assert.Equal(0, NativeExtractApi.HZ_SetArchiveCodePage(rawArchive, 0), "E13 cp=0 is a no-op S_OK");
+                Assert.Equal(unchecked((int)0x80070057), NativeExtractApi.HZ_SetArchiveCodePage(rawArchive, 1250),
+                    "E13 unsupported 1250 is E_INVALIDARG");
+                Assert.Equal(unchecked((int)0x80070057), NativeExtractApi.HZ_SetArchiveCodePage(rawArchive, 65000),
+                    "E13 unsupported 65000 is E_INVALIDARG");
+                Assert.Equal(unchecked((int)0x80070057), NativeExtractApi.HZ_SetArchiveCodePage(rawArchive, 12345),
+                    "E13 unknown 12345 is E_INVALIDARG");
+                Assert.Equal(0, NativeExtractApi.HZ_SetArchiveCodePage(rawArchive, 936),
+                    "E13 archive remains usable after invalid cp attempts");
+            }
+            finally
+            {
+                NativeExtractApi.HZ_CloseArchive(rawArchive);
+            }
+
+            // E12 non-ZIP returns E_NOTIMPL and stays readable.
+            var sevenZip = ctx.PathOf("legacy-plain.7z");
+            ctx.Engine.CreateArchive([gbkZip], sevenZip, "7z");
+            var open7z = NativeExtractApi.HZ_OpenArchive(rawEngine, sevenZip, IntPtr.Zero, IntPtr.Zero, out var archive7z);
+            Assert.Equal(0, open7z, "E12 native open 7z");
+            try
+            {
+                Assert.Equal(unchecked((int)0x80004001), NativeExtractApi.HZ_SetArchiveCodePage(archive7z, 936),
+                    "E12 non-ZIP code page override returns E_NOTIMPL");
+            }
+            finally
+            {
+                NativeExtractApi.HZ_CloseArchive(archive7z);
+            }
+            using var readable = ctx.Engine.OpenArchive(sevenZip);
+            readable.Test();
+        }
+        finally
+        {
+            NativeExtractApi.HZ_DestroyEngine(rawEngine);
+        }
+    }
+
     public static void SplitVolumeMissingAndCorruptMatrix(TestContext ctx)
     {
         var payloadBytes = new byte[192 * 1024];

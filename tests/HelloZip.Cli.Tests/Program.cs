@@ -74,6 +74,7 @@ internal static partial class Program
             ("l --json schemaVersion/mtimeUtc and a --files-from path lists", JsonSchemaAndFilesFrom),
             ("Worker killed mid-CLI creation reports error and leaves zero staging or zombie", WorkerKilledDuringCliCreateReportsErrorAndCleansUp),
             ("special-character passwords and embedded NUL stdin regression", PasswordSpecialCharactersAndNulRegression),
+            ("legacy ZIP --encoding option matrix, errors and help", LegacyZipEncodingOptionAndErrors),
         };
 
         // Stress tests are marked [Trait("Category", "Stress")] and are opt-in through
@@ -773,6 +774,116 @@ internal static partial class Program
             Equal(2, nulCreate.ExitCode, "a future NUL rejection must be a localized usage error\n" + nulCreate.Both);
             Check(!File.Exists(nulArchive), "rejected NUL password must not create an archive");
         }
+    }
+
+    private static void LegacyZipEncodingOptionAndErrors()
+    {
+        var dir = PathOf("legacy-encoding");
+        Directory.CreateDirectory(dir);
+        var content = LegacyZipFixture.LegacyContent;
+        string Fixture(string name, byte[] nameBytes)
+        {
+            var path = Path.Combine(dir, name);
+            File.WriteAllBytes(path, LegacyZipFixture.BuildSingleEntry(nameBytes, content));
+            return path;
+        }
+        var gbk = Fixture("gbk.zip", LegacyZipFixture.GbkChinese);
+        var sjis = Fixture("sjis.zip", LegacyZipFixture.ShiftJisJapanese);
+        var big5 = Fixture("big5.zip", LegacyZipFixture.Big5Chinese);
+        var euckr = Fixture("euckr.zip", LegacyZipFixture.EucKrKorean);
+        var cp437 = Fixture("cp437.zip", LegacyZipFixture.Cp437Cafe);
+        var cp1252 = Fixture("cp1252.zip", LegacyZipFixture.Cp1252Cafe);
+        var utf8NoFlag = Fixture("utf8-noflag.zip", LegacyZipFixture.Utf8Chinese);
+
+        string EntryPath(string archive, params string[] extraArgs)
+        {
+            var args = new List<string> { "l", archive, "--json" };
+            args.AddRange(extraArgs);
+            using var doc = Json(Expect(0, "legacy list " + string.Join(" ", extraArgs), args.ToArray()));
+            return doc.RootElement.GetProperty("entries")[0].GetProperty("path").GetString() ?? string.Empty;
+        }
+
+        Equal("中文.txt", EntryPath(gbk, "--encoding", "gbk"), "L1 gbk alias");
+        Equal("中文.txt", EntryPath(gbk, "--encoding", "936"), "L1 numeric 936");
+        Equal("中文.txt", EntryPath(gbk, "--encoding", "  GBK  "), "L1 alias trims and ignores case");
+        Equal("日本語.txt", EntryPath(sjis, "--encoding", "shift-jis"), "L2 shift-jis alias");
+        Equal("日本語.txt", EntryPath(sjis, "--encoding", "sjis"), "L2 sjis alias");
+        Equal("日本語.txt", EntryPath(sjis, "--encoding", "932"), "L2 932 numeric");
+        Equal("中文.txt", EntryPath(big5, "--encoding", "big5"), "L2 big5 alias");
+        Equal("한글.txt", EntryPath(euckr, "--encoding", "euc-kr"), "L2 euc-kr alias");
+        Equal("café.txt", EntryPath(cp437, "--encoding", "cp437"), "L2 cp437 alias");
+        Equal("café.txt", EntryPath(cp1252, "--encoding", "windows-1252"), "L2 windows-1252 alias");
+        Equal("中文.txt", EntryPath(utf8NoFlag, "--encoding", "utf8"), "L2 utf8 alias");
+        Check(Expect(0, "L2 human list sjis", "l", sjis, "--encoding", "shift-jis").StandardOutput.Contains("日本語.txt", StringComparison.Ordinal),
+            "human-readable list contains decoded Shift-JIS name");
+
+        Expect(0, "L3 test GBK zip with encoding", "t", gbk, "--encoding", "gbk", "--lang", "en");
+        var extractOut = Path.Combine(dir, "extract-out");
+        Expect(0, "L4 extract GBK zip with encoding", "x", gbk, "-o", extractOut, "--encoding", "gbk", "--lang", "en");
+        Equal("legacy-content", ReadText(Path.Combine(extractOut, "中文.txt")), "L4 extracted decoded name and content");
+
+        var defaultList = Expect(0, "L5 default list", "l", gbk);
+        var autoList = Expect(0, "L5 auto list", "l", gbk, "--encoding", "auto");
+        var zeroList = Expect(0, "L5 zero list", "l", gbk, "--encoding", "0");
+        Equal(defaultList.StandardOutput, autoList.StandardOutput, "L5 auto matches default output");
+        Equal(defaultList.StandardOutput, zeroList.StandardOutput, "L5 0 matches default output");
+
+        foreach (var bad in new[] { "foo", "1250", "65000", "-1" })
+        {
+            var result = RunCli("l", gbk, "--encoding", bad, "--lang", "en");
+            Equal(2, result.ExitCode, $"L6 invalid encoding '{bad}' exits 2\n" + result.Both);
+            Check(result.StandardError.Contains("Unsupported encoding", StringComparison.OrdinalIgnoreCase),
+                $"L6 invalid encoding should be localized: {result.StandardError}");
+        }
+        Equal(2, RunCli("l", gbk, "--encoding", "--lang", "en").ExitCode, "L6 option-like encoding value is literal and rejected");
+        Equal(2, RunCli("l", gbk, "--encoding").ExitCode, "L6 missing encoding value exits 2");
+        Equal(2, RunCli("l", gbk, "--encoding", "gbk", "--encoding", "936").ExitCode, "L6 duplicate encoding exits 2");
+        var stdinBad = RunCliWithOpenStdin(TimeSpan.FromSeconds(10), null,
+            "l", gbk, "--encoding", "foo", "--password-stdin", "--lang", "en");
+        Equal(2, stdinBad.ExitCode, "L6 invalid encoding fails before --password-stdin reads stdin\n" + stdinBad.Both);
+
+        var input = Path.Combine(dir, "plain-input.txt");
+        WriteText(input, "plain 7z input");
+        var sevenZip = Path.Combine(dir, "plain.7z");
+        Expect(0, "L7 create non-zip", "a", sevenZip, input, "--lang", "en");
+        var sevenHash = Sha256File(sevenZip);
+        foreach (var command in new[] { "l", "t" })
+        {
+            var result = RunCli(command, sevenZip, "--encoding", "gbk", "--lang", "en");
+            Equal(1, result.ExitCode, $"L7 {command} non-ZIP with encoding exits 1\n" + result.Both);
+            Check(result.StandardError.Contains("ZIP", StringComparison.OrdinalIgnoreCase),
+                $"L7 {command} error explains ZIP-only support: {result.StandardError}");
+        }
+        var nonZipOut = Path.Combine(dir, "nonzip-out");
+        var nonZipExtract = RunCli("x", sevenZip, "-o", nonZipOut, "--encoding", "gbk", "--lang", "en");
+        Equal(1, nonZipExtract.ExitCode, "L7 x non-ZIP with encoding exits 1");
+        Equal(sevenHash, Sha256File(sevenZip), "L7 non-ZIP archive bytes stay unchanged");
+        Check(!Directory.Exists(nonZipOut) || !Directory.EnumerateFiles(nonZipOut, "*", SearchOption.AllDirectories).Any(),
+            "L7 non-ZIP encoding failure leaves zero output files");
+
+        var existingZip = Path.Combine(dir, "existing.zip");
+        Expect(0, "L8 create zip for mutation option rejection", "a", existingZip, input, "--lang", "en");
+        Equal(2, RunCli("a", Path.Combine(dir, "out.zip"), input, "--encoding", "gbk").ExitCode, "L8 a rejects --encoding");
+        Equal(2, RunCli("d", existingZip, "0", "--encoding", "gbk").ExitCode, "L8 d rejects --encoding");
+        Equal(2, RunCli("rn", existingZip, "0", "x.txt", "--encoding", "gbk").ExitCode, "L8 rn rejects --encoding");
+        Equal(2, RunCli("h", input, "--encoding", "gbk").ExitCode, "L8 h rejects --encoding");
+        Equal(2, RunCli("formats", "--encoding", "gbk").ExitCode, "L8 formats rejects --encoding");
+
+        var encryptedZip = Path.Combine(dir, "encrypted.zip");
+        Expect(0, "L9 create encrypted zip", "a", encryptedZip, input, "-p", "secret-pass", "--lang", "en");
+        Equal(3, RunCli("t", encryptedZip, "--encoding", "gbk", "--lang", "en").ExitCode,
+            "L9 missing password with encoding still exits 3");
+        Equal(3, RunCli("t", encryptedZip, "-p", "wrong-pass", "--encoding", "gbk", "--lang", "en").ExitCode,
+            "L9 wrong password with encoding still exits 3");
+
+        var helpZh = Expect(0, "L10 Chinese help", "--help");
+        Check(helpZh.StandardOutput.Contains("--encoding", StringComparison.Ordinal) &&
+              helpZh.StandardOutput.Contains("l/t/x", StringComparison.Ordinal),
+            "L10 Chinese help documents --encoding for l/t/x");
+        var helpEn = Expect(0, "L10 English help", "--lang", "en", "--help");
+        Check(helpEn.StandardOutput.Contains("--encoding", StringComparison.Ordinal) &&
+              helpEn.StandardOutput.Contains("l/t/x only", StringComparison.Ordinal),
+            "L10 English help documents --encoding for l/t/x only");
     }
 
     private static CliResult RunCli(params string[] args) => RunCliIn(null, null, args);
