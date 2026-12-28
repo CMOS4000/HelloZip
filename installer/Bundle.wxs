@@ -16,7 +16,7 @@
                             Platform="x64"
                             MajorVersion="10"
                             Variable="DotNet10DesktopVersion" />
-    <bal:Condition Condition="DotNet10DesktopVersion &gt;= &quot;10.0.0&quot;" Message="HelloZip 需要 .NET 10 Desktop Runtime（x64）。请先安装后重试：https://dotnet.microsoft.com/download/dotnet/10.0" />
+    <bal:Condition Condition="DotNet10DesktopVersion &gt;= &quot;10.0.0&quot;" Message="HelloZip requires the .NET 10 Desktop Runtime (x64). Install it and try again: https://dotnet.microsoft.com/download/dotnet/10.0" />
     <?endif ?>
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl="" />
