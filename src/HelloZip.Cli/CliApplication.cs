@@ -17,6 +17,10 @@ internal static class CliApplication
     private const int ExitPassword = 3; // wrong password (documented contract also maps cancellation to 3)
     private const int ExitCancelled = 3;
     private const int MaxPasswordLength = 4096;
+    private const long MaxFilesFromBytes = 32L * 1024 * 1024;
+    private const int MaxFilesFromEntries = 100_000;
+    private const int MaxFilesFromPathLength = 32767;
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private static string L(string zh, string en) => CliText.L(zh, en);
 
@@ -58,6 +62,7 @@ internal static class CliApplication
         ("--password-stdin", "passwordStdin", false),
         ("--he", "he", false), ("--append", "append", false),
         ("--overwrite", "overwrite", false),
+        ("--files-from", "filesFrom", true),
         ("--quiet", "quiet", false), ("--progress", "progress", false),
         ("-h", "help", false), ("--help", "help", false));
 
@@ -440,6 +445,7 @@ internal static class CliApplication
         {
             var model = new
             {
+                schemaVersion = 1,
                 path = Path.GetFullPath(args.Positionals[0]),
                 format = archive.FormatName,
                 backend = archive.BackendName,
@@ -457,6 +463,7 @@ internal static class CliApplication
                     crc32 = entry.Crc32,
                     crcDefined = entry.CrcDefined,
                     mtimeUtcFileTime = entry.MTimeUtcFileTime,
+                    mtimeUtc = FormatIsoUtc(entry.MTimeUtcFileTime),
                 }).ToArray(),
             };
             Console.WriteLine(JsonSerializer.Serialize(model, JsonOptions));
@@ -628,18 +635,32 @@ internal static class CliApplication
     {
         var args = CliArguments.Parse(tokens, AddSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
-        if (args.Positionals.Count < 2)
-            throw new UsageException(L("a 需要输出路径和至少一个输入路径：hz a <output> <inputs...>。", "a requires an output path and at least one input path: hz a <output> <inputs...>."));
+        if (args.Positionals.Count < 1)
+            throw new UsageException(L(
+                "a 需要输出路径和至少一个输入路径：hz a <output> [inputs...] [--files-from <file>]。",
+                "a requires an output path and at least one input path: hz a <output> [inputs...] [--files-from <file>]."));
         var showProgress = ValidateOutputOptions(args);
         var quiet = args.Has("quiet");
         var reporter = new ProgressPrinter(showProgress);
 
         var output = args.Positionals[0];
-        var inputs = args.Positionals.Skip(1).ToArray();
         if (string.IsNullOrWhiteSpace(output))
             throw new UsageException(L("输出路径不能为空。", "The output path must not be empty."));
-        foreach (var input in inputs)
+        var inputList = args.Positionals.Skip(1).ToList();
+        foreach (var input in inputList)
             RequireNonBlankPositional(input, "输入路径不能为空。", "Input paths must not be empty.");
+        var filesFrom = args.Value("filesFrom");
+        if (filesFrom is not null)
+            inputList.AddRange(ReadFilesFromList(filesFrom));
+        if (inputList.Count == 0)
+            throw new UsageException(L(
+                "a 需要输出路径和至少一个输入路径：hz a <output> [inputs...] [--files-from <file>]。",
+                "a requires an output path and at least one input path: hz a <output> [inputs...] [--files-from <file>]."));
+        if (inputList.Count > MaxFilesFromEntries)
+            throw new UsageException(L(
+                $"输入路径总数过多（最多 {MaxFilesFromEntries} 个）。",
+                $"Too many input paths (at most {MaxFilesFromEntries})."));
+        var inputs = inputList.ToArray();
         // Replacing the only source with its archive is never a useful in-place update:
         // container formats would embed the old archive inside itself, while stream
         // formats would discard the original file after compressing it. Reject the
@@ -1267,6 +1288,95 @@ internal static class CliApplication
         }
     }
 
+    private static string? FormatIsoUtc(long fileTime)
+    {
+        if (fileTime <= 0) return null;
+        try
+        {
+            return DateTime.FromFileTimeUtc(fileTime)
+                .ToString("O", CultureInfo.InvariantCulture);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+    }
+
+    private static string[] ReadFilesFromList(string listPath)
+    {
+        RequireNonBlankPositional(
+            listPath,
+            "--files-from 的路径不能为空。",
+            "The path for --files-from must not be empty.");
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(listPath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new UsageException(L(
+                $"--files-from 路径无效：'{listPath}'。",
+                $"The --files-from path is invalid: '{listPath}'."));
+        }
+        string text;
+        try
+        {
+            var attributes = File.GetAttributes(fullPath);
+            if ((attributes & FileAttributes.Directory) != 0)
+                throw new UsageException(L(
+                    $"--files-from 路径指向目录：'{listPath}'。",
+                    $"--files-from points to a directory: '{listPath}'."));
+            var info = new FileInfo(fullPath);
+            if (info.Length > MaxFilesFromBytes)
+                throw new UsageException(L(
+                    $"--files-from 路径清单大小超出允许范围（{listPath}）。",
+                    $"The --files-from path list size is out of range ({listPath})."));
+            text = File.ReadAllText(fullPath, StrictUtf8);
+        }
+        catch (UsageException)
+        {
+            throw;
+        }
+        catch (DecoderFallbackException)
+        {
+            throw new UsageException(L(
+                $"--files-from 路径清单不是有效的 UTF-8 文本：'{listPath}'。",
+                $"The --files-from path list is not valid UTF-8 text: '{listPath}'."));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            throw new UsageException(L(
+                $"无法读取 --files-from 路径清单（{ex.Message}）。",
+                $"Could not read the --files-from path list ({ex.Message})."));
+        }
+        if (text.Length > 0 && text[0] == '\uFEFF')
+            text = text[1..];
+        var entries = new List<string>();
+        foreach (var rawLine in text.Split('\n'))
+        {
+            var line = rawLine.EndsWith('\r') ? rawLine[..^1] : rawLine;
+            if (line.Length == 0)
+                continue;
+            if (line[0] == '#')
+                continue;
+            if (line.Length > MaxFilesFromPathLength || line.Contains('\0') || string.IsNullOrWhiteSpace(line))
+                throw new UsageException(L(
+                    $"--files-from 路径清单包含无效路径条目：'{listPath}'。",
+                    $"The --files-from path list contains an invalid path entry: '{listPath}'."));
+            entries.Add(line);
+            if (entries.Count > MaxFilesFromEntries)
+                throw new UsageException(L(
+                    $"--files-from 路径清单条目过多（最多 {MaxFilesFromEntries} 条）。",
+                    $"--files-from path list contains too many entries (at most {MaxFilesFromEntries})."));
+        }
+        if (entries.Count == 0)
+            throw new UsageException(L(
+                $"--files-from 路径清单为空：'{listPath}'。",
+                $"The --files-from path list is empty: '{listPath}'."));
+        return entries.ToArray();
+    }
+
     private static bool IsPasswordFailure(HelloZipException exception)
         => exception.Category is HelloZipErrorCategory.Credential or HelloZipErrorCategory.Cancelled
            || CredentialErrors.IsPasswordFailure(exception);
@@ -1360,7 +1470,7 @@ internal static class CliApplication
                       Extract (default output: current directory). If targets exist, choose one of --overwrite, --skip, or --rename.
                   hz a <output> <inputs...> [-f <fmt>] [-m <method>] [-l <level>]
                        [-d <dict>] [-t <threads>] [-v <vol>] [-p <pwd>]
-                       [--he] [--append] [--overwrite] [--quiet|--progress]
+                       [--he] [--append] [--overwrite] [--files-from <file>] [--quiet|--progress]
                       Create or append an archive; without -f the format is inferred from the output extension (7z when unknown).
                       Stream formats wrap directories or multiple inputs in .tar first, then compress to .tar.<ext>.
                   hz d <archive> <index>... [-p <pwd>] [--he] [--quiet|--progress]
@@ -1386,6 +1496,7 @@ internal static class CliApplication
                   --lang zh|en  Select output language (default: zh).
                   --quiet       Suppress success status messages and progress (exit codes still report results).
                   --progress    Print a compact progress indicator to stderr (cannot be combined with --quiet).
+                  --files-from <file>  Only for a: read additional input paths from a UTF-8 text file (one path per line).
                   Repeated options  Each option may be given at most once; short/long aliases (for example -o and --output)
                                 are the same option. Repeating one is a usage error (exit 2); values are never silently overwritten.
                   Top-level help/version  help accepts no extra arguments; --version accepts at most one --verbose
@@ -1422,7 +1533,7 @@ internal static class CliApplication
                   解压（默认输出到当前目录）。目标已存在时必须三选一：覆盖、跳过或自动重命名。
               hz a <output> <inputs...> [-f <fmt>] [-m <method>] [-l <level>]
                    [-d <dict>] [-t <threads>] [-v <vol>] [-p <pwd>]
-                   [--he] [--append] [--overwrite] [--quiet|--progress]
+                   [--he] [--append] [--overwrite] [--files-from <file>] [--quiet|--progress]
                   创建或追加归档；未指定 -f 时按输出扩展名推断（未知则用 7z）。
                   流格式遇到目录或多文件输入时，自动先打包为 .tar 再压缩为 .tar.<ext>。
               hz d <archive> <index>... [-p <pwd>] [--he] [--quiet|--progress]
@@ -1448,6 +1559,7 @@ internal static class CliApplication
               --lang zh|en  选择输出语言（默认 zh）。
               --quiet       静默模式：不输出成功状态与进度（退出码仍表示结果）。
               --progress    向 stderr 输出紧凑进度（不能与 --quiet 同时使用）。
+              --files-from <file>  仅 a 子命令：从 UTF-8 文本文件读取额外输入路径（每行一个路径）。
               重复选项      每个选项最多指定一次；短/长别名（如 -o 与 --output）视为同一选项，重复给出按用法错误退出 2，
                             不会静默覆盖先前的值。
               顶层 help/version  help 不接受额外参数；--version 最多可跟一次 --verbose（--version --verbose 仍有效；

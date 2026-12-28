@@ -68,6 +68,7 @@ internal static partial class Program
             ("Ctrl+C cancels --password-stdin wait and read-only commands with exit 3", CancellationReadOnlyAndStdinWait),
             ("positional and rename path syntax errors exit 2; engine conflicts exit 1", PositionalAndRenamePathExitCodes),
             ("top-level -v --lang and pre-password validation ordering", LanguageAndPrePasswordValidation),
+            ("l --json schemaVersion/mtimeUtc and a --files-from path lists", JsonSchemaAndFilesFrom),
         };
 
         // Stress tests are marked [Trait("Category", "Stress")] and are opt-in through
@@ -2127,5 +2128,122 @@ internal static partial class Program
             Equal(2, result.ExitCode,
                 $"{description} with --password-stdin must exit 2 without waiting for stdin\n" + result.Both);
         }
+    }
+
+    private static void JsonSchemaAndFilesFrom()
+    {
+        var dir = PathOf("json-files-from");
+        Directory.CreateDirectory(dir);
+        var input = Path.Combine(dir, "sample.txt");
+        WriteText(input, "schema payload");
+        var archive = Path.Combine(dir, "schema.zip");
+        Expect(0, "create archive for json schema check", "a", archive, input);
+        using (var doc = Json(Expect(0, "list json schema", "l", archive, "--json")))
+        {
+            var root = doc.RootElement;
+            Equal(1, root.GetProperty("schemaVersion").GetInt32(), "l --json must expose schemaVersion=1");
+            Equal("zip", root.GetProperty("format").GetString(), "l --json keeps existing fields");
+            var entry = root.GetProperty("entries").EnumerateArray().First(e => !e.GetProperty("isDirectory").GetBoolean());
+            var fileTime = entry.GetProperty("mtimeUtcFileTime").GetInt64();
+            var iso = entry.GetProperty("mtimeUtc").GetString() ?? string.Empty;
+            Check(iso.EndsWith('Z'), "mtimeUtc must be an ISO-8601 UTC string: " + iso);
+            var parsed = DateTimeOffset.Parse(
+                iso,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind);
+            Equal(TimeSpan.Zero, parsed.Offset, "mtimeUtc offset must be UTC");
+            Equal(DateTime.FromFileTimeUtc(fileTime), parsed.UtcDateTime, "mtimeUtc matches mtimeUtcFileTime");
+        }
+
+        var fromDir = Path.Combine(dir, "list-inputs");
+        Directory.CreateDirectory(fromDir);
+        var p1 = Path.Combine(fromDir, "first.txt");
+        var p2 = Path.Combine(fromDir, "第二 个.txt");
+        var p3 = Path.Combine(fromDir, "第三.txt");
+        WriteText(p1, "one");
+        WriteText(p2, "two");
+        WriteText(p3, "three");
+        var list = Path.Combine(dir, "inputs list.txt");
+        var listText = "# comment line\r\n\r\n" + p1 + "\r\n" + p2 + "\n# another comment\r\n" + p3 + "\n";
+        File.WriteAllBytes(list, new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding.UTF8.GetBytes(listText)).ToArray());
+        var listArchive = Path.Combine(dir, "from-list.zip");
+        var listCreate = RunCli("a", listArchive, "--files-from", list);
+        Equal(0, listCreate.ExitCode, "a --files-from with only the output positional must succeed\n" + listCreate.Both);
+        using (var doc = Json(Expect(0, "list files-from archive", "l", listArchive, "--json")))
+        {
+            Equal(3, doc.RootElement.GetProperty("count").GetInt32(), "all three listed inputs are archived");
+            var paths = doc.RootElement.GetProperty("entries").EnumerateArray()
+                .Select(e => e.GetProperty("path").GetString() ?? string.Empty).ToList();
+            Check(paths.Any(p => p.EndsWith("first.txt", StringComparison.Ordinal)), "first listed input is in the archive");
+            Check(paths.Any(p => p.EndsWith("第二 个.txt", StringComparison.Ordinal)), "Unicode listed input is in the archive");
+            Check(paths.Any(p => p.EndsWith("第三.txt", StringComparison.Ordinal)), "third listed input is in the archive");
+        }
+
+        // Positional inputs and --files-from entries are combined.
+        var oneEntryList = Path.Combine(dir, "one-entry.lst");
+        File.WriteAllText(oneEntryList, p2 + "\n", new UTF8Encoding(false));
+        var mixedArchive = Path.Combine(dir, "mixed.zip");
+        Expect(0, "a mixes positional inputs and --files-from", "a", mixedArchive, p1, "--files-from", oneEntryList);
+        using (var doc = Json(Expect(0, "list mixed archive", "l", mixedArchive, "--json")))
+            Equal(2, doc.RootElement.GetProperty("count").GetInt32(), "positional and listed inputs are combined");
+
+        // A list whose command-line equivalent would exceed 32K characters still works.
+        var largeInputDir = Path.Combine(dir, "large");
+        Directory.CreateDirectory(largeInputDir);
+        var largeList = new List<string>(300);
+        var pad = new string('n', 80);
+        for (var i = 0; i < 300; i++)
+        {
+            var path = Path.Combine(largeInputDir, pad + i.ToString("D3") + ".txt");
+            WriteText(path, "x");
+            largeList.Add(path);
+        }
+        var largeListFile = Path.Combine(dir, "large.lst");
+        File.WriteAllLines(largeListFile, largeList, new UTF8Encoding(false));
+        var commandLineEquivalent = largeList.Sum(p => p.Length + 3);
+        Check(commandLineEquivalent > 32767,
+            $"large --files-from list should exceed the Windows command-line limit (sum={commandLineEquivalent})");
+        var largeArchive = Path.Combine(dir, "large.zip");
+        var largeResult = RunCli("a", largeArchive, "--files-from", largeListFile);
+        Equal(0, largeResult.ExitCode, "files-from list exceeding the command-line limit must succeed\n" + largeResult.Both);
+        using (var doc = Json(Expect(0, "list large files-from archive", "l", largeArchive, "--json")))
+            Equal(300, doc.RootElement.GetProperty("count").GetInt32(), "large files-from archive contains all 300 files");
+
+        var outputNever = Path.Combine(dir, "never.zip");
+        var emptyList = Path.Combine(dir, "empty.lst");
+        File.WriteAllText(emptyList, "# only comments\r\n\r\n", new UTF8Encoding(false));
+        var emptyResult = RunCli("a", outputNever, "--files-from", emptyList);
+        Equal(2, emptyResult.ExitCode, "comment/blank-only list is an empty-list usage error\n" + emptyResult.Both);
+
+        var invalidUtf8 = Path.Combine(dir, "bad-utf8.lst");
+        File.WriteAllBytes(invalidUtf8, new byte[] { 0x41, 0xFF, 0x42, 0x0A });
+        Equal(2, RunCli("a", outputNever, "--files-from", invalidUtf8).ExitCode, "invalid UTF-8 list exits 2");
+        Equal(2, RunCli("a", outputNever, "--files-from", Path.Combine(dir, "missing.lst")).ExitCode,
+            "missing --files-from file exits 2");
+        Equal(2, RunCli("a", outputNever, "--files-from", dir).ExitCode, "directory as --files-from exits 2");
+
+        var overlongList = Path.Combine(dir, "long-line.lst");
+        File.WriteAllText(overlongList, new string('a', 33000) + "\n", new UTF8Encoding(false));
+        Equal(2, RunCli("a", outputNever, "--files-from", overlongList).ExitCode,
+            "overlong --files-from entry exits 2");
+
+        var tooManyList = Path.Combine(dir, "too-many.lst");
+        File.WriteAllLines(tooManyList, Enumerable.Repeat("x", 100_001), new UTF8Encoding(false));
+        var tooManyResult = RunCli("a", outputNever, "--files-from", tooManyList);
+        Equal(2, tooManyResult.ExitCode, "too many --files-from entries exits 2\n" + tooManyResult.Both);
+        Check(!File.Exists(outputNever), "rejected --files-from lists must not create an archive");
+
+        // Output/input alias protection also covers paths coming from the list file.
+        var selfOutput = Path.Combine(dir, "self-list.zip");
+        WriteText(selfOutput, "target");
+        var selfList = Path.Combine(dir, "self.lst");
+        File.WriteAllText(selfList, selfOutput + "\n", new UTF8Encoding(false));
+        Equal(2, RunCli("a", selfOutput, "--files-from", selfList).ExitCode,
+            "output path must differ from inputs listed in --files-from");
+        Equal("target", ReadText(selfOutput), "rejected self-input list must not modify the output");
+
+        var help = Expect(0, "help mentions --files-from", "--help");
+        Check(help.StandardOutput.Contains("--files-from", StringComparison.Ordinal),
+            "help must document --files-from");
     }
 }
