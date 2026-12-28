@@ -15,7 +15,8 @@ param(
 # regression tests exercise the real aggregation logic instead of a copy.
 
 # Strict FUZZ_RESULT contract: every field is required, counts are non-negative decimal digits
-# (parsed as Int64 below), and trailing content is rejected.
+# (parsed as Int64 below), trailing content is rejected, and keywords/phase names are matched
+# case-sensitively (ordinal) for the line prefix, field pattern, whitelist, duplicate and missing checks.
 $script:FuzzResultLinePattern = '^FUZZ_RESULT phase=([A-Za-z0-9_.-]+) seed=(-?[0-9]+) cases=([0-9]+) anomalies=([0-9]+) elapsedMs=([0-9]+)$'
 
 function Measure-FuzzStageOutput {
@@ -41,22 +42,22 @@ function Measure-FuzzStageOutput {
 
     foreach ($rawLine in $Lines) {
         $line = if ($null -eq $rawLine) { '' } else { $rawLine.ToString().TrimEnd() }
-        if ($line -match '^FUZZ_ANOMALY(\s|$)') {
+        if ($line -cmatch '^FUZZ_ANOMALY(\s|$)') {
             $anomalyLineCount++
             continue
         }
-        if ($line -notmatch '^FUZZ_RESULT(\s|$)') {
+        if ($line -cnotmatch '^FUZZ_RESULT(\s|$)') {
             continue
         }
         $resultLineCount++
-        if ($line -notmatch $script:FuzzResultLinePattern) {
+        if ($line -cnotmatch $script:FuzzResultLinePattern) {
             $failures.Add("stage $Stage has a malformed FUZZ_RESULT line")
             continue
         }
         $phase = $Matches[1]
         $casesText = $Matches[3]
         $anomaliesText = $Matches[4]
-        if ($ExpectedPhases.Count -gt 0 -and $ExpectedPhases -notcontains $phase) {
+        if ($ExpectedPhases.Count -gt 0 -and $ExpectedPhases -cnotcontains $phase) {
             $failures.Add("stage $Stage reported unexpected phase=$phase")
             continue
         }

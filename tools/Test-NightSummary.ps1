@@ -207,6 +207,62 @@ Assert-True ($mixed.Failures.Count -ge 1) 'mixed run fails when any stage fails'
 $allGoodButEmptyStage = Measure-FuzzRunSummary -StageResults @($engine, $cli, $engineEmpty)
 Assert-True ($allGoodButEmptyStage.Failures.Count -ge 1) 'run with a missing-line stage fails'
 
+# 9. Phase whitelist, duplicate and missing checks use the same case-sensitive phase names.
+# Canonical line first, then same-name uppercase variant: the variant is illegal, must not
+# satisfy a phase or add cases, and both orders must produce the same count and failure.
+$cliVariantCanonicalFirst = Measure-FuzzStageOutput -Lines @(
+    'FUZZ_RESULT phase=cli-args seed=1 cases=5822949 anomalies=0 elapsedMs=1',
+    'FUZZ_RESULT phase=CLI-ARGS seed=1 cases=1000 anomalies=0 elapsedMs=1'
+) -Stage 'cli' -ExitCode 0 -ExpectedPhases $cliPhases
+Assert-Equal 5822949 $cliVariantCanonicalFirst.Cases 'canonical-first case variant only counts canonical cases'
+Assert-FailureContains $cliVariantCanonicalFirst 'unexpected phase=CLI-ARGS' 'canonical-first case variant is rejected as unexpected'
+Assert-Equal 1 @($cliVariantCanonicalFirst.Phases).Count 'canonical-first case variant records only the canonical phase'
+Assert-True (@($cliVariantCanonicalFirst.Phases)[0] -ceq 'cli-args') 'canonical-first recorded phase preserves canonical spelling'
+
+$cliVariantVariantFirst = Measure-FuzzStageOutput -Lines @(
+    'FUZZ_RESULT phase=CLI-ARGS seed=1 cases=1000 anomalies=0 elapsedMs=1',
+    'FUZZ_RESULT phase=cli-args seed=1 cases=5822949 anomalies=0 elapsedMs=1'
+) -Stage 'cli' -ExitCode 0 -ExpectedPhases $cliPhases
+Assert-Equal 5822949 $cliVariantVariantFirst.Cases 'variant-first case variant only counts canonical cases'
+Assert-FailureContains $cliVariantVariantFirst 'unexpected phase=CLI-ARGS' 'variant-first case variant is rejected as unexpected'
+Assert-Equal 1 @($cliVariantVariantFirst.Phases).Count 'variant-first case variant records only the canonical phase'
+Assert-True (@($cliVariantVariantFirst.Phases)[0] -ceq 'cli-args') 'variant-first recorded phase preserves canonical spelling'
+
+$variantSummaryCanonicalFirst = Measure-FuzzRunSummary -StageResults @($engine, $cliVariantCanonicalFirst, $core)
+$variantSummaryVariantFirst = Measure-FuzzRunSummary -StageResults @($engine, $cliVariantVariantFirst, $core)
+Assert-Equal 6769866 $variantSummaryCanonicalFirst.Cases 'canonical-first variant run preserves canonical total 6769866'
+Assert-Equal 6769866 $variantSummaryVariantFirst.Cases 'variant-first variant run preserves canonical total 6769866'
+Assert-True ($variantSummaryCanonicalFirst.Failures.Count -gt 0) 'canonical-first variant run is not reported green'
+Assert-True ($variantSummaryVariantFirst.Failures.Count -gt 0) 'variant-first variant run is not reported green'
+
+$cliUppercaseOnly = Measure-FuzzStageOutput -Lines @(
+    'FUZZ_RESULT phase=CLI-ARGS seed=1 cases=77 anomalies=0 elapsedMs=1'
+) -Stage 'cli' -ExitCode 0 -ExpectedPhases $cliPhases
+Assert-Equal 0 $cliUppercaseOnly.Cases 'uppercase-only phase is not counted'
+Assert-FailureContains $cliUppercaseOnly 'unexpected phase=CLI-ARGS' 'uppercase-only phase fails the whitelist'
+Assert-FailureContains $cliUppercaseOnly 'missing FUZZ_RESULT phase=cli-args' 'uppercase-only phase does not satisfy the canonical expected phase'
+
+$engineCaseMix = Measure-FuzzStageOutput -Lines @(
+    'FUZZ_RESULT phase=NATIVE-PATH seed=1 cases=50 anomalies=0 elapsedMs=1',
+    'FUZZ_RESULT phase=native-path seed=1 cases=3861 anomalies=0 elapsedMs=1',
+    'FUZZ_RESULT phase=native-options seed=1 cases=919 anomalies=0 elapsedMs=1'
+) -Stage 'engine' -ExitCode 0 -ExpectedPhases $enginePhases
+Assert-Equal 4780 $engineCaseMix.Cases 'mixed-case multi-phase stage counts canonical phases only'
+Assert-FailureContains $engineCaseMix 'unexpected phase=NATIVE-PATH' 'mixed-case multi-phase variant fails the whitelist'
+Assert-Equal 2 @($engineCaseMix.Phases).Count 'mixed-case multi-phase stage records only canonical phases'
+
+# Strict contract keywords and field names are case-sensitive as well.
+$fieldCaseMismatch = Measure-FuzzStageOutput -Lines @(
+    'FUZZ_RESULT PHASE=cli-args seed=1 cases=9 anomalies=0 elapsedMs=1'
+) -Stage 'cli' -ExitCode 0 -ExpectedPhases $cliPhases
+Assert-Equal 0 $fieldCaseMismatch.Cases 'wrong-case field name is not counted'
+Assert-FailureContains $fieldCaseMismatch 'malformed FUZZ_RESULT line' 'wrong-case field name is rejected as malformed'
+$prefixCaseMismatch = Measure-FuzzStageOutput -Lines @(
+    'fuzz_result phase=cli-args seed=1 cases=9 anomalies=0 elapsedMs=1'
+) -Stage 'cli' -ExitCode 0 -ExpectedPhases $cliPhases
+Assert-Equal 0 $prefixCaseMismatch.Cases 'wrong-case result prefix is not counted'
+Assert-FailureContains $prefixCaseMismatch 'missing FUZZ_RESULT phase=cli-args' 'wrong-case result prefix does not satisfy the expected phase'
+
 Write-Host ''
 Write-Host ("Night summary tests: {0} passed, {1} failed" -f $script:Passed, $script:Failed)
 if ($script:Failed -gt 0) { exit 1 }
