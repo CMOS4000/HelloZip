@@ -4,8 +4,8 @@
 > `docs/archive/ARCHITECTURE_ROADMAP.md`（归档文本仅作历史记录，不再作为实现依据）。
 > 基线：`dev/v0.2.0` 的 `v0.2.0` RC（见 `docs/RELEASE_RECORD_0.2.0.md` 与
 > `night_reports/v0.2.0_packaging_and_repro.md`）。
-> 依据：`night_reports/` 下两轮审计与设计报告（`audit_*`、`design_fuzzing_and_coverage.md`、
-> `oss_ci_and_pkg_managers.md`、`v0.2.0_perf_baseline.md`）。
+> 依据：`night_reports/backlog_v0.2.x_v0.3.0/` 下留存的两轮审计与设计报告（`audit_*`、
+> `design_fuzzing_and_coverage.md`、`oss_ci_and_pkg_managers.md`、`v0.2.0_perf_baseline.md`）。
 >
 > 优先级：**P0** 下一个补丁优先，**P1** 高价值迭代，**P2** 按需/先测量。
 > 每项均写明范围、前置条件与验收口径；未满足前置条件不启动实现。
@@ -84,13 +84,13 @@
 - **验收**：Setup 选项页/命令行首次自定义目录生效；升级目录固定有测试；静默安装与交互安装行为一致。
 
 #### C3. GitHub Actions PR / Tag Draft 双流水线落地（P1）
-- **范围**：按 `night_reports/oss_release_kit/release_workflow_draft.yml` 与 `oss_ci_and_pkg_managers.md` §2：PR 门禁收敛为单 job（`windows-latest` + `global.json` 固定 SDK + MSVC，`Verify-HelloZip.ps1 -Clean -SkipWpfSmoke`，不上 WiX）。
+- **范围**：按 `night_reports/backlog_v0.2.x_v0.3.0/oss_release_kit/release_workflow_draft.yml` 与 `oss_ci_and_pkg_managers.md` §2：PR 门禁收敛为单 job（`windows-latest` + `global.json` 固定 SDK + MSVC，`Verify-HelloZip.ps1 -Clean -SkipWpfSmoke`，不上 WiX）。
 - **Tag 发布**：校验标签/版本/干净树/CHANGELOG → 固定 WiX 5.0.2 → `Package-HelloZip.ps1 -Clean` → `Test-InstallerScripts.ps1` + 独立校验 7 行 `SHA256SUMS.txt`/侧文件/`SIGNING.txt` → 上传 artifact → `gh release create --draft --verify-tag`；`nightly`（完整 Verify + WPF 自检 + 三模式 fuzz）拆独立工作流；为 `v*` 标签配置 ruleset。
 - **前置条件**：先在测试仓库/测试标签实跑一次 Draft Release，核对附件清单与哈希；`Publish` 人工门保留（未签名阶段不得自动公开）。
 - **验收**：PR 仅跑 Verify 且 0 failed；推送 `v0.2.0` 类测试标签自动产出完整 Draft Release，失败任一步不创建 Release。
 
 #### C4. Scoop 与 Winget 清单提审（P1，外部仓库人工门）
-- **范围**：在最终 GitHub Release 产物生成后，从实际 `SHA256SUMS.txt` 与 MSI/ARP 读取最终哈希与 `ProductCode`/Burn ARP key，填入 `night_reports/oss_release_kit` 中的 Scoop `hellozip.json` 与 Winget 清单。
+- **范围**：在最终 GitHub Release 产物生成后，从实际 `SHA256SUMS.txt` 与 MSI/ARP 读取最终哈希与 `ProductCode`/Burn ARP key，按 `night_reports/backlog_v0.2.x_v0.3.0/oss_ci_and_pkg_managers.md` §3/§4 的清单规范生成最终 Scoop `hellozip.json` 与 Winget 清单。
 - **变体策略**：Winget 主推自包含每用户 MSI；普通版如并存使用独立 `PackageIdentifier`，避免依赖 .NET 运行时问题；Scoop 针对便携 ZIP（`persist: data`、`checkver/autoupdate`）。
 - **前置条件**：C1 已落地或明确从最终产物读取占位符的发布流水线；未签名披露在 Release/Scoop notes/Winget `InstallationNotes` 一致。
 - **验收**：本地 `scoop install` / `winget validate` / `winget install` / `winget upgrade` / `winget uninstall` 全流程验证后提交外部 PR；清单哈希/ProductCode 与同一批 Release 产物一致。
@@ -118,7 +118,7 @@
 - **验收**：上述每项有静态/无头测试守护；键盘 Tab 全链路可见焦点；屏幕阅读器名称与标签无歧义；6–32pt 字号无截断。
 
 #### D4. 择优合入 70 条英文母语润色建议（P1，分批）
-- **范围**：从 `night_reports/audit_en_ux_copy.md` 的 70 条建议（术语一致性、中式英语/直译、单复数与标点）中择优分批合入 `en/HelloZip.resw`，优先 P0/高频界面。
+- **范围**：从 `night_reports/backlog_v0.2.x_v0.3.0/audit_en_ux_copy.md` 的 70 条建议（术语一致性、中式英语/直译、单复数与标点）中择优分批合入 `en/HelloZip.resw`，优先 P0/高频界面。
 - **约束**：避让测试固定文案（`Open archive`/`Test archive`/`Smart extract`/`Smart extract to folder`/`File hashes`/`New archive`）与 `Settings.ZoneIdTitle` 必须保留 `Zone.Identifier` 子串；每条同时核对 `zh-Hans` 含义与 `{0}` 占位符一致。
 - **前置条件**：逐条评审不改变功能语义/安全提示；保留 `CodeFallbackTextsMatchZhHans`、`ZhEnResourceParity` 等本地化守卫。
 - **验收**：每批仅改 `.resw` 与必要回退文案；全量本地化测试与 UI 防截断测试通过；剩余条目在报告中标记接受/拒绝及原因。
@@ -167,7 +167,7 @@
 
 ### 3.2 网络共享 / 慢盘场景的按需异步防抖（P2，先测量后立项）
 
-- **现状实测**（`night_reports/v0.2.0_perf_baseline.md`）：本地列表选中 `Directory.Exists/GetLastWriteTime` 仅 **0.027–0.055 ms/次**，创建窗逐键 `File.Exists` 均值 **0.076 ms/次**（微基准命中 13.86 µs/未命中 9.92 µs），本地处于噪声级；仅 UNC/离线重定向/慢网络共享有放大为数十毫秒至超时级卡顿的静态风险。
+- **现状实测**（`night_reports/backlog_v0.2.x_v0.3.0/v0.2.0_perf_baseline.md`）：本地列表选中 `Directory.Exists/GetLastWriteTime` 仅 **0.027–0.055 ms/次**，创建窗逐键 `File.Exists` 均值 **0.076 ms/次**（微基准命中 13.86 µs/未命中 9.92 µs），本地处于噪声级；仅 UNC/离线重定向/慢网络共享有放大为数十毫秒至超时级卡顿的静态风险。
 - **触发条件**：仅在取得真实 SMB/离线网络目录测量数据（例如单次 >50 ms 或 UI 帧掉 >100 ms）后启动，不在本地路径上做无收益改动。
 - **计划**：列表选中改为缓存目录时间戳或异步/非关键状态更新；创建窗 `TextChanged` 的 `File.Exists` 改为异步/防抖并丢弃过期结果。
 - **验收**：本地交互保持即时响应；慢网络模拟下无 UI 线程长阻塞；取消/关闭无悬挂、无临时线程泄漏测试。

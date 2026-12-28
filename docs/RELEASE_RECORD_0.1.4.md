@@ -41,7 +41,7 @@
 - `HelloZip-0.1.4-x64-manifest.txt`、`HelloZip-0.1.4-x64-selfcontained-manifest.txt`
 - `SHA256SUMS.txt`、`SIGNING.txt` 与单文件 `*.sha256`
 
-最终产物大小与 SHA-256 以本次 `artifacts\package\SHA256SUMS.txt` 为准，并同步记录在 `night_reports\H_fix_summary.md`（`night_reports/` 按 `.gitignore` 不入库）。
+最终产物大小与 SHA-256 以本次 `artifacts\package\SHA256SUMS.txt` 为准（历史过程报告 `night_reports/H_fix_summary.md` 已随工作区整理清理；`night_reports/` 按 `.gitignore` 不入库）。
 
 ## 4. 发布结论
 
