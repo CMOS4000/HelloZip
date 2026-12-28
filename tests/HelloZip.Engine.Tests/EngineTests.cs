@@ -7342,6 +7342,98 @@ internal static class EngineTests
             if (TestContext.DirectoryExists(symlinkCheck) && (File.GetAttributes(symlinkCheck) & FileAttributes.ReparsePoint) != 0)
                 RemoveJunction(symlinkCheck);
         }
+
+        // DS-P2-05: directory children follow the same restorable name rules as input roots.
+        // 1) A nested Unicode tree with empty files and empty directories roundtrips for ZIP/7z.
+        var treeRoot = ctx.PathOf("name-rules-tree");
+        var nested = Path.Combine(treeRoot, "顶层 目录", "二级 目录", "第三层 目录");
+        TestContext.EnsureDirectory(nested);
+        TestContext.WriteText(Path.Combine(nested, "说明 文件.txt"), "nested unicode payload");
+        TestContext.WriteFile(Path.Combine(treeRoot, "空 文件.txt"), Array.Empty<byte>());
+        TestContext.EnsureDirectory(Path.Combine(treeRoot, "空 目录", "嵌套 空目录"));
+        TestContext.EnsureDirectory(Path.Combine(treeRoot, "顶层 目录", "二级空"));
+        foreach (var format in new[] { "zip", "7z" })
+        {
+            var archive = ctx.PathOf($"name-rules-roundtrip.{format}");
+            ctx.Engine.CreateArchive(new[] { treeRoot }, archive, format,
+                new Hz.CreateArchiveOptions { Options = "level=3;threads=1" });
+            using (var opened = ctx.Engine.OpenArchive(archive))
+            {
+                opened.Test();
+                var names = opened.GetEntries()
+                    .Select(e => e.RelativePath.Replace('\\', '/').TrimEnd('/')).ToList();
+                Assert.True(names.Any(n => n.EndsWith("说明 文件.txt", StringComparison.Ordinal)),
+                    $"{format}: nested Unicode file entry present");
+                Assert.True(names.Any(n => n.EndsWith("空 文件.txt", StringComparison.Ordinal)),
+                    $"{format}: empty file entry present");
+                Assert.True(names.Any(n => n.EndsWith("空 目录", StringComparison.Ordinal)),
+                    $"{format}: empty directory entry present");
+                var destination = ctx.PathOf($"name-rules-out-{format}");
+                opened.Extract(destination);
+                var extractedRoot = Path.Combine(destination, Path.GetFileName(treeRoot));
+                Assert.Equal("nested unicode payload",
+                    TestContext.ReadText(Path.Combine(extractedRoot, "顶层 目录", "二级 目录", "第三层 目录", "说明 文件.txt")),
+                    $"{format}: nested file content roundtrip");
+                var emptyFile = Path.Combine(extractedRoot, "空 文件.txt");
+                Assert.True(TestContext.FileExists(emptyFile), $"{format}: empty file extracted");
+                Assert.Equal(0L, new FileInfo(TestContext.Extended(emptyFile)).Length,
+                    $"{format}: empty file stays zero bytes");
+                Assert.True(TestContext.DirectoryExists(Path.Combine(extractedRoot, "空 目录", "嵌套 空目录")),
+                    $"{format}: nested empty directory extracted");
+                Assert.True(TestContext.DirectoryExists(Path.Combine(extractedRoot, "顶层 目录", "二级空")),
+                    $"{format}: empty sibling directory extracted");
+            }
+        }
+
+        // 2) Unsupported child names that NTFS accepts through \\?\ must fail closed like
+        //    unsupported root names: clear error, no silent skip, no published archive,
+        //    existing destination and valid sources untouched, no staging/lock residue.
+        //    Paths are built verbatim with \\?\ (Path.GetFullPath would trim trailing spaces).
+        static string RawExtended(string path)
+            => path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path : @"\\?\" + path;
+        var invalidChildCases = new (string Label, string Name, bool IsDirectory)[]
+        {
+            ("trailing-space", "bad ", false),
+            ("trailing-dot", "bad.", false),
+            ("reserved-device", "CON", false),
+            ("trailing-space-dir", "dir ", true),
+        };
+        foreach (var (label, name, isDirectory) in invalidChildCases)
+        {
+            var source = ctx.PathOf("invalid-child-" + label);
+            TestContext.EnsureDirectory(source);
+            var invalidPath = Path.Combine(source, name);
+            if (isDirectory)
+            {
+                Directory.CreateDirectory(RawExtended(invalidPath));
+                File.WriteAllBytes(RawExtended(Path.Combine(invalidPath, "inside.txt")), Encoding.UTF8.GetBytes("inside"));
+            }
+            else
+            {
+                File.WriteAllBytes(RawExtended(invalidPath), Encoding.UTF8.GetBytes("invalid name payload"));
+            }
+            TestContext.WriteText(Path.Combine(source, "keep.txt"), "valid sibling");
+            var existingTarget = ctx.PathOf("invalid-child-target-" + label + ".zip");
+            var targetBytes = Encoding.UTF8.GetBytes("existing destination sentinel");
+            TestContext.WriteFile(existingTarget, targetBytes);
+            var error = Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.CreateArchive(new[] { source }, existingTarget, "zip",
+                    new Hz.CreateArchiveOptions { Options = "level=0;threads=1;overwrite=1" }),
+                $"{label}: unsupported directory child must fail closed");
+            Assert.True(error.HResultCode < 0, $"{label}: invalid child name must be a failure HRESULT");
+            Assert.True(error.Message.Contains("Unsupported input item name", StringComparison.Ordinal),
+                $"{label}: error should identify the unsupported child name: {error.Message}");
+            Assert.True(error.Message.Contains(name, StringComparison.Ordinal),
+                $"{label}: error should include the offending name: {error.Message}");
+            TestContext.SequenceEqual(targetBytes, TestContext.ReadFile(existingTarget),
+                $"{label}: existing destination must stay unchanged");
+            Assert.True(TestContext.FileExists(Path.Combine(source, "keep.txt")),
+                $"{label}: valid source sibling must remain intact");
+            Assert.True(!Directory.EnumerateFiles(ctx.Root, ".hz-tmp-*").Any(),
+                $"{label}: no staging temp may remain after the refused scan");
+            Assert.True(!Directory.EnumerateFiles(ctx.Root, ".hz-lock-*").Any(),
+                $"{label}: no lock temp may remain after the refused scan");
+        }
     }
 
     public static void ParentSwapRejectedHandleRelative(TestContext ctx)

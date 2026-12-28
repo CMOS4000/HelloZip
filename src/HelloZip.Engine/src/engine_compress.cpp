@@ -137,6 +137,20 @@ HRESULT AppendDirectoryContents(
                 L"Input tree contains a reparse point (junction/symlink/cloud placeholder) that cannot be archived safely: '%s'",
                 itemPath.c_str());
         }
+        // Directory children share the input-root segment rules (DS-P2-05): names that
+        // NTFS can hold through \\?\ but that extraction would reject (trailing dot/space,
+        // control characters, reserved device names, ...) must fail closed here instead of
+        // producing an archive that succeeds but cannot be restored by HelloZip.
+        {
+            const wchar_t* segmentReason = nullptr;
+            if (!hz::ValidateArchivePathSegment(fd.cFileName, &segmentReason)) {
+                const std::wstring itemPath = frame.directoryAbs + L"\\" + fd.cFileName;
+                return FailEngine(
+                    engine, HRESULT_FROM_WIN32(ERROR_INVALID_NAME),
+                    L"Unsupported input item name in '%s' (%s)",
+                    itemPath.c_str(), segmentReason ? segmentReason : L"invalid name");
+            }
+        }
         InputItem child;
         child.archivePath = frame.archivePrefix + L"/" + fd.cFileName;
         child.fullPath = frame.directoryAbs + L"\\" + fd.cFileName;
