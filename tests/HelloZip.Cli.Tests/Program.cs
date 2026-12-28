@@ -57,6 +57,8 @@ internal static partial class Program
             ("tar-wrap rejects output inside input dir and unsupported alias", TarWrapSelfEmbedAndAliasRejected),
             ("follow-up hardening: strip paths, control chars, zone, self-embed, many dirs", FollowupHardening),
             ("password sources: --password-stdin, HZ_PASSWORD, priority and no echo", PasswordInputSources),
+            ("--password-stdin decodes UTF-8 (Chinese/Emoji) and strips a leading BOM", StdinPasswordUtf8AndBom),
+            ("Ctrl+C cancellation exits 3 and cleans up staging files", CancellationExitsWithCleanup),
             ("output language selection --lang zh|en", LanguageSelection),
             ("diagnostics: --version --verbose and diag", DiagnosticsOutput),
             ("delete/rename entries, combine volumes, quiet and progress", MaintenanceAndOutputOptions),
@@ -593,6 +595,9 @@ internal static partial class Program
         => RunCliWithInput(null, workingDirectory, environment, args);
 
     private static CliResult RunCliWithInput(string? standardInput, string? workingDirectory, IDictionary<string, string>? environment, params string[] args)
+        => RunCliWithRawInput(standardInput is null ? null : Encoding.UTF8.GetBytes(standardInput), workingDirectory, environment, args);
+
+    private static CliResult RunCliWithRawInput(byte[]? standardInput, string? workingDirectory, IDictionary<string, string>? environment, params string[] args)
     {
         var info = new ProcessStartInfo(_hzPath)
         {
@@ -616,7 +621,7 @@ internal static partial class Program
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
         if (standardInput is not null)
-            process.StandardInput.Write(standardInput);
+            process.StandardInput.BaseStream.Write(standardInput, 0, standardInput.Length);
         process.StandardInput.Close();
         if (!process.WaitForExit(180_000))
         {
@@ -1635,6 +1640,161 @@ internal static partial class Program
         Check(help.StandardOutput.Contains("--password-stdin", StringComparison.Ordinal), "help must document --password-stdin");
         Check(help.StandardOutput.Contains("HZ_PASSWORD", StringComparison.Ordinal), "help must document HZ_PASSWORD");
     }
+
+    private static void StdinPasswordUtf8AndBom()
+    {
+        var dir = PathOf("stdin-utf8");
+        Directory.CreateDirectory(dir);
+        var input = Path.Combine(dir, "secret.txt");
+        WriteText(input, "utf8 password payload");
+        const string unicodePassword = "密码-🔐-Pässwörd-测试";
+        const string wrongUnicode = "错误-🔐-密码";
+        var archive = Path.Combine(dir, "unicode-he.7z");
+        Expect(0, "create encrypted archive with a Unicode password", "a", archive, input, "-p", unicodePassword, "--he");
+
+        var utf8Bytes = Encoding.UTF8.GetBytes(unicodePassword + "\r\n");
+        var bomBytes = new byte[] { 0xEF, 0xBB, 0xBF }
+            .Concat(Encoding.UTF8.GetBytes(unicodePassword + "\n"))
+            .ToArray();
+        foreach (var (label, payload) in new[]
+                 {
+                     ("UTF-8 stdin password", utf8Bytes),
+                     ("UTF-8 BOM stdin password", bomBytes),
+                 })
+        {
+            var tested = RunCliWithRawInput(payload, null, null, "t", archive, "--password-stdin");
+            Equal(0, tested.ExitCode, $"{label} must authenticate\n" + tested.Both);
+            Check(!tested.Both.Contains(unicodePassword, StringComparison.Ordinal), "Unicode password must never be echoed");
+            var listed = RunCliWithRawInput(payload, null, null, "l", archive, "--password-stdin", "--json");
+            using var doc = Json(listed);
+            Check(doc.RootElement.GetProperty("headersEncrypted").GetBoolean(), $"{label} must open encrypted headers");
+        }
+        var extractedDir = Path.Combine(dir, "out");
+        var extracted = RunCliWithRawInput(bomBytes, null, null, "x", archive, "-o", extractedDir, "--password-stdin");
+        Equal(0, extracted.ExitCode, "extract with UTF-8 BOM stdin password\n" + extracted.Both);
+        Equal("utf8 password payload", ReadText(Path.Combine(extractedDir, "secret.txt")), "extracted content with Unicode password");
+
+        var created = Path.Combine(dir, "stdin-unicode.7z");
+        var createdResult = RunCliWithRawInput(utf8Bytes, null, null, "a", created, input, "--password-stdin");
+        Equal(0, createdResult.ExitCode, "create encrypted archive with UTF-8 stdin password\n" + createdResult.Both);
+        Expect(0, "test archive created with UTF-8 stdin password", "t", created, "-p", unicodePassword);
+
+        var wrong = RunCliWithRawInput(Encoding.UTF8.GetBytes(wrongUnicode + "\r\n"), null, null, "t", archive, "--password-stdin");
+        Equal(3, wrong.ExitCode, "wrong Unicode stdin password must exit 3\n" + wrong.Both);
+        Check(!wrong.Both.Contains(wrongUnicode, StringComparison.Ordinal), "wrong Unicode password must never be echoed");
+    }
+
+    private static void CancellationExitsWithCleanup()
+    {
+        var dir = PathOf("cancel");
+        Directory.CreateDirectory(dir);
+        var input = Path.Combine(dir, "small.txt");
+        WriteText(input, "cancel payload");
+        var smallArchive = Path.Combine(dir, "small.7z");
+        Expect(0, "create small archive for cancellation checks", "a", smallArchive, input, "-p", "cancel-pw");
+
+        // Pre-existing trigger file: the deterministic test hook cancels through the same path
+        // as Ctrl+C before the command starts, proving each long-running command receives the
+        // shared token/control instead of CancellationToken.None / null.
+        var preTrigger = Path.Combine(dir, "pre-cancel.trigger");
+        File.WriteAllText(preTrigger, "cancel");
+        var hookEnv = new Dictionary<string, string>
+        {
+            ["HELLOZIP_CLI_TEST_HOOKS"] = "1",
+            ["HELLOZIP_CLI_TEST_CANCEL_TRIGGER_FILE"] = preTrigger,
+        };
+        var hashCancel = RunCliIn(null, hookEnv, "h", input);
+        Equal(3, hashCancel.ExitCode, "cancelled hash must exit 3\n" + hashCancel.Both);
+        Check(string.IsNullOrWhiteSpace(hashCancel.StandardOutput), "cancelled hash must not print a digest");
+        Check(IsCancellationMessage(hashCancel.StandardError), "hash cancellation should print a cancellation message: " + hashCancel.StandardError);
+
+        var testCancel = RunCliIn(null, hookEnv, "t", smallArchive, "-p", "cancel-pw");
+        Equal(3, testCancel.ExitCode, "cancelled test must exit 3\n" + testCancel.Both);
+        Check(IsCancellationMessage(testCancel.StandardError), "test cancellation should print a cancellation message: " + testCancel.StandardError);
+
+        var extractOut = Path.Combine(dir, "pre-cancel-out");
+        var extractCancel = RunCliIn(null, hookEnv, "x", smallArchive, "-p", "cancel-pw", "-o", extractOut);
+        Equal(3, extractCancel.ExitCode, "cancelled extract must exit 3\n" + extractCancel.Both);
+        if (Directory.Exists(extractOut))
+            Check(!Directory.EnumerateFiles(extractOut, "hz-ext-*.tmp", SearchOption.AllDirectories).Any(),
+                "cancelled extract must not leave temporary output files");
+        File.Delete(preTrigger);
+
+        // Mid-operation cancellation: create the trigger file only after the compression engine
+        // has created its .hz-tmp-* staging file, then verify a graceful exit 3 leaves neither a
+        // published archive, staging temp files, nor an orphaned Worker process.
+        var bigInput = Path.Combine(dir, "big.bin");
+        var data = new byte[16 * 1024 * 1024];
+        new Random(20261228).NextBytes(data);
+        File.WriteAllBytes(bigInput, data);
+        var outDir = Path.Combine(dir, "cancel-out");
+        Directory.CreateDirectory(outDir);
+        var output = Path.Combine(outDir, "cancel.7z");
+        var trigger = Path.Combine(dir, "mid-cancel.trigger");
+        var baselineWorkers = WorkerPids();
+
+        var info = new ProcessStartInfo(_hzPath)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            WorkingDirectory = _root,
+        };
+        info.Environment.Remove("HZ_PASSWORD");
+        info.Environment["HELLOZIP_CLI_TEST_HOOKS"] = "1";
+        info.Environment["HELLOZIP_CLI_TEST_CANCEL_TRIGGER_FILE"] = trigger;
+        foreach (var arg in new[] { "a", output, bigInput, "-m", "LZMA2", "-l", "9", "-t", "1" })
+            info.ArgumentList.Add(arg);
+        using var process = Process.Start(info) ?? throw new Exception("Could not start hz.exe.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        process.StandardInput.Close();
+
+        var sawStaging = false;
+        var deadline = Environment.TickCount64 + 60_000;
+        while (Environment.TickCount64 < deadline && !process.HasExited)
+        {
+            if (Directory.EnumerateFiles(outDir, ".hz-tmp-*").Any())
+            {
+                sawStaging = true;
+                break;
+            }
+            Thread.Sleep(10);
+        }
+        try
+        {
+            if (!process.HasExited && sawStaging)
+                File.WriteAllText(trigger, "cancel");
+            if (!process.WaitForExit(60_000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                throw new TimeoutException("hz.exe did not exit after cancellation");
+            }
+            var outText = stdout.GetAwaiter().GetResult();
+            var errText = stderr.GetAwaiter().GetResult();
+            Check(sawStaging,
+                $"expected to observe the .hz-tmp-* staging file before cancelling (exit {process.ExitCode})\nSTDERR:\n{errText}");
+            Equal(3, process.ExitCode, $"cancelled compression must exit 3\nSTDOUT:\n{outText}\nSTDERR:\n{errText}");
+            Check(IsCancellationMessage(errText), "cancelled compression should print a cancellation message: " + errText);
+            Check(!File.Exists(output), "cancelled compression must not publish the target archive");
+            Check(!Directory.EnumerateFiles(outDir, ".hz-tmp-*", SearchOption.AllDirectories).Any(),
+                "cancelled compression must remove its staging temp file");
+            Check(File.Exists(bigInput), "the source file must remain after a cancelled compression");
+            AssertNoNewWorkers(baselineWorkers, "cancelled compression");
+        }
+        finally
+        {
+            try { if (File.Exists(trigger)) File.Delete(trigger); } catch { }
+        }
+    }
+
+    private static bool IsCancellationMessage(string text)
+        => text.Contains("取消", StringComparison.Ordinal) ||
+           text.Contains("cancelled", StringComparison.OrdinalIgnoreCase);
 
     private static void LanguageSelection()
     {
