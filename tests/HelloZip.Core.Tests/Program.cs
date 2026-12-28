@@ -30,6 +30,7 @@ internal static class Program
         Run(nameof(FileRegistryBackendPersists), FileRegistryBackendPersists);
         Run(nameof(FileRegistryBackendSurvivesCorruptProfile), FileRegistryBackendSurvivesCorruptProfile);
         Run(nameof(ProfileBomEncodingAndMalformedVariants), ProfileBomEncodingAndMalformedVariants);
+        Run(nameof(ProfileEncodingDuplicatesAndPostLoadSaveFailures), ProfileEncodingDuplicatesAndPostLoadSaveFailures);
         Run(nameof(PasswordBookRoundtrip), PasswordBookRoundtrip);
         Run(nameof(PasswordSpecialCharacterMatrix), PasswordSpecialCharacterMatrix);
         Run(nameof(PasswordBookFailClosedAndProtocolZeroing), PasswordBookFailClosedAndProtocolZeroing);
@@ -410,6 +411,203 @@ internal static class Program
         finally
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void ProfileEncodingDuplicatesAndPostLoadSaveFailures()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests.S05", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // ---- Multi-encoding roundtrip: changing one setting through SettingsStore keeps every other value.
+            const string multiKeyJson = """
+                {
+                  "Software\\HelloZip\\FontSettings\\Family": { "Kind": "String", "Value": "Cascadia Mono" },
+                  "Software\\HelloZip\\FontSettings\\SizeTenths": { "Kind": "DWord", "Value": "130" },
+                  "Software\\HelloZip\\FM\\ShowRealFileIcons": { "Kind": "DWord", "Value": "0" },
+                  "Software\\HelloZip\\Options\\ExtractOnOpen": { "Kind": "DWord", "Value": "1" },
+                  "Software\\HelloZip\\Options\\ViewerPath": { "Kind": "String", "Value": "C:\\Tools\\view.exe" },
+                  "Software\\HelloZip\\Options\\Language": { "Kind": "String", "Value": "en" }
+                }
+                """;
+            var encodings = new (string Name, byte[] Bytes)[]
+            {
+                ("utf8", Encoding.UTF8.GetBytes(multiKeyJson)),
+                ("utf8-bom", [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes(multiKeyJson)]),
+                ("utf16le-bom", [.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes(multiKeyJson)]),
+                ("utf16be-bom", [.. Encoding.BigEndianUnicode.GetPreamble(), .. Encoding.BigEndianUnicode.GetBytes(multiKeyJson)]),
+                ("utf32le-bom", [.. Encoding.UTF32.GetPreamble(), .. Encoding.UTF32.GetBytes(multiKeyJson)]),
+                ("utf32be-bom",
+                    [.. new UTF32Encoding(bigEndian: true, byteOrderMark: true).GetPreamble(),
+                     .. new UTF32Encoding(bigEndian: true, byteOrderMark: true).GetBytes(multiKeyJson)]),
+            };
+            foreach (var (name, bytes) in encodings)
+            {
+                var path = Path.Combine(root, "multi-" + name + ".json");
+                File.WriteAllBytes(path, bytes);
+                var store = new SettingsStore(new FileRegistryBackend(path));
+                var settings = store.Load();
+                Equal("Cascadia Mono", settings.FontFamily, $"{name}: initial family");
+                Equal(130u, settings.FontSizeTenths, $"{name}: initial size");
+                Equal(@"C:\Tools\view.exe", settings.ViewerPath, $"{name}: initial viewer");
+                Equal("en", settings.Language, $"{name}: initial language");
+                Check(!settings.ShowRealFileIcons && settings.ExtractOnOpen, $"{name}: initial flags");
+
+                settings.FontFamily = "Segoe UI";
+                var save = store.SaveDetailed(settings);
+                Check(save.Succeeded, $"{name}: saving one changed field succeeds ({save.Status}: {save.ErrorMessage})");
+                var rewritten = File.ReadAllBytes(path);
+                var hasBom = rewritten.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }) ||
+                             rewritten.AsSpan().StartsWith(new byte[] { 0xFF, 0xFE }) ||
+                             rewritten.AsSpan().StartsWith(new byte[] { 0xFE, 0xFF }) ||
+                             rewritten.AsSpan().StartsWith(new byte[] { 0x00, 0x00, 0xFE, 0xFF });
+                Check(!hasBom, $"{name}: rewritten profile is UTF-8 without BOM");
+
+                var reload = new SettingsStore(new FileRegistryBackend(path)).Load();
+                Equal("Segoe UI", reload.FontFamily, $"{name}: changed family roundtrips");
+                Equal(130u, reload.FontSizeTenths, $"{name}: other value size preserved");
+                Equal(@"C:\Tools\view.exe", reload.ViewerPath, $"{name}: other value viewer preserved");
+                Equal("en", reload.Language, $"{name}: other value language preserved");
+                Check(!reload.ShowRealFileIcons && reload.ExtractOnOpen, $"{name}: other flags preserved");
+            }
+
+            // ---- Duplicate keys: later valid occurrence wins; an earlier valid entry beats a later bad duplicate.
+            var duplicatePath = Path.Combine(root, "duplicates.json");
+            File.WriteAllText(duplicatePath, """
+                {
+                  "Software\\HelloZip\\Options\\ExtractOnOpen": { "Kind": "DWord", "Value": "0" },
+                  "Software\\HelloZip\\FontSettings\\Family": { "Kind": "String", "Value": "Segoe UI" },
+                  "Software\\HelloZip\\Options\\ViewerPath": { "Kind": "String", "Value": "C:\\first.exe" },
+                  "Software\\HelloZip\\Options\\ExtractOnOpen": { "Kind": "DWord", "Value": "1" },
+                  "Software\\HelloZip\\Options\\ViewerPath": null,
+                  "Software\\HelloZip\\Options\\Language": { "Kind": "String", "Value": "en" }
+                }
+                """, Encoding.UTF8);
+            var duplicateBackend = new FileRegistryBackend(duplicatePath);
+            Check(!duplicateBackend.LoadFailed, "duplicate-key profile loads");
+            var duplicateStore = new SettingsStore(duplicateBackend);
+            var duplicateSettings = duplicateStore.Load();
+            Check(duplicateSettings.ExtractOnOpen, "later valid duplicate wins");
+            Equal(@"C:\first.exe", duplicateSettings.ViewerPath, "earlier valid entry wins over later bad duplicate");
+            Equal("Segoe UI", duplicateSettings.FontFamily, "non-duplicate family loads");
+            Equal("en", duplicateSettings.Language, "non-duplicate language loads");
+            duplicateSettings.FontFamily = "Consolas";
+            var duplicateSave = duplicateStore.SaveDetailed(duplicateSettings);
+            Check(duplicateSave.Succeeded, "duplicate-key profile actual write succeeds");
+            using (var doc = JsonDocument.Parse(File.ReadAllText(duplicatePath)))
+            {
+                var names = doc.RootElement.EnumerateObject().Select(property => property.Name).ToArray();
+                Equal(names.Length, names.Distinct(StringComparer.OrdinalIgnoreCase).Count(),
+                    "rewritten duplicate-key profile contains no duplicate property names");
+            }
+            var duplicateReload = new SettingsStore(new FileRegistryBackend(duplicatePath)).Load();
+            Check(duplicateReload.ExtractOnOpen, "later valid duplicate preserved after write");
+            Equal(@"C:\first.exe", duplicateReload.ViewerPath, "valid-over-bad duplicate preserved after write");
+            Equal("Consolas", duplicateReload.FontFamily, "changed value persisted");
+            Equal("en", duplicateReload.Language, "other setting preserved after write");
+
+            // ---- Loaded normally, then the file grows over 8 MiB before save: explicit error, bytes untouched, new instance recovers.
+            var oversizedPath = Path.Combine(root, "post-load-oversized.json");
+            var initialStore = new SettingsStore(new FileRegistryBackend(oversizedPath));
+            var initialSettings = SettingsStore.Normalize(new HelloZipSettings
+            {
+                FontFamily = "Cascadia Mono",
+                FontSizeTenths = 130,
+                ViewerPath = @"C:\Tools\view.exe",
+                Language = "en",
+            });
+            Check(initialStore.SaveDetailed(initialSettings).Succeeded, "initial profile save succeeds");
+            var originalProfileBytes = File.ReadAllBytes(oversizedPath);
+            var oversizedBackend = new FileRegistryBackend(oversizedPath);
+            var oversizedStore = new SettingsStore(oversizedBackend);
+            var oversizedSettings = oversizedStore.Load();
+            Equal("Cascadia Mono", oversizedSettings.FontFamily, "post-load profile loads normally before corruption");
+            oversizedSettings.FontFamily = "Consolas";
+            var oversizedBytes = new byte[FileRegistryBackend.MaxProfileBytes + 1];
+            Array.Fill(oversizedBytes, (byte)' ');
+            Encoding.UTF8.GetBytes("{\"Software\\\\HelloZip\\\\Options\\\\ViewerPath\":{\"Kind\":\"String\",\"Value\":\"C:\\\\x\"}}")
+                .CopyTo(oversizedBytes, 0);
+            File.WriteAllBytes(oversizedPath, oversizedBytes);
+            var oversizedSave = oversizedStore.SaveDetailed(oversizedSettings);
+            Check(!oversizedSave.Succeeded, "save after the file grew over 8 MiB must fail");
+            Equal(RegistryOperationStatus.ReadOnly, oversizedSave.Status, "oversized save reports read-only protection");
+            Check(!string.IsNullOrWhiteSpace(oversizedSave.ErrorMessage), "oversized save provides an explicit error");
+            Check(oversizedBackend.LoadFailed && !string.IsNullOrWhiteSpace(oversizedBackend.LoadFailureReason),
+                "oversized pre-save reload enters explicit load-failed state");
+            Check(File.ReadAllBytes(oversizedPath).SequenceEqual(oversizedBytes),
+                "oversized profile original bytes are preserved after failed save");
+            Check(!Directory.EnumerateFiles(root, Path.GetFileName(oversizedPath) + ".*.tmp").Any(),
+                "oversized save leaves no temp file");
+            File.WriteAllBytes(oversizedPath, originalProfileBytes);
+            var recoveredStore = new SettingsStore(new FileRegistryBackend(oversizedPath));
+            var recoveredSettings = recoveredStore.Load();
+            Equal("Cascadia Mono", recoveredSettings.FontFamily, "restored profile loads original value");
+            Equal("en", recoveredSettings.Language, "restored profile keeps other values");
+            recoveredSettings.Language = "zh-Hans";
+            Check(recoveredStore.SaveDetailed(recoveredSettings).Succeeded, "new instance writes after profile restoration");
+            var recoveredReload = new SettingsStore(new FileRegistryBackend(oversizedPath)).Load();
+            Equal("zh-Hans", recoveredReload.Language, "new instance write persists after restoration");
+            Equal("Cascadia Mono", recoveredReload.FontFamily, "new instance write keeps other restored values");
+
+            // ---- Loaded normally, then the file is exclusively locked before save: explicit error, bytes untouched, new instance recovers.
+            var lockedPath = Path.Combine(root, "post-load-locked.json");
+            var lockInitialStore = new SettingsStore(new FileRegistryBackend(lockedPath));
+            var lockInitialSettings = SettingsStore.Normalize(new HelloZipSettings
+            {
+                FontFamily = "Cascadia Mono",
+                FontSizeTenths = 130,
+                ViewerPath = @"C:\Tools\view.exe",
+            });
+            Check(lockInitialStore.SaveDetailed(lockInitialSettings).Succeeded, "locked scenario initial profile save succeeds");
+            var lockedOriginalBytes = File.ReadAllBytes(lockedPath);
+            var lockedBackend = new FileRegistryBackend(lockedPath);
+            var lockedStore = new SettingsStore(lockedBackend);
+            var lockLoadedSettings = lockedStore.Load();
+            Equal("Cascadia Mono", lockLoadedSettings.FontFamily, "post-load locked profile loads normally before lock");
+            lockLoadedSettings.Language = "en";
+            RegistryWriteResult lockedSave;
+            using (var locker = new FileStream(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                lockedSave = lockedStore.SaveDetailed(lockLoadedSettings);
+                Check(!lockedSave.Succeeded, "save while the profile is exclusively locked must fail");
+                Equal(RegistryOperationStatus.ReadOnly, lockedSave.Status, "locked save reports read-only protection");
+                Check(!string.IsNullOrWhiteSpace(lockedSave.ErrorMessage), "locked save provides an explicit error");
+                Check(lockedStore.LastSaveResult.Status == lockedSave.Status &&
+                      lockedStore.LastSaveResult.ErrorMessage == lockedSave.ErrorMessage,
+                    "SettingsStore exposes the locked save error result");
+                Check(lockedBackend.LoadFailed && !string.IsNullOrWhiteSpace(lockedBackend.LoadFailureReason),
+                    "locked pre-save reload enters explicit load-failed state");
+                locker.Position = 0;
+                using var snapshot = new MemoryStream();
+                locker.CopyTo(snapshot);
+                Check(snapshot.ToArray().SequenceEqual(lockedOriginalBytes),
+                    "locked profile original bytes are preserved while still locked");
+            }
+            Check(File.ReadAllBytes(lockedPath).SequenceEqual(lockedOriginalBytes),
+                "locked profile original bytes are preserved after lock release");
+            Check(!Directory.EnumerateFiles(root, Path.GetFileName(lockedPath) + ".*.tmp").Any(),
+                "locked save leaves no temp file");
+            var unlockedStore = new SettingsStore(new FileRegistryBackend(lockedPath));
+            var unlockedSettings = unlockedStore.Load();
+            Equal("Cascadia Mono", unlockedSettings.FontFamily, "new instance reads after lock release");
+            Equal(string.Empty, unlockedSettings.Language, "failed locked save did not persist its change");
+            unlockedSettings.Language = "zh-Hans";
+            Check(unlockedStore.SaveDetailed(unlockedSettings).Succeeded, "new instance writes after lock release");
+            var unlockedReload = new SettingsStore(new FileRegistryBackend(lockedPath)).Load();
+            Equal("zh-Hans", unlockedReload.Language, "new instance write persists after lock release");
+            Equal("Cascadia Mono", unlockedReload.FontFamily, "new instance write keeps other locked-scenario values");
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+                var parent = Path.GetDirectoryName(root);
+                if (!string.IsNullOrEmpty(parent) && Directory.Exists(parent) && !Directory.EnumerateFileSystemEntries(parent).Any())
+                    Directory.Delete(parent);
+            }
+            catch { }
         }
     }
 
