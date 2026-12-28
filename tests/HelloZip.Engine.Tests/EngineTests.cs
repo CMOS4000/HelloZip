@@ -273,6 +273,156 @@ internal static class EngineTests
         }
     }
 
+    public static void SplitVolumeMissingAndCorruptMatrix(TestContext ctx)
+    {
+        var payloadBytes = new byte[192 * 1024];
+        new Random(20261228).NextBytes(payloadBytes);
+        var input = ctx.PathOf("vol-matrix-input.bin");
+        TestContext.WriteFile(input, payloadBytes);
+
+        foreach (var format in new[] { "7z", "zip" })
+        {
+            var archive = ctx.PathOf("volmatrix." + format);
+            ctx.Engine.CreateArchive(
+                [input], archive, format,
+                new Hz.CreateArchiveOptions { Options = "level=0;threads=1;volume=32k" });
+            Assert.True(!TestContext.FileExists(archive), $"{format}: base name should not exist after splitting");
+            var volumes = Directory.GetFiles(ctx.Root, "volmatrix." + format + ".*")
+                .Where(path => System.Text.RegularExpressions.Regex.IsMatch(path, @"volmatrix\." + format + @"\.\d{3}$"))
+                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            Assert.True(volumes.Length >= 4, $"{format}: expected at least four split volumes, got {volumes.Length}");
+
+            static void AssertNoStaging(string dir, string label)
+            {
+                foreach (var pattern in new[] { ".hz-tmp-*", ".hz-lock-*", ".hz-vol-*", "hz-ext-*.tmp" })
+                {
+                    Assert.True(!Directory.EnumerateFiles(dir, pattern, SearchOption.AllDirectories).Any(),
+                        $"{label}: staging residue '{pattern}' must be absent");
+                }
+            }
+
+            // Missing first volume: the entry point .001 does not exist and must fail explicitly.
+            var missingFirst = ctx.PathOf("vol-matrix", format, "missing-first");
+            TestContext.EnsureDirectory(missingFirst);
+            foreach (var volume in volumes)
+                File.Copy(volume, Path.Combine(missingFirst, Path.GetFileName(volume)));
+            var firstPath = Path.Combine(missingFirst, Path.GetFileName(volumes[0]));
+            File.Delete(firstPath);
+            Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.OpenArchive(firstPath),
+                $"{format}: missing first volume must fail to open");
+            AssertNoStaging(missingFirst, format + " missing-first");
+
+            // Missing middle volume with a higher-numbered volume still present must fail closed.
+            var missingMiddle = ctx.PathOf("vol-matrix", format, "missing-middle");
+            TestContext.EnsureDirectory(missingMiddle);
+            var omitted = volumes.Length / 2;
+            for (var i = 0; i < volumes.Length; i++)
+            {
+                if (i == omitted) continue;
+                File.Copy(volumes[i], Path.Combine(missingMiddle, Path.GetFileName(volumes[i])));
+            }
+            var middleFirst = Path.Combine(missingMiddle, Path.GetFileName(volumes[0]));
+            Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.OpenArchive(middleFirst),
+                $"{format}: missing middle volume must fail to open");
+            var middleOut = Path.Combine(missingMiddle, "out");
+            Assert.Throws<Hz.HelloZipException>(
+                () =>
+                {
+                    using var opened = ctx.Engine.OpenArchive(middleFirst);
+                    opened.Extract(middleOut);
+                },
+                $"{format}: missing middle volume must fail extraction");
+            Assert.True(!Directory.Exists(middleOut) || !Directory.EnumerateFiles(middleOut, "*", SearchOption.AllDirectories).Any(),
+                $"{format}: missing middle volume must extract zero files");
+            AssertNoStaging(missingMiddle, format + " missing-middle");
+
+            // Missing tail volume: must never report a false success with an intact archive.
+            var missingTail = ctx.PathOf("vol-matrix", format, "missing-tail");
+            TestContext.EnsureDirectory(missingTail);
+            for (var i = 0; i < volumes.Length - 1; i++)
+                File.Copy(volumes[i], Path.Combine(missingTail, Path.GetFileName(volumes[i])));
+            var tailFirst = Path.Combine(missingTail, Path.GetFileName(volumes[0]));
+            var tailOut = Path.Combine(missingTail, "out");
+            if (format == "zip")
+            {
+                Hz.HelloZipException? tailError = null;
+                try
+                {
+                    using var opened = ctx.Engine.OpenArchive(tailFirst);
+                    try { opened.Test(); }
+                    catch (Hz.HelloZipException ex) { tailError = ex; }
+                    if (tailError is null)
+                    {
+                        try { opened.Extract(tailOut); }
+                        catch (Hz.HelloZipException ex) { tailError = ex; }
+                    }
+                }
+                catch (Hz.HelloZipException ex)
+                {
+                    tailError = ex;
+                }
+                Assert.True(tailError is not null, "zip: missing tail volume must fail test/extract");
+                Assert.True(!HelloZip.Core.Utilities.CredentialErrors.IsPasswordFailure(tailError!),
+                    "zip: missing tail volume is corruption, not a password failure");
+                Assert.True(!Directory.Exists(tailOut) || !Directory.EnumerateFiles(tailOut, "*", SearchOption.AllDirectories).Any(),
+                    "zip: missing tail volume must extract zero files");
+            }
+            else
+            {
+                // Known MV-01/MV-08 gap recorded in the M-4 report: a 7z volume set missing its
+                // final volume currently falls back to the raw Split handler. Pin that the
+                // fallback is at least explicitly reported as Split instead of mislabeled as 7z.
+                try
+                {
+                    using var opened = ctx.Engine.OpenArchive(tailFirst);
+                    Assert.Equal("split", opened.FormatName.ToLowerInvariant(),
+                        "7z missing tail must not be silently mislabeled as a 7z archive");
+                }
+                catch (Hz.HelloZipException error)
+                {
+                    Assert.True(!HelloZip.Core.Utilities.CredentialErrors.IsPasswordFailure(error),
+                        "7z: missing tail volume is corruption, not a password failure");
+                }
+            }
+            AssertNoStaging(missingTail, format + " missing-tail");
+
+            // Same-length corrupted middle volume: CRC/test/extract must fail without committing files.
+            var corruptDir = ctx.PathOf("vol-matrix", format, "corrupt");
+            TestContext.EnsureDirectory(corruptDir);
+            foreach (var volume in volumes)
+                File.Copy(volume, Path.Combine(corruptDir, Path.GetFileName(volume)));
+            var corruptTarget = Path.Combine(corruptDir, Path.GetFileName(volumes[Math.Min(1, volumes.Length - 1)]));
+            var corruptBytes = File.ReadAllBytes(corruptTarget);
+            var flipAt = corruptBytes.Length / 2;
+            corruptBytes[flipAt] ^= 0xFF;
+            File.WriteAllBytes(corruptTarget, corruptBytes);
+            var corruptFirst = Path.Combine(corruptDir, Path.GetFileName(volumes[0]));
+            var corruptError = Assert.Throws<Hz.HelloZipException>(
+                () =>
+                {
+                    using var opened = ctx.Engine.OpenArchive(corruptFirst);
+                    opened.Test();
+                },
+                $"{format}: same-length corrupted volume must fail Test");
+            Assert.True(!HelloZip.Core.Utilities.CredentialErrors.IsPasswordFailure(corruptError),
+                $"{format}: corrupted volume must not be classified as a password failure");
+            var corruptOut = Path.Combine(corruptDir, "out");
+            Assert.Throws<Hz.HelloZipException>(
+                () =>
+                {
+                    using var opened = ctx.Engine.OpenArchive(corruptFirst);
+                    opened.Extract(corruptOut);
+                },
+                $"{format}: same-length corrupted volume must fail extraction");
+            Assert.True(!Directory.Exists(corruptOut) || !Directory.EnumerateFiles(corruptOut, "*", SearchOption.AllDirectories).Any(),
+                $"{format}: corrupted volume extraction must leave zero files");
+            AssertNoStaging(corruptDir, format + " corrupt");
+        }
+    }
+
     public static void EncryptionAndPasswordRetry(TestContext ctx)
     {
         var payload = CreatePayload(ctx, "secret-payload");

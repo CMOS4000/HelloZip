@@ -26,7 +26,9 @@ internal static class Program
         Run(nameof(SettingsPreviousValues), SettingsPreviousValues);
         Run(nameof(FileRegistryBackendPersists), FileRegistryBackendPersists);
         Run(nameof(FileRegistryBackendSurvivesCorruptProfile), FileRegistryBackendSurvivesCorruptProfile);
+        Run(nameof(ProfileBomEncodingAndMalformedVariants), ProfileBomEncodingAndMalformedVariants);
         Run(nameof(PasswordBookRoundtrip), PasswordBookRoundtrip);
+        Run(nameof(PasswordSpecialCharacterMatrix), PasswordSpecialCharacterMatrix);
         Run(nameof(PasswordBookFailClosedAndProtocolZeroing), PasswordBookFailClosedAndProtocolZeroing);
         Run(nameof(SmartExtractPolicyMatrix), SmartExtractPolicyMatrix);
         Run(nameof(ArchiveTypesAndSplitter), ArchiveTypesAndSplitter);
@@ -265,6 +267,111 @@ internal static class Program
         finally
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void ProfileBomEncodingAndMalformedVariants()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "HelloZip.Core.Tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            const string json =
+                """{"Software\\HelloZip\\FontSettings\\Family":{"Kind":"String","Value":"Cascadia Mono"}}""";
+            var encodings = new (string Name, byte[] Bytes)[]
+            {
+                ("utf8-bom", [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes(json)]),
+                ("utf16le-bom", [.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes(json)]),
+                ("utf16be-bom", [.. Encoding.BigEndianUnicode.GetPreamble(), .. Encoding.BigEndianUnicode.GetBytes(json)]),
+                ("utf32le-bom", [.. Encoding.UTF32.GetPreamble(), .. Encoding.UTF32.GetBytes(json)]),
+                ("utf32be-bom",
+                    [.. new UTF32Encoding(bigEndian: true, byteOrderMark: true).GetPreamble(),
+                     .. new UTF32Encoding(bigEndian: true, byteOrderMark: true).GetBytes(json)]),
+            };
+            foreach (var (name, bytes) in encodings)
+            {
+                var path = Path.Combine(root, name + ".json");
+                File.WriteAllBytes(path, bytes);
+                var backend = new FileRegistryBackend(path);
+                Check(!backend.LoadFailed, $"{name}: valid profile with BOM must load");
+                Equal("Cascadia Mono", backend.GetString("Software\\HelloZip\\FontSettings", "Family"),
+                    $"{name}: BOM profile value");
+                Check(backend.SetString("Software\\HelloZip\\FontSettings", "Family", "Segoe UI"),
+                    $"{name}: BOM profile remains writable");
+                var reread = new FileRegistryBackend(path);
+                Check(!reread.LoadFailed, $"{name}: rewritten profile loads");
+                Equal("Segoe UI", reread.GetString("Software\\HelloZip\\FontSettings", "Family"),
+                    $"{name}: rewritten value roundtrips");
+                var rewritten = File.ReadAllBytes(path);
+                Check(!(name.StartsWith("utf16", StringComparison.Ordinal) && rewritten is [0xFF, 0xFE, ..]) &&
+                      !(name.StartsWith("utf16be", StringComparison.Ordinal) && rewritten is [0xFE, 0xFF, ..]),
+                    $"{name}: rewriting converts the profile to UTF-8 without a UTF-16 BOM");
+            }
+
+            var malformed = new (string Name, byte[] Bytes)[]
+            {
+                ("invalid-utf8", [0x7B, 0xFF, 0xFE, 0x00, 0x7D]),
+                ("whitespace-only", Encoding.UTF8.GetBytes(" \r\n\t ")),
+                ("bom-only", [0xEF, 0xBB, 0xBF]),
+                ("nul-only", [0x00, 0x00, 0x00]),
+                ("deep-nesting", Encoding.UTF8.GetBytes("{\"a\":" + new string('[', 70) + new string(']', 70) + "}")),
+                ("trailing-garbage", Encoding.UTF8.GetBytes(json + " trailing")),
+                ("trailing-comma", Encoding.UTF8.GetBytes("""{"a":1,}""")),
+                ("comment", Encoding.UTF8.GetBytes("""{/* comment */"a":1}""")),
+                ("truncated", Encoding.UTF8.GetBytes("""{"Software\\HelloZip\\FontSettings""")),
+                ("large-malformed", Encoding.UTF8.GetBytes("{" + new string(' ', 1_000_000) + "not-json")),
+            };
+            foreach (var (name, bytes) in malformed)
+            {
+                var path = Path.Combine(root, name + ".json");
+                File.WriteAllBytes(path, bytes);
+                var backend = new FileRegistryBackend(path);
+                Check(backend.LoadFailed, $"{name}: malformed profile must fail closed");
+                Check(!backend.SetString("Software\\HelloZip\\FontSettings", "Family", "ShouldNotWrite"),
+                    $"{name}: failed-closed profile must refuse writes");
+                Equal(Convert.ToHexString(bytes), Convert.ToHexString(File.ReadAllBytes(path)),
+                    $"{name}: original bytes must stay untouched");
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void PasswordSpecialCharacterMatrix()
+    {
+        var entries = new[]
+        {
+            new PasswordEntry("nul", "a\0b"),
+            new PasswordEntry("crlf", "line1\r\nline2"),
+            new PasswordEntry("tabs", "a\tb\tc"),
+            new PasswordEntry("spaces", "   "),
+            new PasswordEntry("edges", " leading and trailing "),
+            new PasswordEntry("quotes", "q\"u'o\\te;eq=1%PATH%"),
+            new PasswordEntry("dash", "-starts-with-dash"),
+            new PasswordEntry("option-like", "--lang"),
+            new PasswordEntry("unicode", "正确密码-🔐-组合"),
+        };
+        var backend = new InMemoryRegistryBackend();
+        var store = new PasswordBookStore(backend);
+        Check(store.Save(entries), "special password book saves through DPAPI");
+        var loaded = store.Load();
+        Equal(entries.Length, loaded.Count, "special password entries count");
+        for (var i = 0; i < entries.Length; i++)
+        {
+            Equal(entries[i].Name, loaded[i].Name, $"special password name {i}");
+            Equal(entries[i].Password, loaded[i].Password, $"special password value {i}");
+        }
+        var serialized = PasswordBookStore.Serialize(entries);
+        var roundtrip = PasswordBookStore.Deserialize(serialized);
+        Equal(entries.Length, roundtrip.Count, "special password static serialize/deserialize count");
+        for (var i = 0; i < entries.Length; i++)
+            Equal(entries[i].Password, roundtrip[i].Password, $"special password static roundtrip {i}");
+        foreach (var entry in entries)
+        {
+            Equal(entry.Password, TextFieldCodec.Unescape(TextFieldCodec.Escape(entry.Password)),
+                $"TextFieldCodec roundtrip for {entry.Name}");
         }
     }
 

@@ -85,6 +85,7 @@ internal static class Program
             ("7z + ZSTD roundtrip", EngineTests.ZstdRoundtrip),
             ("incremental append (7z / zip)", EngineTests.IncrementalAppend),
             ("split volumes (7z / zip)", EngineTests.SplitVolumesRoundtrip),
+            ("split volume missing/corrupt matrix (7z / zip)", EngineTests.SplitVolumeMissingAndCorruptMatrix),
             ("AES-256 encryption and password retry", EngineTests.EncryptionAndPasswordRetry),
             ("overwrite / skip / rename", EngineTests.OverwriteSkipRename),
             ("pause / resume / cancel", EngineTests.PauseResumeAndCancel),

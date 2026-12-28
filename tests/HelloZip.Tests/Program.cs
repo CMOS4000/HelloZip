@@ -128,6 +128,7 @@ internal static class Program
         Run("Progress window background toggle routes priority to the supplied target", ProgressWindowBackgroundToggleRoutesToTarget);
         Run("MainWindow progress windows are created through the engine/local factories", ProgressWindowsUseEngineOrLocalFactories);
         Run("Worker engine background priority lowers and restores the worker process", WorkerEngineBackgroundPriorityLowersWorkerProcess);
+        Run("Worker killed mid-operation resets archive session and recovers headlessly", WorkerCrashResetsArchiveSessionAndRecovers);
         Run("Architecture: layer and worker-protocol boundaries stay enforced", ArchitectureLayersAndProtocolBoundaries);
         Run("Architecture: ABI version and backend SHA-256 pins stay in sync", AbiAndBackendPinsStayInSync);
         Run("Architecture: Core and Worker user-visible strings go through CoreText", CoreAndWorkerStringsUseCoreText);
@@ -3953,6 +3954,97 @@ internal static class Program
         finally
         {
             engine.SetBackgroundPriority(false);
+        }
+    }
+
+    private static void WorkerCrashResetsArchiveSessionAndRecovers()
+    {
+        var root = CreateTestRoot("worker-crash-session");
+        try
+        {
+            using var engine = (HelloZip.Core.Worker.WorkerEngine)ArchiveEngineFactory.CreateDefault();
+            var input = Path.Combine(root, "crash-payload.bin");
+            var bytes = new byte[16 * 1024 * 1024];
+            new Random(20261228).NextBytes(bytes);
+            File.WriteAllBytes(input, bytes);
+            var archive = Path.Combine(root, "crash-session.zip");
+            engine.CreateArchive([input], archive, "zip", new CreateArchiveOptions { Options = "level=0;threads=1" });
+            var originalPid = engine.WorkerProcessId;
+            Check(originalPid > 0, "worker process id should be available before the kill");
+
+            var controller = new ArchiveSessionController();
+            var errors = new List<(string Message, string Title)>();
+            var prompts = new List<(string Title, string Message)>();
+            var recorded = new List<string>();
+            var callbacks = CreateOpenCallbacks(errors, prompts, recorded);
+            var opened = controller.OpenArchive(engine, archive, null, false, false, callbacks);
+            Check(opened.Success && controller.Mode == ArchiveViewMode.Archive,
+                "controller should open the archive on the live worker: " + string.Join(" | ", errors.Select(e => e.Message)));
+            var session = controller.Archive!;
+            var destination = Path.Combine(root, "crash-out");
+            using var control = new ArchiveControl();
+            control.Pause();
+            var extractTask = Task.Run(() => session.Extract(destination, new ExtractOptions { Control = control }));
+            Thread.Sleep(250);
+            Check(!extractTask.IsCompleted, "paused worker extraction should still be in flight before the kill");
+            using (var process = Process.GetProcessById(originalPid))
+            {
+                process.Kill();
+                Check(process.WaitForExit(5000), "test should be able to kill the worker process");
+            }
+            var completed = Task.WhenAny(extractTask, Task.Delay(15000)).GetAwaiter().GetResult();
+            Check(completed == extractTask, "pending extraction must fail promptly after the worker kill");
+            Exception? crash = null;
+            try { extractTask.GetAwaiter().GetResult(); }
+            catch (Exception exception) { crash = exception; }
+            Check(crash is HelloZipException, $"killed worker must surface as HelloZipException, got {crash?.GetType().Name ?? "success"}");
+            Check(crash!.Message.Contains("工作进程", StringComparison.Ordinal) ||
+                  crash.Message.Contains("异常退出", StringComparison.Ordinal) ||
+                  crash.Message.Contains("worker", StringComparison.OrdinalIgnoreCase),
+                "crash error should explicitly identify the worker failure: " + crash.Message);
+            control.Resume();
+
+            // The old session belongs to the dead worker generation: its next operation reports an
+            // explicit stale-session error instead of hanging or using cached entries as if valid.
+            HelloZipException? stale = null;
+            try { session.Test(); }
+            catch (HelloZipException exception) { stale = exception; }
+            Check(stale is not null &&
+                  (stale.Message.Contains("归档会话已失效", StringComparison.Ordinal) ||
+                   stale.Message.Contains("no longer valid", StringComparison.OrdinalIgnoreCase) ||
+                   stale.Message.Contains("重启", StringComparison.Ordinal)),
+                "stale archive session should report a clear reopen error: " + (stale?.Message ?? "<no error>"));
+            Check(controller.Mode == ArchiveViewMode.Archive && controller.ArchiveEntries.Count > 0,
+                "controller keeps the last visible state until it is explicitly reset");
+            foreach (var pattern in new[] { ".hz-tmp-*", ".hz-lock-*", ".hz-vol-*", "hz-ext-*.tmp" })
+            {
+                Check(!Directory.EnumerateFiles(root, pattern, SearchOption.AllDirectories).Any(),
+                    $"worker crash must leave no staging residue '{pattern}'");
+            }
+
+            controller.Reset();
+            Check(controller.Mode == ArchiveViewMode.FileSystem && controller.Archive is null &&
+                  controller.ArchiveEntries.Count == 0 && controller.ArchivePath.Length == 0 &&
+                  controller.ArchivePassword.Length == 0 && controller.ArchivePrefix.Length == 0,
+                "ArchiveSessionController.Reset must restore a consistent file-system state");
+            Check(engine.GetFormats().Count > 0, "the same host engine should lazily restart a fresh worker");
+            var newPid = engine.WorkerProcessId;
+            Check(newPid > 0 && newPid != originalPid && engine.WorkerRestartCount >= 1,
+                "a fresh worker process and restart counter should be visible after recovery");
+            errors.Clear();
+            var reopened = controller.OpenArchive(engine, archive, null, false, false, callbacks);
+            Check(reopened.Success && controller.Mode == ArchiveViewMode.Archive,
+                "reopening the archive on the recovered worker should succeed: " + string.Join(" | ", errors.Select(e => e.Message)));
+            controller.Archive!.Test();
+            var recoveredOut = Path.Combine(root, "recovered-out");
+            controller.Archive.Extract(recoveredOut);
+            Equal(bytes.Length, new FileInfo(Path.Combine(recoveredOut, "crash-payload.bin")).Length,
+                "recovered worker extraction should write the full payload");
+            controller.Reset();
+        }
+        finally
+        {
+            DeleteTestRoot(root);
         }
     }
 

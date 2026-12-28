@@ -69,6 +69,8 @@ internal static partial class Program
             ("positional and rename path syntax errors exit 2; engine conflicts exit 1", PositionalAndRenamePathExitCodes),
             ("top-level -v --lang and pre-password validation ordering", LanguageAndPrePasswordValidation),
             ("l --json schemaVersion/mtimeUtc and a --files-from path lists", JsonSchemaAndFilesFrom),
+            ("Worker killed mid-CLI creation reports error and leaves zero staging or zombie", WorkerKilledDuringCliCreateReportsErrorAndCleansUp),
+            ("special-character passwords and embedded NUL stdin regression", PasswordSpecialCharactersAndNulRegression),
         };
 
         // Stress tests are marked [Trait("Category", "Stress")] and are opt-in through
@@ -591,6 +593,183 @@ internal static partial class Program
     {
         using var stream = File.OpenRead(path);
         return Convert.ToHexString(SHA256.HashData(stream));
+    }
+
+    private static void WorkerKilledDuringCliCreateReportsErrorAndCleansUp()
+    {
+        var dir = PathOf("worker-kill-cli");
+        Directory.CreateDirectory(dir);
+        var input = Path.Combine(dir, "big-input.bin");
+        var bytes = new byte[32 * 1024 * 1024];
+        new Random(20261228).NextBytes(bytes);
+        File.WriteAllBytes(input, bytes);
+        var archive = Path.Combine(dir, "big.7z");
+
+        var baselineWorkers = Process.GetProcessesByName("HelloZip.Worker").Select(p => { var id = p.Id; p.Dispose(); return id; }).ToHashSet();
+        var info = new ProcessStartInfo(_hzPath)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            WorkingDirectory = dir,
+        };
+        info.Environment.Remove("HZ_PASSWORD");
+        foreach (var arg in new[] { "a", archive, input, "-f", "7z", "-l", "9", "-t", "1", "--lang", "en" })
+            info.ArgumentList.Add(arg);
+        using var process = Process.Start(info) ?? throw new Exception("Could not start hz.exe.");
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
+        try
+        {
+            try { process.StandardInput.Close(); } catch { }
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            string? staged = null;
+            var workerPid = 0;
+            while (DateTime.UtcNow < deadline && !process.HasExited)
+            {
+                staged = Directory.EnumerateFiles(dir, ".hz-tmp-*", SearchOption.TopDirectoryOnly).FirstOrDefault();
+                if (workerPid == 0)
+                {
+                    foreach (var candidate in Process.GetProcessesByName("HelloZip.Worker"))
+                    {
+                        try
+                        {
+                            if (!baselineWorkers.Contains(candidate.Id))
+                            {
+                                workerPid = candidate.Id;
+                                break;
+                            }
+                        }
+                        finally
+                        {
+                            candidate.Dispose();
+                        }
+                    }
+                }
+                if (staged is not null && workerPid != 0)
+                {
+                    Thread.Sleep(80);
+                    break;
+                }
+                Thread.Sleep(5);
+            }
+            Check(staged is not null && workerPid != 0 && !process.HasExited,
+                "hz a should have a live worker and a .hz-tmp-* staging file before the kill");
+            using (var worker = Process.GetProcessById(workerPid))
+            {
+                worker.Kill();
+                Check(worker.WaitForExit(5000), "test should be able to kill the CLI worker process");
+            }
+            if (!process.WaitForExit(20000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                throw new TimeoutException("hz.exe did not exit promptly after its worker was killed");
+            }
+            var outText = stdoutTask.GetAwaiter().GetResult();
+            var errText = stderrTask.GetAwaiter().GetResult();
+            Equal(1, process.ExitCode, $"hz a must exit 1 after a worker kill\nSTDOUT:\n{outText}\nSTDERR:\n{errText}");
+            Check(errText.Contains("worker", StringComparison.OrdinalIgnoreCase) ||
+                  errText.Contains("工作进程", StringComparison.Ordinal) ||
+                  errText.Contains("异常退出", StringComparison.Ordinal),
+                "CLI error must explicitly identify the worker failure: " + errText);
+            Check(!File.Exists(archive), "final archive name must not exist after the worker was killed");
+            foreach (var pattern in new[] { ".hz-tmp-*", ".hz-lock-*", ".hz-vol-*", "hz-ext-*.tmp" })
+            {
+                Check(!Directory.EnumerateFiles(dir, pattern, SearchOption.AllDirectories).Any(),
+                    $"worker kill must leave no staging residue '{pattern}'");
+            }
+
+            var zombieDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < zombieDeadline)
+            {
+                var alive = Process.GetProcessesByName("HelloZip.Worker")
+                    .Where(p => { var isNew = !baselineWorkers.Contains(p.Id); p.Dispose(); return isNew; })
+                    .Any();
+                if (!alive) break;
+                Thread.Sleep(50);
+            }
+            var residual = Process.GetProcessesByName("HelloZip.Worker")
+                .Count(p => { var isNew = !baselineWorkers.Contains(p.Id); p.Dispose(); return isNew; });
+            Equal(0, residual, "no new HelloZip.Worker process may remain after the CLI exits");
+
+            var retryArchive = Path.Combine(dir, "retry.7z");
+            var small = Path.Combine(dir, "small.txt");
+            WriteText(small, "retry after worker crash");
+            var retry = RunCli("a", retryArchive, small, "--lang", "en");
+            Equal(0, retry.ExitCode, "creation after the crashed CLI worker must succeed\n" + retry.Both);
+            Equal(0, RunCli("t", retryArchive, "--lang", "en").ExitCode, "retried archive must test cleanly");
+        }
+        finally
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+        }
+    }
+
+    private static void PasswordSpecialCharactersAndNulRegression()
+    {
+        var dir = PathOf("special-passwords");
+        Directory.CreateDirectory(dir);
+        var input = Path.Combine(dir, "payload.txt");
+        WriteText(input, "special password payload");
+
+        var passwords = new[]
+        {
+            "   ",
+            " leading",
+            "trailing ",
+            "a\tb",
+            "line1\r\nline2",
+            "q\"u'o\\te;eq=1%PATH%",
+            "-starts-with-dash",
+            "--lang",
+            "--",
+            "-p",
+        };
+        for (var i = 0; i < passwords.Length; i++)
+        {
+            var password = passwords[i];
+            var archive = Path.Combine(dir, $"special-{i}.7z");
+            var create = RunCli("a", archive, input, "-p", password, "--lang", "en");
+            Equal(0, create.ExitCode, $"special password #{i} ({password.ReplaceLineEndings("\\n")}) create failed\n" + create.Both);
+            var test = RunCli("t", archive, "-p", password, "--lang", "en");
+            Equal(0, test.ExitCode, $"special password #{i} test failed\n" + test.Both);
+            var output = Path.Combine(dir, $"special-{i}-out");
+            var extract = RunCli("x", archive, "-p", password, "-o", output, "--lang", "en");
+            Equal(0, extract.ExitCode, $"special password #{i} extract failed\n" + extract.Both);
+            Equal("special password payload", ReadText(Path.Combine(output, "payload.txt")),
+                $"special password #{i} extracted payload");
+        }
+
+        var sentinelArchive = Path.Combine(dir, "special-5.7z");
+        var wrong = RunCli("t", sentinelArchive, "-p", "q\"u'o\\te;eq=1%PATH%-wrong", "--lang", "en");
+        Equal(3, wrong.ExitCode, "wrong special-character password must map to exit 3");
+        Check(!wrong.StandardError.Contains("q\"u'o\\te;eq=1%PATH%", StringComparison.Ordinal),
+            "wrong-password stderr must not echo the supplied password");
+
+        // Embedded NUL over --password-stdin: the native password callback is NUL-terminated, so
+        // the current build accepts the line and truncates it at NUL. This is recorded as a
+        // known gap in the M-4 report; the regression accepts either a future explicit usage
+        // rejection (exit 2) or the current deterministic no-crash behavior.
+        var nulArchive = Path.Combine(dir, "nul-stdin.7z");
+        var nulCreate = RunCliWithRawInput(
+            Encoding.UTF8.GetBytes("abc\0def\n"), null, null,
+            "a", nulArchive, input, "--password-stdin", "--lang", "en");
+        if (nulCreate.ExitCode == 0)
+        {
+            var truncatedOpen = RunCli("t", nulArchive, "-p", "abc", "--lang", "en");
+            Equal(0, truncatedOpen.ExitCode,
+                "current NUL input truncates to its prefix (recorded gap); prefix must still open deterministically\n" +
+                truncatedOpen.Both);
+        }
+        else
+        {
+            Equal(2, nulCreate.ExitCode, "a future NUL rejection must be a localized usage error\n" + nulCreate.Both);
+            Check(!File.Exists(nulArchive), "rejected NUL password must not create an archive");
+        }
     }
 
     private static CliResult RunCli(params string[] args) => RunCliIn(null, null, args);
