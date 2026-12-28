@@ -406,9 +406,10 @@ HRESULT OpenOnBackend(
             std::wstring handlerName;
             if (SUCCEEDED(ReadHandlerProperty(backend, i, 0 /* kName */, &nameProp.value)))
                 PropVariantToString(nameProp.value, &handlerName);
-            // Defense in depth: never invoke the older ZS Cab handler under any circumstance
-            // (even for disguised, split or PE-prefixed MSCF payloads).
-            if (!backend->isOfficial && _wcsicmp(handlerName.c_str(), L"Cab") == 0)
+            // Defense in depth: the ZS 26.05 backend must never invoke any LZX-capable
+            // handler (Cab/Chm/Hxs/Wim), even for renamed, PE-prefixed or preferZs opens.
+            if (!backend->isOfficial &&
+                hz::routing::IsOfficialOnlyLzxHandlerName(handlerName))
                 continue;
             hz::PropGuard extProp;
             std::wstring handlerExtensions;
@@ -656,12 +657,14 @@ HZ_EXPORT_TRY
         }
     }
 
-    // CAB/LZX is the security-sensitive handler: when the extension or the
-    // MSCF magic identifies it, only the patched official backend may touch it.
-    const bool cabLocked = archiveExtension == L"cab" ||
-        (prefixSize >= 4 && std::memcmp(prefix.data(), "MSCF", 4) == 0);
+    // CAB, CHM, HXS/LIT and WIM/SWM/ESD/PPKG are the LZX-capable formats: when the
+    // extension or the file magic identifies one, only the patched official backend
+    // may touch it (the ZS 26.05 LZX decoder lacks the 26.06 security fixes).
+    const bool officialOnlyLzx =
+        hz::routing::IsOfficialOnlyLzxExtension(archiveExtension) ||
+        hz::routing::IsOfficialOnlyLzxMagic(prefix.data(), prefixSize);
     HZ_Backend* order[2] = {nullptr, nullptr};
-    if (cabLocked) {
+    if (officialOnlyLzx) {
         order[0] = &engine->official;
     } else if (hz::routing::IsZsPreferredExtension(archiveExtension) || preferZs) {
         order[0] = &engine->zs;
@@ -733,7 +736,7 @@ HZ_EXPORT_TRY
         }
         if (!result.iface)
             continue;
-        if (attempt == 0 && !cabLocked && backend == &engine->official) {
+        if (attempt == 0 && !officialOnlyLzx && backend == &engine->official) {
             // Enforce the archive item limit before the pre-yield method scan walks
             // every declared item, so a malicious item count cannot amplify open CPU.
             uint32_t probeCount = 0;

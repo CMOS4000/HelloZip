@@ -4026,6 +4026,58 @@ internal static class EngineTests
         Assert.Equal(zsBefore, raw.GetBackendAttemptCount(false), "MSCF magic under another extension must not touch ZS after official failure");
     }
 
+    public static void OfficialOnlyLzxRoutingNoFallback(TestContext ctx)
+    {
+        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
+        using var raw = Hz.Engine.Create(zsPath, officialPath);
+
+        void AssertOfficialOnly(string path, string label)
+        {
+            var officialBefore = raw.GetBackendAttemptCount(true);
+            var zsBefore = raw.GetBackendAttemptCount(false);
+            Assert.Throws<Hz.HelloZipException>(() => raw.OpenArchive(path), label + " must fail closed");
+            Assert.True(raw.GetBackendAttemptCount(true) > officialBefore,
+                label + " must be routed to the official backend");
+            Assert.Equal(zsBefore, raw.GetBackendAttemptCount(false),
+                label + " must never fall back to or invoke the ZS backend");
+        }
+
+        // Malformed magic samples for every LZX-capable container family, both with
+        // their native extension and disguised under an unrelated extension.
+        var magicSamples = new (string Magic, string NativeExtension, string Label)[]
+        {
+            ("ITSF", ".chm", "malformed CHM (ITSF)"),
+            ("ITOL", ".lit", "malformed HXS/LIT (ITOL)"),
+            ("ITLS", ".hxs", "malformed HXS/LIT (ITLS)"),
+            ("MSWIM\0\0\0", ".wim", "malformed WIM (MSWIM)"),
+        };
+        foreach (var (magic, extension, label) in magicSamples)
+        {
+            var magicBytes = magic.Select(c => (byte)c).Concat(Enumerable.Repeat((byte)0xA5, 128)).ToArray();
+            var native = ctx.PathOf("lzx-malformed" + extension);
+            TestContext.WriteFile(native, magicBytes);
+            AssertOfficialOnly(native, label + " with native extension");
+            var disguised = ctx.PathOf("lzx-malformed-" + magic.Replace("\0", string.Empty) + ".zip");
+            TestContext.WriteFile(disguised, magicBytes);
+            AssertOfficialOnly(disguised, label + " disguised as .zip");
+        }
+
+        // Extension-only locking: garbage under each LZX format extension must not
+        // reach the ZS backend even though no magic identifies the format.
+        var garbage = Enumerable.Repeat((byte)0x5A, 128).ToArray();
+        foreach (var extension in new[]
+                 {
+                     "cab", "chm", "chi", "chq", "chw", "hxs", "hxi", "hxr", "hxq", "hxw",
+                     "lit", "wim", "swm", "esd", "ppkg",
+                 })
+        {
+            var path = ctx.PathOf("lzx-garbage." + extension);
+            TestContext.WriteFile(path, garbage);
+            AssertOfficialOnly(path, "garbage ." + extension);
+        }
+    }
+
     public static void AuditRound1EngineHardening(TestContext ctx)
     {
         var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");

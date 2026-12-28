@@ -123,6 +123,7 @@ internal static class Program
             ("dual backend routing (CAB official, ZS codecs, standard formats)", EngineTests.DualBackendRouting),
             ("append with ZS-only codecs on standard 7z/zip containers", EngineTests.AppendWithZsCodecsRoundtrip),
             ("pinned backend hashes and CAB failure never falls back to ZS", EngineTests.BackendPinsAndCabNoFallback),
+            ("official-only LZX routing (CAB/CHM/HXS/LIT/WIM) never calls ZS", EngineTests.OfficialOnlyLzxRoutingNoFallback),
             ("audit round 1 engine hardening (CAB, password once, reserved names, concurrency)", EngineTests.AuditRound1EngineHardening),
             ("engine audit round 2: handle-relative extraction and in-place junction hardening", EngineTests.HandleRelativeExtractionHardening),
             ("engine audit round 2: rename validation, tree conflicts, TestOnly and error detail", EngineTests.RenameValidationHardening),

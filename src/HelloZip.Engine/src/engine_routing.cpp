@@ -1,5 +1,7 @@
 #include "engine_routing.h"
 
+#include <cstring>
+#include <cwchar>
 #include <cwctype>
 
 namespace hz::routing {
@@ -140,9 +142,50 @@ bool MethodStringNeedsZs(const std::wstring& method, bool sevenZipContainer)
     return false;
 }
 
+bool IsOfficialOnlyLzxExtension(const std::wstring& extensionLower)
+{
+    static constexpr const wchar_t* kExtensions[] = {
+        L"cab",
+        L"chm", L"chi", L"chq", L"chw",
+        L"hxs", L"hxi", L"hxr", L"hxq", L"hxw", L"lit",
+        L"wim", L"swm", L"esd", L"ppkg",
+    };
+    for (const wchar_t* candidate : kExtensions) {
+        if (extensionLower == candidate)
+            return true;
+    }
+    return false;
+}
+
+bool IsOfficialOnlyLzxMagic(const unsigned char* data, size_t size)
+{
+    auto startsWith = [&](const char* signature, size_t length) {
+        return data && size >= length && std::memcmp(data, signature, length) == 0;
+    };
+    return startsWith("MSCF", 4) ||          // CAB
+           startsWith("ITSF", 4) ||          // CHM (ITSF/ITSS containers)
+           startsWith("ITOL", 4) ||          // HXS/LIT (ITOL/ITLS)
+           startsWith("ITLS", 4) ||
+           startsWith("MSWIM\0\0\0", 8);     // WIM/SWM/ESD/PPKG
+}
+
+bool IsOfficialOnlyLzxHandlerName(const std::wstring& handlerName)
+{
+    static constexpr const wchar_t* kHandlers[] = {
+        L"Cab", L"Chm", L"Hxs", L"Wim",
+    };
+    for (const wchar_t* candidate : kHandlers) {
+        if (_wcsicmp(handlerName.c_str(), candidate) == 0)
+            return true;
+    }
+    return false;
+}
+
 bool OfficialOpenShouldYieldToZs(hz::IInArchive* iface, const std::wstring& formatName)
 {
     const std::wstring lower = LowerCopy(formatName);
+    if (IsOfficialOnlyLzxHandlerName(lower))
+        return false;
     if (IsZsOnlyStreamFormat(lower))
         return true;
     const bool sevenZip = lower == L"7z";
