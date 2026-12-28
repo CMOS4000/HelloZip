@@ -5,6 +5,7 @@ using System.IO.Pipes;
 using System.Reflection;
 using System.Text;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -86,6 +87,7 @@ internal static class Program
         Run("ZIP file name encoding GUI integration contracts", ZipEncodingGuiIntegrationContracts);
         Run("MainWindow toolbar structure contract", MainWindowToolbarStructureContract);
         Run("Theme and XAML accessibility contracts", AccessibilityStyleContracts);
+        Run("Accessibility actual localized names, label objects and focus templates (S12)", AccessibilityActualNamesLabelsFocusAndLocalization);
         Run("Localization keys used by code and XAML exist in both resw files", LocalizationKeysConsistent);
         Run("Code fallbacks match zh-Hans resources and retired keys stay removed", CodeFallbackTextsMatchZhHans);
         Run("UI-01 rejected mutation passwords are never cached", MutationPasswordFailuresAreNotCached);
@@ -8597,6 +8599,178 @@ internal static class Program
         finally
         {
             SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void AccessibilityActualNamesLabelsFocusAndLocalization()
+    {
+        EnsureWpfApplication();
+        var resources = Application.Current!.Resources;
+        var localization = new LocalizationService();
+        var previousLocale = localization.ActiveLocale;
+        var root = CreateTestRoot("a11y-s12-sta");
+        var archivePath = Path.Combine(root, "sample.zip");
+        var input = Path.Combine(root, "input.txt");
+        File.WriteAllText(archivePath, "placeholder");
+        File.WriteAllText(input, "payload");
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        try
+        {
+            static T Named<T>(FrameworkElement rootElement, string name) where T : class
+                => rootElement.FindName(name) as T
+                   ?? throw new InvalidOperationException("Missing named element: " + name);
+
+            static bool TemplateHasFocusTrigger(Control control)
+            {
+                var template = control.Template;
+                if (template is null)
+                {
+                    control.ApplyTemplate();
+                    template = control.Template;
+                }
+                return template is not null && template.Triggers.OfType<Trigger>().Any(trigger =>
+                    trigger.Property == UIElement.IsKeyboardFocusedProperty ||
+                    trigger.Property == UIElement.IsKeyboardFocusWithinProperty);
+            }
+
+            static bool StyleHasFocusTrigger(Style? style)
+            {
+                if (style is null)
+                    return false;
+                if (style.Triggers.OfType<Trigger>().Any(trigger =>
+                        trigger.Property == UIElement.IsKeyboardFocusedProperty ||
+                        trigger.Property == UIElement.IsKeyboardFocusWithinProperty))
+                    return true;
+                return StyleHasFocusTrigger(style.BasedOn);
+            }
+
+            void VerifyLocale(
+                string locale, string workName, string viewerName, string editorName, string diffName,
+                string pickDestName, string createPickName, string dropdownName, string workTitle, string destLabelText)
+            {
+                localization.Apply(locale);
+                localization.ApplyToResources(resources);
+                var settings = new SettingsWindow(null!, session);
+                var extract = new ExtractWindow(null, session, archivePath, null, false, null);
+                var create = new CreateArchiveWindow(null, session, [input]);
+                try
+                {
+                    var workBrowse = Named<Button>(settings, "WorkBrowseButton");
+                    var viewerBrowse = Named<Button>(settings, "ViewerBrowseButton");
+                    var editorBrowse = Named<Button>(settings, "EditorBrowseButton");
+                    var diffBrowse = Named<Button>(settings, "DiffBrowseButton");
+                    var extractBrowse = Named<Button>(extract, "DestinationBrowseButton");
+                    var createBrowse = Named<Button>(create, "TargetFolderBrowseButton");
+
+                    void AssertButtonName(Button button, string expected, string label)
+                    {
+                        Equal(expected, AutomationProperties.GetName(button), locale + " " + label + " actual name");
+                        Equal(expected, button.ToolTip as string ?? string.Empty, locale + " " + label + " actual tooltip");
+                    }
+                    AssertButtonName(workBrowse, workName, "settings work-folder browse");
+                    AssertButtonName(viewerBrowse, viewerName, "settings viewer browse");
+                    AssertButtonName(editorBrowse, editorName, "settings editor browse");
+                    AssertButtonName(diffBrowse, diffName, "settings diff browse");
+                    var settingsNames = new[] { workBrowse, viewerBrowse, editorBrowse, diffBrowse }
+                        .Select(AutomationProperties.GetName).ToArray();
+                    Equal(4, settingsNames.Distinct(StringComparer.Ordinal).Count(),
+                        locale + " four settings browse buttons must have distinct accessible names");
+                    Check(!settingsNames.Contains("Browse...", StringComparer.Ordinal) &&
+                          !settingsNames.Contains("浏览...", StringComparer.Ordinal),
+                        locale + " settings browse names must not reuse the generic ellipsis label");
+                    AssertButtonName(extractBrowse, pickDestName, "extract destination browse");
+                    AssertButtonName(createBrowse, createPickName, "create target-folder browse");
+                    foreach (var (dropdown, label) in new[]
+                             {
+                                 (Named<Button>(create, "PasswordDropdownButton"), "create password dropdown"),
+                                 (Named<Button>(extract, "PasswordDropdownButton"), "extract password dropdown")
+                             })
+                    {
+                        Equal(dropdownName, AutomationProperties.GetName(dropdown), locale + " " + label + " actual name");
+                        Check(!string.IsNullOrWhiteSpace(dropdown.ToolTip as string),
+                            locale + " " + label + " actual tooltip must not be empty");
+                    }
+
+                    void AssertLabeledBy(Control control, TextBlock expected, string label)
+                    {
+                        var actual = AutomationProperties.GetLabeledBy(control);
+                        Check(ReferenceEquals(actual, expected),
+                            locale + " " + label + " LabeledBy must point to the actual label object");
+                        Check(!string.IsNullOrWhiteSpace(expected.Text),
+                            locale + " " + label + " label must have resolved localized text");
+                    }
+                    var workLabel = Named<TextBlock>(settings, "WorkFolderTitleText");
+                    Equal(workTitle, workLabel.Text, locale + " settings work-folder label text");
+                    AssertLabeledBy(Named<TextBox>(settings, "WorkPathBox"), workLabel, "settings work path");
+                    AssertLabeledBy(Named<TextBox>(settings, "ViewerPathBox"), Named<TextBlock>(settings, "ViewerLabelText"), "settings viewer path");
+                    AssertLabeledBy(Named<TextBox>(settings, "EditorPathBox"), Named<TextBlock>(settings, "EditorLabelText"), "settings editor path");
+                    AssertLabeledBy(Named<TextBox>(settings, "DiffPathBox"), Named<TextBlock>(settings, "DiffLabelText"), "settings diff path");
+
+                    AssertLabeledBy(Named<TextBox>(create, "TargetFolderBox"), Named<TextBlock>(create, "SaveToLabel"), "create target folder");
+                    AssertLabeledBy(Named<TextBox>(create, "NameBox"), Named<TextBlock>(create, "FileNameLabel"), "create archive name");
+                    AssertLabeledBy(Named<ComboBox>(create, "FormatCombo"), Named<TextBlock>(create, "FormatLabel"), "create format");
+                    AssertLabeledBy(Named<ComboBox>(create, "LevelCombo"), Named<TextBlock>(create, "LevelLabel"), "create level");
+                    AssertLabeledBy(Named<ComboBox>(create, "VolumeCombo"), Named<TextBlock>(create, "VolumeSizeLabel"), "create volume size");
+                    AssertLabeledBy(Named<PasswordBox>(create, "PasswordInput"), Named<TextBlock>(create, "PasswordLabel"), "create masked password");
+                    AssertLabeledBy(Named<TextBox>(create, "PasswordPlain"), Named<TextBlock>(create, "PasswordLabel"), "create plaintext password");
+                    AssertLabeledBy(Named<ComboBox>(create, "MethodCombo"), Named<TextBlock>(create, "MethodLabel"), "create method");
+                    AssertLabeledBy(Named<ComboBox>(create, "DictCombo"), Named<TextBlock>(create, "DictSizeLabel"), "create dictionary");
+                    AssertLabeledBy(Named<ComboBox>(create, "SolidCombo"), Named<TextBlock>(create, "SolidLabel"), "create solid block");
+                    AssertLabeledBy(Named<ComboBox>(create, "ThreadsCombo"), Named<TextBlock>(create, "ThreadsLabel"), "create threads");
+
+                    var destinationLabel = Named<TextBlock>(extract, "DestinationLabel");
+                    Equal(destLabelText, destinationLabel.Text, locale + " extract destination label text");
+                    AssertLabeledBy(Named<TextBox>(extract, "DestinationBox"), destinationLabel, "extract destination");
+                    AssertLabeledBy(Named<ComboBox>(extract, "OverwriteCombo"), Named<TextBlock>(extract, "OverwriteLabel"), "extract overwrite");
+                    AssertLabeledBy(Named<ComboBox>(extract, "EncodingCombo"), Named<TextBlock>(extract, "EncodingLabel"), "extract encoding");
+                    AssertLabeledBy(Named<PasswordBox>(extract, "PasswordInput"), Named<TextBlock>(extract, "PasswordLabel"), "extract masked password");
+                    AssertLabeledBy(Named<TextBox>(extract, "PasswordPlain"), Named<TextBlock>(extract, "PasswordLabel"), "extract plaintext password");
+
+                    void AssertFocusTrigger(Control control, string label)
+                        => Check(TemplateHasFocusTrigger(control),
+                            locale + " " + label + " must expose a visible keyboard focus template trigger");
+                    AssertFocusTrigger(workBrowse, "settings work browse");
+                    AssertFocusTrigger(viewerBrowse, "settings viewer browse");
+                    AssertFocusTrigger(editorBrowse, "settings editor browse");
+                    AssertFocusTrigger(diffBrowse, "settings diff browse");
+                    AssertFocusTrigger(extractBrowse, "extract destination browse");
+                    AssertFocusTrigger(createBrowse, "create target-folder browse");
+                    AssertFocusTrigger(Named<Button>(create, "PasswordDropdownButton"), "create password dropdown");
+                    AssertFocusTrigger(Named<Button>(extract, "PasswordDropdownButton"), "extract password dropdown");
+                    AssertFocusTrigger(Named<TextBox>(settings, "WorkPathBox"), "settings work path input");
+                    AssertFocusTrigger(Named<TextBox>(create, "TargetFolderBox"), "create target folder input");
+                    AssertFocusTrigger(Named<TextBox>(create, "NameBox"), "create archive name input");
+                    AssertFocusTrigger(Named<TextBox>(create, "PasswordPlain"), "create plaintext password input");
+                    AssertFocusTrigger(Named<ComboBox>(create, "FormatCombo"), "create format combo");
+                    AssertFocusTrigger(Named<TextBox>(extract, "DestinationBox"), "extract destination input");
+                    AssertFocusTrigger(Named<ComboBox>(extract, "OverwriteCombo"), "extract overwrite combo");
+                    AssertFocusTrigger(Named<ComboBox>(extract, "EncodingCombo"), "extract encoding combo");
+                    AssertFocusTrigger(Named<PasswordBox>(extract, "PasswordInput"), "extract masked password input");
+                    AssertFocusTrigger(Named<TextBox>(extract, "PasswordPlain"), "extract plaintext password input");
+                    Check(StyleHasFocusTrigger(Named<Border>(create, "PasswordComboBorder").Style),
+                        locale + " create password combo wrapper style must expose a keyboard focus-within trigger");
+                }
+                finally
+                {
+                    settings.Close();
+                    extract.Close();
+                    create.Close();
+                }
+            }
+
+            VerifyLocale("zh-Hans",
+                "选择工作文件夹", "选择查看器程序", "选择编辑器程序", "选择文件比较工具",
+                "选择解压目标文件夹", "选择保存文件夹", "从密码本选择已保存密码", "工作文件夹", "解压到：");
+            VerifyLocale("en",
+                "Choose work folder", "Choose viewer app", "Choose editor app", "Choose diff tool",
+                "Choose destination folder", "Choose destination folder", "Choose a saved password from the password vault",
+                "Work folder", "Extract to:");
+        }
+        finally
+        {
+            localization.Apply(previousLocale);
+            localization.ApplyToResources(resources);
             DeleteTestRoot(root);
         }
     }

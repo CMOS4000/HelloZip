@@ -47,7 +47,10 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="DestinationLabel" Grid.Column="0" Text="{DynamicResource Loc.Extract.DestLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
                 <TextBox x:Name="DestinationBox" Grid.Column="1" Style="{StaticResource FlatTextBoxStyle}" AutomationProperties.LabeledBy="{Binding ElementName=DestinationLabel}" svc:InputAssist.ShowClearButton="True" />
-                <Button Grid.Column="2" Content="{DynamicResource Loc.Common.BrowseEllipsis}" MinWidth="68" Margin="8,0,0,0" Click="Browse_Click" />
+                <Button x:Name="DestinationBrowseButton" Grid.Column="2" Content="{DynamicResource Loc.Common.BrowseEllipsis}" MinWidth="68" Margin="8,0,0,0"
+                        ToolTip="{DynamicResource Loc.Extract.PickDest}"
+                        AutomationProperties.Name="{DynamicResource Loc.Extract.PickDest}"
+                        Click="Browse_Click" />
             </Grid>
 
             <Grid Margin="0,0,0,12">

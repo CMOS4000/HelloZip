@@ -435,6 +435,9 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.EditorLabel" xml:space="preserve"><value>编辑器：</value></data>
   <data name="Settings.DiffLabel" xml:space="preserve"><value>文件比较：</value></data>
   <data name="Settings.PickExternalTool" xml:space="preserve"><value>选择外部程序</value></data>
+  <data name="Settings.BrowseViewerName" xml:space="preserve"><value>选择查看器程序</value></data>
+  <data name="Settings.BrowseEditorName" xml:space="preserve"><value>选择编辑器程序</value></data>
+  <data name="Settings.BrowseDiffName" xml:space="preserve"><value>选择文件比较工具</value></data>
   <data name="Settings.ExeFilter" xml:space="preserve"><value>可执行文件 (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|所有文件 (*.*)|*.*</value></data>
   <data name="Settings.ResetAllTitle" xml:space="preserve"><value>恢复默认设置</value></data>
   <data name="Settings.ResetMenu" xml:space="preserve"><value>恢复菜单默认</value></data>

@@ -435,6 +435,9 @@ Continue?</value></data>
   <data name="Settings.EditorLabel" xml:space="preserve"><value>Editor:</value></data>
   <data name="Settings.DiffLabel" xml:space="preserve"><value>Diff tool:</value></data>
   <data name="Settings.PickExternalTool" xml:space="preserve"><value>Select external program</value></data>
+  <data name="Settings.BrowseViewerName" xml:space="preserve"><value>Choose viewer app</value></data>
+  <data name="Settings.BrowseEditorName" xml:space="preserve"><value>Choose editor app</value></data>
+  <data name="Settings.BrowseDiffName" xml:space="preserve"><value>Choose diff tool</value></data>
   <data name="Settings.ExeFilter" xml:space="preserve"><value>Executables (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|All files (*.*)|*.*</value></data>
   <data name="Settings.ResetAllTitle" xml:space="preserve"><value>Reset to defaults</value></data>
   <data name="Settings.ResetMenu" xml:space="preserve"><value>Reset menu</value></data>

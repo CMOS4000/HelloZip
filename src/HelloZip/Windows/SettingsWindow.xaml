@@ -410,8 +410,8 @@
                                                  svc:InputAssist.ShowClearButton="True"
                                                  TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
                                         <Button x:Name="WorkBrowseButton" Grid.Column="2" Content="..."
-                                                ToolTip="{DynamicResource Loc.Common.BrowseEllipsis}"
-                                                AutomationProperties.Name="{DynamicResource Loc.Common.BrowseEllipsis}"
+                                                ToolTip="{DynamicResource Loc.Settings.PickWorkFolder}"
+                                                AutomationProperties.Name="{DynamicResource Loc.Settings.PickWorkFolder}"
                                                 Style="{StaticResource SettingsBrowseButtonStyle}" Click="BrowseWorkFolder_Click" />
                                     </Grid>
                                     <CheckBox x:Name="WorkRemovableCheck" Content="{DynamicResource Loc.Settings.WorkRemovableOnly}" Style="{StaticResource SettingsCheckBoxStyle}"
@@ -435,9 +435,9 @@
                                                  AutomationProperties.LabeledBy="{Binding ElementName=ViewerLabelText}"
                                                  svc:InputAssist.ShowClearButton="True"
                                                  TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
-                                        <Button Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="viewer"
-                                                ToolTip="{DynamicResource Loc.Common.BrowseEllipsis}"
-                                                AutomationProperties.Name="{DynamicResource Loc.Common.BrowseEllipsis}" Click="BrowseTool_Click" />
+                                        <Button x:Name="ViewerBrowseButton" Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="viewer"
+                                                ToolTip="{DynamicResource Loc.Settings.BrowseViewerName}"
+                                                AutomationProperties.Name="{DynamicResource Loc.Settings.BrowseViewerName}" Click="BrowseTool_Click" />
                                     </Grid>
                                     <Grid Margin="0,0,0,10">
                                         <Grid.ColumnDefinitions>
@@ -451,9 +451,9 @@
                                                  AutomationProperties.LabeledBy="{Binding ElementName=EditorLabelText}"
                                                  svc:InputAssist.ShowClearButton="True"
                                                  TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
-                                        <Button Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="editor"
-                                                ToolTip="{DynamicResource Loc.Common.BrowseEllipsis}"
-                                                AutomationProperties.Name="{DynamicResource Loc.Common.BrowseEllipsis}" Click="BrowseTool_Click" />
+                                        <Button x:Name="EditorBrowseButton" Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="editor"
+                                                ToolTip="{DynamicResource Loc.Settings.BrowseEditorName}"
+                                                AutomationProperties.Name="{DynamicResource Loc.Settings.BrowseEditorName}" Click="BrowseTool_Click" />
                                     </Grid>
                                     <Grid>
                                         <Grid.ColumnDefinitions>
@@ -467,9 +467,9 @@
                                                  AutomationProperties.LabeledBy="{Binding ElementName=DiffLabelText}"
                                                  svc:InputAssist.ShowClearButton="True"
                                                  TextChanged="PathBox_TextChanged" LostFocus="PathBox_LostFocus" />
-                                        <Button Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="diff"
-                                                ToolTip="{DynamicResource Loc.Common.BrowseEllipsis}"
-                                                AutomationProperties.Name="{DynamicResource Loc.Common.BrowseEllipsis}" Click="BrowseTool_Click" />
+                                        <Button x:Name="DiffBrowseButton" Grid.Column="3" Content="..." Style="{StaticResource SettingsBrowseButtonStyle}" Tag="diff"
+                                                ToolTip="{DynamicResource Loc.Settings.BrowseDiffName}"
+                                                AutomationProperties.Name="{DynamicResource Loc.Settings.BrowseDiffName}" Click="BrowseTool_Click" />
                                     </Grid>
                                 </StackPanel>
                             </Border>

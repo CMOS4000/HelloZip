@@ -51,6 +51,10 @@
                                 <Setter TargetName="Bd" Property="Background" Value="#DCDCDC" />
                                 <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
                             </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentSoftBrush}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                            </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource HelloZipInputBackgroundDisabled}" />
                                 <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderDisabled}" />
@@ -121,7 +125,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="0,3,3,0">
+                        <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="0,3,3,0">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -130,6 +134,10 @@
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleFillTertiaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentSoftBrush}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Bd" Property="Opacity" Value="0.35" />
@@ -290,7 +298,7 @@
                                  svc:InputAssist.CornerRadius="4,0,0,4"
                                  svc:InputAssist.ShowClearButton="True"
                                  TextChanged="TargetFolderBox_TextChanged" />
-                        <Button Grid.Column="2"
+                        <Button x:Name="TargetFolderBrowseButton" Grid.Column="2"
                                 Style="{StaticResource JoinedCapButtonStyle}"
                                 ToolTip="{DynamicResource Loc.Create.PickFolderTooltip}"
                                 AutomationProperties.Name="{DynamicResource Loc.Create.PickFolderTooltip}"
