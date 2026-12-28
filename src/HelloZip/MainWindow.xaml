@@ -473,6 +473,7 @@
                         Style="{StaticResource SecondaryButtonStyle}"
                         MinWidth="68"
                         Margin="12,0,0,0"
+                        VerticalAlignment="Center"
                         Click="PortableFallbackDismiss_Click" />
             </Grid>
         </Border>
