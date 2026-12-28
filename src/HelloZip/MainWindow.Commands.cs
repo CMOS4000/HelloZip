@@ -294,6 +294,16 @@ public partial class MainWindow
         // currently open), then always reopen below (success, failure or cancel).
         var targetsOpenArchive = _sessionController.Mode == ViewMode.Archive && _sessionController.Archive is not null &&
             string.Equals(_sessionController.ArchivePath, request.OutputArchivePath, StringComparison.OrdinalIgnoreCase);
+        if (targetsOpenArchive && request.AppendExisting && _sessionController.ArchiveCodePage != 0)
+        {
+            MessageDialog.Info(
+                DialogOwner,
+                LocalizationService.T(
+                    "Cmd.MutateLegacyEncodingUnsupported",
+                    "当前压缩包使用自定义文件名编码打开，暂不支持直接修改；请先以“自动”编码重新打开，或解压后再修改。"),
+                LocalizationService.T("Create.Title", "新建压缩包"));
+            return;
+        }
         // Captured before ReleaseLiveArchiveForRewrite clears the live handle. A failure must
         // never write a newly prompted/new-archive password into the old archive's session;
         // only this known-good value (or a successful rewrite) may be reused.
@@ -306,7 +316,7 @@ public partial class MainWindow
                 return;
             var reopenPassword = ArchiveSessionController.SelectPasswordForReopenAfterMutation(
                 rewriteSucceeded, request.Password, previousArchivePassword, credentialFailure);
-            if (!await OpenArchiveWithPromptAsync(request.OutputArchivePath, reopenPassword, promptOnFailure: false).ConfigureAwait(true))
+            if (!await OpenArchiveWithPromptAsync(request.OutputArchivePath, reopenPassword, promptOnFailure: false, codePage: _sessionController.ArchiveCodePage).ConfigureAwait(true))
                 await LoadFileSystemAsync(Path.GetDirectoryName(request.OutputArchivePath) ?? _currentDirectory).ConfigureAwait(true);
         }
         var overwrite = false;
@@ -698,7 +708,7 @@ public partial class MainWindow
                 string.Equals(pair.Output, _sessionController.ArchivePath, StringComparison.OrdinalIgnoreCase));
             var reopenPassword = ArchiveSessionController.SelectPasswordForReopenAfterMutation(
                 openArchiveRewriteSucceeded, request.Password, previousArchivePassword, credentialFailure: false);
-            if (!await OpenArchiveWithPromptAsync(_sessionController.ArchivePath, reopenPassword, promptOnFailure: false).ConfigureAwait(true))
+            if (!await OpenArchiveWithPromptAsync(_sessionController.ArchivePath, reopenPassword, promptOnFailure: false, codePage: _sessionController.ArchiveCodePage).ConfigureAwait(true))
                 await LoadFileSystemAsync(Path.GetDirectoryName(_sessionController.ArchivePath) ?? _currentDirectory).ConfigureAwait(true);
         }
         if (errors.Count == 0 && dialog.ErrorMessage is not null && !dialog.WasCancelled)
@@ -1029,7 +1039,10 @@ public partial class MainWindow
         // password. ExtractWindow has its own password input / password book; only a password that
         // is already known for the open archive is offered as the initial value (may be empty).
         var dialog = new ExtractWindow(
-            DialogOwner, _session, _sessionController.ArchivePath, indices, _sessionController.Archive.HasSingleTopLevelItem, _sessionController.ArchivePassword);
+            DialogOwner, _session, _sessionController.ArchivePath, indices,
+            _sessionController.Archive.HasSingleTopLevelItem, _sessionController.ArchivePassword,
+            _sessionController.ArchiveCodePage,
+            string.Equals(_sessionController.Archive.FormatName, "zip", StringComparison.OrdinalIgnoreCase));
         if (dialog.ShowDialog() == true && dialog.Request is { } request)
             await ExecuteExtractAsync(request);
     }
@@ -1134,7 +1147,7 @@ public partial class MainWindow
                             Interlocked.Add(ref zoneFailures, failed);
                     },
                 };
-                var archive = engine.OpenArchive(request.ArchivePath, passwordProvider);
+                var archive = engine.OpenArchive(request.ArchivePath, passwordProvider, request.CodePage);
                 using (archive)
                 {
                     ctx.SetStatus(LocalizationService.T("Cmd.WritingExtracted", "正在写入解压结果…"));
@@ -1312,7 +1325,8 @@ public partial class MainWindow
             var ok = await ExecuteExtractAsync(
                 new ExtractRequest(
                     archivePath, null, destination, strip, ExtractOverwriteMode.Rename,
-                    string.IsNullOrEmpty(readPassword) ? null : readPassword, OpenFolderAfter: false),
+                    string.IsNullOrEmpty(readPassword) ? null : readPassword, OpenFolderAfter: false,
+                    CodePage: _sessionController.ArchiveCodePage),
                 quiet: true);
             if (!ok && _sessionController.NeedsPassword)
                 _sessionController.ArchivePassword = string.Empty;
@@ -1415,6 +1429,7 @@ public partial class MainWindow
         var isCurrentArchive = _sessionController.Mode == ViewMode.Archive && _sessionController.Archive is not null &&
             string.Equals(archivePath, _sessionController.ArchivePath, StringComparison.OrdinalIgnoreCase);
         var needsPassword = isCurrentArchive && _sessionController.NeedsPassword;
+        var codePage = isCurrentArchive ? _sessionController.ArchiveCodePage : 0;
         var pwd = password;
         // A data-only encrypted archive opens for listing without a password; ask for one here,
         // right before the test actually reads encrypted content.
@@ -1435,7 +1450,7 @@ public partial class MainWindow
                 LocalizationService.F("Cmd.TestingDesc", "正在校验压缩包完整性与密码：{0}", archivePath),
                 ctx =>
                 {
-                    var archive = engine.OpenArchive(archivePath, passwordProvider);
+                    var archive = engine.OpenArchive(archivePath, passwordProvider, codePage);
                     using (archive)
                     {
                         archive.Test(new ExtractOptions
@@ -1540,7 +1555,8 @@ public partial class MainWindow
         var extracted = await ExecuteExtractAsync(new ExtractRequest(
             archivePath, indices, destination,
             _sessionController.Archive.HasSingleTopLevelItem, ExtractOverwriteMode.Rename,
-            string.IsNullOrEmpty(password) ? null : password, OpenFolderAfter: false));
+            string.IsNullOrEmpty(password) ? null : password, OpenFolderAfter: false,
+            CodePage: _sessionController.ArchiveCodePage));
         if (!extracted && _sessionController.NeedsPassword)
         {
             // Most likely a wrong password: forget it so the next attempt asks again.
@@ -1566,6 +1582,15 @@ public partial class MainWindow
             var archive = _sessionController.Archive;
             if (!_sessionController.CanMutateOpenArchive || engine is null || archive is null)
                 return;
+            if (_sessionController.ArchiveCodePage != 0)
+            {
+                MessageDialog.Info(this,
+                    LocalizationService.T(
+                        "Cmd.MutateLegacyEncodingUnsupported",
+                        "当前压缩包使用自定义文件名编码打开，暂不支持直接修改；请先以“自动”编码重新打开，或解压后再修改。"),
+                    LocalizationService.T("Common.Delete", "删除"));
+                return;
+            }
             var indices = SelectedArchiveIndices();
             if (indices is null)
                 return;
@@ -1634,7 +1659,7 @@ public partial class MainWindow
     /// </summary>
     private async Task ReopenArchiveOrFallbackAsync(string archivePath, string? password)
     {
-        if (await OpenArchiveWithPromptAsync(archivePath, password, promptOnFailure: false).ConfigureAwait(true))
+        if (await OpenArchiveWithPromptAsync(archivePath, password, promptOnFailure: false, codePage: _sessionController.ArchiveCodePage).ConfigureAwait(true))
             return;
         // OpenArchiveWithPromptAsync has already shown the error and restored the address text.
         _sessionController.Reset();
@@ -1666,6 +1691,15 @@ public partial class MainWindow
             {
                 MessageDialog.Info(this,
                     LocalizationService.T("Cmd.RenameReadOnlyArchive", "当前压缩包为只读格式，无法重命名其中的项目。"),
+                    LocalizationService.T("Common.Rename", "重命名"));
+                return;
+            }
+            if (_sessionController.ArchiveCodePage != 0)
+            {
+                MessageDialog.Info(this,
+                    LocalizationService.T(
+                        "Cmd.MutateLegacyEncodingUnsupported",
+                        "当前压缩包使用自定义文件名编码打开，暂不支持直接修改；请先以“自动”编码重新打开，或解压后再修改。"),
                     LocalizationService.T("Common.Rename", "重命名"));
                 return;
             }
@@ -1784,6 +1818,16 @@ public partial class MainWindow
             if (!_sessionController.CanMutateOpenArchive || engine is null || archive is null)
             {
                 CancelInlineRename();
+                return;
+            }
+            if (_sessionController.ArchiveCodePage != 0)
+            {
+                CancelInlineRename();
+                MessageDialog.Info(this,
+                    LocalizationService.T(
+                        "Cmd.MutateLegacyEncodingUnsupported",
+                        "当前压缩包使用自定义文件名编码打开，暂不支持直接修改；请先以“自动”编码重新打开，或解压后再修改。"),
+                    LocalizationService.T("Common.Rename", "重命名"));
                 return;
             }
             var targetIdx = FileOperationService.FindArchiveEntryIndexForRename(
@@ -2004,6 +2048,7 @@ public partial class MainWindow
             return;
         var engine = _engine;
         var archivePath = _sessionController.ArchivePath;
+        var codePage = _sessionController.ArchiveCodePage;
         var entryIndex = item.ArchiveIndex.Value;
         var relativePath = item.RelativePath.Replace('/', '\\');
         var tempRoot = Path.Combine(ResolveWorkBaseDirectory(), "HelloZip", "Open", Guid.NewGuid().ToString("N"));
@@ -2030,7 +2075,7 @@ public partial class MainWindow
                 this, LocalizationService.T("Cmd.OpeningEntryTitle", "正在打开条目"), item.Name,
                 ctx =>
                 {
-                    var archive = engine.OpenArchive(archivePath, passwordProvider);
+                    var archive = engine.OpenArchive(archivePath, passwordProvider, codePage);
                     using (archive)
                     {
                         archive.Extract(tempRoot, new ExtractOptions

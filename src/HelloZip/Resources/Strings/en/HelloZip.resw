@@ -682,4 +682,18 @@ Changes will not be saved and the existing data will not be overwritten.</value>
   <data name="Split.ErrDestIsDir" xml:space="preserve"><value>The output path is a folder. Enter a full file name.</value></data>
   <data name="Split.ErrDestExists" xml:space="preserve"><value>Output file "{0}" already exists. Choose a different file name (a unique default is pre-filled).</value></data>
 
+  <data name="Encoding.Auto" xml:space="preserve"><value>Auto (default)</value></data>
+  <data name="Encoding.Utf8" xml:space="preserve"><value>UTF-8</value></data>
+  <data name="Encoding.Gbk" xml:space="preserve"><value>GBK (Simplified Chinese)</value></data>
+  <data name="Encoding.ShiftJis" xml:space="preserve"><value>Shift-JIS (Japanese)</value></data>
+  <data name="Encoding.Big5" xml:space="preserve"><value>Big5 (Traditional Chinese)</value></data>
+  <data name="Encoding.EucKr" xml:space="preserve"><value>EUC-KR (Korean)</value></data>
+  <data name="Encoding.Cp437" xml:space="preserve"><value>CP437 (DOS Western)</value></data>
+  <data name="Encoding.Windows1252" xml:space="preserve"><value>Windows-1252 (Western)</value></data>
+  <data name="Main.MoreEncoding" xml:space="preserve"><value>Reopen with Encoding</value></data>
+  <data name="Extract.EncodingLabel" xml:space="preserve"><value>File name encoding:</value></data>
+  <data name="Extract.EncodingHint" xml:space="preserve"><value>Affects only legacy ZIP entries without the UTF-8 flag; entries with a UTF-8 flag or Info-ZIP Unicode Path keep their own encoding.</value></data>
+  <data name="Cmd.MutateLegacyEncodingUnsupported" xml:space="preserve"><value>This archive is open with a custom file name encoding and cannot be modified directly. Reopen it with automatic encoding or extract it first.</value></data>
+  <data name="Cmd.LegacyEncodingAlready" xml:space="preserve"><value>This archive is already open with that file name encoding.</value></data>
+  <data name="Cmd.LegacyEncodingReopenFailed" xml:space="preserve"><value>Could not reopen the current archive with the selected encoding. ZIP entries with a UTF-8 flag or Info-ZIP Unicode Path are unaffected; non-ZIP archives do not support a code page override.</value></data>
 </root>

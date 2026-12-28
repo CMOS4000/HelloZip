@@ -5,6 +5,7 @@ using System.IO.Pipes;
 using System.Reflection;
 using System.Text;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32.SafeHandles;
@@ -81,6 +82,7 @@ internal static class Program
         Run("Archive session controller async open retries credentials at most three times", ArchiveSessionControllerAsyncOpenRetries);
         Run("MainWindow async archive open prompts for passwords on the UI thread", MainWindowAsyncOpenPromptsOnUiThread);
         Run("MainWindow More menu and shortcut help contracts", MoreMenuAndShortcutHelpContracts);
+        Run("ZIP file name encoding GUI integration contracts", ZipEncodingGuiIntegrationContracts);
         Run("MainWindow toolbar structure contract", MainWindowToolbarStructureContract);
         Run("Theme and XAML accessibility contracts", AccessibilityStyleContracts);
         Run("Localization keys used by code and XAML exist in both resw files", LocalizationKeysConsistent);
@@ -3017,6 +3019,7 @@ internal static class Program
     private sealed class FakeArchiveEngine : IArchiveEngine
     {
         public Func<string, string?, IArchiveSession> OpenHandler { get; set; } = (_, _) => new FakeArchiveSession();
+        public Func<string, string?, uint, IArchiveSession>? OpenWithCodePageHandler { get; set; }
         public Action<string, IReadOnlyList<uint>, string?>? DeleteHandler { get; set; }
         public Action<string, uint, string, string?>? RenameHandler { get; set; }
         public Action<IEnumerable<string>, string, CreateArchiveOptions?>? CreateHandler { get; set; }
@@ -3041,7 +3044,9 @@ internal static class Program
             var password = passwordProvider?.Invoke();
             PasswordsSeen.Add(password);
             CodePagesSeen.Add(codePage);
-            return OpenHandler(archivePath, password);
+            return OpenWithCodePageHandler is { } handler
+                ? handler(archivePath, password, codePage)
+                : OpenHandler(archivePath, password);
         }
 
         public void CreateArchive(IEnumerable<string> inputPaths, string outputArchivePath, string formatName, CreateArchiveOptions? options = null)
@@ -4371,7 +4376,7 @@ internal static class Program
             var keys = window.MoreMenuKeys();
             foreach (var required in new[]
                      {
-                         "rename", "newfolder", "copy", "cut", "paste", "hash", "properties",
+                         "rename", "newfolder", "copy", "cut", "paste", "hash", "properties", "encoding",
                          "split", "combine", "shortcuts",
                      })
             {
@@ -4411,6 +4416,186 @@ internal static class Program
         {
             window.Close();
             SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private static void ZipEncodingGuiIntegrationContracts()
+    {
+        EnsureWpfApplication();
+        var options = ZipEncodingUi.CreateOptions();
+        Equal(8, options.Count, "encoding menu/extract presets count");
+        Check(options.Select(o => o.CodePage).SequenceEqual(new uint[] { 0, 65001, 936, 932, 950, 949, 437, 1252 }),
+            "encoding option order must be Auto, UTF-8, GBK, Shift-JIS, Big5, EUC-KR, CP437, Windows-1252");
+        Check(options.All(o => !string.IsNullOrWhiteSpace(o.Label) && o.Label == ZipEncodingUi.LabelFor(o.CodePage)),
+            "encoding labels are localized and consistent");
+
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        ProgressWindow.RunWorkHeadlessForTests = true;
+        MessageDialog.InfoSink = (_, _) => { };
+        MessageDialog.ErrorSink = (_, _) => { };
+        MessageDialog.ConfirmSink = (_, _) => false;
+        var root = CreateTestRoot("zip-encoding-gui");
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        session.Settings.SuppressExtractCompletePrompt = true;
+        var engine = new FakeArchiveEngine
+        {
+            OpenHandler = (path, _) => new FakeArchiveSession
+            {
+                FormatName = path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ? "zip" : "7z",
+                Entries =
+                [
+                    new EntryInfo(0, "folder/中文.txt", false, false, 32, 1, true, 4, 4, 133000000000000000),
+                ],
+            },
+        };
+        var window = new MainWindow(session, AppOptions.Parse([]), engine)
+        {
+            TestUiMode = true,
+            CompletionDialogOverride = _ => false,
+        };
+        try
+        {
+            // G2: More menu hosts the encoding submenu with eight targeted presets.
+            var encodingItem = window.MoreMenuItem("encoding") as MenuItem;
+            Check(encodingItem is not null, "More menu exposes the encoding submenu");
+            Equal(8, encodingItem!.Items.Count, "encoding submenu has eight presets");
+            var subItems = encodingItem.Items.Cast<MenuItem>().ToArray();
+            Check(subItems.Select(i => (uint)i.Tag).SequenceEqual(options.Select(o => o.CodePage)),
+                "encoding submenu tags follow the catalog order");
+            foreach (var item in subItems)
+                Equal(ZipEncodingUi.LabelFor((uint)item.Tag), (string)item.Header, "encoding submenu label matches catalog");
+
+            // G3/G5: opening and menu-driven reopen pass codePage and preserve prefix.
+            var zipPath = Path.Combine(root, "legacy.zip");
+            File.WriteAllText(zipPath, "placeholder");
+            var open = window.OpenArchiveWithPromptAsync(zipPath, null, promptOnFailure: false, preservePrefix: true, suppressHistoryRecord: true, codePage: 936);
+            PumpUntil(open);
+            Check(open.GetAwaiter().GetResult(), "zip archive opens with an explicit code page");
+            Equal(936u, engine.CodePagesSeen.Last(), "G3 archive open forwards codePage=936 to the engine");
+            var controller = ControllerOf(window);
+            Equal(936u, controller.ArchiveCodePage, "G3 committed session stores codePage 936");
+            Equal(ArchiveViewMode.Archive, controller.Mode, "G3 archive mode active");
+            controller.ArchivePrefix = "folder";
+            var reopen = (Task)typeof(MainWindow)
+                .GetMethod("ReopenCurrentArchiveWithEncodingAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(window, [932u])!;
+            PumpUntil(reopen);
+            reopen.GetAwaiter().GetResult();
+            Equal(932u, engine.CodePagesSeen.Last(), "G3 encoding reopen forwards the chosen code page");
+            Equal(932u, controller.ArchiveCodePage, "G3 reopened session commits codePage 932");
+            Equal("folder/", controller.ArchivePrefix, "G5 reopen preserves the current archive prefix");
+
+            // G4: a non-ZIP reopen failure leaves the existing session untouched and disables the menu.
+            var sevenPath = Path.Combine(root, "plain.7z");
+            File.WriteAllText(sevenPath, "placeholder");
+            var open7z = window.OpenArchiveWithPromptAsync(sevenPath, null, promptOnFailure: false, preservePrefix: false, suppressHistoryRecord: true, codePage: 0);
+            PumpUntil(open7z);
+            Check(open7z.GetAwaiter().GetResult(), "7z archive opens normally");
+            Equal(0u, controller.ArchiveCodePage, "7z session uses automatic code page");
+            engine.OpenWithCodePageHandler = (path, _, cp) =>
+            {
+                if (path.EndsWith(".7z", StringComparison.OrdinalIgnoreCase) && cp != 0)
+                    throw new HelloZipException("Specifying a file name encoding is supported only for ZIP archives.", unchecked((int)0x80004001), "zip only");
+                return new FakeArchiveSession { FormatName = path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ? "zip" : "7z" };
+            };
+            var failedReopen = (Task)typeof(MainWindow)
+                .GetMethod("ReopenCurrentArchiveWithEncodingAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(window, [936u])!;
+            PumpUntil(failedReopen);
+            failedReopen.GetAwaiter().GetResult();
+            Equal(0u, controller.ArchiveCodePage, "G4 failed non-ZIP reopen keeps codePage=0");
+            Equal(ArchiveViewMode.Archive, controller.Mode, "G4 failed reopen keeps archive mode");
+            Equal(sevenPath, controller.ArchivePath, "G4 failed reopen keeps the original archive path");
+            typeof(MainWindow).GetMethod("UpdateMenuStates", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, null);
+            Check(!encodingItem.IsEnabled, "G4 encoding submenu is disabled for non-ZIP archives");
+
+            // G7: extraction request inherits the current session code page.
+            engine.OpenWithCodePageHandler = null;
+            engine.OpenHandler = (path, _) => new FakeArchiveSession
+            {
+                FormatName = path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ? "zip" : "7z",
+                Entries = [new EntryInfo(0, "folder/中文.txt", false, false, 32, 1, true, 4, 4, 133000000000000000)],
+            };
+            var zipOpen2 = window.OpenArchiveWithPromptAsync(zipPath, null, promptOnFailure: false, preservePrefix: false, suppressHistoryRecord: true, codePage: 936);
+            PumpUntil(zipOpen2);
+            Check(zipOpen2.GetAwaiter().GetResult(), "zip reopens for extraction codePage test");
+            var outDir = Path.Combine(root, "out");
+            var extract = window.ExecuteExtractAsync(new ExtractRequest(
+                zipPath, null, outDir, false, ExtractOverwriteMode.Rename, null, OpenFolderAfter: false, CodePage: 936));
+            PumpUntil(extract);
+            Check(extract.GetAwaiter().GetResult(), "G7 extraction with inherited code page succeeds");
+            Equal(936u, engine.CodePagesSeen.Last(), "G7 ExecuteExtractAsync forwards request.CodePage to the engine");
+
+            // G6/G9: ExtractWindow shows all eight presets, defaults to the session code page,
+            // hides the row for non-ZIP archives, and records the selected value.
+            var extractWindow = new ExtractWindow(null, session, zipPath, null, false, null, 936, true);
+            try
+            {
+                Equal(Visibility.Visible, extractWindow.EncodingRow.Visibility, "G6 ZIP extract window shows the encoding row");
+                Equal(8, extractWindow.EncodingCombo.Items.Count, "G6 encoding combo has all presets");
+                var selected = (Choice)extractWindow.EncodingCombo.SelectedItem;
+                Equal("936", selected.Value, "G6 extract window preselects the current session code page");
+                extractWindow.EncodingCombo.SelectedIndex = 4; // Big5 950
+                extractWindow.DestinationBox.Text = Path.Combine(root, "extract-request-out");
+                try
+                {
+                    typeof(ExtractWindow).GetMethod("Extract_Click", BindingFlags.NonPublic | BindingFlags.Instance)!
+                        .Invoke(extractWindow, [null!, new RoutedEventArgs()]);
+                }
+                catch (TargetInvocationException exception) when (exception.InnerException is InvalidOperationException)
+                {
+                    // Request is assigned before DialogResult; a non-shown window rejects DialogResult.
+                }
+                Equal(950u, extractWindow.Request!.CodePage, "G6 ExtractRequest captures the chosen code page");
+            }
+            finally
+            {
+                try { extractWindow.Close(); } catch { }
+            }
+            var nonZipExtractWindow = new ExtractWindow(null, session, sevenPath, null, false, null, 0, false);
+            try
+            {
+                Equal(Visibility.Collapsed, nonZipExtractWindow.EncodingRow.Visibility,
+                    "G6 non-ZIP extract window hides the encoding row");
+                var defaultRequest = new ExtractRequest(zipPath, null, outDir, false, ExtractOverwriteMode.Rename, null, false);
+                Equal(0u, defaultRequest.CodePage, "G9 ExtractRequest.CodePage defaults to auto 0");
+            }
+            finally
+            {
+                try { nonZipExtractWindow.Close(); } catch { }
+            }
+
+            // G8: write-protection and wiring source guard.
+            var repo = FindRepoRoot();
+            var commands = File.ReadAllText(Path.Combine(repo, "src", "HelloZip", "MainWindow.Commands.cs"));
+            Check(commands.Contains("Cmd.MutateLegacyEncodingUnsupported", StringComparison.Ordinal) &&
+                  commands.Split("ArchiveCodePage != 0").Length - 1 >= 4,
+                "G8 create-append, delete, rename and inline rename are guarded for custom-encoding sessions");
+            Check(commands.Contains("OpenArchive(request.ArchivePath, passwordProvider, request.CodePage)", StringComparison.Ordinal),
+                "G8 extraction forwards request.CodePage");
+            var xaml = File.ReadAllText(Path.Combine(repo, "src", "HelloZip", "Windows", "ExtractWindow.xaml"));
+            Check(xaml.Contains("x:Name=\"EncodingCombo\"", StringComparison.Ordinal) &&
+                  xaml.Contains("{DynamicResource Loc.Extract.EncodingLabel}", StringComparison.Ordinal),
+                "G8 ExtractWindow has the localized encoding combo");
+            var mainSource = File.ReadAllText(Path.Combine(repo, "src", "HelloZip", "MainWindow.xaml.cs"));
+            var edgeSource = File.ReadAllText(Path.Combine(repo, "src", "HelloZip", "MainWindow.EdgeFeatures.cs"));
+            Check(mainSource.Contains("choice.Click += EncodingMenuItem_Click;", StringComparison.Ordinal) &&
+                  mainSource.Contains("ReopenCurrentArchiveWithEncodingAsync(codePage)", StringComparison.Ordinal) &&
+                  mainSource.Contains("_moreEncodingMenuItem", StringComparison.Ordinal),
+                "G8 More menu encoding handlers are wired");
+            Check(edgeSource.Contains("engine.OpenArchive(archivePath, pwdProvider, codePage)", StringComparison.Ordinal) &&
+                  edgeSource.Contains("engine.OpenArchive(archivePath, passwordProvider, codePage)", StringComparison.Ordinal),
+                "G8 drag-out and tool materialization inherit the session code page");
+            Check(commands.Contains("OpenArchiveWithPromptAsync(request.OutputArchivePath, reopenPassword, promptOnFailure: false, codePage: _sessionController.ArchiveCodePage)", StringComparison.Ordinal),
+                "G8 rewrite reopen preserves the session code page when allowed");
+        }
+        finally
+        {
+            window.Close();
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            try { Directory.Delete(root, recursive: true); } catch { }
         }
     }
 

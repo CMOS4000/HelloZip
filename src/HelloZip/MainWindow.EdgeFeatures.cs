@@ -595,6 +595,7 @@ public partial class MainWindow
         var needsPassword = _sessionController.NeedsPassword;
         var archivePath = _sessionController.ArchivePath;
         var password = readPassword ?? string.Empty;
+        var codePage = _sessionController.ArchiveCodePage;
         var engine = _engine;
         var session = _session;
         var seen = new HashSet<uint>();
@@ -647,7 +648,7 @@ public partial class MainWindow
                     var zoneFailures = 0;
                     try
                     {
-                        using (var arc = engine.OpenArchive(archivePath, pwdProvider))
+                        using (var arc = engine.OpenArchive(archivePath, pwdProvider, codePage))
                         {
                             arc.Extract(tempRoot, new ExtractOptions
                             {
@@ -806,6 +807,7 @@ public partial class MainWindow
             return null;
         var engine = _engine;
         var archivePath = _sessionController.ArchivePath;
+        var codePage = _sessionController.ArchiveCodePage;
         var idx = item.ArchiveIndex.Value;
         var tempRoot = Path.Combine(ResolveWorkBaseDirectory(), "HelloZip", "Tool", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
@@ -828,7 +830,7 @@ public partial class MainWindow
                 this, LocalizationService.T("Tool.PreparingTitle", "正在准备文件"), item.Name,
                 ctx =>
                 {
-                    using var archive = engine.OpenArchive(archivePath, passwordProvider);
+                    using var archive = engine.OpenArchive(archivePath, passwordProvider, codePage);
                     archive.Extract(tempRoot, new ExtractOptions
                     {
                         Indices = [idx],
@@ -1163,6 +1165,15 @@ public partial class MainWindow
         Set("paste", "Main.MorePaste", "粘贴");
         Set("hash", "Main.MoreHash", "哈希校验...");
         Set("properties", "Main.MoreProperties", "属性");
+        Set("encoding", "Main.MoreEncoding", "使用指定编码重新打开");
+        if (_moreEncodingMenuItem is not null)
+        {
+            foreach (var item in _moreEncodingMenuItem.Items)
+            {
+                if (item is MenuItem { Tag: uint cp } menuItem)
+                    menuItem.Header = ZipEncodingUi.LabelFor(cp);
+            }
+        }
         if (_moreSplitMenuItem is not null)
             _moreSplitMenuItem.Header = LocalizationService.T("Main.MoreSplit", "分卷文件...");
         if (_moreCombineMenuItem is not null)

@@ -121,6 +121,7 @@ public partial class MainWindow : Window, IDisposable
     private string _lastAppliedViewKey = string.Empty;
     private readonly Dictionary<string, MenuItem> _contextItems = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, MenuItem> _moreItems = new(StringComparer.OrdinalIgnoreCase);
+    private MenuItem? _moreEncodingMenuItem;
     private MenuItem? _moreSplitMenuItem;
     private MenuItem? _moreCombineMenuItem;
     private MenuItem? _moreShortcutsMenuItem;
@@ -726,6 +727,19 @@ public partial class MainWindow : Window, IDisposable
         menu.Items.Add(new Separator());
         AddAction("hash", "Main.MoreHash", "哈希校验...", ContextMenuItem_Click);
         AddAction("properties", "Main.MoreProperties", "属性", ContextMenuItem_Click);
+        _moreEncodingMenuItem = new MenuItem
+        {
+            Header = LocalizationService.T("Main.MoreEncoding", "使用指定编码重新打开"),
+            Tag = "encoding",
+        };
+        foreach (var option in ZipEncodingUi.CreateOptions())
+        {
+            var choice = new MenuItem { Header = option.Label, Tag = option.CodePage };
+            choice.Click += EncodingMenuItem_Click;
+            _moreEncodingMenuItem.Items.Add(choice);
+        }
+        _moreItems["encoding"] = _moreEncodingMenuItem;
+        menu.Items.Add(_moreEncodingMenuItem);
         _moreSplitMenuItem = new MenuItem { Header = LocalizationService.T("Main.MoreSplit", "分卷文件..."), Tag = "split" };
         _moreSplitMenuItem.Click += MoreSplit_Click;
         menu.Items.Add(_moreSplitMenuItem);
@@ -1110,7 +1124,8 @@ public partial class MainWindow : Window, IDisposable
         string? initialPassword = null,
         bool promptOnFailure = true,
         bool preservePrefix = false,
-        bool suppressHistoryRecord = false)
+        bool suppressHistoryRecord = false,
+        uint codePage = 0)
     {
         CancelInlineRename();
         var (version, token) = BeginViewRequest();
@@ -1137,7 +1152,8 @@ public partial class MainWindow : Window, IDisposable
                 preservePrefix,
                 callbacks,
                 token,
-                () => IsCurrentViewRequest(version) && !token.IsCancellationRequested && !_windowClosed)
+                () => IsCurrentViewRequest(version) && !token.IsCancellationRequested && !_windowClosed,
+                codePage)
                 .ConfigureAwait(true);
         }
         catch (OperationCanceledException)
@@ -1755,6 +1771,8 @@ public partial class MainWindow : Window, IDisposable
             "extract" or "extracthere" or "testarchive" => FileSelectionRules.CanExtractOrTest(mode, infos),
             "hash" => FileSelectionRules.CanHash(mode, infos),
             "properties" => hasSelection || mode == ViewMode.Archive,
+            "encoding" => mode == ViewMode.Archive && _sessionController.Archive is not null &&
+                string.Equals(_sessionController.Archive.FormatName, "zip", StringComparison.OrdinalIgnoreCase),
             _ => false,
         };
         foreach (var (key, item) in _contextItems)
@@ -2110,7 +2128,7 @@ public partial class MainWindow : Window, IDisposable
             ExecuteNavigation(() =>
             {
                 if (_sessionController.Mode == ViewMode.Archive && !string.IsNullOrEmpty(_sessionController.ArchivePath))
-                    _ = OpenArchiveWithPromptAsync(_sessionController.ArchivePath, _sessionController.ArchivePassword, preservePrefix: true);
+                    _ = OpenArchiveWithPromptAsync(_sessionController.ArchivePath, _sessionController.ArchivePassword, preservePrefix: true, codePage: _sessionController.ArchiveCodePage);
                 else if (!string.IsNullOrEmpty(_currentDirectory))
                     _ = LoadFileSystemAsync(_currentDirectory);
             });
@@ -2233,6 +2251,47 @@ public partial class MainWindow : Window, IDisposable
             MessageDialog.Error(this, LocalizationService.F("Msg.DragFailed", "部分项目无法拖入：\n{0}", string.Join("\n", failed)), LocalizationService.T("Msg.DragDropTitle", "拖放"));
     }
 
+    private async void EncodingMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { Tag: uint codePage })
+            return;
+        if (_sessionController.Mode != ViewMode.Archive || string.IsNullOrEmpty(_sessionController.ArchivePath))
+            return;
+        if (_sessionController.ArchiveCodePage == codePage)
+        {
+            MessageDialog.Info(
+                DialogOwner,
+                LocalizationService.T("Cmd.LegacyEncodingAlready", "当前压缩包已经使用该文件名编码打开。"),
+                LocalizationService.T("Main.MoreEncoding", "使用指定编码重新打开"));
+            return;
+        }
+        await ReopenCurrentArchiveWithEncodingAsync(codePage).ConfigureAwait(true);
+    }
+
+    private async Task ReopenCurrentArchiveWithEncodingAsync(uint codePage)
+    {
+        if (_sessionController.Mode != ViewMode.Archive || string.IsNullOrEmpty(_sessionController.ArchivePath))
+            return;
+        var path = _sessionController.ArchivePath;
+        var password = _sessionController.ArchivePassword;
+        var ok = await OpenArchiveWithPromptAsync(
+            path,
+            password,
+            promptOnFailure: false,
+            preservePrefix: true,
+            suppressHistoryRecord: true,
+            codePage: codePage).ConfigureAwait(true);
+        if (!ok)
+        {
+            MessageDialog.Info(
+                DialogOwner,
+                LocalizationService.T(
+                    "Cmd.LegacyEncodingReopenFailed",
+                    "无法以所选编码重新打开当前压缩包。带 UTF-8 标记或 Info-ZIP Unicode 路径的 ZIP 条目不受所选编码影响；非 ZIP 压缩包不支持指定编码。"),
+                LocalizationService.T("Main.MoreEncoding", "使用指定编码重新打开"));
+        }
+    }
+
     /// <summary>
     /// Handles files dropped while an archive is open: a single dropped archive switches to it,
     /// everything else is appended to the current archive when it is mutable. Kept separate from
@@ -2248,6 +2307,15 @@ public partial class MainWindow : Window, IDisposable
         }
         else if (_sessionController.CanMutateOpenArchive && _engine is not null && _sessionController.Archive is { } archive)
         {
+            if (_sessionController.ArchiveCodePage != 0)
+            {
+                MessageDialog.Info(this,
+                    LocalizationService.T(
+                        "Cmd.MutateLegacyEncodingUnsupported",
+                        "当前压缩包使用自定义文件名编码打开，暂不支持直接修改；请先以“自动”编码重新打开，或解压后再修改。"),
+                    LocalizationService.T("Msg.DragAppendTitle", "追加到压缩包"));
+                return;
+            }
             if (MessageDialog.Confirm(
                     this,
                     LocalizationService.F("Msg.DragAppendConfirm", "是否将拖入的 {0} 个项目追加到当前压缩包？", paths.Count),

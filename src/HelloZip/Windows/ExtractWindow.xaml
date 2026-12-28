@@ -59,6 +59,16 @@
                 <ComboBox x:Name="OverwriteCombo" Grid.Column="1" AutomationProperties.LabeledBy="{Binding ElementName=OverwriteLabel}" DisplayMemberPath="Label" />
             </Grid>
 
+            <Grid x:Name="EncodingRow" Margin="0,0,0,12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="ExtractLabel" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="EncodingLabel" Grid.Column="0" Text="{DynamicResource Loc.Extract.EncodingLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                <ComboBox x:Name="EncodingCombo" Grid.Column="1" AutomationProperties.LabeledBy="{Binding ElementName=EncodingLabel}" DisplayMemberPath="Label" />
+            </Grid>
+            <TextBlock x:Name="EncodingHintText" Text="{DynamicResource Loc.Extract.EncodingHint}" Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" Margin="0,0,0,10" />
+
             <Grid Margin="0,0,0,12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" SharedSizeGroup="ExtractLabel" />

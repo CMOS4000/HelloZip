@@ -145,6 +145,8 @@ internal sealed class ArchiveSessionController
     public IArchiveSession? Archive { get; private set; }
     public string ArchivePath { get; private set; } = string.Empty;
     public string ArchivePassword { get; set; } = string.Empty;
+    /// <summary>User-selected ZIP file name code page of the committed session (0 = automatic).</summary>
+    public uint ArchiveCodePage { get; private set; }
     public string ArchivePrefix { get; set; } = string.Empty;
     public IReadOnlyList<EntryInfo> ArchiveEntries { get; private set; } = [];
 
@@ -186,6 +188,7 @@ internal sealed class ArchiveSessionController
         Archive = null;
         ArchivePath = string.Empty;
         ArchivePassword = string.Empty;
+        ArchiveCodePage = 0;
         ArchivePrefix = string.Empty;
         ArchiveEntries = [];
         lock (_indexLock) _entryIndex = null;
@@ -275,7 +278,8 @@ internal sealed class ArchiveSessionController
         string? initialPassword,
         bool promptOnFailure,
         bool preservePrefix,
-        ArchiveOpenCallbacks callbacks)
+        ArchiveOpenCallbacks callbacks,
+        uint codePage = 0)
     {
         if (engine is null)
         {
@@ -311,7 +315,7 @@ internal sealed class ArchiveSessionController
             IArchiveSession? opened = null;
             try
             {
-                opened = engine.OpenArchive(fullPath, string.IsNullOrEmpty(password) ? null : () => password);
+                opened = engine.OpenArchive(fullPath, string.IsNullOrEmpty(password) ? null : () => password, codePage);
                 var entries = opened.GetEntries();
                 var sameArchive = !string.IsNullOrEmpty(ArchivePath) && PathSafety.IsSamePath(ArchivePath, fullPath);
                 var nextPrefix = (preservePrefix && sameArchive)
@@ -327,6 +331,7 @@ internal sealed class ArchiveSessionController
                 ArchiveEntries = entries;
                 ArchivePath = fullPath;
                 ArchivePassword = password ?? string.Empty;
+                ArchiveCodePage = codePage;
                 ArchivePrefix = nextPrefix;
                 Mode = ArchiveViewMode.Archive;
                 old?.Dispose();
@@ -405,7 +410,8 @@ internal sealed class ArchiveSessionController
         bool preservePrefix,
         ArchiveOpenCallbacks callbacks,
         CancellationToken cancellationToken = default,
-        Func<bool>? canCommit = null)
+        Func<bool>? canCommit = null,
+        uint codePage = 0)
     {
         if (engine is null)
         {
@@ -444,7 +450,7 @@ internal sealed class ArchiveSessionController
                 var openedResult = await Task.Run(() =>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var session = engine.OpenArchive(fullPath, string.IsNullOrEmpty(attemptPassword) ? null : () => attemptPassword);
+                    var session = engine.OpenArchive(fullPath, string.IsNullOrEmpty(attemptPassword) ? null : () => attemptPassword, codePage);
                     try
                     {
                         var list = session.GetEntries();
@@ -476,6 +482,7 @@ internal sealed class ArchiveSessionController
                 ArchiveEntries = entries;
                 ArchivePath = fullPath;
                 ArchivePassword = password ?? string.Empty;
+                ArchiveCodePage = codePage;
                 ArchivePrefix = nextPrefix;
                 Mode = ArchiveViewMode.Archive;
                 old?.Dispose();

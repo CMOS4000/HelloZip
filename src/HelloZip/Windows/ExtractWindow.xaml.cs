@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -24,7 +25,8 @@ public sealed record ExtractRequest(
     bool StripSingleTopFolder,
     ExtractOverwriteMode OverwriteMode,
     string? Password,
-    bool OpenFolderAfter);
+    bool OpenFolderAfter,
+    uint CodePage = 0);
 
 public partial class ExtractWindow : Window
 {
@@ -39,7 +41,9 @@ public partial class ExtractWindow : Window
         string archivePath,
         IReadOnlyList<uint>? selectedIndices,
         bool singleTopFolder,
-        string? initialPassword = null)
+        string? initialPassword = null,
+        uint initialCodePage = 0,
+        bool encodingSupported = false)
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
@@ -75,6 +79,20 @@ public partial class ExtractWindow : Window
         HintText.Text = singleTopFolder
             ? LocalizationService.T("Extract.HintSingleTop", "该压缩包只有一个顶层文件夹。勾选“移除重复的顶层文件夹”时，将直接解压其内容到目标目录。")
             : LocalizationService.T("Extract.HintMultiTop", "该压缩包包含多个顶层项目，将保持原有目录结构解压。");
+        var encodingOptions = ZipEncodingUi.CreateOptions();
+        EncodingCombo.ItemsSource = encodingOptions
+            .Select(o => new Choice(o.Label, o.CodePage.ToString(CultureInfo.InvariantCulture))).ToArray();
+        EncodingCombo.SelectedItem = encodingOptions
+            .Where(o => o.CodePage == (ZipEncodingCatalog.IsSupported(initialCodePage) ? initialCodePage : ZipEncodingCatalog.Auto))
+            .Select(o => new Choice(o.Label, o.CodePage.ToString(CultureInfo.InvariantCulture)))
+            .FirstOrDefault();
+        if (EncodingCombo.SelectedItem is null)
+            EncodingCombo.SelectedIndex = 0;
+        if (!encodingSupported)
+        {
+            EncodingRow.Visibility = Visibility.Collapsed;
+            EncodingHintText.Visibility = Visibility.Collapsed;
+        }
 
         LoadPasswordBook();
         if (!string.IsNullOrEmpty(initialPassword))
@@ -238,6 +256,10 @@ public partial class ExtractWindow : Window
             _ => ExtractOverwriteMode.Overwrite,
         };
         var password = CurrentPassword;
+        var codePage = EncodingCombo.SelectedItem is Choice { Value: { } value } &&
+                       uint.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
+            : ZipEncodingCatalog.Auto;
         Request = new ExtractRequest(
             _archivePath,
             SelectedIndices,
@@ -245,7 +267,8 @@ public partial class ExtractWindow : Window
             StripFolderCheck.IsChecked == true,
             mode,
             string.IsNullOrEmpty(password) ? null : password,
-            OpenAfterCheck.IsChecked == true);
+            OpenAfterCheck.IsChecked == true,
+            codePage);
         DialogResult = true;
     }
 }
