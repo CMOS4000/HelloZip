@@ -81,6 +81,44 @@ bool ExtensionListContains(const std::wstring& extensionList, const std::wstring
     return false;
 }
 
+// True when the first bytes identify a known archive/container format. A .001 volume set whose
+// concatenated stream starts like an archive but failed every real handler must not fall back to
+// the raw Split handler: that would report a truncated/damaged volume set as a usable archive.
+bool LooksLikeKnownArchiveMagic(const unsigned char* data, size_t size)
+{
+    if (!data)
+        return false;
+    const auto startsWith = [data, size](const unsigned char* magic, size_t length) {
+        return size >= length && std::memcmp(data, magic, length) == 0;
+    };
+    static const unsigned char k7z[] = {0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C};
+    static const unsigned char kZipLocal[] = {0x50, 0x4B, 0x03, 0x04};
+    static const unsigned char kZipEmpty[] = {0x50, 0x4B, 0x05, 0x06};
+    static const unsigned char kZipSpanned[] = {0x50, 0x4B, 0x07, 0x08};
+    static const unsigned char kRar[] = {0x52, 0x61, 0x72, 0x21, 0x1A, 0x07};
+    static const unsigned char kGzip[] = {0x1F, 0x8B, 0x08};
+    static const unsigned char kBzip2[] = {0x42, 0x5A, 0x68};
+    static const unsigned char kXz[] = {0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00};
+    static const unsigned char kZstd[] = {0x28, 0xB5, 0x2F, 0xFD};
+    static const unsigned char kLz4[] = {0x04, 0x22, 0x4D, 0x18};
+    static const unsigned char kCab[] = {0x4D, 0x53, 0x43, 0x46};
+    static const unsigned char kWim[] = {0x4D, 0x53, 0x57, 0x49, 0x4D, 0x00, 0x00, 0x00};
+    static const unsigned char kTarUstar[] = {0x75, 0x73, 0x74, 0x61, 0x72};
+    return startsWith(k7z, sizeof(k7z)) ||
+        startsWith(kZipLocal, sizeof(kZipLocal)) ||
+        startsWith(kZipEmpty, sizeof(kZipEmpty)) ||
+        startsWith(kZipSpanned, sizeof(kZipSpanned)) ||
+        startsWith(kRar, sizeof(kRar)) ||
+        startsWith(kGzip, sizeof(kGzip)) ||
+        startsWith(kBzip2, sizeof(kBzip2)) ||
+        startsWith(kXz, sizeof(kXz)) ||
+        startsWith(kZstd, sizeof(kZstd)) ||
+        startsWith(kLz4, sizeof(kLz4)) ||
+        startsWith(kCab, sizeof(kCab)) ||
+        startsWith(kWim, sizeof(kWim)) ||
+        (size >= 262 && std::memcmp(data + 257, kTarUstar, sizeof(kTarUstar)) == 0);
+}
+
 bool MatchesHandlerSignature(
     HZ_Backend* backend, uint32_t formatIndex,
     const unsigned char* data, size_t dataSize)
@@ -356,6 +394,7 @@ struct BackendOpenResult
     bool headersEncrypted = false;
     bool pePrefixedContainer = false;
     bool sawAbort = false;
+    bool suppressedSplitFallback = false;
     bool hasCachedPassword = false;
     std::wstring cachedPassword;
     HRESULT lastHandlerHr = E_FAIL;
@@ -381,6 +420,7 @@ HRESULT OpenOnBackend(
     out->headersEncrypted = false;
     out->pePrefixedContainer = false;
     out->sawAbort = false;
+    out->suppressedSplitFallback = false;
     out->lastHandlerHr = E_FAIL;
 
     const uint32_t formatCount = backend->formatCount;
@@ -544,7 +584,12 @@ HRESULT OpenOnBackend(
     // concatenated stream failed (because the payload itself is not an archive, e.g.
     // movie.mp4.001 + movie.mp4.002), let the Split handler open the literal .001
     // file via IArchiveOpenVolumeCallback so users can inspect and merge/extract it.
-    if (!out->iface && !sawAbort && volumeSet) {
+    // Known archive signatures or archive extensions are never downgraded to raw Split:
+    // a truncated/damaged volume set must fail explicitly instead of exposing its
+    // concatenated bytes as a "Split" archive.
+    const bool archiveVolumeSet =
+        volumeSet && (extensionMatchedAny || LooksLikeKnownArchiveMagic(prefix.data(), prefixSize));
+    if (!out->iface && !sawAbort && volumeSet && !archiveVolumeSet) {
         uint32_t splitIndex = 0;
         if (SUCCEEDED(FindBackendFormatIndex(backend, L"Split", &splitIndex))) {
             hz::PropGuard classProp;
@@ -593,6 +638,8 @@ HRESULT OpenOnBackend(
         out->pePrefixedContainer = true;
     }
 
+    if (!out->iface && !sawAbort && archiveVolumeSet)
+        out->suppressedSplitFallback = true;
     out->sawAbort = sawAbort;
     out->lastHandlerHr = lastHandlerHr;
     return S_OK;
@@ -697,6 +744,7 @@ HZ_EXPORT_TRY
     HZ_Backend* openedBackend = nullptr;
     HRESULT lastHandlerHr = E_FAIL;
     bool sawAbort = false;
+    bool suppressedSplitFallback = false;
     bool hasCachedPassword = false;
     std::wstring cachedPassword;
     PasswordZeroGuard cachedPasswordGuard(&cachedPassword);
@@ -743,6 +791,8 @@ HZ_EXPORT_TRY
         }
         if (result.lastHandlerHr != E_FAIL || lastHandlerHr == E_FAIL)
             lastHandlerHr = result.lastHandlerHr;
+        if (!result.iface && result.suppressedSplitFallback)
+            suppressedSplitFallback = true;
         if (result.sawAbort) {
             sawAbort = true;
             // Do not fall back to the second backend after a password prompt was cancelled
@@ -811,6 +861,12 @@ HZ_EXPORT_TRY
             return FailEngine(
                 engine, HZ_E_CREDENTIAL_FAILURE,
                 L"Opening archive '%s' was cancelled or the password was rejected",
+                absolute.c_str());
+        }
+        if (suppressedSplitFallback) {
+            return FailEngine(
+                engine, HRESULT_FROM_WIN32(ERROR_FILE_CORRUPT),
+                L"Archive '%s' looks like an incomplete or damaged volume set; refusing to fall back to the raw Split format",
                 absolute.c_str());
         }
         return FailEngine(

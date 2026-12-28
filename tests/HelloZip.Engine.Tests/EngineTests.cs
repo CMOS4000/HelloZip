@@ -507,20 +507,22 @@ internal static class EngineTests
             }
             else
             {
-                // Known MV-01/MV-08 gap recorded in the M-4 report: a 7z volume set missing its
-                // final volume currently falls back to the raw Split handler. Pin that the
-                // fallback is at least explicitly reported as Split instead of mislabeled as 7z.
-                try
-                {
-                    using var opened = ctx.Engine.OpenArchive(tailFirst);
-                    Assert.Equal("split", opened.FormatName.ToLowerInvariant(),
-                        "7z missing tail must not be silently mislabeled as a 7z archive");
-                }
-                catch (Hz.HelloZipException error)
-                {
-                    Assert.True(!HelloZip.Core.Utilities.CredentialErrors.IsPasswordFailure(error),
-                        "7z: missing tail volume is corruption, not a password failure");
-                }
+                // MV-01/MV-08: a 7z volume set missing its final volume must fail explicitly
+                // instead of falling back to the raw Split handler and reporting success.
+                var tailError = Assert.Throws<Hz.HelloZipException>(
+                    () => ctx.Engine.OpenArchive(tailFirst),
+                    "7z: missing tail volume must fail to open instead of degrading to raw Split");
+                Assert.True(!HelloZip.Core.Utilities.CredentialErrors.IsPasswordFailure(tailError),
+                    "7z: missing tail volume is corruption, not a password failure");
+                Assert.Throws<Hz.HelloZipException>(
+                    () =>
+                    {
+                        using var opened = ctx.Engine.OpenArchive(tailFirst);
+                        opened.Extract(tailOut);
+                    },
+                    "7z: missing tail volume must fail extraction");
+                Assert.True(!Directory.Exists(tailOut) || !Directory.EnumerateFiles(tailOut, "*", SearchOption.AllDirectories).Any(),
+                    "7z: missing tail volume must extract zero files");
             }
             AssertNoStaging(missingTail, format + " missing-tail");
 
