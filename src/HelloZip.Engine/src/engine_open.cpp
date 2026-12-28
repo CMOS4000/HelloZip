@@ -435,8 +435,8 @@ HRESULT OpenOnBackend(
     for (int pass = 0; pass < 3 && !out->iface; ++pass) {
         if (pass >= 1 && sawAbort)
             break; // Never probe fallback formats after an encrypted header prompt was rejected/cancelled.
-        if (pass == 2 && extensionMatchedAny)
-            break; // Signature-less stream decoders (e.g. brotli) must not hijack known-extension files.
+        if (pass == 2 && (extensionMatchedAny || LooksLikeKnownArchiveMagic(prefix.data(), prefixSize)))
+            break; // Signature-less stream decoders (e.g. brotli) must not hijack known-extension or known-signature files.
         for (uint32_t i = 0; i < formatCount && !out->iface; ++i) {
             hz::PropGuard classProp;
             HRESULT hr = ReadHandlerProperty(backend, i, 1 /* kClassID */, &classProp.value);

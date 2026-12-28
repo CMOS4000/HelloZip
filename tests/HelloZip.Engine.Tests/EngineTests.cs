@@ -428,6 +428,18 @@ internal static class EngineTests
                 .ToArray();
             Assert.True(volumes.Length >= 4, $"{format}: expected at least four split volumes, got {volumes.Length}");
 
+            // Complete set reopened from .001: test and extract must restore identical single-file bytes.
+            var fullOut = ctx.PathOf("vol-matrix", format, "full-set-out");
+            using (var openedFull = ctx.Engine.OpenArchive(volumes[0]))
+            {
+                Assert.Equal(format, openedFull.FormatName.ToLowerInvariant(), $"{format}: volume set open format");
+                openedFull.Test();
+                openedFull.Extract(fullOut);
+            }
+            TestContext.SequenceEqual(
+                payloadBytes, TestContext.ReadFile(Path.Combine(fullOut, "vol-matrix-input.bin")),
+                $"{format}: complete volume set must restore identical single-file bytes");
+
             static void AssertNoStaging(string dir, string label)
             {
                 foreach (var pattern in new[] { ".hz-tmp-*", ".hz-lock-*", ".hz-vol-*", "hz-ext-*.tmp" })
@@ -473,6 +485,45 @@ internal static class EngineTests
             Assert.True(!Directory.Exists(middleOut) || !Directory.EnumerateFiles(middleOut, "*", SearchOption.AllDirectories).Any(),
                 $"{format}: missing middle volume must extract zero files");
             AssertNoStaging(missingMiddle, format + " missing-middle");
+
+            // Empty middle volume: opening may fail explicitly, otherwise Test/Extract must fail as corruption.
+            var emptyMiddle = ctx.PathOf("vol-matrix", format, "empty-middle");
+            TestContext.EnsureDirectory(emptyMiddle);
+            foreach (var volume in volumes)
+                File.Copy(volume, Path.Combine(emptyMiddle, Path.GetFileName(volume)));
+            var emptyTarget = Path.Combine(emptyMiddle, Path.GetFileName(volumes[1]));
+            File.WriteAllBytes(emptyTarget, Array.Empty<byte>());
+            var emptyFirst = Path.Combine(emptyMiddle, Path.GetFileName(volumes[0]));
+            Hz.HelloZipException? emptyTestError = null;
+            try
+            {
+                using var openedEmptyTest = ctx.Engine.OpenArchive(emptyFirst);
+                openedEmptyTest.Test();
+            }
+            catch (Hz.HelloZipException ex)
+            {
+                emptyTestError = ex;
+            }
+            Assert.True(emptyTestError is not null, $"{format}: empty middle volume must fail Test or open");
+            Assert.True(!HelloZip.Core.Utilities.CredentialErrors.IsPasswordFailure(emptyTestError!),
+                $"{format}: empty middle volume is corruption, not a password failure");
+            var emptyOut = Path.Combine(emptyMiddle, "out");
+            Hz.HelloZipException? emptyExtractError = null;
+            try
+            {
+                using var openedEmptyExtract = ctx.Engine.OpenArchive(emptyFirst);
+                openedEmptyExtract.Extract(emptyOut);
+            }
+            catch (Hz.HelloZipException ex)
+            {
+                emptyExtractError = ex;
+            }
+            Assert.True(emptyExtractError is not null, $"{format}: empty middle volume must fail Extract or open");
+            Assert.True(!HelloZip.Core.Utilities.CredentialErrors.IsPasswordFailure(emptyExtractError!),
+                $"{format}: empty middle volume extraction is corruption, not a password failure");
+            Assert.True(!Directory.Exists(emptyOut) || !Directory.EnumerateFiles(emptyOut, "*", SearchOption.AllDirectories).Any(),
+                $"{format}: empty middle volume extraction must leave zero files");
+            AssertNoStaging(emptyMiddle, format + " empty-middle");
 
             // Missing tail volume: must never report a false success with an intact archive.
             var missingTail = ctx.PathOf("vol-matrix", format, "missing-tail");
@@ -557,6 +608,44 @@ internal static class EngineTests
             Assert.True(!Directory.Exists(corruptOut) || !Directory.EnumerateFiles(corruptOut, "*", SearchOption.AllDirectories).Any(),
                 $"{format}: corrupted volume extraction must leave zero files");
             AssertNoStaging(corruptDir, format + " corrupt");
+
+            // Extensionless volume names (still real split volumes): known archive magic must not
+            // fall through to signature-less stream decoders (brotli) when the tail is missing.
+            var extlessDir = ctx.PathOf("vol-matrix", format, "extensionless-missing-tail");
+            TestContext.EnsureDirectory(extlessDir);
+            for (var i = 0; i < volumes.Length - 1; i++)
+                File.Copy(volumes[i], Path.Combine(extlessDir, $"volmatrix-extless.{i + 1:000}"));
+            var extlessFirst = Path.Combine(extlessDir, "volmatrix-extless.001");
+            Hz.HelloZipException? extlessTestError = null;
+            try
+            {
+                using var openedExtlessTest = ctx.Engine.OpenArchive(extlessFirst);
+                openedExtlessTest.Test();
+            }
+            catch (Hz.HelloZipException ex)
+            {
+                extlessTestError = ex;
+            }
+            Assert.True(extlessTestError is not null, $"{format}: extensionless missing-tail volume set must fail open or Test");
+            Assert.True(!HelloZip.Core.Utilities.CredentialErrors.IsPasswordFailure(extlessTestError!),
+                $"{format}: extensionless missing-tail volume is corruption, not a password failure");
+            var extlessOut = Path.Combine(extlessDir, "out");
+            Hz.HelloZipException? extlessExtractError = null;
+            try
+            {
+                using var openedExtlessExtract = ctx.Engine.OpenArchive(extlessFirst);
+                openedExtlessExtract.Extract(extlessOut);
+            }
+            catch (Hz.HelloZipException ex)
+            {
+                extlessExtractError = ex;
+            }
+            Assert.True(extlessExtractError is not null, $"{format}: extensionless missing-tail volume set must fail open or Extract");
+            Assert.True(!HelloZip.Core.Utilities.CredentialErrors.IsPasswordFailure(extlessExtractError!),
+                $"{format}: extensionless missing-tail extraction is corruption, not a password failure");
+            Assert.True(!Directory.Exists(extlessOut) || !Directory.EnumerateFiles(extlessOut, "*", SearchOption.AllDirectories).Any(),
+                $"{format}: extensionless missing-tail extraction must leave zero files");
+            AssertNoStaging(extlessDir, format + " extensionless-missing-tail");
         }
     }
 
