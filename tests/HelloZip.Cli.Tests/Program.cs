@@ -54,6 +54,7 @@ internal static partial class Program
             ("operation failures map to exit 1", OperationFailures),
             ("append and overwrite create/update modes", AppendAndOverwrite),
             ("compression options and split volumes", CompressionOptionsAndVolumes),
+            ("real 7z/ZIP split volumes: .001 test/extract and damaged sets (S04)", RealSplitVolumeMatrix),
             ("dictionary/volume values reject option injection", OptionValueInjectionRejected),
             ("single-file .tar.* names wrap a real tar (ustar)", SingleFileTarCompoundWraps),
             ("ACL access denied is not misreported as a password failure", FileAccessDeniedIsOperationFailure),
@@ -2303,6 +2304,82 @@ internal static partial class Program
         Equal(Sha256File(bigInput), Sha256File(bigTarget), "healthy big retry must restore the archive payload bytes");
         CheckExtractDirectoryClean(bigOutDir, "big.bin");
     }
+
+    private static void RealSplitVolumeMatrix()
+    {
+        var dir = PathOf("real-split-volumes");
+        Directory.CreateDirectory(dir);
+        var input = Path.Combine(dir, "split-input.bin");
+        var payload = new byte[192 * 1024];
+        new Random(20261229).NextBytes(payload);
+        File.WriteAllBytes(input, payload);
+        var inputHash = Sha256File(input);
+
+        foreach (var format in new[] { "7z", "zip" })
+        {
+            var volDir = Path.Combine(dir, "vol-" + format);
+            Directory.CreateDirectory(volDir);
+            var basePath = Path.Combine(volDir, "real-split." + format);
+            Expect(0, $"create real {format} split volumes", "a", basePath, input, "-f", format, "-l", "0", "-v", "32k", "--lang", "en");
+            Check(!File.Exists(basePath), $"{format}: split base archive must not exist");
+            var volumes = Directory.EnumerateFiles(volDir, "real-split." + format + ".*")
+                .Where(path => System.Text.RegularExpressions.Regex.IsMatch(path, @"real-split\." + format + @"\.\d{3}$"))
+                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            Check(volumes.Length >= 4, $"{format}: expected at least four split volumes, got {volumes.Length}");
+            var firstVolume = volumes[0];
+
+            // Complete set reopened from .001: test and extract must restore identical bytes.
+            Expect(0, $"test complete {format} split set from .001", "t", firstVolume, "--lang", "en");
+            var fullOut = Path.Combine(volDir, "full-out");
+            Expect(0, $"extract complete {format} split set from .001", "x", firstVolume, "-o", fullOut, "--lang", "en");
+            Equal(inputHash, Sha256File(Path.Combine(fullOut, "split-input.bin")), $"{format}: complete split set must restore identical bytes");
+            CheckExtractDirectoryClean(fullOut, "split-input.bin");
+
+            var cases = new (string Kind, Action<string> Prepare)[]
+            {
+                ("missing-middle", caseDir => File.Delete(Path.Combine(caseDir, Path.GetFileName(volumes[1])))),
+                ("missing-tail", caseDir => File.Delete(Path.Combine(caseDir, Path.GetFileName(volumes[^1])))),
+                ("empty-middle", caseDir => File.WriteAllBytes(Path.Combine(caseDir, Path.GetFileName(volumes[1])), Array.Empty<byte>())),
+                ("same-length-corrupt", caseDir =>
+                {
+                    var target = Path.Combine(caseDir, Path.GetFileName(volumes[1]));
+                    var bytes = File.ReadAllBytes(target);
+                    bytes[bytes.Length / 2] ^= 0xFF;
+                    File.WriteAllBytes(target, bytes);
+                }),
+            };
+            foreach (var (kind, prepare) in cases)
+            {
+                var caseDir = Path.Combine(volDir, kind);
+                Directory.CreateDirectory(caseDir);
+                foreach (var volume in volumes)
+                    File.Copy(volume, Path.Combine(caseDir, Path.GetFileName(volume)));
+                prepare(caseDir);
+                var caseFirst = Path.Combine(caseDir, Path.GetFileName(volumes[0]));
+
+                var testResult = RunCli("t", caseFirst, "--lang", "en");
+                Equal(1, testResult.ExitCode, $"{format} {kind}: t from .001 must exit 1\n" + testResult.Both);
+                Check(!LooksLikePasswordFailure(testResult.Both), $"{format} {kind}: t must not report a password failure\n" + testResult.Both);
+
+                var outDir = Path.Combine(caseDir, "fresh-out");
+                var extractResult = RunCli("x", caseFirst, "-o", outDir, "--lang", "en");
+                Equal(1, extractResult.ExitCode, $"{format} {kind}: x from .001 must exit 1\n" + extractResult.Both);
+                Check(!LooksLikePasswordFailure(extractResult.Both), $"{format} {kind}: x must not report a password failure\n" + extractResult.Both);
+                Check(!Directory.Exists(outDir) || !Directory.EnumerateFileSystemEntries(outDir).Any(),
+                    $"{format} {kind}: failed extraction must leave zero files in the fresh target");
+                foreach (var pattern in new[] { ".hz-tmp-*", ".hz-lock-*", ".hz-vol-*", "hz-ext-*.tmp" })
+                {
+                    Check(!Directory.EnumerateFiles(caseDir, pattern, SearchOption.AllDirectories).Any(),
+                        $"{format} {kind}: staging residue '{pattern}' must be absent");
+                }
+            }
+        }
+    }
+
+    private static bool LooksLikePasswordFailure(string text)
+        => text.Contains("password", StringComparison.OrdinalIgnoreCase) ||
+           text.Contains("密码", StringComparison.Ordinal);
 
     private static void CheckExtractDirectoryClean(string directory, params string[] expectedFiles)
     {
