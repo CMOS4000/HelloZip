@@ -1,5 +1,41 @@
 # 更新日志 / Changelog
 
+## 0.2.1 (未发布 / Unreleased)
+
+> **版本未提升**：`Directory.Build.props` 与发布身份仍为 `0.2.0` / `0.2.0.0`；本区记录 `dev/v0.2.1` 开发线（当前 `work/r6-stability`）在 `main@7cf845c` 之后累积的未发布成果，**未合并 `main`、未打 Tag、未发布**。R6 收口后在提交文档的同一干净 HEAD 依次执行门禁：五套件 **399 passed / 0 failed**（Engine 176 / Core 66 / App 112 / CLI 36 / ShellExtension 9），Stress **8/8**，离线 NightSummary **83 passed / 0 failed**；明细与原始 SHA-256 见 `night_reports/R6/`。
+
+### 已修复（R6-D0–D5 与 S01–S14 实测缺陷）
+
+**中文**
+- **安装与脚本安全**：`Test-InstallFlow.ps1` 仅清理本轮确认安装的对象，预检拒绝已有安装、归属不明、失败残留或 `-KeepInstalled` 时不再误卸载并保留原安装；新增离线替身回归。
+- **归档/引擎**：无扩展名缺尾 7z 真实分卷不再误入无签名 `brotli` 流解码而伪造成功，已知归档魔数在流解码回退前被拦截；目录子项复用与根一致的可还原名称校验（不再静默跳过不支持项）；重写归档前校验暂存产物非零（合法空 ZIP/7z 与零字节失败区分，失败保留原件）；夜间 `FUZZ_RESULT` 逐行汇总（修复只算首行少计）且仅清理本次自建默认目录。
+- **App 契约**：`App --paths-file` 改为单句柄有界 32 MiB 严格 UTF-8（仅剥离 UTF-8 BOM，拒绝 UTF-16/32 与非法字节）；覆盖当前归档后仅在成功新建时以 `codePage=0` 重开，失败/取消保留原编码；密码显示/隐藏仅在原编辑器持焦时转移焦点，隐藏清空明文框；主窗非 SelfTest 弹窗/提示/进度与原生选择器统一走 `DialogOwner`，最小化退出不覆盖已保存位置；设置页四个浏览按钮改为可区分本地化名称，关键输入/组合按钮补键盘焦点样式，修补解压目标浏览名称。
+- **CLI/统计**：`formats --json` 顶层补 `schemaVersion: 1`；`--files-from` 单句柄有界 32 MiB 严格 UTF-8 读取（错误退出 2、不建包、用户清单保留）；夜间汇总阶段白名单/去重/缺项统一为大小写敏感（ordinal），同名大小写变体按先后顺序均不重计、不误报通过。
+
+**English**
+- **Installer and script safety**: `Test-InstallFlow.ps1` now cleans up only installations confirmed by the current run; preflight refusal, unclear ownership, failed-install leftovers and `-KeepInstalled` never trigger an unintended uninstall, with new offline stub regressions.
+- **Archive/engine**: extensionless truncated 7z volume sets no longer fall back to signature-less `brotli` decoding and fake success; known archive magic is rejected before stream-decoder fallback. Directory children reuse the same reversible name validation as roots (unsupported names fail instead of being skipped). Archive rewrites validate the staged output as non-empty (legal empty ZIP/7z differentiated from zero-byte failure, originals preserved on failure). Night fuzz sums every `FUZZ_RESULT` line (fixing first-line-only undercounting) and cleans only default directories created by the current run.
+- **App/contracts**: `App --paths-file` uses one bounded 32 MiB handle with strict UTF-8 (only UTF-8 BOM stripped; UTF-16/32 and invalid bytes rejected). Overwriting the open archive resets to automatic encoding only after a successful new archive; failure/cancel keep the prior encoding. Password reveal transfers focus only when the original editor held focus and hiding clears the plaintext box. All non-SelfTest main-window dialogs/prompts/progress windows/native pickers use `DialogOwner`; minimized exit preserves the saved placement. Settings browse buttons have distinct localized names, key inputs/combined buttons expose keyboard focus styling, and the extract destination browse button has a specific name.
+- **CLI/statistics**: `formats --json` adds top-level `schemaVersion: 1`; `--files-from` uses one bounded 32 MiB handle with strict UTF-8 decoding (errors exit 2, no archive, user lists retained). Night summary phase whitelist/dedup/missing checks are uniformly ordinal case-sensitive, so same-name case variants are neither double-counted nor falsely green in either order.
+
+### 已有覆盖（复核无产品缺陷，仅补回归）
+
+**中文**
+- S02 归档重写失败保留原件与合法空归档、S03 CLI 覆盖解压失败/取消/重试保留原目标且无暂存、S05 配置多编码/重复键/保存失败保留原字节、S06 归档打开失败与迟到切换状态、S07 主窗 `ExecuteSafeAsync` 错误/取消/重试、S08 分别压缩部分成功与删源/编码决策、S09 传统 ZIP 编码列表/落盘/选中解压/重开：均通过新增或既有无头用例确认，未改动产品源码。
+
+**English**
+- S02 rewrite failure/empty archive preservation, S03 CLI overwrite failure/cancel/retry target preservation, S05 multi-encoding/profile failure byte preservation, S06 archive open failure and late switch state, S07 `ExecuteSafeAsync` error/cancel/retry, S08 individual compression partial success/delete-source/encoding decisions, S09 legacy ZIP encoding list/extract/reopen: verified by existing or added headless regressions with no product code changes.
+
+### 未发布开发线前序实现（`main..dev/v0.2.1` 已包含）
+
+- 传统非 UTF-8 ZIP 文件名编码（A1，ABI 3 保持）、`SetSize/Seek` 写预算计费（A5）、CLI 参数/退出码/取消统一与 JSON/路径清单（B1–B5）、窗口 DIP 位置/尺寸/最大化持久化与多屏弹窗归属基础（D1/D2）、英文文案润色（D4）、主要 P0 测试盲区（E1，Worker 强杀、真实分卷、profile 8 MiB 上限、NUL/特殊密码、协议解析）、零新依赖夜间 Fuzz 初始模式（E2 实际 3 runner / 5 阶段）及柱状菜单模板修复；完整提交见 `main..HEAD`。
+
+### 待确认 / 未完成（不作为已发布能力）
+
+- **真实 GUI / 设备**：D0 便携只读横幅按钮视觉、D3 覆盖归档后编码恢复真实窗口、S11 密码显示焦点真实交互、S12 屏幕阅读器实际播报与可见焦点渲染、S13 混合 DPI/负坐标多屏/真实拔屏/最大化标题栏还原，均只有无头或纯函数证据，待前台/真机复现；S01 安装清理只跑离线替身，未运行真实安装/卸载。
+- **范围待确认**：D3 其余无障碍项（Slider、设置导航、其余列表行/表单标签等）、D1 存储口径为 DIP 而非路线图原写物理像素、E2 的 FZ-03/FZ-07 与 5 分钟夜间档、E1 逐编号对账；A2/A3 未实现、A4 持续跟踪；C1/C3/C4 位于独立分支 `chore/ci-and-pkg-managers` 未合并，C2 Setup 自定义目录未实现；v0.3.0 深色模式 Phase 0–2 未实施（草案仅保存于 `night_reports/R6/preserve/Palette.Dark.xaml`）。
+- **门禁口径**：本轮 `Verify-HelloZip.ps1 -Clean -SkipWpfSmoke` 明确跳过可见 WPF smoke（任务卡要求），不启动夜间扫描；无 Runner/Worker 残留与测试临时目录残留，Engine 条件跳过以最终验证日志为准。
+
 ## 0.2.0 (2026-12-28)
 
 > 发布产物：`artifacts\package\HelloZip-0.2.0-x64-portable.zip`、`HelloZip-0.2.0-x64.msi`、`HelloZip-0.2.0-x64-setup.exe`、`HelloZip-0.2.0-x64-selfcontained.msi`、`HelloZip-0.2.0-x64-selfcontained-setup.exe`、两个安装清单、`SHA256SUMS.txt`、`SIGNING.txt`（默认未签名披露）。本次版本的发布验收记录见 [docs/RELEASE_RECORD_0.2.0.md](docs/RELEASE_RECORD_0.2.0.md)，打包/可复现核验与人工 VM 验收清单分别见 `night_reports/v0.2.0_packaging_and_repro.md` 与 `night_reports/v0.2.0_vm_checklist.md`。
