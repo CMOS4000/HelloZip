@@ -58,6 +58,13 @@ public static class DiagnosticsReport
         @"(?i)(?<prefix>(?<!\S)(?:--password|-p|/p)(?:\s*=\s*|\s+))(?<value>""(?:""""|\\.|`[\s\S]|[^""\\`])*""|'(?:''|[^'])*'|""[^\r\n]*|'[^\r\n]*|[^\s""']+)",
         RegexOptions.Compiled);
 
+    // Glued short option: -psecret (the value follows -p directly, without a space or '=').
+    // The first value character excludes '=' and whitespace/quotes so the spaced and
+    // equal forms above keep their own masked shape and a second pass stays idempotent.
+    private static readonly Regex GluedPasswordSwitch = new(
+        @"(?i)(?<![A-Za-z0-9_-])(?<prefix>-p)(?<value>[^\s=""'][^\s""']*)",
+        RegexOptions.Compiled);
+
     private static string MaskValue(Match match)
     {
         var prefix = match.Groups["prefix"].Value;
@@ -88,6 +95,37 @@ public static class DiagnosticsReport
     }
 
     /// <summary>
+    /// Asynchronous, cancellable variant of <see cref="ComputeSha256"/> for UI callers.
+    /// Cancellation is propagated as <see cref="OperationCanceledException"/>; all other
+    /// failures (missing/unreadable file) return null exactly like the synchronous API.
+    /// </summary>
+    public static async ValueTask<string?> ComputeSha256Async(
+        string? path, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!File.Exists(path))
+                return null;
+            await using var stream = new FileStream(
+                path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                bufferSize: 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            var digest = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
+            return Convert.ToHexString(digest).ToLowerInvariant();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Removes password/token values (for example <c>HZ_PASSWORD=...</c>, <c>token: ...</c>,
     /// <c>-p secret</c>, JSON <c>"password":"..."</c> and quoted <c>--password="a b"</c>)
     /// and optionally rewrites a user profile path to <c>%USERPROFILE%</c>.
@@ -98,6 +136,7 @@ public static class DiagnosticsReport
             return string.Empty;
         var result = SecretAssignment.Replace(text, MaskValue);
         result = PasswordSwitch.Replace(result, MaskValue);
+        result = GluedPasswordSwitch.Replace(result, match => match.Groups["prefix"].Value + "***");
         if (!string.IsNullOrWhiteSpace(userProfilePath))
         {
             var trimmed = userProfilePath.TrimEnd('\\', '/');

@@ -131,7 +131,7 @@ public static class OutputPathSafety
                 {
                     return LocalizationService.F(
                         "Create.ErrOutputInsideDeleted",
-                        "已勾选“压缩后删除原文件”，但输出文件位于将被删除的源文件夹内：\n{0}\n请更改输出位置，或取消勾选“压缩后删除原文件”。",
+                        "已勾选“压缩后删除源文件”，但输出文件位于将被删除的源文件夹内：\n{0}\n请更改输出位置，或取消勾选“压缩后删除源文件”。",
                         output);
                 }
             }

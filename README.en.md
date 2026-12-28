@@ -16,19 +16,19 @@ HelloZip is a desktop archive manager for Windows 10/11 (x64). It combines **7-Z
 </p>
 <p align="center"><sub>Main window · local files, archives, and common actions in one place</sub></p>
 
-> **Version note:** The current version is `0.1.4`. Prebuilt packages are published on [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest); the current release is **unsigned with `SHA256SUMS.txt` hash disclosure** (see [Verifying release artifacts (SHA-256)](#verifying-release-artifacts-sha-256)). Full changes are in [CHANGELOG.md](CHANGELOG.md); release steps and the roadmap are in [docs/RELEASING.md](docs/RELEASING.md) and [docs/ARCHITECTURE_ROADMAP.md](docs/ARCHITECTURE_ROADMAP.md).
+> **Version note:** The current version is `0.2.0`. Prebuilt packages are published on [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest); the current release is **unsigned with `SHA256SUMS.txt` hash disclosure** (see [Verifying release artifacts (SHA-256)](#verifying-release-artifacts-sha-256)). Full changes are in [CHANGELOG.md](CHANGELOG.md); release steps and the roadmap are in [docs/RELEASING.md](docs/RELEASING.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ---
 
 ## Highlights
 
-- **Two engines, broad format coverage**: official **7-Zip 26.06** handles standard formats and CAB/LZX cases; **7-Zip ZS 26.05 · v1.5.7 R1** adds Zstd, Brotli, LZ4, LZ5, Lizard and other codecs. In total: **65 formats / 36 codecs**.
+- **Two engines, broad format coverage**: official **7-Zip 26.06** handles standard formats and exclusively owns every LZX-capable format (CAB, CHM, HXS/LIT, WIM/SWM/ESD/PPKG, etc.); **7-Zip ZS 26.05 · v1.5.7 R1** adds Zstd, Brotli, LZ4, LZ5, Lizard and other codecs and never decodes LZX. In total: **65 formats / 36 codecs**.
 - **Process isolation**: the GUI and CLI invoke native engines through a separate `HelloZip.Worker.exe` (named pipe + Job Object limits). A malicious archive or native failure does not take down the main UI process directly.
 - **Clean WPF experience**: card-based settings with immediate effect, Chinese/English UI, 29 archive-type icons, custom fonts and a CJK fallback chain.
 - **Everyday tools**: Smart Extract policies, DPAPI-protected password book, SFX creation (official `7z.sfx` / `7zCon.sfx` stubs bundled), split volumes and merging, safe TAR symbolic/hard link extraction, multi-algorithm hashing (CRC32 / CRC64 / SHA-1 / SHA-256 / BLAKE3 / xxHash64; single-pass parallel computation with progress on large files), Zone.Identifier propagation, and virtual drag-out extraction.
 - **Portable and installed forms**: MSI / Setup EXE installs per-user (default `%LOCALAPPDATA%\Programs\HelloZip`, no administrator rights), plus a self-contained variant bundling the .NET 10 Desktop Runtime; the portable ZIP contains `portable.mode` and keeps settings/password book in `data\profile.json` without touching the registry.
 - **`hz.exe` command line**: zero WPF dependencies; list, test, extract, create/append, delete/rename archive entries by index, combine split volumes, hash, and query formats with consistent exit codes; supports `--quiet`, `--progress`, and `--lang zh|en`.
-- **Verifiable builds**: one `tools\Verify-HelloZip.ps1 -Clean` run performs the full build, script checks, 317 automated test executions (251 test cases), and an isolated WPF self-test; 504 mutated archives per fuzz mode (`t`/`l`/`x`) report 0 anomalies.
+- **Verifiable builds**: one `tools\Verify-HelloZip.ps1 -Clean` run performs the full build, script checks, 367 automated tests passing (Engine 168 / Core 62 / App 101 / CLI 27 / ShellExtension 9), and an isolated WPF self-test; 504 mutated archives per fuzz mode (`t`/`l`/`x`) report 0 anomalies.
 
 ---
 
@@ -78,7 +78,7 @@ HelloZip treats untrusted archives and local concurrent operations as hostile un
 - **Durability**: archive creation/update, split volumes, SFX, and merging flush to disk before publishing; extracted small files are no longer flushed one by one (a file extracted just before power loss may not be fully written; re-extracting restores it).
 - **Source deletion recycles by default**: sources go to the Windows Recycle Bin; permanent deletion requires turning the option off and confirming again; appending never deletes sources.
 - **Passwords and privacy**: password book protected with Windows DPAPI (CurrentUser); password fields stay masked; portable mode writes no registry values; single-instance forwarding verifies the pipe server belongs to the current user SID.
-- **Integrity and build verification**: the native loader pins SHA-256 hashes of both 7z backend DLLs; `Verify-HelloZip.ps1` checks PE x64 headers, payload allow-lists, the WPF self-test, and MSI/Burn packaging consistency; managed projects enable `Deterministic=true` and analyzers, native code uses `/Brepro`.
+- **Integrity and build verification**: the native loader pins SHA-256 hashes of both 7z backend DLLs; `Verify-HelloZip.ps1` checks PE x64 headers, payload allow-lists, the WPF self-test, and MSI/Burn packaging consistency; managed projects enable `Deterministic=true`, `ContinuousIntegrationBuild=true`, `PathMap` and analyzers (Release embeds no PDB path), and native code uses `/Brepro` plus `/PDBALTPATH:%_PDB%` for reproducible builds across checkout paths.
 
 See [Security notes](#security-notes), [CHANGELOG.md](CHANGELOG.md), and [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md) for boundary details.
 
@@ -86,7 +86,7 @@ See [Security notes](#security-notes), [CHANGELOG.md](CHANGELOG.md), and [docs/S
 
 ## Building from source
 
-Prebuilt packages are available on [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest) (currently `v0.1.4`, unsigned, with SHA-256 verification steps in the release notes); you can also build locally:
+Prebuilt packages are available on [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest) (currently `v0.2.0`, unsigned, with SHA-256 verification steps in the release notes); you can also build locally:
 
 - Windows 10/11 x64 (Windows PowerShell 5.1 or PowerShell 7)
 - .NET SDK `11.0.101` (pinned by `global.json`; the project targets `net10.0-windows` and needs the .NET 10 Desktop Runtime to run)
@@ -120,18 +120,18 @@ After packaging, `artifacts\package\` contains:
 
 | Artifact | Purpose |
 |---|---|
-| `HelloZip-0.1.4-x64-portable.zip` | Extract and run; settings/password book live in `data\profile.json` beside the app |
-| `HelloZip-0.1.4-x64.msi`, `HelloZip-0.1.4-x64-setup.exe` | Per-user installer (requires .NET 10 Desktop Runtime x64) and its Burn bootstrapper |
-| `HelloZip-0.1.4-x64-selfcontained.msi`, `HelloZip-0.1.4-x64-selfcontained-setup.exe` | Self-contained installer bundling .NET 10 and its Bootstrapper |
-| `HelloZip-0.1.4-x64-manifest.txt`, `HelloZip-0.1.4-x64-selfcontained-manifest.txt` | Payload manifests for both installer variants (SHA-256 per file) |
+| `HelloZip-0.2.0-x64-portable.zip` | Extract and run; settings/password book live in `data\profile.json` beside the app |
+| `HelloZip-0.2.0-x64.msi`, `HelloZip-0.2.0-x64-setup.exe` | Per-user installer (requires .NET 10 Desktop Runtime x64) and its Burn bootstrapper |
+| `HelloZip-0.2.0-x64-selfcontained.msi`, `HelloZip-0.2.0-x64-selfcontained-setup.exe` | Self-contained installer bundling .NET 10 and its Bootstrapper |
+| `HelloZip-0.2.0-x64-manifest.txt`, `HelloZip-0.2.0-x64-selfcontained-manifest.txt` | Payload manifests for both installer variants (SHA-256 per file) |
 | `SHA256SUMS.txt` / `SIGNING.txt` / `*.sha256` | Checksum summary, signing disclosure, and per-artifact checksums |
 
 The installer defaults to `%LOCALAPPDATA%\Programs\HelloZip` and needs no administrator rights; silent install example:
 
 ```powershell
-msiexec /i HelloZip-0.1.4-x64.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
+msiexec /i HelloZip-0.2.0-x64.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
 # On machines without the .NET 10 Desktop Runtime, use the self-contained installer instead:
-msiexec /i HelloZip-0.1.4-x64-selfcontained.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
+msiexec /i HelloZip-0.2.0-x64-selfcontained.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
 ```
 
 ### Verifying release artifacts (SHA-256)
@@ -140,10 +140,10 @@ Current releases are **unsigned builds** (`SIGNING.txt` states `UNSIGNED`), so W
 
 ```powershell
 # Print the SHA-256 of one downloaded file
-Get-FileHash .\HelloZip-0.1.4-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\HelloZip-0.2.0-x64-setup.exe -Algorithm SHA256
 
 # Or with certutil
-certutil -hashfile .\HelloZip-0.1.4-x64-setup.exe SHA256
+certutil -hashfile .\HelloZip-0.2.0-x64-setup.exe SHA256
 
 # Check all 7 entries of SHA256SUMS.txt at once (place it next to the downloads)
 Get-Content .\SHA256SUMS.txt | ForEach-Object {
@@ -186,13 +186,13 @@ Exit codes: `0` success, `1` operation/check failure, `2` invalid arguments, `3`
 
 ## Quality verification
 
-- **Automated tests**: `tools\Verify-HelloZip.ps1 -Clean` is green — Engine 148 (in-process + worker) / Core 61 / App 78 / CLI 22 / ShellExtension 8 = **317 passed / 0 failed (251 test cases)**, 0 warnings / 0 errors, WPF self-test `status=OK` (65 formats / 36 codecs).
+- **Automated tests**: `tools\Verify-HelloZip.ps1 -Clean` is green — Engine 168 (in-process + worker) / Core 62 / App 101 / CLI 27 / ShellExtension 9 = **367 passed / 0 failed**, 0 warnings / 0 errors, WPF self-test `status=OK` (65 formats / 36 codecs).
 - **Install flow**: `tools\Test-InstallFlow.ps1` on an uninstalled machine completes both variants' MSI/Burn install → same-version reinstall → uninstall with **460 checks PASS**.
 - **Fuzz testing**: `python tools\fuzz_archives.py --mode t|l|x` runs 504 mutated archives per mode with `anomalies=0`; knobs include `HZ_FUZZ_PER_SEED`, `HZ_FUZZ_SEED`, `HZ_FUZZ_PASSWORD`, `HZ_FUZZ_TIMEOUT`; the temp root is cleaned automatically (`HZ_FUZZ_KEEP=1` keeps it for debugging).
 - **Static analysis and reproducibility**: shipped projects enable .NET analyzers (`latest-recommended` + CA2000/CA2213/CA1001/CA5392) with 0 warnings; native Engine/ShellExtension MSVC `/analyze` reports 0 warnings — see [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md); performance baselines are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 - **CI**: `.github/workflows/verify.yml` runs `verify` (`Verify -Clean -SkipWpfSmoke`), `package` (real packaging plus `Payload.wxi` re-check), and daily `nightly` (WPF self-test plus extended fuzz) on `windows-latest`; Actions are pinned to commit SHAs and `.github/dependabot.yml` checks weekly. `verify` and `package` have passed on a hosted runner (2026-12-27, run `52082836048`).
 
-Historical audit, remediation, and itemized verification records live in [CHANGELOG.md](CHANGELOG.md) and the reports under `docs/`.
+Historical audit, remediation, and itemized verification records live in [CHANGELOG.md](CHANGELOG.md) and the reports under `docs/archive/`.
 
 ---
 
@@ -203,7 +203,7 @@ HelloZip/
 ├─ Directory.Build.props             # Shared version and compiler settings
 ├─ HelloZip.slnx                     # Solution file
 ├─ build/                            # Shared MSBuild assets and targets
-├─ docs/                             # Release process, acceptance/audit records, roadmap, performance and UI design
+├─ docs/                             # Release process, acceptance, performance and UI design; archive/ holds historical audits and the old roadmap
 ├─ installer/                        # WiX v5 installer definitions
 ├─ native/x64/                       # Dual 7-Zip native backends and upstream notices
 ├─ third_party/                      # Third-party license texts
@@ -242,7 +242,7 @@ HelloZip/
 - **External editing**: external editors/viewers work on a temporary copy and do not write back into the archive.
 - **Desktop matrix**: context-menu visibility across more Windows versions/high DPI/multi-monitor setups and the installed GUI still need manual per-environment checks; App/Engine tests cover services, flow integration, and static contracts, not automated mouse/keyboard interaction.
 - **Third-party engines**: `7z.dll`/`7z-official.dll` are SHA-256 pinned and routed, not source/memory audited; ZS stays at 26.05 R1.
-- **Historical docs**: `docs/` keeps multiple audit/remediation snapshots whose figures and hashes correspond to those points in time; the current state is defined by this README and [CHANGELOG.md](CHANGELOG.md).
+- **Historical docs**: `docs/archive/` keeps multiple audit/remediation snapshots whose figures and hashes correspond to those points in time; the current state is defined by this README and [CHANGELOG.md](CHANGELOG.md).
 
 ---
 

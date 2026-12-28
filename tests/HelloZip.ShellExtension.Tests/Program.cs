@@ -170,6 +170,7 @@ internal static class Program
             Run("Localized titles and icon visibility", () => LocalizedTitlesAndIconVisibility(getClassObject));
             Run("GetCommandString reports titles and validates ids", () => CommandString(getClassObject));
             Run("InvokeCommand rejects invalid ids", () => InvokeValidation(getClassObject));
+            Run("Large multi-selection hands paths through --paths-file", () => LargeSelectionPathsFileHandoff(getClassObject));
             Run("Empty selection and CMF_DEFAULTONLY insert nothing", () => EmptyAndDefaultOnly(getClassObject));
         }
         catch (Exception exception)
@@ -489,6 +490,135 @@ internal static class Program
         }
         finally
         {
+            try { Directory.Delete(isolatedRoot, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// SHELL-01/SHELL-03: a 300+ file selection parsed directly from DROPFILES exceeds the
+    /// 32,760-character inline command line. LaunchApp must write an hz-paths-*.lst UTF-8
+    /// handoff file (one verbatim path per line) and invoke HelloZip.exe with --paths-file.
+    /// A sibling copy of a fast-exiting system executable is used as a fake HelloZip.exe so
+    /// the test never launches the real app or leaves windows behind.
+    /// </summary>
+    private static void LargeSelectionPathsFileHandoff(DllGetClassObjectProc getClassObject)
+    {
+        var isolatedRoot = Path.Combine(Path.GetTempPath(), "HelloZip.ShellExt.Large." + Guid.NewGuid().ToString("N"));
+        var isolatedDir = Path.Combine(isolatedRoot, "flat");
+        var selectionDir = Path.Combine(isolatedRoot, "selection");
+        Directory.CreateDirectory(isolatedDir);
+        Directory.CreateDirectory(selectionDir);
+        var sourceDll = Path.Combine(_dllDirectory, "HelloZip.ShellExtension.dll");
+        var isolatedDll = Path.Combine(isolatedDir, "HelloZip.ShellExtension.dll");
+        File.Copy(sourceDll, isolatedDll);
+        File.Copy(Path.Combine(Environment.SystemDirectory, "where.exe"), Path.Combine(isolatedDir, "HelloZip.exe"));
+        var paths = new List<string>();
+        for (var i = 0; i < 320; i++)
+        {
+            var name = i switch
+            {
+                0 => "--leading-" + new string('a', 60) + ".txt",
+                1 => "中文路径 " + new string('b', 60) + ".txt",
+                2 => "spaces in name " + new string('c', 60) + ".txt",
+                _ => $"item-{i:D3}-" + new string('d', 70) + ".txt",
+            };
+            var full = Path.Combine(selectionDir, name);
+            File.WriteAllText(full, "fixture");
+            paths.Add(full);
+        }
+        Check(paths.Sum(p => p.Length + 3) > 30000,
+            "the fixture selection must exceed the inline command-line threshold");
+        var module = NativeLibrary.Load(isolatedDll);
+        try
+        {
+            var isolatedGetClassObject = Marshal.GetDelegateForFunctionPointer<DllGetClassObjectProc>(
+                NativeLibrary.GetExport(module, "DllGetClassObject"));
+            using (UseOptions(cascaded: false, mask: FlagAll, compressSingle: 0, hideIcons: 1, language: "zh-CN"))
+            {
+                // Small selection still uses the inline command line (no temp handoff file).
+                var beforeSmall = Directory.EnumerateFiles(Path.GetTempPath(), "hz-paths-*.lst")
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var smallData = CreateDataObject(paths[3]);
+                try
+                {
+                    using var smallSession = new HandlerSession(isolatedGetClassObject, smallData);
+                    var smallMenu = CreatePopupMenu();
+                    try
+                    {
+                        var smallQuery = smallSession.Query(smallMenu, 1, 1000, 0);
+                        Check(smallQuery >= 0 && (smallQuery & 0xFFFF) == 2,
+                            $"single txt should expose Compress+Hash, hr=0x{smallQuery:X8}");
+                        Equal(0, smallSession.InvokeOffset(0), "small selection launches inline");
+                    }
+                    finally
+                    {
+                        DestroyMenu(smallMenu);
+                    }
+                }
+                finally
+                {
+                    Marshal.Release(smallData);
+                }
+                Thread.Sleep(300);
+                Check(!Directory.EnumerateFiles(Path.GetTempPath(), "hz-paths-*.lst")
+                        .Any(path => !beforeSmall.Contains(path)),
+                    "small selection must not create a temp paths-file");
+
+                var beforeLarge = Directory.EnumerateFiles(Path.GetTempPath(), "hz-paths-*.lst")
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var largeData = CreateDataObject(paths.ToArray());
+                try
+                {
+                    using var largeSession = new HandlerSession(isolatedGetClassObject, largeData);
+                    var largeMenu = CreatePopupMenu();
+                    try
+                    {
+                        var largeQuery = largeSession.Query(largeMenu, 1, 1000, 0);
+                        Check(largeQuery >= 0 && (largeQuery & 0xFFFF) == 1,
+                            $"multi txt selection should expose only Compress, hr=0x{largeQuery:X8}, count={largeQuery & 0xFFFF}");
+                        Equal(0, largeSession.InvokeOffset(0),
+                            "oversized selection must launch via --paths-file instead of failing");
+                    }
+                    finally
+                    {
+                        DestroyMenu(largeMenu);
+                    }
+                }
+                finally
+                {
+                    Marshal.Release(largeData);
+                }
+
+                string? listFile = null;
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (DateTime.UtcNow < deadline && listFile is null)
+                {
+                    listFile = Directory.EnumerateFiles(Path.GetTempPath(), "hz-paths-*.lst")
+                        .FirstOrDefault(path => !beforeLarge.Contains(path));
+                    if (listFile is null)
+                        Thread.Sleep(20);
+                }
+                Check(listFile is not null, "oversized launch must create an hz-paths-*.lst handoff file");
+                try
+                {
+                    var isInsideTemp = string.Equals(
+                        Path.GetDirectoryName(listFile)!.TrimEnd('\\'),
+                        Path.GetTempPath().TrimEnd('\\'),
+                        StringComparison.OrdinalIgnoreCase);
+                    Check(isInsideTemp, "handoff path list must live directly in the user's temp directory");
+                    var listed = File.ReadAllLines(listFile!, new UTF8Encoding(false, true));
+                    Check(listed.SequenceEqual(paths),
+                        "handoff list must contain every selected path verbatim (including -- prefix, Unicode and spaces)");
+                }
+                finally
+                {
+                    try { File.Delete(listFile!); } catch { }
+                }
+            }
+        }
+        finally
+        {
+            NativeLibrary.Free(module);
             try { Directory.Delete(isolatedRoot, recursive: true); } catch { }
         }
     }

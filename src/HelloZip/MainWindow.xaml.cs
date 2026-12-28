@@ -124,7 +124,6 @@ public partial class MainWindow : Window, IDisposable
     private MenuItem? _moreSplitMenuItem;
     private MenuItem? _moreCombineMenuItem;
     private MenuItem? _moreShortcutsMenuItem;
-    private MenuItem? _moreOptionsMenuItem;
     private ContextMenu? _moreMenu;
     private string _currentDirectory = string.Empty;
     private string _sortKey = "Name";
@@ -163,6 +162,8 @@ public partial class MainWindow : Window, IDisposable
     private bool? _appliedShowRealIcons;
     private uint? _appliedFileSizeUnit;
     private string? _appliedLocale;
+    private PortableStorageResolution? _portableFallback;
+    private bool _portableFallbackDismissed;
 
     // A visible main window owns every dialog, including dialogs opened by an Explorer-
     // forwarded one-shot command. That keeps the main window disabled while the dialog is
@@ -258,7 +259,6 @@ public partial class MainWindow : Window, IDisposable
             "split" => _moreSplitMenuItem,
             "combine" => _moreCombineMenuItem,
             "shortcuts" => _moreShortcutsMenuItem,
-            "options" => _moreOptionsMenuItem,
             _ => null,
         };
     }
@@ -385,6 +385,9 @@ public partial class MainWindow : Window, IDisposable
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
+        // Keep the main window inside small/high-DPI work areas (e.g. 1366x768 at 150%) without
+        // changing its preferred size on normal displays; captures Min*/Max* after XAML load.
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         _session = session;
         _options = options;
         // --hash reads files directly in-process; skip session.GetEngine()'s worker warm-up so
@@ -392,11 +395,20 @@ public partial class MainWindow : Window, IDisposable
         _engine = engineOverride ?? (options.Command == CliCommand.Hash
             ? ArchiveEngineFactory.CreateDefaultLazy()
             : session.GetEngine());
-        MessageDialog.DiagnosticsProvider = () => DiagnosticsService.BuildReport(_session);
+        MessageDialog.DiagnosticsProvider = async ct =>
+            await DiagnosticsService.BuildReportAsync(_session, ct).ConfigureAwait(false);
         if (!options.IsHeadlessCommand)
             EnsureInteractiveUiInitialized();
         _session.SettingsChanged += Session_SettingsChanged;
+        // Initial keyboard focus belongs to the file list (not the first toolbar button), so
+        // keyboard and screen-reader users land on the content and F2/Delete/Enter work directly.
+        FocusManager.SetFocusedElement(this, FileList);
         Loaded += MainWindow_Loaded;
+        Loaded += (_, _) =>
+        {
+            if (!IsKeyboardFocusWithin)
+                FileList.Focus();
+        };
         Closed += (_, _) =>
         {
             _windowClosed = true;
@@ -579,6 +591,7 @@ public partial class MainWindow : Window, IDisposable
         ApplyLocalizedLabels();
         ApplyMenuMask();
         FitColumnsToViewport();
+        UpdateCommandAvailability();
         if ((iconsChanged || unitChanged || localeChanged) &&
             _engine is not null &&
             (_sessionController.Mode == ViewMode.Archive ? _sessionController.Archive is not null : Directory.Exists(_currentDirectory)))
@@ -654,10 +667,8 @@ public partial class MainWindow : Window, IDisposable
         menu.Items.Add(_moreCombineMenuItem);
         menu.Items.Add(new Separator());
         _moreShortcutsMenuItem = AddAction("shortcuts", "Main.MoreShortcuts", "快捷键帮助", MoreShortcuts_Click, "F1");
-        _moreOptionsMenuItem = AddAction("options", "Main.MoreOptions", "选项...", OptionsButton_Click);
-        // These two are always enabled; keep them out of the catalog-driven enable loop.
+        // Always enabled; keep it out of the catalog-driven enable loop.
         _moreItems.Remove("shortcuts");
-        _moreItems.Remove("options");
         _moreMenu = menu;
         MoreButton.ContextMenu = menu;
     }
@@ -801,6 +812,12 @@ public partial class MainWindow : Window, IDisposable
         }
         MessageDialog.Error(DialogOwner, message, title);
     }
+
+    private void ShowSettingsSaveFailed()
+        => MessageDialog.Error(
+            DialogOwner,
+            LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"),
+            LocalizationService.T("Settings.Title", "设置"));
 
     private FileSystemListOptions CaptureFileSystemListOptions()
         => new(
@@ -1311,18 +1328,14 @@ public partial class MainWindow : Window, IDisposable
             _savedModifiedWidth = column.Width;
         else if (column != TypeColumn)
             return;
-        _session.Settings.ColumnNameWidth = (uint)Math.Clamp(Math.Round(_savedNameWidth), 120.0, 2400.0);
-        _session.Settings.ColumnSizeWidth = (uint)Math.Clamp(Math.Round(_savedSizeWidth), 72.0, 800.0);
-        _session.Settings.ColumnModifiedWidth = (uint)Math.Clamp(Math.Round(_savedModifiedWidth), 100.0, 800.0);
+        var updated = _session.Settings.Clone();
+        updated.ColumnNameWidth = (uint)Math.Clamp(Math.Round(_savedNameWidth), 120.0, 2400.0);
+        updated.ColumnSizeWidth = (uint)Math.Clamp(Math.Round(_savedSizeWidth), 72.0, 800.0);
+        updated.ColumnModifiedWidth = (uint)Math.Clamp(Math.Round(_savedModifiedWidth), 100.0, 800.0);
         // Persist through the single settings entry point so a read-only profile reports
         // the same failure as every other option instead of failing silently.
-        if (!_session.PersistSettings(_session.Settings))
-        {
-            MessageDialog.Error(
-                this,
-                LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"),
-                LocalizationService.T("Settings.Title", "选项"));
-        }
+        if (!_session.PersistSettings(updated))
+            ShowSettingsSaveFailed();
     }
 
     private void SetDisplayMode(ListDisplayMode mode)
@@ -1379,24 +1392,46 @@ public partial class MainWindow : Window, IDisposable
         var typeToggle = new MenuItem { Header = LocalizationService.T("Main.ShowTypeColumn", "显示“类型”列"), IsCheckable = true, IsChecked = _showTypeColumn };
         typeToggle.Click += (_, _) =>
         {
-            _showTypeColumn = !_showTypeColumn;
-            _session.Settings.ShowTypeColumn = _showTypeColumn;
-            _session.PersistSettings(_session.Settings);
-            FitColumnsToViewport();
+            if (!TrySetShowTypeColumn(!_showTypeColumn))
+                typeToggle.IsChecked = _showTypeColumn;
         };
         menu.Items.Add(typeToggle);
         var realIconToggle = new MenuItem { Header = LocalizationService.T("Main.ShowRealIcons", "显示真实文件图标"), IsCheckable = true, IsChecked = _showRealIcons };
         realIconToggle.Click += (_, _) =>
         {
-            _showRealIcons = !_showRealIcons;
-            _session.Settings.ShowRealFileIcons = _showRealIcons;
-            _session.PersistSettings(_session.Settings);
-            ApplySettingsToUi();
+            if (!TrySetShowRealIcons(!_showRealIcons))
+                realIconToggle.IsChecked = _showRealIcons;
         };
         menu.Items.Add(realIconToggle);
         menu.PlacementTarget = ColumnLayoutButton;
         menu.Placement = PlacementMode.Bottom;
         menu.IsOpen = true;
+    }
+
+    private bool TrySetShowTypeColumn(bool value)
+    {
+        var updated = _session.Settings.Clone();
+        updated.ShowTypeColumn = value;
+        if (!_session.PersistSettings(updated))
+        {
+            ShowSettingsSaveFailed();
+            return false;
+        }
+        _showTypeColumn = _session.Settings.ShowTypeColumn;
+        return true;
+    }
+
+    private bool TrySetShowRealIcons(bool value)
+    {
+        var updated = _session.Settings.Clone();
+        updated.ShowRealFileIcons = value;
+        if (!_session.PersistSettings(updated))
+        {
+            ShowSettingsSaveFailed();
+            return false;
+        }
+        _showRealIcons = _session.Settings.ShowRealFileIcons;
+        return true;
     }
 
     private void ApplySort()
@@ -2168,7 +2203,7 @@ public partial class MainWindow : Window, IDisposable
         }
         else
         {
-            MessageDialog.Info(this, LocalizationService.T("Msg.DragAppendUnsupported", "当前压缩包不支持直接追加（仅 7z/zip 支持；分卷、SFX 或只读归档不可修改），或可拖入另一个压缩包切换查看。"), "HelloZip");
+            MessageDialog.Info(this, LocalizationService.T("Msg.DragAppendUnsupported", "当前压缩包不支持直接追加（仅 7z/zip 支持；分卷、SFX 或只读压缩包不可修改），或可拖入另一个压缩包切换查看。"), "HelloZip");
         }
     }
 

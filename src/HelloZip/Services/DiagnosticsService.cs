@@ -48,13 +48,50 @@ internal static class DiagnosticsService
         }
     }
 
+    private sealed record ReportState(
+        string ZsPath,
+        string OfficialPath,
+        int WorkerRestarts,
+        int WorkerProcessId,
+        string? WorkerStderrTail,
+        int? LastHResult,
+        string? LastMessage,
+        string ConfigLocation,
+        string LogDirectory,
+        string Version,
+        int AbiVersion,
+        string Runtime,
+        string OperatingSystem);
+
     public static string BuildReport(AppSession session)
+    {
+        var state = CaptureReportState(session);
+        var zsSha = DiagnosticsReport.ComputeSha256(state.ZsPath);
+        var officialSha = DiagnosticsReport.ComputeSha256(state.OfficialPath);
+        return DiagnosticsReport.Build(CreateSnapshot(state, zsSha, officialSha));
+    }
+
+    public static async Task<string> BuildReportAsync(
+        AppSession session, CancellationToken cancellationToken = default)
+    {
+        // Capture every session/worker/error field on the calling thread before hashing, so the
+        // background work only touches immutable values even if the session is disposed meanwhile.
+        var state = CaptureReportState(session);
+        cancellationToken.ThrowIfCancellationRequested();
+        return await Task.Run(async () =>
+        {
+            var zsSha = await DiagnosticsReport.ComputeSha256Async(state.ZsPath, cancellationToken).ConfigureAwait(false);
+            var officialSha = await DiagnosticsReport.ComputeSha256Async(state.OfficialPath, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            return DiagnosticsReport.Build(CreateSnapshot(state, zsSha, officialSha));
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static ReportState CaptureReportState(AppSession session)
     {
         var engine = session.CurrentEngine;
         var zsPath = engine?.BackendPath ?? session.EnginePath;
         var officialPath = engine?.OfficialBackendPath ?? session.OfficialEnginePath;
-        var zsSha = DiagnosticsReport.ComputeSha256(zsPath);
-        var officialSha = DiagnosticsReport.ComputeSha256(officialPath);
         var restarts = 0;
         var workerPid = 0;
         string? stderr = null;
@@ -72,32 +109,47 @@ internal static class DiagnosticsService
             message = _lastMessage;
         }
         var version = typeof(AppSession).Assembly.GetName().Version?.ToString(3) ?? "unknown";
-        var snapshot = new DiagnosticsSnapshot
+        return new ReportState(
+            zsPath,
+            officialPath,
+            restarts,
+            workerPid,
+            stderr,
+            hresult,
+            message,
+            DescribeConfig(session.Backend),
+            DescribeLogDirectory(session.Backend),
+            version,
+            (int)Engine.SupportedAbiVersion,
+            RuntimeInformation.FrameworkDescription,
+            RuntimeInformation.OSDescription);
+    }
+
+    private static DiagnosticsSnapshot CreateSnapshot(ReportState state, string? zsSha, string? officialSha) =>
+        new()
         {
-            Version = version,
-            AbiVersion = (int)Engine.SupportedAbiVersion,
-            Runtime = RuntimeInformation.FrameworkDescription,
-            OperatingSystem = RuntimeInformation.OSDescription,
-            ZsBackendPath = zsPath,
+            Version = state.Version,
+            AbiVersion = state.AbiVersion,
+            Runtime = state.Runtime,
+            OperatingSystem = state.OperatingSystem,
+            ZsBackendPath = state.ZsPath,
             ZsBackendSha256 = zsSha ?? "(missing)",
             ZsBackendMatchesPin = zsSha is null
                 ? null
                 : string.Equals(zsSha, DiagnosticsReport.PinnedZsBackendSha256, StringComparison.OrdinalIgnoreCase),
-            OfficialBackendPath = officialPath,
+            OfficialBackendPath = state.OfficialPath,
             OfficialBackendSha256 = officialSha ?? "(missing)",
             OfficialBackendMatchesPin = officialSha is null
                 ? null
                 : string.Equals(officialSha, DiagnosticsReport.PinnedOfficialBackendSha256, StringComparison.OrdinalIgnoreCase),
-            ConfigLocation = DescribeConfig(session.Backend),
-            LogDirectory = DescribeLogDirectory(session.Backend),
-            WorkerRestartCount = restarts,
-            WorkerProcessId = workerPid,
-            LastErrorHResult = hresult,
-            LastErrorMessage = message,
-            WorkerStderrTail = stderr,
+            ConfigLocation = state.ConfigLocation,
+            LogDirectory = state.LogDirectory,
+            WorkerRestartCount = state.WorkerRestarts,
+            WorkerProcessId = state.WorkerProcessId,
+            LastErrorHResult = state.LastHResult,
+            LastErrorMessage = state.LastMessage,
+            WorkerStderrTail = state.WorkerStderrTail,
         };
-        return DiagnosticsReport.Build(snapshot);
-    }
 
     public static bool TryCopy(string text)
     {

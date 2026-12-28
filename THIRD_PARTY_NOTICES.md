@@ -15,7 +15,7 @@
   - SHA-256: `500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e`
   - Version metadata: `26.06`
 - Signature status: the downloaded MSI and extracted DLL carried no Authenticode signature observable by `Get-AuthenticodeSignature` (`NotSigned`) on the build machine. The binary is trusted only through the official 7-zip.org download link and the pinned SHA-256; the installer was extracted administratively (`msiexec /a`) and never executed.
-- Coverage: mandatory official backend for CAB/LZX and standard formats; it is never used for the ZS-only codecs. HelloZip loads it dynamically and does not statically link 7-Zip.
+- Coverage: mandatory official backend for standard formats and every LZX-capable format (CAB, CHM, HXS/LIT, WIM/SWM/ESD/PPKG); it is never used for the ZS-only codecs. HelloZip loads it dynamically and does not statically link 7-Zip.
 - Bundled bare SFX stubs (official `7z2606-x64.exe`, GitHub Release `26.06` asset, SHA-256 `9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec`, matches the GitHub release asset digest; installer never executed):
   - [`native/x64/7z.sfx`](native/x64/7z.sfx) — 214,016 bytes, SHA-256 `73af2700392aa92bc9342ae63844dfeed157d8d68bd356326a9bddb5e9e312d7`
   - [`native/x64/7zCon.sfx`](native/x64/7zCon.sfx) — 193,024 bytes, SHA-256 `0aee2fc9478ca520068fc758d6b21854fd9993034a045364a8991e068080706c`
@@ -42,7 +42,7 @@ Release packages include the corresponding copies under `licenses/7z-LICENSE-off
   - Version metadata: `26.05 ZS v1.5.7 R1`
 - The installer was never executed. `7z.dll` and the upstream notices were extracted from it with a file-archiving tool into the new project only.
 
-> **Security note:** `7z.dll` 26.05 R1 仍按原校验值保留。上游 7-Zip 在 26.06 修复了 [CVE-2026-125742](https://www.cve.org/CVERecord?id=CVE-2026-125742)（影响 7-Zip 26.06 之前的 CAB/LZX 解码器，属堆越界写高危漏洞；更新记录见 <https://www.7-zip.org/history.txt>）。HelloZip 当前 0.1.x 起将 `.cab` 扩展名或 `MSCF` 魔数识别的归档**只交给官方 26.06 后端**，且禁止降级到 ZS；两份 DLL 均为必需，缺少或校验失败的官方后端会直接拒绝启动。ZS 二进制本身未升级，仍只用于其额外格式/编解码器及官方未覆盖的内容。
+> **Security note:** `7z.dll` 26.05 R1 仍按原校验值保留。上游 7-Zip 在 26.06 修复了 [CVE-2026-125742](https://www.cve.org/CVERecord?id=CVE-2026-125742)（影响 7-Zip 26.06 之前的 CAB/LZX 解码器，属堆越界写高危漏洞；更新记录见 <https://www.7-zip.org/history.txt>）。HelloZip 自 0.2.0 起把**全部 LZX 格式**（CAB、CHM、HXS/LIT、WIM/SWM/ESD/PPKG，按扩展名、文件头魔数 `MSCF`/`ITSF`/`ITOL`/`ITLS`/`MSWIM` 或 7-Zip handler 名识别）**只交给官方 26.06 后端**，失败时不回退 ZS，且 ZS 后端不会调用任何 LZX handler；两份 DLL 均为必需，缺少或校验失败的官方后端会直接拒绝启动。ZS 二进制本身未升级，仍只用于其额外格式/编解码器及官方未覆盖的内容。
 
 上游许可和文档按原样保存在 [`third_party/7zip-zstd/`](third_party/7zip-zstd/)：
 

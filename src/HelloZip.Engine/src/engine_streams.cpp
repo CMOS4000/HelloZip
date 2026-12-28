@@ -268,7 +268,8 @@ public:
     // DELETE access for handle-based promotion/cleanup, while the share mode
     // excludes FILE_SHARE_DELETE so nobody else can rename or replace the file
     // while it is being written.
-    bool OpenRelative(HANDLE parentDirectory, const std::wstring& leafName, bool overwrite)
+    bool OpenRelative(
+        HANDLE parentDirectory, const std::wstring& leafName, bool overwrite)
     {
         const NTSTATUS status = CreateRelative(
             parentDirectory, leafName, kTransactionalFileAccess,
@@ -519,7 +520,7 @@ HRESULT CreateInFileStreamFromHandle(
     return S_OK;
 }
 
-HRESULT OpenRootDirectory(const std::wstring& rootPath, HANDLE* outHandle) noexcept
+HRESULT OpenRootDirectory(const std::wstring& rootPath, HANDLE* outHandle)
 {
     if (!outHandle)
         return E_POINTER;
@@ -610,7 +611,7 @@ HRESULT OpenDirectoryRelative(
 }
 
 HRESULT OpenParentDirectoryForPath(
-    const std::wstring& absoluteFilePath, HANDLE* outHandle) noexcept
+    const std::wstring& absoluteFilePath, HANDLE* outHandle)
 {
     if (!outHandle)
         return E_POINTER;
@@ -646,8 +647,16 @@ HRESULT PinAncestorDirectories(
         return E_POINTER;
     std::wstring root;
     std::vector<std::wstring> parts;
-    if (!SplitAbsolutePathComponents(absoluteFilePath, &root, &parts) || parts.empty())
-        return S_OK; // non-standard path; the caller's own file open reports any real error
+    if (!SplitAbsolutePathComponents(absoluteFilePath, &root, &parts) || parts.empty()) {
+        // Fail closed: a path form the component splitter cannot express (for example
+        // "\\?\Volume{GUID}\...") must never be treated as "successfully pinned" with
+        // zero ancestor handles held (ENG-02).
+        if (outFailedPath)
+            *outFailedPath = absoluteFilePath;
+        if (outError)
+            *outError = ERROR_INVALID_NAME;
+        return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+    }
     const size_t baseCount = outHandles->size();
     auto fail = [&](const std::wstring& path, DWORD error) -> HRESULT {
         for (size_t i = baseCount; i < outHandles->size(); ++i) {
@@ -695,7 +704,7 @@ HRESULT PinAncestorDirectories(
 
 HRESULT CreateOutFileHandleRelative(
     HANDLE parentDirectory, const std::wstring& leafName, bool overwrite,
-    HANDLE* outHandle, ULONG share) noexcept
+    HANDLE* outHandle, ULONG share, bool deleteOnClose) noexcept
 {
     if (!outHandle)
         return E_POINTER;
@@ -713,12 +722,24 @@ HRESULT CreateOutFileHandleRelative(
         *outHandle = INVALID_HANDLE_VALUE;
         return HResultFromNtStatus(status);
     }
+    if (deleteOnClose) {
+        // Arm delete-on-close through the normal delete disposition (not the NT
+        // FILE_DELETE_ON_CLOSE flag, which cannot be cleared later): a killed process
+        // closes the handle and the kernel removes the staging file; ClearDeleteOnClose
+        // removes the disposition right before a successful publish.
+        const HRESULT arm = DeleteFileByHandle(*outHandle);
+        if (FAILED(arm)) {
+            ::CloseHandle(*outHandle);
+            *outHandle = INVALID_HANDLE_VALUE;
+            return arm;
+        }
+    }
     return S_OK;
 }
 
 HRESULT CreateOutFileStreamRelative(
     HANDLE parentDirectory, const std::wstring& leafName, bool overwrite,
-    hz::IOutStream** outStream, HANDLE* outHandle)
+    hz::IOutStream** outStream, HANDLE* outHandle, bool deleteOnClose)
 {
     if (!outStream || !outHandle)
         return E_POINTER;
@@ -734,6 +755,13 @@ HRESULT CreateOutFileStreamRelative(
         const NTSTATUS status = stream->LastStatus();
         stream->Release();
         return HResultFromNtStatus(status);
+    }
+    if (deleteOnClose) {
+        const HRESULT arm = DeleteFileByHandle(stream->NativeHandle());
+        if (FAILED(arm)) {
+            stream->Release();
+            return arm;
+        }
     }
     *outHandle = stream->NativeHandle();
     *outStream = stream;
@@ -771,7 +799,7 @@ long OpenLockFileRelative(
 
 HRESULT RenameOutFileStreamHandle(
     HANDLE fileHandle, HANDLE parentDirectory, const std::wstring& leafName,
-    bool replace, bool flushData) noexcept
+    bool replace, bool flushData)
 {
     if (fileHandle == INVALID_HANDLE_VALUE || fileHandle == nullptr ||
         parentDirectory == INVALID_HANDLE_VALUE || parentDirectory == nullptr ||
@@ -837,6 +865,18 @@ HRESULT DeleteFileByHandle(HANDLE fileHandle) noexcept
                 fileHandle, FileDispositionInfoEx, &dispositionEx, sizeof(dispositionEx)))
             return HRESULT_FROM_WIN32(::GetLastError());
     }
+    return S_OK;
+}
+
+HRESULT ClearDeleteOnClose(HANDLE fileHandle)
+{
+    if (fileHandle == INVALID_HANDLE_VALUE || fileHandle == nullptr)
+        return E_INVALIDARG;
+    FILE_DISPOSITION_INFO disposition{};
+    disposition.DeleteFile = FALSE;
+    if (!::SetFileInformationByHandle(
+            fileHandle, FileDispositionInfo, &disposition, sizeof(disposition)))
+        return HRESULT_FROM_WIN32(::GetLastError());
     return S_OK;
 }
 
@@ -933,7 +973,7 @@ HRESULT OpenLeafObjectRelative(
 
 HRESULT CreateSymbolicLinkHandleRelative(
     HANDLE parentDirectory, const std::wstring& leafName,
-    const std::wstring& relativeTarget, HANDLE* outHandle) noexcept
+    const std::wstring& relativeTarget, HANDLE* outHandle)
 {
     if (!outHandle)
         return E_POINTER;
@@ -941,11 +981,6 @@ HRESULT CreateSymbolicLinkHandleRelative(
     if (relativeTarget.empty() || relativeTarget.size() > 4000 ||
         relativeTarget.find(L'\0') != std::wstring::npos)
         return E_INVALIDARG;
-    HANDLE handle = INVALID_HANDLE_VALUE;
-    const HRESULT createHr = CreateOutFileHandleRelative(
-        parentDirectory, leafName, /*overwrite=*/false, &handle, FILE_SHARE_READ);
-    if (FAILED(createHr))
-        return createHr;
 
     // IO_REPARSE_TAG_SYMLINK with SYMLINK_FLAG_RELATIVE. The substitute and print
     // names both carry the normalized relative target; the kernel resolves it
@@ -967,10 +1002,10 @@ HRESULT CreateSymbolicLinkHandleRelative(
     const size_t targetChars = relativeTarget.size();
     const size_t oneNameBytes = (targetChars + 1) * sizeof(wchar_t);
     const size_t reparseDataLength = 12 + oneNameBytes * 2;
-    if (reparseDataLength > 0xFFF0 || 8 + reparseDataLength > 16384) {
-        ::CloseHandle(handle);
+    if (reparseDataLength > 0xFFF0 || 8 + reparseDataLength > 16384)
         return E_INVALIDARG;
-    }
+    // Build the reparse buffer before creating the placeholder handle so an
+    // allocation failure cannot leak an unpublished temporary link (ENG-05).
     std::vector<unsigned char> buffer(8 + reparseDataLength, 0);
     auto* reparse = reinterpret_cast<SymlinkReparseData*>(buffer.data());
     reparse->ReparseTag = IO_REPARSE_TAG_SYMLINK;
@@ -982,6 +1017,12 @@ HRESULT CreateSymbolicLinkHandleRelative(
     reparse->Flags = 1; // SYMLINK_FLAG_RELATIVE
     std::memcpy(reparse->PathBuffer, relativeTarget.c_str(), oneNameBytes);
     std::memcpy(reparse->PathBuffer + targetChars + 1, relativeTarget.c_str(), oneNameBytes);
+
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    const HRESULT createHr = CreateOutFileHandleRelative(
+        parentDirectory, leafName, /*overwrite=*/false, &handle, FILE_SHARE_READ);
+    if (FAILED(createHr))
+        return createHr;
     DWORD returned = 0;
     if (!::DeviceIoControl(
             handle, FSCTL_SET_REPARSE_POINT, buffer.data(),
@@ -997,7 +1038,7 @@ HRESULT CreateSymbolicLinkHandleRelative(
 
 HRESULT SetHardLinkRelative(
     HANDLE existingFileHandle, HANDLE parentDirectory, const std::wstring& leafName,
-    bool replaceIfExists) noexcept
+    bool replaceIfExists)
 {
     if (existingFileHandle == nullptr || existingFileHandle == INVALID_HANDLE_VALUE ||
         parentDirectory == nullptr || parentDirectory == INVALID_HANDLE_VALUE ||
@@ -1187,7 +1228,7 @@ bool hz::GenerateRandomHex(std::wstring* out, size_t hexDigits)
     return true;
 }
 
-bool hz::IsReservedWindowsDeviceName(const std::wstring& segment) noexcept
+bool hz::IsReservedWindowsDeviceName(const std::wstring& segment)
 {
     const size_t dot = segment.find(L'.');
     const std::wstring stem = (dot == std::wstring::npos) ? segment : segment.substr(0, dot);
@@ -1217,7 +1258,7 @@ bool hz::IsReservedWindowsDeviceName(const std::wstring& segment) noexcept
     return false;
 }
 
-bool hz::ValidateArchivePathSegment(const std::wstring& segment, const wchar_t** outReason) noexcept
+bool hz::ValidateArchivePathSegment(const std::wstring& segment, const wchar_t** outReason)
 {
     auto fail = [&](const wchar_t* reason) {
         if (outReason)

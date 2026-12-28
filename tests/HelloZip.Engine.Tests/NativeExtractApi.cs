@@ -93,6 +93,72 @@ internal static class NativeExtractApi
     internal static extern uint HZ_GetLastErrorMessage(
         IntPtr engine, [Out] char[]? buffer, uint maxChars);
 
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true, CharSet = CharSet.Unicode)]
+    internal static extern uint HZ_GetArchiveBackendName(
+        IntPtr archive, [Out] char[]? buffer, uint maxChars);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern ulong HZ_GetBackendAttemptCount(IntPtr engine, int official);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    internal static extern bool GetVolumeNameForVolumeMountPointW(
+        string volumeMountPoint, [Out] char[] volumeName, uint bufferLength);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadLibraryW(string path);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FreeLibrary(IntPtr module);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
+    private static extern IntPtr GetProcAddress(IntPtr module, string name);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate uint GetNumberOfMethodsFn(out uint count);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate uint GetMethodPropertyFn(uint index, uint propId, IntPtr value);
+
+    /// <summary>
+    /// Reads the method IDs registered by a 7z.dll through its exported
+    /// GetNumberOfMethods/GetMethodProperty table (MethodPropID::kID = 0).
+    /// </summary>
+    internal static uint[] ReadSevenZipMethodIds(string dllPath)
+    {
+        var module = LoadLibraryW(dllPath);
+        if (module == IntPtr.Zero)
+            throw new IOException($"LoadLibraryW failed for '{dllPath}': {Marshal.GetLastWin32Error()}");
+        var buffer = Marshal.AllocHGlobal(64);
+        try
+        {
+            var countPtr = GetProcAddress(module, "GetNumberOfMethods");
+            var propPtr = GetProcAddress(module, "GetMethodProperty");
+            if (countPtr == IntPtr.Zero || propPtr == IntPtr.Zero)
+                throw new InvalidOperationException("7z.dll does not export GetNumberOfMethods/GetMethodProperty");
+            var getCount = (GetNumberOfMethodsFn)Marshal.GetDelegateForFunctionPointer(countPtr, typeof(GetNumberOfMethodsFn));
+            var getProperty = (GetMethodPropertyFn)Marshal.GetDelegateForFunctionPointer(propPtr, typeof(GetMethodPropertyFn));
+            var hr = getCount(out var count);
+            if (hr != 0)
+                throw new InvalidOperationException($"GetNumberOfMethods failed: 0x{hr:X8}");
+            var ids = new uint[count];
+            for (uint i = 0; i < count; i++)
+            {
+                for (var b = 0; b < 64; b++)
+                    Marshal.WriteByte(buffer, b, 0);
+                hr = getProperty(i, 0, buffer);
+                if (hr != 0)
+                    throw new InvalidOperationException($"GetMethodProperty({i}) failed: 0x{hr:X8}");
+                ids[i] = unchecked((uint)Marshal.ReadInt64(buffer, 8));
+            }
+            return ids;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+            FreeLibrary(module);
+        }
+    }
+
     // ---- Native filesystem probes used by the extraction-hardening regressions ----
     // These reproduce the attacker primitive (in-place FSCTL_SET_REPARSE_POINT on an
     // already-guarded empty directory) and the kernel behavior the engine relies on

@@ -1792,6 +1792,59 @@ internal static class EngineTests
             "the replacement X.bin has the archive's logical size");
     }
 
+    public static void ExtractActualWriteBudgetHardCap(TestContext ctx)
+    {
+        byte[] MakeGzip(byte[] payload, bool forgeZeroIsize)
+        {
+            using var buffer = new MemoryStream();
+            using (var gzip = new GZipStream(buffer, CompressionLevel.SmallestSize, leaveOpen: true))
+                gzip.Write(payload);
+            var bytes = buffer.ToArray();
+            if (forgeZeroIsize)
+                Array.Clear(bytes, bytes.Length - 4, 4); // forge ISIZE=0 (declared far below actual output)
+            return bytes;
+        }
+
+        var payload = new byte[256 * 1024];
+        Array.Fill(payload, (byte)0x41);
+        var validGzip = ctx.PathOf("budget-valid.gz");
+        TestContext.WriteFile(validGzip, MakeGzip(payload, forgeZeroIsize: false));
+
+        // Control: with enough budget the gzip extracts intact.
+        var controlOut = ctx.PathOf("budget-gzip-control-out");
+        var (controlHr, controlError) = NativeExtractWithTestHook(
+            validGzip, controlOut, "HELLOZIP_ENGINE_TEST_DISK_BUDGET_BYTES", (2 * payload.Length).ToString());
+        Assert.Equal(0, controlHr, "valid gzip under sufficient budget extracts: " + controlError);
+        var extracted = Directory.EnumerateFiles(controlOut, "*", SearchOption.AllDirectories).Single();
+        TestContext.SequenceEqual(payload, TestContext.ReadFile(extracted), "gzip content");
+
+        // Forged ISIZE=0: the archive declares zero bytes while the deflate stream yields
+        // 256 KiB. With a 64 KiB budget the actual-write hard cap must stop the item and
+        // leave no target or temporary file behind.
+        var forgedGzip = ctx.PathOf("budget-forged.gz");
+        TestContext.WriteFile(forgedGzip, MakeGzip(payload, forgeZeroIsize: true));
+        var forgedOut = ctx.PathOf("budget-gzip-forged-out");
+        var (forgedHr, forgedError) = NativeExtractWithTestHook(
+            forgedGzip, forgedOut, "HELLOZIP_ENGINE_TEST_DISK_BUDGET_BYTES", (64 * 1024).ToString());
+        Assert.True(forgedHr < 0, "forged gzip ISIZE must not bypass the actual-write budget: " + forgedError);
+        Assert.True(forgedError.Contains("disk space", StringComparison.OrdinalIgnoreCase),
+            "budget abort should report disk space exhaustion: " + forgedError);
+        Assert.True(!Directory.EnumerateFiles(forgedOut, "*", SearchOption.AllDirectories).Any(),
+            "a budget-aborted forged item must leave no target file");
+        Assert.True(!Directory.EnumerateFiles(forgedOut, "hz-ext-*.tmp", SearchOption.AllDirectories).Any(),
+            "no temporary hz-ext-* file may remain after the actual-write budget failure");
+
+        // Free-space query failure must fail closed instead of entering an unlimited budget.
+        var queryOut = ctx.PathOf("budget-query-fail-out");
+        var (queryHr, queryError) = NativeExtractWithTestHook(
+            validGzip, queryOut, "HELLOZIP_ENGINE_TEST_FAIL_FREE_SPACE_QUERY", "1");
+        Assert.True(queryHr < 0, "a failed free-space query must refuse extraction: " + queryError);
+        Assert.True(queryError.Contains("disk space", StringComparison.OrdinalIgnoreCase),
+            "fail-closed query error should mention disk space: " + queryError);
+        Assert.True(!Directory.EnumerateFiles(queryOut, "*", SearchOption.AllDirectories).Any(),
+            "no item may be extracted when the free-space query failed");
+    }
+
     public static void EncryptionTriStateAndLimits(TestContext ctx)
     {
         var fileA = ctx.PathOf("enc-content-a.txt");
@@ -2827,6 +2880,260 @@ internal static class EngineTests
         }
     }
 
+    public static void SfxCreationValidationAndBoundaries(TestContext ctx)
+    {
+        var hostExe = Path.Combine(AppContext.BaseDirectory, "HelloZip.Engine.Tests.exe");
+        if (!File.Exists(hostExe))
+            hostExe = Environment.ProcessPath ?? string.Empty;
+        Assert.True(File.Exists(hostExe), "test host executable should exist");
+        var stub = ctx.PathOf("7z.sfx");
+        File.Copy(hostExe, stub);
+        Assert.True(Hz.Utilities.SfxBuilder.IsValidSfxStub(stub, out var validReason),
+            "copied apphost should be a valid whitelisted stub: " + validReason);
+
+        string CopyStub(string relative)
+        {
+            var target = ctx.PathOf(relative);
+            TestContext.EnsureDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(hostExe, target);
+            return target;
+        }
+
+        // Module validation boundaries: name whitelist (case-insensitive) and PE structure.
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub(null, out var nullReason) && !string.IsNullOrWhiteSpace(nullReason),
+            "null module must be rejected with a reason");
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub("", out var emptyReason) && !string.IsNullOrWhiteSpace(emptyReason),
+            "empty module path must be rejected with a reason");
+        var missingModule = ctx.PathOf("missing-module", "7z.sfx");
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub(missingModule, out var missingReason) && !string.IsNullOrWhiteSpace(missingReason),
+            "missing module must be rejected with a reason");
+        var tinyStub = ctx.PathOf("tiny-stub", "7z.sfx");
+        TestContext.WriteFile(tinyStub, new byte[512]);
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub(tinyStub, out var tinyReason) && !string.IsNullOrWhiteSpace(tinyReason),
+            "stub smaller than 4096 bytes must be rejected");
+        var nonPeStub = ctx.PathOf("non-pe-stub", "7z.sfx");
+        TestContext.WriteFile(nonPeStub, new byte[5000]);
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidPeStub(nonPeStub, out var nonPeReason) && !string.IsNullOrWhiteSpace(nonPeReason),
+            "file without MZ header must be rejected");
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub(CopyStub(Path.Combine("installer-stub", "7zSD.sfx")), out var installerReason) &&
+                    !string.IsNullOrWhiteSpace(installerReason), "installer stub 7zSD.sfx must stay rejected");
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub(CopyStub(Path.Combine("setup-stub", "7zS2.sfx")), out _),
+            "installer stub 7zS2.sfx must stay rejected");
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub(CopyStub(Path.Combine("backup-stub", "7z.sfx.bak")), out _),
+            "non-SFX extension must be rejected even with a valid PE body");
+        Assert.True(!Hz.Utilities.SfxBuilder.IsValidSfxStub(CopyStub(Path.Combine("ordinary-app", "HelloZip.exe")), out _),
+            "ordinary application EXE name must be rejected");
+        var upperStub = CopyStub(Path.Combine("upper-stub", "7Z.SFX"));
+        Assert.True(Hz.Utilities.SfxBuilder.IsValidSfxStub(upperStub, out var upperReason),
+            "uppercase 7Z.SFX alias should be accepted: " + upperReason);
+        var conAlias = CopyStub(Path.Combine("con-alias", "7zCon.EXE"));
+        Assert.True(Hz.Utilities.SfxBuilder.IsValidSfxStub(conAlias, out var conReason),
+            "7zCon.EXE alias should be accepted: " + conReason);
+
+        // Default module discovery: missing engine dir -> null, 7zCon fallback, 7z.sfx preference.
+        var appBase = ctx.PathOf("sfx-appbase");
+        TestContext.EnsureDirectory(appBase);
+        Assert.True(Hz.Utilities.SfxBuilder.FindDefaultModule(appBase) is null, "empty app base must not discover a stub");
+        Assert.True(Hz.Utilities.SfxBuilder.FindDefaultModule("") is null, "blank app base must not discover a stub");
+        var engineDir = Path.Combine(appBase, "engine");
+        TestContext.EnsureDirectory(engineDir);
+        var conOnly = Path.Combine(engineDir, "7zCon.sfx");
+        File.Copy(hostExe, conOnly);
+        Assert.Equal(Path.GetFullPath(conOnly),
+            Path.GetFullPath(Hz.Utilities.SfxBuilder.FindDefaultModule(appBase) ?? string.Empty),
+            "7zCon.sfx should be the fallback default module");
+        var guiDefault = Path.Combine(engineDir, "7z.sfx");
+        File.Copy(hostExe, guiDefault);
+        Assert.Equal(Path.GetFullPath(guiDefault),
+            Path.GetFullPath(Hz.Utilities.SfxBuilder.FindDefaultModule(appBase) ?? string.Empty),
+            "7z.sfx should be preferred over 7zCon.sfx");
+
+        var payloadDir = ctx.PathOf("sfx-boundary-payload");
+        TestContext.WriteText(Path.Combine(payloadDir, "hello.txt"), "sfx boundary payload");
+        var archive = ctx.PathOf("sfx-boundary-source.7z");
+        ctx.Engine.CreateArchive(new[] { payloadDir }, archive, "7z", new Hz.CreateArchiveOptions { Options = "level=1" });
+        var archiveSha = TestContext.Sha256(archive);
+        var stubSha = TestContext.Sha256(stub);
+        string StagingLeftovers() => string.Join(", ", Directory.EnumerateFiles(ctx.Root, "*", SearchOption.AllDirectories)
+            .Select(Path.GetFileName)
+            .Where(n => n is not null && n.StartsWith(".hz-sfx-", StringComparison.Ordinal))!);
+
+        // Build input/validation failures must not create outputs or staging files.
+        var missingArchive = ctx.PathOf("missing-source.7z");
+        Assert.Throws<FileNotFoundException>(() => Hz.Utilities.SfxBuilder.Build(missingArchive, ctx.PathOf("missing-out.exe"), stub),
+            "missing source archive must throw FileNotFoundException");
+        Assert.True(!TestContext.FileExists(ctx.PathOf("missing-out.exe")), "missing source archive must not create output");
+        var nullStubOut = ctx.PathOf("null-stub-out.exe");
+        Assert.Throws<InvalidOperationException>(() => Hz.Utilities.SfxBuilder.Build(archive, nullStubOut, null),
+            "null SFX module must throw InvalidOperationException");
+        Assert.True(!TestContext.FileExists(nullStubOut), "null SFX module must not create output");
+        var installerStubPath = ctx.PathOf("installer-stub", "7zSD.sfx");
+        var badStubOut = ctx.PathOf("bad-stub-out.exe");
+        Assert.Throws<InvalidOperationException>(() => Hz.Utilities.SfxBuilder.Build(archive, badStubOut, installerStubPath),
+            "installer stub must be rejected by Build");
+        Assert.True(!TestContext.FileExists(badStubOut), "rejected stub must not create output");
+
+        // Same-file guards (output==archive, output==module, archive==module).
+        Assert.Throws<InvalidOperationException>(() => Hz.Utilities.SfxBuilder.Build(archive, archive, stub),
+            "output SFX must not equal source archive");
+        Assert.Equal(archiveSha, TestContext.Sha256(archive), "same-source rejection must leave archive unchanged");
+        Assert.Throws<InvalidOperationException>(() => Hz.Utilities.SfxBuilder.Build(archive, stub, stub),
+            "output SFX must not overwrite the module itself");
+        Assert.Equal(stubSha, TestContext.Sha256(stub), "same-module rejection must leave stub unchanged");
+        var sameModuleOut = ctx.PathOf("same-module-out.exe");
+        Assert.Throws<InvalidOperationException>(() => Hz.Utilities.SfxBuilder.Build(stub, sameModuleOut, stub),
+            "SFX module must not be the same file as source archive");
+        Assert.True(!TestContext.FileExists(sameModuleOut), "archive==module rejection must not create output");
+
+        // Existing output is preserved unless overwriteExisting is explicitly requested, even on failure.
+        var existing = ctx.PathOf("existing-output.exe");
+        var sentinel = Encoding.UTF8.GetBytes("sentinel-existing-sfx-output");
+        TestContext.WriteFile(existing, sentinel);
+        Assert.Throws<IOException>(() => Hz.Utilities.SfxBuilder.Build(archive, existing, stub),
+            "existing output must be refused without overwriteExisting");
+        TestContext.SequenceEqual(sentinel, TestContext.ReadFile(existing), "refused build must preserve existing output bytes");
+        Assert.True(TestContext.FileExists(archive), "failed build without deleteSourceArchive must keep source archive");
+        Assert.Throws<IOException>(() => Hz.Utilities.SfxBuilder.Build(archive, existing, stub, deleteSourceArchive: true),
+            "existing output must still be refused when deleteSourceArchive is set");
+        Assert.True(TestContext.FileExists(archive), "failed deleteSourceArchive build must keep source archive");
+        TestContext.SequenceEqual(sentinel, TestContext.ReadFile(existing), "second refused build must preserve existing output bytes");
+        Assert.True(StagingLeftovers().Length == 0, "failed builds must clean staging files: " + StagingLeftovers());
+
+        // Explicit overwrite replaces the existing file; nested output directory is created.
+        Hz.Utilities.SfxBuilder.Build(archive, existing, stub, overwriteExisting: true);
+        var existingBytes = TestContext.ReadFile(existing);
+        Assert.True(existingBytes.Length > new FileInfo(archive).Length, "overwritten SFX must contain stub + archive");
+        Assert.True(existingBytes[0] == (byte)'M' && existingBytes[1] == (byte)'Z', "overwritten SFX must start with the PE stub");
+        var nestedOut = ctx.PathOf("nested", "output", "sfx-nested.exe");
+        Hz.Utilities.SfxBuilder.Build(archive, nestedOut, stub);
+        Assert.True(TestContext.FileExists(nestedOut), "Build must create missing output directories");
+        var outDir = ctx.PathOf("sfx-boundary-out");
+        using (var opened = ctx.Engine.OpenArchive(nestedOut))
+        {
+            Assert.Equal("7z", opened.FormatName, "nested SFX should open as 7z");
+            opened.Test();
+            opened.Extract(outDir);
+        }
+        Assert.Equal("sfx boundary payload", TestContext.ReadText(Path.Combine(outDir, "sfx-boundary-payload", "hello.txt")),
+            "nested SFX should extract its payload");
+
+        // deleteSourceArchive only removes the source after a successful publish.
+        var deleteSource = ctx.PathOf("sfx-delete-source.7z");
+        File.Copy(archive, deleteSource);
+        var deleteOut = ctx.PathOf("sfx-delete-source.exe");
+        Hz.Utilities.SfxBuilder.Build(deleteSource, deleteOut, stub, deleteSourceArchive: true);
+        Assert.True(!TestContext.FileExists(deleteSource), "deleteSourceArchive must remove the source archive after success");
+        Assert.True(TestContext.FileExists(deleteOut), "deleteSourceArchive run must still publish the SFX");
+        using (var opened = ctx.Engine.OpenArchive(deleteOut))
+        {
+            Assert.Equal("7z", opened.FormatName, "deleteSourceArchive SFX should open as 7z");
+            opened.Test();
+        }
+
+        // Output path occupied by a directory: move fails and staging temp files are cleaned up.
+        var directoryOutput = ctx.PathOf("output-is-directory");
+        TestContext.EnsureDirectory(directoryOutput);
+        var directoryPublishError = Assert.Throws<Exception>(
+            () => Hz.Utilities.SfxBuilder.Build(archive, directoryOutput, stub, overwriteExisting: true),
+            "directory output must fail during atomic publish");
+        Assert.True(directoryPublishError is IOException or UnauthorizedAccessException,
+            $"directory output should fail as an IO/access error, got {directoryPublishError.GetType().Name}");
+        Assert.True(TestContext.DirectoryExists(directoryOutput), "directory output path must remain a directory");
+        Assert.True(StagingLeftovers().Length == 0, "failed publish must clean staging files: " + StagingLeftovers());
+        Assert.Equal(archiveSha, TestContext.Sha256(archive), "all boundary failures must leave the source archive unchanged");
+    }
+
+    public static void EncryptedSfxRoundtripAndBoundaries(TestContext ctx)
+    {
+        const string right = "encrypted-sfx-password-2026";
+        const string wrong = "encrypted-sfx-wrong-2026";
+        var hostExe = Path.Combine(AppContext.BaseDirectory, "HelloZip.Engine.Tests.exe");
+        if (!File.Exists(hostExe))
+            hostExe = Environment.ProcessPath ?? string.Empty;
+        Assert.True(File.Exists(hostExe), "test host executable should exist");
+        var stub = ctx.PathOf("7z.sfx");
+        File.Copy(hostExe, stub);
+
+        var payloadDir = ctx.PathOf("encrypted-sfx-payload");
+        TestContext.EnsureDirectory(Path.Combine(payloadDir, "empty-subdir"));
+        TestContext.WriteText(Path.Combine(payloadDir, "secret.txt"), "encrypted sfx secret");
+        TestContext.WriteText(Path.Combine(payloadDir, "zero-byte.bin"), "");
+        TestContext.WriteText(Path.Combine(payloadDir, "中文-密码.txt"), "unicode sfx content");
+        var archive = ctx.PathOf("encrypted-sfx-source.7z");
+        ctx.Engine.CreateArchive(new[] { payloadDir }, archive, "7z",
+            new Hz.CreateArchiveOptions { Options = "level=1", Password = right, EncryptHeaders = true });
+        using (var verified = ctx.Engine.OpenArchive(archive, () => right))
+            Assert.True(verified.HeadersEncrypted, "source archive must have encrypted headers");
+
+        var sfx = ctx.PathOf("encrypted-sfx.exe");
+        Hz.Utilities.SfxBuilder.Build(archive, sfx, stub);
+        var sha = TestContext.Sha256(sfx);
+
+        // Password boundaries on the composed PE+7z image.
+        Assert.Throws<Hz.HelloZipException>(() => ctx.Engine.OpenArchive(sfx),
+            "encrypted SFX must require a password");
+        Assert.Throws<Hz.HelloZipException>(() => ctx.Engine.OpenArchive(sfx, () => wrong),
+            "encrypted SFX must reject a wrong password");
+
+        uint secretIndex;
+        using (var opened = ctx.Engine.OpenArchive(sfx, () => right))
+        {
+            Assert.Equal("7z", opened.FormatName, "encrypted SFX should open through the 7z handler");
+            Assert.True(opened.HeadersEncrypted, "encrypted SFX should preserve header encryption");
+            var entries = opened.GetEntries();
+            Assert.True(entries.Any(e => !e.IsDirectory &&
+                    e.RelativePath.Replace('\\', '/').EndsWith("encrypted-sfx-payload/中文-密码.txt", StringComparison.OrdinalIgnoreCase)),
+                "encrypted SFX should list Unicode payload names");
+            secretIndex = entries.Single(e => !e.IsDirectory &&
+                e.RelativePath.Replace('\\', '/').EndsWith("encrypted-sfx-payload/secret.txt", StringComparison.OrdinalIgnoreCase)).Index;
+            opened.Test(new Hz.ExtractOptions
+            {
+                Callbacks = new Hz.ArchiveCallbacks { PasswordProvider = () => right },
+            });
+
+            // Extraction boundaries: Unicode name, zero-byte file and empty directory.
+            var outDir = ctx.PathOf("encrypted-sfx-out");
+            opened.Extract(outDir, new Hz.ExtractOptions
+            {
+                Callbacks = new Hz.ArchiveCallbacks { PasswordProvider = () => right },
+            });
+            var extractedRoot = Path.Combine(outDir, "encrypted-sfx-payload");
+            Assert.Equal("encrypted sfx secret", TestContext.ReadText(Path.Combine(extractedRoot, "secret.txt")),
+                "encrypted SFX text payload should decrypt and extract");
+            Assert.Equal("unicode sfx content", TestContext.ReadText(Path.Combine(extractedRoot, "中文-密码.txt")),
+                "encrypted SFX Unicode payload should extract");
+            var zeroByte = Path.Combine(extractedRoot, "zero-byte.bin");
+            Assert.True(TestContext.FileExists(zeroByte) && new FileInfo(zeroByte).Length == 0,
+                "encrypted SFX zero-byte file should extract as an empty file");
+            Assert.True(TestContext.DirectoryExists(Path.Combine(extractedRoot, "empty-subdir")),
+                "encrypted SFX empty directory should extract");
+        }
+
+        // Even with the correct password, an SFX container stays read-only.
+        var extra = ctx.PathOf("encrypted-sfx-extra.txt");
+        TestContext.WriteText(extra, "must not be appended");
+        var rejected = new (string Description, Action Action)[]
+        {
+            ("append", () => ctx.Engine.CreateArchive(new[] { extra }, sfx, "7z",
+                new Hz.CreateArchiveOptions { Options = "append=1;level=1", Password = right, EncryptHeaders = true })),
+            ("delete", () => ctx.Engine.DeleteArchiveItems(sfx, new[] { secretIndex }, password: right)),
+            ("rename", () => ctx.Engine.RenameArchiveItem(sfx, secretIndex, "encrypted-sfx-renamed.txt", password: right)),
+        };
+        foreach (var (description, action) in rejected)
+        {
+            var error = Assert.Throws<Hz.HelloZipException>(action, $"encrypted SFX {description} must be rejected");
+            Assert.Equal(unchecked((int)0x80004001), error.HResultCode, $"encrypted SFX {description} maps to E_NOTIMPL");
+            Assert.True(error.Message.Contains("PE/SFX container", StringComparison.OrdinalIgnoreCase),
+                $"encrypted SFX {description} error should explain the PE/SFX restriction: {error.Message}");
+            Assert.Equal(sha, TestContext.Sha256(sfx), $"encrypted SFX {description} must leave the .exe bytes unchanged");
+        }
+        Assert.True(!Directory.EnumerateFiles(ctx.Root).Any(p => Path.GetFileName(p).StartsWith(".hz-sfx-", StringComparison.Ordinal)),
+            "rejected encrypted SFX mutations must not leave staging files");
+        var sfxBytes = TestContext.ReadFile(sfx);
+        Assert.True(sfxBytes.Length > 2 && sfxBytes[0] == (byte)'M' && sfxBytes[1] == (byte)'Z',
+            "encrypted SFX must retain its PE stub after rejected mutations");
+    }
+
     private static byte[] CreateMinimalPeBytes()
     {
         var bytes = new byte[4096];
@@ -3770,6 +4077,58 @@ internal static class EngineTests
         Assert.Throws<Hz.HelloZipException>(() => raw.OpenArchive(disguised), "MSCF content with .zip extension must fail closed");
         Assert.True(raw.GetBackendAttemptCount(true) > officialBefore, "MSCF magic locks routing to official regardless of extension");
         Assert.Equal(zsBefore, raw.GetBackendAttemptCount(false), "MSCF magic under another extension must not touch ZS after official failure");
+    }
+
+    public static void OfficialOnlyLzxRoutingNoFallback(TestContext ctx)
+    {
+        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
+        using var raw = Hz.Engine.Create(zsPath, officialPath);
+
+        void AssertOfficialOnly(string path, string label)
+        {
+            var officialBefore = raw.GetBackendAttemptCount(true);
+            var zsBefore = raw.GetBackendAttemptCount(false);
+            Assert.Throws<Hz.HelloZipException>(() => raw.OpenArchive(path), label + " must fail closed");
+            Assert.True(raw.GetBackendAttemptCount(true) > officialBefore,
+                label + " must be routed to the official backend");
+            Assert.Equal(zsBefore, raw.GetBackendAttemptCount(false),
+                label + " must never fall back to or invoke the ZS backend");
+        }
+
+        // Malformed magic samples for every LZX-capable container family, both with
+        // their native extension and disguised under an unrelated extension.
+        var magicSamples = new (string Magic, string NativeExtension, string Label)[]
+        {
+            ("ITSF", ".chm", "malformed CHM (ITSF)"),
+            ("ITOL", ".lit", "malformed HXS/LIT (ITOL)"),
+            ("ITLS", ".hxs", "malformed HXS/LIT (ITLS)"),
+            ("MSWIM\0\0\0", ".wim", "malformed WIM (MSWIM)"),
+        };
+        foreach (var (magic, extension, label) in magicSamples)
+        {
+            var magicBytes = magic.Select(c => (byte)c).Concat(Enumerable.Repeat((byte)0xA5, 128)).ToArray();
+            var native = ctx.PathOf("lzx-malformed" + extension);
+            TestContext.WriteFile(native, magicBytes);
+            AssertOfficialOnly(native, label + " with native extension");
+            var disguised = ctx.PathOf("lzx-malformed-" + magic.Replace("\0", string.Empty) + ".zip");
+            TestContext.WriteFile(disguised, magicBytes);
+            AssertOfficialOnly(disguised, label + " disguised as .zip");
+        }
+
+        // Extension-only locking: garbage under each LZX format extension must not
+        // reach the ZS backend even though no magic identifies the format.
+        var garbage = Enumerable.Repeat((byte)0x5A, 128).ToArray();
+        foreach (var extension in new[]
+                 {
+                     "cab", "chm", "chi", "chq", "chw", "hxs", "hxi", "hxr", "hxq", "hxw",
+                     "lit", "wim", "swm", "esd", "ppkg",
+                 })
+        {
+            var path = ctx.PathOf("lzx-garbage." + extension);
+            TestContext.WriteFile(path, garbage);
+            AssertOfficialOnly(path, "garbage ." + extension);
+        }
     }
 
     public static void AuditRound1EngineHardening(TestContext ctx)
@@ -6483,6 +6842,66 @@ internal static class EngineTests
         Assert.Equal(0, leftovers.Length, $"no staging/lock files may remain after long-leaf splits, got: {string.Join(",", leftovers)}");
     }
 
+    public static void CompressDirectoryWithReparseFailsClosed(TestContext ctx)
+    {
+        var outside = ctx.PathOf("reparse-compress-target");
+        TestContext.WriteText(Path.Combine(outside, "target.txt"), "outside sentinel");
+        var sourceDir = ctx.PathOf("reparse-compress-source");
+        TestContext.WriteText(Path.Combine(sourceDir, "keep.txt"), "source payload");
+        var junction = Path.Combine(sourceDir, "junction-link");
+        CreateJunction(junction, outside);
+        var outputDir = ctx.PathOf("reparse-compress-output");
+        TestContext.EnsureDirectory(outputDir);
+        var output = Path.Combine(outputDir, "out.zip");
+        try
+        {
+            var error = Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.CreateArchive(new[] { sourceDir }, output, "zip",
+                    new Hz.CreateArchiveOptions { Options = "level=0;threads=1" }),
+                "a directory input containing a junction must fail closed instead of silently skipping it");
+            Assert.True(error.HResultCode < 0, "reparse-point refusal must be a failure HRESULT");
+            Assert.True(error.Message.Contains("reparse point", StringComparison.OrdinalIgnoreCase),
+                "error should identify the reparse point: " + error.Message);
+            Assert.True(!TestContext.FileExists(output), "no archive may be published when the source tree contains a reparse point");
+            Assert.True(!Directory.EnumerateFiles(outputDir, ".hz-tmp-*").Any(), "no staging temp may remain after the refused creation");
+            Assert.True(TestContext.FileExists(Path.Combine(sourceDir, "keep.txt")), "regular source file must be untouched");
+            Assert.True(TestContext.FileExists(Path.Combine(outside, "target.txt")), "junction target content must be untouched");
+            Assert.True(TestContext.DirectoryExists(junction) && (File.GetAttributes(junction) & FileAttributes.ReparsePoint) != 0,
+                "the junction itself must remain intact");
+
+            // Directory symbolic link variant when the environment permits creating one.
+            var dirSymlink = Path.Combine(sourceDir, "dir-symlink");
+            var hasSymlink = false;
+            try
+            {
+                Directory.CreateSymbolicLink(dirSymlink, outside);
+                hasSymlink = true;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+            }
+            if (hasSymlink)
+            {
+                var symlinkError = Assert.Throws<Hz.HelloZipException>(
+                    () => ctx.Engine.CreateArchive(new[] { sourceDir }, output, "zip",
+                        new Hz.CreateArchiveOptions { Options = "level=0;threads=1" }),
+                    "a directory input containing a directory symbolic link must fail closed");
+                Assert.True(symlinkError.Message.Contains("reparse point", StringComparison.OrdinalIgnoreCase),
+                    "symlink refusal should identify the reparse point: " + symlinkError.Message);
+                Assert.True(!TestContext.FileExists(output), "no archive may be published for the directory symlink case");
+                Assert.True(TestContext.FileExists(Path.Combine(sourceDir, "keep.txt")) && TestContext.FileExists(Path.Combine(outside, "target.txt")),
+                    "symlink refusal must not touch source or target");
+            }
+        }
+        finally
+        {
+            RemoveJunction(junction);
+            var symlinkCheck = Path.Combine(sourceDir, "dir-symlink");
+            if (TestContext.DirectoryExists(symlinkCheck) && (File.GetAttributes(symlinkCheck) & FileAttributes.ReparsePoint) != 0)
+                RemoveJunction(symlinkCheck);
+        }
+    }
+
     public static void ParentSwapRejectedHandleRelative(TestContext ctx)
     {
         var input = ctx.PathOf("parent-swap-input.bin");
@@ -6819,6 +7238,345 @@ internal static class EngineTests
         }
         Assert.Equal("stripped payload", TestContext.ReadText(Path.Combine(dest, "file.txt")),
             "stripped extraction should produce the safe relative path");
+    }
+
+    public static void EngineAuditExtendedDriveRootExtraction(TestContext ctx)
+    {
+        var backing = ctx.PathOf("extended-root-backing");
+        TestContext.EnsureDirectory(backing);
+        TestContext.WriteText(Path.Combine(backing, "root.txt"), "OLD-ROOT");
+        var symlinkAllowed = true;
+        try
+        {
+            var probeTarget = ctx.PathOf("symlink-probe-target.txt");
+            var probeLink = ctx.PathOf("symlink-probe-link.txt");
+            TestContext.WriteText(probeTarget, "probe");
+            File.CreateSymbolicLink(probeLink, probeTarget);
+            File.Delete(probeLink);
+            File.Delete(probeTarget);
+        }
+        catch (Exception)
+        {
+            symlinkAllowed = false;
+        }
+
+        var tarPath = ctx.PathOf("extended-root.tar");
+        using (var stream = File.Create(tarPath))
+        using (var writer = new TarWriter(stream, leaveOpen: false))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "root.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("NEW-ROOT")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.Directory, "dir/"));
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "dir/nested.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("NESTED")),
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, "root-hard.txt") { LinkName = "root.txt" });
+            if (symlinkAllowed)
+                writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "root-link.txt") { LinkName = "root.txt" });
+        }
+
+        var letter = FindFreeDriveLetter();
+        if (letter is null)
+        {
+            RecordSkip("ENG-01 extended drive-root extraction skipped: no free drive letter for subst");
+            return;
+        }
+        var drive = letter + ":";
+        if (!TryRunSubst(drive, backing, out var substOutput) || !Directory.Exists(drive + "\\"))
+        {
+            RecordSkip("ENG-01 extended drive-root extraction skipped: subst unavailable (" + substOutput + ")");
+            return;
+        }
+        try
+        {
+            var extendedRoot = @"\\?\" + drive + "\\";
+            using (var opened = ctx.Engine.OpenArchive(tarPath))
+            {
+                opened.Test();
+                opened.Extract(extendedRoot);
+            }
+            Assert.Equal("NEW-ROOT", TestContext.ReadText(Path.Combine(backing, "root.txt")),
+                "root-level file must overwrite through an extended drive root destination");
+            Assert.Equal("NESTED", TestContext.ReadText(Path.Combine(backing, "dir", "nested.txt")),
+                "nested file under an extended drive root destination");
+            Assert.Equal("NEW-ROOT", TestContext.ReadText(Path.Combine(backing, "root-hard.txt")),
+                "root-level hard link content");
+            Assert.True(!Directory.EnumerateFiles(backing, "hz-*.tmp", SearchOption.AllDirectories).Any(),
+                "no temp extraction files may remain under an extended drive root destination");
+            if (symlinkAllowed)
+            {
+                var link = new FileInfo(Path.Combine(backing, "root-link.txt"));
+                Assert.Equal("root.txt", link.LinkTarget, "root-level symlink stores the relative target");
+                Assert.Equal("NEW-ROOT", TestContext.ReadText(Path.Combine(backing, "root-link.txt")),
+                    "root-level symlink resolves inside the extraction root");
+            }
+            else
+            {
+                RecordSkip("ENG-01 root-level symlink extraction not exercised: creating symbolic links is not permitted on this machine");
+            }
+        }
+        finally
+        {
+            TryRunSubst(drive, "/D", out _);
+        }
+    }
+
+    public static void EngineAuditAncestorPinFailClosed(TestContext ctx)
+    {
+        var zsPath = SevenZipDllPath();
+        var officialPath = OfficialSevenZipDllPath();
+        using (var normal = Hz.Engine.Create(zsPath, officialPath))
+            Assert.True(normal.GetFormats().Count > 0, "normal local backend paths must keep loading");
+
+        var driveRoot = Path.GetPathRoot(zsPath);
+        var volumeName = new char[1024];
+        if (string.IsNullOrEmpty(driveRoot) ||
+            !NativeExtractApi.GetVolumeNameForVolumeMountPointW(driveRoot, volumeName, (uint)volumeName.Length))
+        {
+            RecordSkip("ENG-02 volume GUID path unavailable on this machine");
+            return;
+        }
+        var volumeRoot = new string(volumeName).TrimEnd('\0');
+        if (!volumeRoot.EndsWith('\\'))
+            volumeRoot += "\\";
+        var nonStandardZs = volumeRoot + zsPath[driveRoot.Length..];
+        Assert.True(TestContext.FileExists(nonStandardZs),
+            "volume GUID path must resolve to the real backend DLL so this test exercises the pin, not a missing file");
+        var zsError = Assert.Throws<Hz.HelloZipException>(
+            () => Hz.Engine.Create(nonStandardZs, officialPath),
+            "a volume GUID path must be rejected fail-closed by the ancestor pin");
+        Assert.True(zsError.Message.Contains("pin", StringComparison.OrdinalIgnoreCase) ||
+                    zsError.Message.Contains("invalid", StringComparison.OrdinalIgnoreCase),
+            "rejected volume GUID path error should identify the failed pin: " + zsError.Message);
+
+        var nonStandardOfficial = volumeRoot + officialPath[driveRoot.Length..];
+        var officialError = Assert.Throws<Hz.HelloZipException>(
+            () => Hz.Engine.Create(zsPath, nonStandardOfficial),
+            "the official backend path must also fail closed on a volume GUID ancestor form");
+        Assert.True(officialError.Message.Contains("pin", StringComparison.OrdinalIgnoreCase) ||
+                    officialError.Message.Contains("invalid", StringComparison.OrdinalIgnoreCase),
+            "rejected official volume GUID path error should identify the failed pin: " + officialError.Message);
+    }
+
+    public static void EngineAuditDualBackendFallback(TestContext ctx)
+    {
+        var officialPath = OfficialSevenZipDllPath();
+        // ENG-06: every method ID registered by the pinned official 26.06 DLL must be
+        // classified as standard so its archives are not needlessly yielded to ZS.
+        var officialIds = NativeExtractApi.ReadSevenZipMethodIds(officialPath)
+            .Select(id => id.ToString("x", System.Globalization.CultureInfo.InvariantCulture))
+            .Select(token => token.TrimStart('0'))
+            .Select(token => token.Length == 0 ? "0" : token)
+            .ToHashSet(StringComparer.Ordinal);
+        var routingSource = File.ReadAllText(Path.Combine(
+            FindRepoRoot(), "src", "HelloZip.Engine", "src", "engine_routing.cpp"));
+        const string standardMarker = "static constexpr const wchar_t* kStandard[] = {";
+        var start = routingSource.IndexOf(standardMarker, StringComparison.Ordinal);
+        Assert.True(start >= 0, "engine_routing.cpp must define the standard method whitelist");
+        var end = routingSource.IndexOf("};", start, StringComparison.Ordinal);
+        Assert.True(end > start, "standard method whitelist must be terminated");
+        var whitelistTokens = System.Text.RegularExpressions.Regex
+            .Matches(routingSource[start..end], "L\"([0-9a-fA-F]+)\"")
+            .Select(match => match.Groups[1].Value.ToLowerInvariant())
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var id in officialIds)
+            Assert.True(whitelistTokens.Contains(id), $"ENG-06: official 26.06 method ID 0x{id} is missing from kStandard");
+        foreach (var zsOnly in new[] { "4f71101", "4f71102", "4f71104", "4f71105", "4f71106" })
+            Assert.True(!whitelistTokens.Contains(zsOnly), $"ENG-06: ZS-only method ID 0x{zsOnly} must not be treated as standard");
+
+        var first = ctx.PathOf("fallback-first.txt");
+        var second = ctx.PathOf("fallback-second.txt");
+        TestContext.WriteText(first, "fallback one");
+        TestContext.WriteText(second, "fallback two");
+        var zstdArchive = ctx.PathOf("fallback-zstd.7z");
+        ctx.Engine.CreateArchive([first], zstdArchive, "7z",
+            new Hz.CreateArchiveOptions { Options = "method=ZSTD;level=3" });
+        var twoItemArchive = ctx.PathOf("limit-zstd.7z");
+        ctx.Engine.CreateArchive([first, second], twoItemArchive, "7z",
+            new Hz.CreateArchiveOptions { Options = "method=ZSTD;level=3" });
+
+        var engineHr = NativeExtractApi.HZ_CreateEngine(SevenZipDllPath(), officialPath, out var engine);
+        Assert.Equal(0, engineHr, "native engine creation for the dual-backend fallback test");
+        var previousMaster = Environment.GetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS");
+        var previousFail = Environment.GetEnvironmentVariable("HELLOZIP_ENGINE_TEST_FAIL_ZS_AFTER_YIELD");
+        var previousLimit = Environment.GetEnvironmentVariable("HELLOZIP_ENGINE_TEST_MAX_ARCHIVE_ITEMS");
+        try
+        {
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS", "1");
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_FAIL_ZS_AFTER_YIELD", "1");
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_MAX_ARCHIVE_ITEMS", null);
+            var openHr = NativeExtractApi.HZ_OpenArchive(engine, zstdArchive, IntPtr.Zero, IntPtr.Zero, out var archive);
+            Assert.Equal(0, openHr, "a ZS failure after the official yield must restore the official open result");
+            try
+            {
+                var backendBuffer = new char[32];
+                NativeExtractApi.HZ_GetArchiveBackendName(archive, backendBuffer, (uint)backendBuffer.Length);
+                Assert.Equal("official", new string(backendBuffer).TrimEnd('\0'),
+                    "restored archive must be owned by the official backend");
+                Assert.True(NativeExtractApi.HZ_GetBackendAttemptCount(engine, 1) >= 1,
+                    "official backend must have been attempted before the restored result");
+            }
+            finally
+            {
+                NativeExtractApi.HZ_CloseArchive(archive);
+            }
+
+            // The item limit must be enforced before the pre-yield method scan: a ZSTD
+            // 7z above the lowered limit fails without attempting the ZS backend at all.
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_FAIL_ZS_AFTER_YIELD", null);
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_MAX_ARCHIVE_ITEMS", "1");
+            var zsBefore = NativeExtractApi.HZ_GetBackendAttemptCount(engine, 0);
+            var limitHr = NativeExtractApi.HZ_OpenArchive(engine, twoItemArchive, IntPtr.Zero, IntPtr.Zero, out var limitedArchive);
+            if (limitedArchive != IntPtr.Zero)
+                NativeExtractApi.HZ_CloseArchive(limitedArchive);
+            Assert.True(limitHr < 0, "an archive above the lowered item limit must be rejected");
+            var errorBuffer = new char[1024];
+            var errorLength = NativeExtractApi.HZ_GetLastErrorMessage(engine, errorBuffer, (uint)errorBuffer.Length);
+            var limitError = new string(errorBuffer, 0, (int)Math.Min(errorLength, (uint)errorBuffer.Length - 1));
+            Assert.True(limitError.Contains("too many items", StringComparison.OrdinalIgnoreCase),
+                "item limit error should explain the item count: " + limitError);
+            Assert.True(limitError.Contains("limit 1", StringComparison.OrdinalIgnoreCase),
+                "item limit error should report the effective limit: " + limitError);
+            Assert.Equal(zsBefore, NativeExtractApi.HZ_GetBackendAttemptCount(engine, 0),
+                "the item limit must be checked before yielding to the ZS pre-scan");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS", previousMaster);
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_FAIL_ZS_AFTER_YIELD", previousFail);
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_MAX_ARCHIVE_ITEMS", previousLimit);
+            NativeExtractApi.HZ_DestroyEngine(engine);
+        }
+    }
+
+    private static string? FindFreeDriveLetter()
+    {
+        for (var c = 'R'; c <= 'Z'; c++)
+        {
+            var root = c + ":\\";
+            if (!Directory.Exists(root) && !File.Exists(root))
+                return c.ToString();
+        }
+        return null;
+    }
+
+    private static bool TryRunSubst(string drive, string secondArgument, out string output)
+    {
+        output = string.Empty;
+        try
+        {
+            var exe = Path.Combine(Environment.SystemDirectory, "subst.exe");
+            if (!File.Exists(exe))
+            {
+                output = "subst.exe not found";
+                return false;
+            }
+            var startInfo = new System.Diagnostics.ProcessStartInfo(exe)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            startInfo.ArgumentList.Add(drive);
+            startInfo.ArgumentList.Add(secondArgument);
+            using var process = System.Diagnostics.Process.Start(startInfo);
+            if (process is null)
+                return false;
+            var stdout = process.StandardOutput.ReadToEnd();
+            var stderr = process.StandardError.ReadToEnd();
+            if (!process.WaitForExit(15000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+            output = (stdout + " " + stderr).Trim();
+            return process.ExitCode == 0;
+        }
+        catch (Exception exception)
+        {
+            output = exception.Message;
+            return false;
+        }
+    }
+
+    private static string FindRepoRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "HelloZip.slnx")))
+                return directory.FullName;
+            directory = directory.Parent;
+        }
+        throw new Exception("Repository root (HelloZip.slnx) was not found above " + AppContext.BaseDirectory);
+    }
+
+    public static void EngineAuditExceptionSafetyContracts(TestContext ctx)
+    {
+        var root = FindRepoRoot();
+        string Read(params string[] parts) =>
+            File.ReadAllText(Path.Combine(new[] { root }.Concat(parts).ToArray()));
+        var streams = Read("src", "HelloZip.Engine", "src", "engine_streams.cpp");
+        var internalHeader = Read("src", "HelloZip.Engine", "src", "internal.h");
+        var open = Read("src", "HelloZip.Engine", "src", "engine_open.cpp");
+        var extract = Read("src", "HelloZip.Engine", "src", "engine_extract.cpp");
+
+        // ENG-03: functions that allocate inside their bodies must not be noexcept; a
+        // bad_alloc must unwind to the HZ_COM_TRY / HZ_EXPORT_TRY boundary instead of
+        // calling std::terminate.
+        var forbiddenNoexcept = new[]
+        {
+            "HRESULT OpenRootDirectory(const std::wstring& rootPath, HANDLE* outHandle) noexcept",
+            "const std::wstring& absoluteFilePath, HANDLE* outHandle) noexcept",
+            "bool replace, bool flushData = true) noexcept",
+            "bool replace, bool flushData) noexcept",
+            "const std::wstring& relativeTarget, HANDLE* outHandle) noexcept",
+            "bool replaceIfExists) noexcept",
+            "IsReservedWindowsDeviceName(const std::wstring& segment) noexcept",
+            "ValidateArchivePathSegment(const std::wstring& segment, const wchar_t** outReason) noexcept",
+        };
+        foreach (var signature in forbiddenNoexcept)
+        {
+            Assert.True(!streams.Contains(signature, StringComparison.Ordinal),
+                $"ENG-03: engine_streams.cpp must not keep noexcept on allocating function: {signature}");
+            Assert.True(!internalHeader.Contains(signature + ";", StringComparison.Ordinal) &&
+                        !internalHeader.Contains(signature, StringComparison.Ordinal),
+                $"ENG-03: internal.h must not keep noexcept on allocating function: {signature}");
+        }
+
+        // ENG-04: VolumeOpenCallback::GetProperty must wrap its allocating implementation
+        // in the COM exception boundary like GetStream does.
+        Assert.True(open.Contains(
+                "HRESULT STDMETHODCALLTYPE GetProperty(PROPID propID, PROPVARIANT* value) override\r\n    {\r\n        HZ_COM_TRY { return GetPropertyImpl(propID, value); }\r\n        HZ_COM_CATCH_HRESULT\r\n    }", StringComparison.Ordinal) ||
+            open.Contains(
+                "HRESULT STDMETHODCALLTYPE GetProperty(PROPID propID, PROPVARIANT* value) override\n    {\n        HZ_COM_TRY { return GetPropertyImpl(propID, value); }\n        HZ_COM_CATCH_HRESULT\n    }", StringComparison.Ordinal),
+            "ENG-04: VolumeOpenCallback::GetProperty must use HZ_COM_TRY/HZ_COM_CATCH_HRESULT");
+        Assert.True(open.Contains("HRESULT GetPropertyImpl(PROPID propID, PROPVARIANT* value)", StringComparison.Ordinal),
+            "ENG-04: GetProperty implementation must be split into GetPropertyImpl");
+
+        // ENG-05: extraction temp/link handles and held-directory cache ownership use RAII
+        // guards, and published names are marked before any later allocation can throw.
+        foreach (var required in new[]
+                 {
+                     "struct ScopedTempHandle",
+                     "ScopedTempHandle linkHandle;",
+                     "ScopedTempHandle tempLinkHandle;",
+                     "ScopedHandle targetHandle;",
+                     "ScopedHandle owned;",
+                     "std::wstring pendingPathAbs(chosenPath);",
+                     "currentPathAbs_.swap(pendingPathAbs);",
+                     "pendingTemp.armed = false;",
+                     "linkHandle.MarkPublished();",
+                     "tempLinkHandle.MarkPublished();",
+                 })
+        {
+            Assert.True(extract.Contains(required, StringComparison.Ordinal),
+                $"ENG-05: engine_extract.cpp missing RAII cleanup contract: {required}");
+        }
     }
 
     private static int ReplaceBytes(byte[] buffer, byte[] find, byte[] replacement)

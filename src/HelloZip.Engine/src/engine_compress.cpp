@@ -125,10 +125,18 @@ HRESULT AppendDirectoryContents(
         const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         const bool isReparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
         // Never follow or archive reparse-point entries (junctions, directory or file
-        // symlinks): following a file symlink would silently pack the link target's
-        // content, and directory links would recurse outside the selected tree.
-        if (isReparse)
-            continue;
+        // symlinks, cloud placeholders): following a file symlink would silently pack
+        // the link target's content and directory links would recurse outside the
+        // selected tree. Fail closed instead of silently skipping: after a "successful"
+        // compression the caller may delete the whole source directory, which would
+        // destroy content that never entered the archive (H1-P0-1).
+        if (isReparse) {
+            const std::wstring itemPath = frame.directoryAbs + L"\\" + fd.cFileName;
+            return FailEngine(
+                engine, HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE),
+                L"Input tree contains a reparse point (junction/symlink/cloud placeholder) that cannot be archived safely: '%s'",
+                itemPath.c_str());
+        }
         InputItem child;
         child.archivePath = frame.archivePrefix + L"/" + fd.cFileName;
         child.fullPath = frame.directoryAbs + L"\\" + fd.cFileName;
@@ -145,9 +153,7 @@ HRESULT AppendDirectoryContents(
         const HRESULT addHr = AddUniqueItem(engine, items, seen, std::move(child));
         if (FAILED(addHr))
             return addHr;
-        // Do not follow directory reparse points/junctions during the scan. This
-        // prevents cycles and escaping the selected tree.
-        if (isDir && !isReparse) {
+        if (isDir) {
             PendingDirectory deeper;
             deeper.directoryAbs = frame.directoryAbs + L"\\" + fd.cFileName;
             deeper.archivePrefix = frame.archivePrefix + L"/" + fd.cFileName;
@@ -305,11 +311,19 @@ HRESULT CollectInputItems(
             return FailEngine(
                 engine, E_INVALIDARG, L"Input path %u is empty", i);
         }
-        const std::wstring absolute = GetFullPathString(inputPaths[i]);
+        const std::wstring requestedInput = inputPaths[i];
+        // Extended (\\?\) input paths are already absolute and must be kept verbatim:
+        // GetFullPathNameW strips a trailing space/dot and would silently resolve a
+        // sibling file instead of the requested object (Bug S1).
+        std::wstring absolute;
+        if (requestedInput.rfind(L"\\\\?\\", 0) == 0)
+            absolute = requestedInput;
+        else
+            absolute = GetFullPathString(requestedInput);
         if (absolute.empty()) {
             return FailEngine(
                 engine, HRESULT_FROM_WIN32(::GetLastError()),
-                L"Could not resolve input path '%s'", inputPaths[i]);
+                L"Could not resolve input path '%s'", requestedInput.c_str());
         }
         WIN32_FILE_ATTRIBUTE_DATA data{};
         if (!::GetFileAttributesExW(
@@ -325,6 +339,16 @@ HRESULT CollectInputItems(
             name.find(L':') != std::wstring::npos) {
             return FailEngine(
                 engine, E_INVALIDARG, L"Unsupported input root name in '%s'", absolute.c_str());
+        }
+        // Refuse archive-entry names that cannot be represented/extracted safely (for example
+        // a trailing space or dot created through \\?\). Fail closed instead of archiving a
+        // different file or writing an unextractable entry (Bug S1).
+        const wchar_t* nameReason = nullptr;
+        if (!hz::ValidateArchivePathSegment(name, &nameReason)) {
+            return FailEngine(
+                engine, HRESULT_FROM_WIN32(ERROR_INVALID_NAME),
+                L"Unsupported input root name in '%s' (%s)",
+                absolute.c_str(), nameReason ? nameReason : L"invalid name");
         }
         if ((data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
             return FailEngine(
@@ -840,6 +864,13 @@ HRESULT PublishStagedArchiveFile(
             engine, HRESULT_FROM_WIN32(ERROR_INVALID_NAME),
             L"Output path '%s' does not name a file", outputAbs.c_str());
     }
+    const HRESULT prepareHr = ClearDeleteOnClose(fileHandle);
+    if (FAILED(prepareHr)) {
+        return FailEngine(
+            engine, prepareHr,
+            L"Could not prepare staged archive '%s' for publishing: %s",
+            outputAbs.c_str(), FormatHResult(prepareHr).c_str());
+    }
     HRESULT hr = RenameOutFileStreamHandle(fileHandle, parentHandle, finalLeaf, replace);
     if (FAILED(hr) && replace && hr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)) {
         bool cleared = false;
@@ -898,7 +929,8 @@ HRESULT RewriteExistingArchiveAtomic(
 
     hz::ComPtr<hz::IOutStream> outStream;
     HANDLE fileHandle = INVALID_HANDLE_VALUE;
-    hr = CreateOutFileStreamRelative(parentHandle, tempLeaf, false, outStream.put(), &fileHandle);
+    hr = CreateOutFileStreamRelative(
+        parentHandle, tempLeaf, false, outStream.put(), &fileHandle, /*deleteOnClose=*/true);
     if (FAILED(hr))
         return FailEngine(engine, hr, L"Could not create temp archive '%s'", writeAbs.c_str());
 
@@ -1263,7 +1295,8 @@ HZ_EXPORT_TRY
 
     hz::ComPtr<hz::IOutStream> outStream;
     HANDLE fileHandle = INVALID_HANDLE_VALUE;
-    hr = CreateOutFileStreamRelative(parentHandle, tempLeaf, false, outStream.put(), &fileHandle);
+    hr = CreateOutFileStreamRelative(
+        parentHandle, tempLeaf, false, outStream.put(), &fileHandle, /*deleteOnClose=*/true);
     if (FAILED(hr)) {
         return FailEngine(
             engine, hr,

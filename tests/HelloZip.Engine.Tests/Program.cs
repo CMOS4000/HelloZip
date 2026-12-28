@@ -29,6 +29,11 @@ internal static class Program
             Environment.GetEnvironmentVariable("HELLOZIP_TEST_STALL_SILENT_REQUEST") == "1")
             return StallSilentRequestWorker(args[1]);
 
+        if (args.Length >= 2 && args[0] == "--pipe" &&
+            Environment.GetEnvironmentVariable("HELLOZIP_WORKER_TOKEN") is { Length: 64 } &&
+            Environment.GetEnvironmentVariable("HELLOZIP_TEST_MALFORMED_FRAMES") == "1")
+            return MalformedFrameWorker(args[1]);
+
         var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
         var officialEnginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         if (!File.Exists(enginePath) || !File.Exists(officialEnginePath))
@@ -91,6 +96,7 @@ internal static class Program
             ("extended compression options (fb/tm/tc/ta/raw)", EngineTests.ExtendedOptions),
             ("errors and safety", EngineTests.ErrorsAndSafety),
             ("transactional extraction (corrupt/canceled overwrite)", EngineTests.TransactionalExtraction),
+            ("extraction actual-write disk budget hard cap and fail-closed query", EngineTests.ExtractActualWriteBudgetHardCap),
             ("encryption header tri-state and password bounds", EngineTests.EncryptionTriStateAndLimits),
             ("volume-set mutations rejected safely", EngineTests.VolumeSetMutationRejected),
             ("plain archive + encrypted append rejected", EngineTests.AppendEncryptionBoundary),
@@ -104,9 +110,12 @@ internal static class Program
             ("TAR symbolic and hard links extract safely as real links", EngineTests.TarLinksExtraction),
             ("SFX container append/delete/rename rejected", EngineTests.SfxMutationsRejected),
             ("SFX renamed to .7z is still read-only", EngineTests.SfxRenamedTo7zStillReadOnly),
+            ("SFX builder validation, overwrite and atomic publish boundaries", EngineTests.SfxCreationValidationAndBoundaries),
+            ("encrypted SFX readback and extraction boundaries", EngineTests.EncryptedSfxRoundtripAndBoundaries),
             ("header-encrypted archive with zero-byte item allows encrypted append", EngineTests.HeaderEncryptedZeroByteItemAllowsAppend),
             ("metadata restoration (attributes + times + dir order)", EngineTests.MetadataRestoration),
             ("reparse point hardening (junction + TOCTOU)", EngineTests.ReparsePointHardening),
+            ("compression refuses input trees containing junctions or directory symlinks", EngineTests.CompressDirectoryWithReparseFailsClosed),
             ("rename directory rejects unsafe descendant paths", EngineTests.RenameDirectoryDescendantsRejectsUnsafePaths),
             ("all 12 writable formats roundtrip (incl. stream & compound tar.*)", EngineTests.AllWritableFormatsRoundtrip),
             ("all supported codecs & encryption modes (7z / zip / tar / wim)", EngineTests.AllSupportedCodecsRoundtrip),
@@ -116,6 +125,7 @@ internal static class Program
             ("dual backend routing (CAB official, ZS codecs, standard formats)", EngineTests.DualBackendRouting),
             ("append with ZS-only codecs on standard 7z/zip containers", EngineTests.AppendWithZsCodecsRoundtrip),
             ("pinned backend hashes and CAB failure never falls back to ZS", EngineTests.BackendPinsAndCabNoFallback),
+            ("official-only LZX routing (CAB/CHM/HXS/LIT/WIM) never calls ZS", EngineTests.OfficialOnlyLzxRoutingNoFallback),
             ("audit round 1 engine hardening (CAB, password once, reserved names, concurrency)", EngineTests.AuditRound1EngineHardening),
             ("engine audit round 2: handle-relative extraction and in-place junction hardening", EngineTests.HandleRelativeExtractionHardening),
             ("engine audit round 2: rename validation, tree conflicts, TestOnly and error detail", EngineTests.RenameValidationHardening),
@@ -135,6 +145,10 @@ internal static class Program
             ("fifth audit: encrypted append verifies data without extraction path rules", EngineTests.EncryptedAppendIgnoresExtractionPathRules),
             ("fifth audit: TAR '.' entry is skipped and never rewrites destination root metadata", EngineTests.TarDotEntryIsSkipped),
             ("fifth audit: strip accepts an illegal top folder name while unstripped extraction rejects it", EngineTests.StripAllowsIllegalTopFolderName),
+            ("engine audit P1: exception safety and temp cleanup contracts (ENG-03/04/05)", EngineTests.EngineAuditExceptionSafetyContracts),
+            ("engine audit P1: extended drive root extraction (ENG-01)", EngineTests.EngineAuditExtendedDriveRootExtraction),
+            ("engine audit P1: ancestor directory pin fails closed (ENG-02)", EngineTests.EngineAuditAncestorPinFailClosed),
+            ("engine audit P1: dual-backend restore, method whitelist and item limit (ENG-06)", EngineTests.EngineAuditDualBackendFallback),
             ("A3 handle-relative: concurrent target appearance is never overwritten", EngineTests.ConcurrentTargetAppearanceNotOverwrittenHandleRelative),
             ("A3 handle-relative: read-only target explicit overwrite/update", EngineTests.ReadOnlyTargetOverwriteHandleRelative),
             ("A3 handle-relative: volume publish order and failure rollback", EngineTests.VolumePublishOrderAndRollbackHandleRelative),
@@ -155,6 +169,8 @@ internal static class Program
             ("worker silent request timeout kills a wedged worker", WorkerEngineTests.SilentRequestTimeoutKillsWedgedWorker),
             ("worker host callback wait is bounded", WorkerEngineTests.HostCallbackWaitIsBounded),
             ("worker ignores malformed frames without terminating the transport", WorkerEngineTests.MalformedFramesDoNotKillWorker),
+            ("worker host ignores malformed worker frames", WorkerEngineTests.HostIgnoresMalformedWorkerFrames),
+            ("worker transport close cancels local control and cleans staging", WorkerEngineTests.WorkerTransportCloseCancelsLocalControl),
             ("worker language sync follows CoreText across a live worker", WorkerEngineTests.LanguageSyncWithWorker),
         };
 
@@ -280,6 +296,64 @@ internal static class Program
             if (method == "shutdown")
                 return 0;
         }
+    }
+
+    /// <summary>
+    /// Fake worker used by the host-side IPC-01 test: answers the handshake and, for getFormats,
+    /// emits malformed raw frames (non-Object roots and invalid JSON) before the valid response.
+    /// </summary>
+    private static int MalformedFrameWorker(string pipeName)
+    {
+        using var server = new System.IO.Pipes.NamedPipeServerStream(
+            pipeName, System.IO.Pipes.PipeDirection.InOut, 1, System.IO.Pipes.PipeTransmissionMode.Byte,
+            System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly);
+        server.WaitForConnection();
+        using var frames = new Hz.Worker.JsonFrameStream(server);
+        while (true)
+        {
+            var frame = frames.ReadAsync().GetAwaiter().GetResult();
+            if (frame is null) return 0;
+            if (frame.Value.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+            if (!frame.Value.TryGetProperty("type", out var typeElement) ||
+                typeElement.ValueKind != System.Text.Json.JsonValueKind.String ||
+                typeElement.GetString() != "request") continue;
+            if (!frame.Value.TryGetProperty("id", out var idElement) || !idElement.TryGetInt64(out var id)) continue;
+            var method = frame.Value.TryGetProperty("method", out var methodElement) &&
+                         methodElement.ValueKind == System.Text.Json.JsonValueKind.String
+                ? methodElement.GetString() : null;
+            if (method == "getFormats")
+            {
+                WriteRawFrame(server, "[]");
+                WriteRawFrame(server, "42");
+                WriteRawFrame(server, "null");
+                WriteRawFrame(server, "{\"broken\":");
+                frames.WriteAsync(new
+                {
+                    type = "response",
+                    id,
+                    ok = true,
+                    result = new { formats = Array.Empty<object>() },
+                }).GetAwaiter().GetResult();
+                continue;
+            }
+            frames.WriteAsync(new
+            {
+                type = "response",
+                id,
+                ok = true,
+                result = new { protocolVersion = Hz.Worker.WorkerProtocol.Version },
+            }).GetAwaiter().GetResult();
+            if (method == "shutdown") return 0;
+        }
+    }
+
+    private static void WriteRawFrame(Stream stream, string payload)
+    {
+        var bytes = Encoding.UTF8.GetBytes(payload);
+        var length = BitConverter.GetBytes(bytes.Length);
+        stream.Write(length, 0, length.Length);
+        stream.Write(bytes, 0, bytes.Length);
+        stream.Flush();
     }
 
     internal static string FindWorkerExecutable()

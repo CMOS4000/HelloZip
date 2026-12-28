@@ -1,4 +1,6 @@
 using System.IO;
+using System.Text;
+using HelloZip.Core.Diagnostics;
 using HelloZip.Services;
 
 namespace HelloZip;
@@ -22,8 +24,13 @@ public sealed record AppOptions(
     string? DataDirectory,
     CliCommand Command,
     IReadOnlyList<string> CommandPaths,
+    string? PathsFile,
     string? Error)
 {
+    private const long MaxPathsFileBytes = 32L * 1024 * 1024;
+    private const int MaxPathListLines = 100_000;
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
     public static AppOptions Default { get; } = new(
         SelfTest: false,
         SelfTestReportPath: Path.Combine(Path.GetTempPath(), "HelloZip.self-test.txt"),
@@ -31,6 +38,7 @@ public sealed record AppOptions(
         DataDirectory: null,
         Command: CliCommand.None,
         CommandPaths: [],
+        PathsFile: null,
         Error: null);
 
     /// <summary>
@@ -51,6 +59,7 @@ public sealed record AppOptions(
         var reportPath = Default.SelfTestReportPath;
         string? screenshotPath = null;
         string? dataDir = null;
+        string? pathsFile = null;
         var command = CliCommand.None;
         var paths = new List<string>();
         string? error = null;
@@ -133,6 +142,13 @@ public sealed record AppOptions(
                     screenshotPath = value;
                 continue;
             }
+            if (arg.Equals("--paths-file", StringComparison.OrdinalIgnoreCase) ||
+                arg.StartsWith("--paths-file=", StringComparison.OrdinalIgnoreCase))
+            {
+                if (TryTakeValue("--paths-file", ref i, out var value))
+                    pathsFile = value;
+                continue;
+            }
             if (arg.StartsWith("--", StringComparison.Ordinal))
             {
                 var recognized = arg.ToLowerInvariant() switch
@@ -152,9 +168,10 @@ public sealed record AppOptions(
                     paths.Clear();
                     continue;
                 }
+                var safeArg = DiagnosticsReport.Redact(arg);
                 error ??= LocalizationService.StartupText(
-                    $"未知选项：{arg}",
-                    $"Unknown option: {arg}");
+                    $"未知选项：{safeArg}",
+                    $"Unknown option: {safeArg}");
                 continue;
             }
             if (command != CliCommand.None)
@@ -166,10 +183,171 @@ public sealed record AppOptions(
             }
         }
 
-        if (error is null && command != CliCommand.None && paths.Count == 0)
+        if (error is null && command != CliCommand.None && paths.Count == 0 && pathsFile is null)
             error = LocalizationService.StartupText(
                 $"选项 --{command.ToString().ToLowerInvariant()} 缺少路径参数。",
                 $"Option --{command.ToString().ToLowerInvariant()} is missing a path argument.");
-        return new AppOptions(selfTest, reportPath, screenshotPath, dataDir, command, paths, error);
+        return new AppOptions(selfTest, reportPath, screenshotPath, dataDir, command, paths, pathsFile, error);
+    }
+
+    /// <summary>
+    /// Consumes the shell-extension path-list handoff file (SHELL-01). The file is read as strict
+    /// UTF-8, deleted immediately, and merged into <see cref="CommandPaths"/>. To avoid deleting
+    /// an arbitrary user file, only a regular non-reparse file directly in the current user's
+    /// temp directory whose name matches the shell extension's hz-paths-*.lst convention is
+    /// accepted. Parsing never touches the file so a secondary single-instance launch can
+    /// forward the arguments to the primary, which performs the single read/delete.
+    /// </summary>
+    public AppOptions ResolvePathsFile()
+    {
+        if (PathsFile is null)
+            return this;
+        if (Error is not null)
+            return this with { PathsFile = null };
+        var listPath = PathsFile;
+        string fullPath;
+        bool ownedTempFile;
+        try
+        {
+            fullPath = Path.GetFullPath(listPath);
+            var tempRoot = Path.GetFullPath(Path.GetTempPath())
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var parent = (Path.GetDirectoryName(fullPath) ?? string.Empty)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var name = Path.GetFileName(fullPath);
+            ownedTempFile =
+                string.Equals(parent, tempRoot, StringComparison.OrdinalIgnoreCase) &&
+                name.StartsWith("hz-paths-", StringComparison.Ordinal) &&
+                name.EndsWith(".lst", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception)
+        {
+            return FailPathsFile("--paths-file 路径无效。", "The --paths-file path is invalid.");
+        }
+        if (!ownedTempFile)
+        {
+            return FailPathsFile(
+                "--paths-file 必须是当前用户临时目录中的 hz-paths-*.lst 路径清单。",
+                "--paths-file must point to an hz-paths-*.lst path list directly in the current user's temp directory.");
+        }
+        FileAttributes attributes;
+        try
+        {
+            attributes = File.GetAttributes(fullPath);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            TryDeleteOwnedPathsFile(fullPath);
+            return FailPathsFile(
+                $"无法读取 --paths-file 路径清单（{exception.Message}）。",
+                $"Could not read the --paths-file path list ({exception.Message}).");
+        }
+        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+        {
+            // Never delete a reparse point/directory target; only a plain temp file is ours.
+            return FailPathsFile(
+                "--paths-file 必须是指向普通临时文件的路径清单。",
+                "--paths-file must be a plain temporary path-list file.");
+        }
+        string text;
+        try
+        {
+            var info = new FileInfo(fullPath);
+            if (info.Length <= 0 || info.Length > MaxPathsFileBytes)
+                return FailPathsFile(
+                    "--paths-file 路径清单大小超出允许范围。",
+                    "The --paths-file path list size is out of range.",
+                    deleteOwnedFile: true);
+            text = File.ReadAllText(fullPath, StrictUtf8);
+        }
+        catch (DecoderFallbackException)
+        {
+            return FailPathsFile(
+                "--paths-file 路径清单不是有效的 UTF-8 文本。",
+                "The --paths-file path list is not valid UTF-8 text.",
+                deleteOwnedFile: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return FailPathsFile(
+                $"无法读取 --paths-file 路径清单（{exception.Message}）。",
+                $"Could not read the --paths-file path list ({exception.Message}).",
+                deleteOwnedFile: true);
+        }
+        // The shell extension hands ownership to this process: delete immediately after reading.
+        TryDeleteOwnedPathsFile(fullPath);
+        var listed = new List<string>();
+        foreach (var rawLine in text.Split('\n'))
+        {
+            var line = rawLine.EndsWith('\r') ? rawLine[..^1] : rawLine;
+            if (line.Length == 0)
+                continue;
+            if (line.Length > 32767 || line.Contains('\0'))
+            {
+                return FailPathsFile(
+                    "--paths-file 路径清单包含无效路径条目。",
+                    "The --paths-file path list contains an invalid path entry.");
+            }
+            listed.Add(line);
+            if (listed.Count > MaxPathListLines)
+            {
+                return FailPathsFile(
+                    "--paths-file 路径清单条目过多。",
+                    "The --paths-file path list contains too many entries.");
+            }
+        }
+        if (listed.Count == 0)
+        {
+            return FailPathsFile(
+                "--paths-file 路径清单为空。",
+                "The --paths-file path list is empty.");
+        }
+        var combined = new List<string>(CommandPaths.Count + listed.Count);
+        combined.AddRange(CommandPaths);
+        combined.AddRange(listed);
+        return this with { CommandPaths = combined, PathsFile = null };
+    }
+
+    private AppOptions FailPathsFile(string zhMessage, string enMessage, bool deleteOwnedFile = false)
+    {
+        if (deleteOwnedFile && PathsFile is not null)
+        {
+            try
+            {
+                var fullPath = Path.GetFullPath(PathsFile);
+                var tempRoot = Path.GetFullPath(Path.GetTempPath())
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var parent = (Path.GetDirectoryName(fullPath) ?? string.Empty)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var name = Path.GetFileName(fullPath);
+                if (string.Equals(parent, tempRoot, StringComparison.OrdinalIgnoreCase) &&
+                    name.StartsWith("hz-paths-", StringComparison.Ordinal) &&
+                    name.EndsWith(".lst", StringComparison.OrdinalIgnoreCase) &&
+                    (File.GetAttributes(fullPath) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0)
+                    File.Delete(fullPath);
+            }
+            catch
+            {
+                // Best-effort cleanup of our temp handoff file.
+            }
+        }
+        return this with
+        {
+            CommandPaths = [],
+            PathsFile = null,
+            Error = LocalizationService.StartupText(zhMessage, enMessage),
+        };
+    }
+
+    private static void TryDeleteOwnedPathsFile(string fullPath)
+    {
+        try
+        {
+            File.Delete(fullPath);
+        }
+        catch
+        {
+            // Best-effort cleanup of the shell handoff file.
+        }
     }
 }

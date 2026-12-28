@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Input;
 using HelloZip.Services;
 using HelloZip.Core;
 using HelloZip.Core.Utilities;
@@ -17,6 +18,14 @@ public partial class OverwriteWindow : Window
         PathText.Text = context.DestinationPath;
         ExistInfoText.Text = $"{FileSizeFormatter.Format(context.ExistingSize, fileSizeUnit)}  ·  {FormatTime(context.ExistingTimeUtc)}";
         NewInfoText.Text = $"{FileSizeFormatter.Format(context.NewSize, fileSizeUnit)}  ·  {FormatTime(context.NewTimeUtc)}";
+        // Initial focus must never land on the destructive "Yes/Overwrite" button: an
+        // accidental Enter must default to the safe Cancel action instead.
+        FocusManager.SetFocusedElement(this, CancelButton);
+        Loaded += (_, _) =>
+        {
+            if (!IsKeyboardFocusWithin)
+                CancelButton.Focus();
+        };
     }
 
     public OverwriteAction SelectedAction { get; private set; } = OverwriteAction.Cancel;

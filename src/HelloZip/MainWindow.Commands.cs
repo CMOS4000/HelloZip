@@ -48,6 +48,7 @@ public partial class MainWindow
             var options = AppOptions.Parse(args);
             if (options.SelfTest)
                 return;
+            options = options.ResolvePathsFile();
             if (options.Error is not null)
             {
                 MessageDialog.Error(DialogOwner, options.Error, "HelloZip");
@@ -201,7 +202,7 @@ public partial class MainWindow
     }
 
     private void AddButton_Click(object sender, RoutedEventArgs e)
-        => _ = ExecuteSafeAsync(AddSelectedToArchiveAsync, LocalizationService.T("Common.Add", "添加"));
+        => _ = ExecuteSafeAsync(AddSelectedToArchiveAsync, LocalizationService.T("Toolbar.Add", "压缩"));
 
     private async Task AddSelectedToArchiveAsync()
     {
@@ -213,7 +214,7 @@ public partial class MainWindow
             : (Directory.GetParent(_currentDirectory) is null ? [] : new List<string> { _currentDirectory });
         if (paths.Count == 0)
         {
-            MessageDialog.Info(this, LocalizationService.T("Cmd.AddSelectFirst", "请先选择要压缩的文件或文件夹。"), LocalizationService.T("Common.Add", "添加"));
+            MessageDialog.Info(this, LocalizationService.T("Cmd.AddSelectFirst", "请先选择要压缩的文件或文件夹。"), LocalizationService.T("Toolbar.Add", "压缩"));
             return;
         }
         await AddToArchivePathsAsync(paths);
@@ -223,12 +224,12 @@ public partial class MainWindow
     {
         if (_engine is null)
         {
-            MessageDialog.Error(DialogOwner, _session.EngineError ?? LocalizationService.T("Common.EngineNotReady", "7z.dll 引擎尚未就绪。"), LocalizationService.T("Common.Add", "添加"));
+            MessageDialog.Error(DialogOwner, _session.EngineError ?? LocalizationService.T("Common.EngineNotReady", "7z.dll 引擎尚未就绪。"), LocalizationService.T("Toolbar.Add", "压缩"));
             return;
         }
         if (paths.Count == 0 || paths.Any(path => !File.Exists(path) && !Directory.Exists(path)))
         {
-            MessageDialog.Error(DialogOwner, LocalizationService.T("Cmd.InputMissing", "部分输入路径不存在。"), LocalizationService.T("Common.Add", "添加"));
+            MessageDialog.Error(DialogOwner, LocalizationService.T("Cmd.InputMissing", "部分输入路径不存在。"), LocalizationService.T("Toolbar.Add", "压缩"));
             return;
         }
         var dialog = new CreateArchiveWindow(DialogOwner, _session, paths);
@@ -264,7 +265,7 @@ public partial class MainWindow
                 {
                     deleteAfterBlockedMessage = LocalizationService.T(
                         "Cmd.DeleteSourceSkippedInside",
-                        "已跳过“压缩后删除源”：输出归档位于选中的源文件/文件夹内（或与源文件相同），删除源会把刚生成的归档一并删除，因此所有源文件均已保留。");
+                        "已跳过“压缩后删除源文件”：输出压缩包位于选中的源文件/文件夹内（或与源文件相同），删除源会把刚生成的压缩包一并删除，因此所有源文件均已保留。");
                     request = request with { DeleteAfterToRecycleBin = false };
                     break;
                 }
@@ -283,9 +284,9 @@ public partial class MainWindow
                 DialogOwner,
                 LocalizationService.F(
                     "Cmd.OutputInsideInput",
-                    "输出归档“{0}”已存在且位于待压缩的输入目录内，覆盖或追加会把旧归档包含进新归档。\n请将输出位置移到输入目录之外，或先移除旧文件。",
+                    "输出压缩包“{0}”已存在且位于待压缩的输入目录内，覆盖或追加会把旧压缩包包含进新压缩包。\n请将输出位置移到输入目录之外，或先移除旧文件。",
                     request.OutputArchivePath),
-                LocalizationService.T("Create.Title", "新建压缩文件"));
+                LocalizationService.T("Create.Title", "新建压缩包"));
             return;
         }
         // Windows cannot replace the archive file while our browsing handle is open.
@@ -320,17 +321,17 @@ public partial class MainWindow
                     DialogOwner,
                     LocalizationService.T(
                         "Cmd.VolumeTargetExists",
-                        "分卷创建要求目标归档尚不存在（已存在同名分卷文件，例如 .001）。请先移走或重命名已有分卷，或更改输出名称/位置。"),
-                    LocalizationService.T("Create.Title", "新建压缩文件"));
+                        "分卷创建要求目标压缩包尚不存在（已存在同名分卷文件，例如 .001）。请先移走或重命名已有分卷，或更改输出名称/位置。"),
+                    LocalizationService.T("Create.Title", "新建压缩包"));
                 return;
             }
             overwrite = MessageDialog.Confirm(
                 DialogOwner,
                 LocalizationService.F(
                     "Cmd.ConfirmReplaceArchive",
-                    "目标文件“{0}”已存在。\n替换会保留原归档，直到新归档完整写入成功后才会生效。",
+                    "目标文件“{0}”已存在。\n替换会保留原压缩包，直到新压缩包完整写入成功后才会生效。",
                     Path.GetFileName(request.OutputArchivePath)),
-                LocalizationService.T("Create.Title", "新建压缩文件"),
+                LocalizationService.T("Create.Title", "新建压缩包"),
                 LocalizationService.T("Common.Replace", "替换"));
             if (!overwrite)
                 return;
@@ -355,7 +356,7 @@ public partial class MainWindow
             LocalizationService.T("Cmd.CompressingTitle", "正在压缩"),
             LocalizationService.F(
                 "Cmd.CompressingDesc",
-                "正在创建 {0}{1} 归档：{2}",
+                "正在创建 {0}{1} 压缩包：{2}",
                 request.CreateSfx ? LocalizationService.T("Cmd.SfxTag", "SFX 自解压 ") : string.Empty,
                 request.FormatName,
                 request.OutputArchivePath),
@@ -434,7 +435,7 @@ public partial class MainWindow
                 {
                     deleteAfterBlockedMessage = LocalizationService.T(
                         "Cmd.DeleteSourceSkippedMissing",
-                        "未找到刚生成的输出归档，已跳过“压缩后删除源”并将所有源文件保留。");
+                        "未找到刚生成的输出压缩包，已跳过“压缩后删除源文件”并将所有源文件保留。");
                 }
             }
             if (IsUiActive && _sessionController.Mode == ViewMode.Archive && string.Equals(_sessionController.ArchivePath, request.OutputArchivePath, StringComparison.OrdinalIgnoreCase))
@@ -490,7 +491,7 @@ public partial class MainWindow
             if (IsUiActive && (request.AppendExisting || overwrite) && _sessionController.Mode == ViewMode.Archive &&
                 string.Equals(_sessionController.ArchivePath, request.OutputArchivePath, StringComparison.OrdinalIgnoreCase))
                 await RecoverArchiveAfterRewriteAsync(rewriteSucceeded: false, credentialFailure).ConfigureAwait(true);
-            MessageDialog.Error(DialogOwner, dialog.ErrorMessage, LocalizationService.T("Cmd.CompressFailedTitle", "压缩失败"));
+            MessageDialog.Error(DialogOwner, DescribeCompressError(dialog.ErrorHResult, dialog.ErrorMessage), LocalizationService.T("Cmd.CompressFailedTitle", "压缩失败"));
         }
         else if (IsUiActive && (request.AppendExisting || overwrite))
         {
@@ -522,7 +523,7 @@ public partial class MainWindow
                 if (existed && ArchiveWorkflowHelper.IsOutputInsideInputTree(dst, [src]))
                     throw new IOException(LocalizationService.F(
                         "Cmd.OutputInsideInputEach",
-                        "输出归档“{0}”已存在且位于输入目录内，覆盖会把旧归档包含进新归档。",
+                        "输出压缩包“{0}”已存在且位于输入目录内，覆盖会把旧压缩包包含进新压缩包。",
                         dst));
                 targets.Add((src, dst, existed, wrapTar));
             }
@@ -562,7 +563,7 @@ public partial class MainWindow
                 DialogOwner,
                 LocalizationService.F(
                     "Cmd.EachCollisions",
-                    "以下项目会输出到同一个压缩文件，已取消分别压缩（未创建任何归档，也未删除任何源文件）：\n{0}\n\n请分别压缩，或先重命名其中一个项目。",
+                    "以下项目会输出到同一个压缩包，已取消分别压缩（未创建任何压缩包，也未删除任何源文件）：\n{0}\n\n请分别压缩，或先重命名其中一个项目。",
                     string.Join("\n", collisions)),
                 LocalizationService.T("Cmd.EachTitle", "分别压缩"));
             return;
@@ -579,7 +580,7 @@ public partial class MainWindow
                     DialogOwner,
                     LocalizationService.T(
                         "Cmd.EachVolumeExists",
-                        "目标文件夹中已存在同名压缩文件，而分卷压缩不能覆盖已有归档。请先移走或重命名已存在的归档，或更换输出文件夹。"),
+                        "目标文件夹中已存在同名压缩包，而分卷压缩不能覆盖已有压缩包。请先移走或重命名已存在的压缩包，或更换输出文件夹。"),
                     LocalizationService.T("Cmd.EachTitle", "分别压缩"));
                 return;
             }
@@ -587,7 +588,7 @@ public partial class MainWindow
                 DialogOwner,
                 LocalizationService.F(
                     "Cmd.EachReplaceConfirm",
-                    "目标文件夹中已存在 {0} 个同名压缩文件。\n是否替换这些已存在的归档？",
+                    "目标文件夹中已存在 {0} 个同名压缩包。\n是否替换这些已存在的压缩包？",
                     targets.Count(t => t.Exists)),
                 LocalizationService.T("Cmd.EachTitle", "分别压缩"),
                 LocalizationService.T("Common.Replace", "替换"));
@@ -667,7 +668,7 @@ public partial class MainWindow
                             var expectedOutput = !request.CreateSfx && DeleteSourcePolicy.OptionsContainVolume(request.Options)
                                 ? dst + ".001"
                                 : dst;
-                            throw new IOException(LocalizationService.F("Cmd.EachOutputMissing", "压缩已结束，但未找到输出归档：{0}", expectedOutput));
+                            throw new IOException(LocalizationService.F("Cmd.EachOutputMissing", "压缩已结束，但未找到输出压缩包：{0}", expectedOutput));
                         }
                         succeeded.Add((src, dst));
                     }
@@ -675,7 +676,10 @@ public partial class MainWindow
                     {
                         if (ctx.Control.IsCancellationRequested)
                             throw;
-                        errors.Add($"{Path.GetFileName(src)}: {ex.Message}");
+                        var detail = ex is HelloZipException engineFailure
+                            ? DescribeCompressError(engineFailure.HResultCode, engineFailure.Message)
+                            : ex.Message;
+                        errors.Add($"{Path.GetFileName(src)}: {detail}");
                     }
                     finally
                     {
@@ -704,9 +708,10 @@ public partial class MainWindow
         var deleteFailures = new List<string>();
         var deleteToRecycleBin = _session.Settings.DeleteSourceToRecycleBin;
         // Source deletion belongs to a run the user let finish. Cancellation ("Cancel" in the
-        // progress window, or closing it while work is running) or a failed run must never
-        // destroy the sources of items that happened to complete first.
-        var deleteSources = dialog.Succeeded && !dialog.WasCancelled;
+        // progress window, or closing it while work is running) or a failed run (any per-item
+        // error, even though the loop itself returned normally) must never destroy the sources
+        // of items that happened to complete first (H1-P1-1).
+        var deleteSources = dialog.Succeeded && !dialog.WasCancelled && errors.Count == 0;
         if (request.DeleteAfterToRecycleBin && deleteSources)
         {
             foreach (var (src, dst) in succeeded)
@@ -715,12 +720,12 @@ public partial class MainWindow
                 // archive is not inside the source (which would recycle the new archive too).
                 if (!DeleteSourcePolicy.ArchiveOutputExists(dst, request.CreateSfx, request.Options))
                 {
-                    skippedRecycle.Add(LocalizationService.F("Cmd.EachRecycleMissing", "{0}（未找到输出归档）", Path.GetFileName(src)));
+                    skippedRecycle.Add(LocalizationService.F("Cmd.EachRecycleMissing", "{0}（未找到输出压缩包）", Path.GetFileName(src)));
                     continue;
                 }
                 if (DeleteSourcePolicy.IsOutputInsideInput(src, dst))
                 {
-                    skippedRecycle.Add(LocalizationService.F("Cmd.EachRecycleInside", "{0}（输出归档位于其目录树内或与其相同）", Path.GetFileName(src)));
+                    skippedRecycle.Add(LocalizationService.F("Cmd.EachRecycleInside", "{0}（输出压缩包位于其目录树内或与其相同）", Path.GetFileName(src)));
                     continue;
                 }
                 var deletion = SourceDeletionService.Delete([src], deleteToRecycleBin);
@@ -741,7 +746,7 @@ public partial class MainWindow
             {
                 summary.Append(LocalizationService.F(
                     "Cmd.EachRecycleHeader",
-                    "\n\n以下源文件/文件夹未删除（删除会移除刚生成的归档或没有对应输出）：\n{0}",
+                    "\n\n以下源文件/文件夹未删除（删除会移除刚生成的压缩包或没有对应输出）：\n{0}",
                     string.Join("\n", skippedRecycle)));
             }
             if (deleteFailures.Count > 0)
@@ -750,6 +755,13 @@ public partial class MainWindow
                     "Cmd.EachDeleteFailedHeader",
                     "\n\n以下源文件/文件夹未能删除（仍保留在磁盘上）：\n{0}",
                     string.Join("\n", deleteFailures)));
+            }
+            if (request.DeleteAfterToRecycleBin && errors.Count > 0)
+            {
+                summary.Append(LocalizationService.F(
+                    "Cmd.EachDeleteSkippedErrors",
+                    "\n\n由于本次分别压缩有 {0} 项失败，已跳过删除所有源文件（源文件均保留）。",
+                    errors.Count));
             }
             if (errors.Count > 0 || deleteFailures.Count > 0)
                 MessageDialog.Error(DialogOwner, summary.ToString(), LocalizationService.T("Cmd.EachTitle", "分别压缩"));
@@ -793,6 +805,19 @@ public partial class MainWindow
         }
         await Task.CompletedTask;
     }
+
+    /// <summary>
+    /// Localizes the engine's reparse-point refusal while scanning a source tree (H1-P0-1):
+    /// such items are never silently skipped, so compression fails closed and every source is
+    /// kept. Other failures keep the native engine diagnostic.
+    /// </summary>
+    private static string DescribeCompressError(int hresult, string message)
+        => hresult == ErrorSemantics.HResultCantAccessFile &&
+           message.Contains("reparse point", StringComparison.OrdinalIgnoreCase)
+            ? LocalizationService.T(
+                "Cmd.CompressFailedReparse",
+                "压缩已取消：源文件或文件夹中包含符号链接、联接点或云占位文件（重解析点）。这些内容无法安全写入压缩包，为避免丢失数据，所有源文件均已保留。")
+            : message;
 
     private static List<string> CollectArchiveOutputFiles(string baseOutputPath, bool createSfx, string options)
     {
@@ -947,9 +972,9 @@ public partial class MainWindow
         if (!FileSelectionRules.CanExtractOrTest(ViewMode.FileSystem, SelectionInfos(selected)))
         {
             if (selected.Count == 0)
-                MessageDialog.Info(this, LocalizationService.T("Cmd.ExtractSelectFirst", "请先打开一个压缩包，或选择要解压的压缩包文件。"), LocalizationService.T("Toolbar.Extract", "提取"));
+                MessageDialog.Info(this, LocalizationService.T("Cmd.ExtractSelectFirst", "请先打开一个压缩包，或选择要解压的压缩包文件。"), LocalizationService.T("Toolbar.Extract", "解压"));
             else
-                MessageDialog.Info(this, LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持提取一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"), LocalizationService.T("Toolbar.Extract", "提取"));
+                MessageDialog.Info(this, LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持解压一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"), LocalizationService.T("Toolbar.Extract", "解压"));
             return;
         }
         if (await OpenArchiveWithPromptAsync(selected[0].FullPath).ConfigureAwait(true))
@@ -996,7 +1021,7 @@ public partial class MainWindow
         var indices = SelectedArchiveIndices();
         if (indices is { Count: 0 })
         {
-            MessageDialog.Info(DialogOwner, LocalizationService.T("Cmd.NoExtractableItems", "所选项目没有可提取的文件。"), LocalizationService.T("Toolbar.Extract", "提取"));
+            MessageDialog.Info(DialogOwner, LocalizationService.T("Cmd.NoExtractableItems", "所选项目没有可解压的文件。"), LocalizationService.T("Toolbar.Extract", "解压"));
             return;
         }
         // Do not pre-prompt for a password here: an unverified entry from a pre-prompt would be
@@ -1022,7 +1047,7 @@ public partial class MainWindow
         if (request.Indices is { Count: 0 })
         {
             // An empty selection must never be treated as "null = extract everything".
-            MessageDialog.Info(DialogOwner, LocalizationService.T("Cmd.NoExtractableItems", "所选项目没有可提取的文件。"), LocalizationService.T("Cmd.ExtractTitle", "解压"));
+            MessageDialog.Info(DialogOwner, LocalizationService.T("Cmd.NoExtractableItems", "所选项目没有可解压的文件。"), LocalizationService.T("Cmd.ExtractTitle", "解压"));
             return false;
         }
         try
@@ -1207,6 +1232,17 @@ public partial class MainWindow
         return false;
     }
 
+    private bool TryRememberSmartExtractFolder(string folder)
+    {
+        if (!HelloZip.Core.Settings.SettingsStore.SaveSmartExtractLastFolder(_session.Backend, folder))
+        {
+            ShowSettingsSaveFailed();
+            return false;
+        }
+        _session.Settings.SmartExtractLastFolder = folder;
+        return true;
+    }
+
     private async Task ExecuteSmartExtractAsync(IReadOnlyList<string> archivePaths, bool promptFolder = false)
     {
         if (_engine is null)
@@ -1238,8 +1274,7 @@ public partial class MainWindow
             if (picker.ShowDialog(DialogOwner) != true)
                 return;
             baseOut = picker.FolderName;
-            settings.SmartExtractLastFolder = baseOut;
-            HelloZip.Core.Settings.SettingsStore.SaveSmartExtractLastFolder(_session.Backend, baseOut);
+            TryRememberSmartExtractFolder(baseOut);
         }
         string? groupRoot = null;
         var success = 0;
@@ -1471,7 +1506,7 @@ public partial class MainWindow
                 // A multi-selection must never silently extract only its first archive. With no
                 // selection the command is disabled, so keep the handler quiet in that case.
                 if (selected.Count > 0)
-                    MessageDialog.Info(this, LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持提取一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"), LocalizationService.T("Cmd.ExtractHereTitle", "解压到当前文件夹"));
+                    MessageDialog.Info(this, LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持解压一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"), LocalizationService.T("Cmd.ExtractHereTitle", "解压到当前文件夹"));
                 return;
             }
             if (!await OpenArchiveWithPromptAsync(selected[0].FullPath).ConfigureAwait(true))
@@ -1484,7 +1519,7 @@ public partial class MainWindow
         var indices = SelectedArchiveIndices();
         if (indices is { Count: 0 })
         {
-            MessageDialog.Info(this, LocalizationService.T("Cmd.NoExtractableItems", "所选项目没有可提取的文件。"), LocalizationService.T("Cmd.ExtractHereTitle", "解压到当前文件夹"));
+            MessageDialog.Info(this, LocalizationService.T("Cmd.NoExtractableItems", "所选项目没有可解压的文件。"), LocalizationService.T("Cmd.ExtractHereTitle", "解压到当前文件夹"));
             if (startedInFileSystem && _sessionController.Mode == ViewMode.Archive)
                 _ = LoadFileSystemAsync(_currentDirectory);
             return;
@@ -1532,8 +1567,15 @@ public partial class MainWindow
             if (!_sessionController.CanMutateOpenArchive || engine is null || archive is null)
                 return;
             var indices = SelectedArchiveIndices();
-            if (indices is null || indices.Count == 0)
+            if (indices is null)
                 return;
+            if (indices.Count == 0)
+            {
+                MessageDialog.Info(this,
+                    LocalizationService.T("Cmd.NoDeletableItems", "所选项目没有可删除的文件数据。"),
+                    LocalizationService.T("Common.Delete", "删除"));
+                return;
+            }
             var needsPassword = _sessionController.NeedsPassword;
             var previouslyCachedPassword = _sessionController.ArchivePassword;
             var pwd = EnsureArchivePasswordForMutation();
@@ -1542,7 +1584,7 @@ public partial class MainWindow
             if (!MessageDialog.Confirm(
                     this,
                     LocalizationService.F("Cmd.DeleteEntriesConfirm", "确定从压缩包中永久删除选中的 {0} 个条目吗？", indices.Count),
-                    LocalizationService.T("Cmd.DeleteEntriesTitle", "删除归档条目"),
+                    LocalizationService.T("Cmd.DeleteEntriesTitle", "删除压缩包条目"),
                     LocalizationService.T("Common.Delete", "删除")))
                 return;
             var arcPath = _sessionController.ArchivePath;
@@ -1621,7 +1663,12 @@ public partial class MainWindow
         if (_sessionController.Mode == ViewMode.Archive)
         {
             if (!_sessionController.CanMutateOpenArchive)
+            {
+                MessageDialog.Info(this,
+                    LocalizationService.T("Cmd.RenameReadOnlyArchive", "当前压缩包为只读格式，无法重命名其中的项目。"),
+                    LocalizationService.T("Common.Rename", "重命名"));
                 return;
+            }
             // ZIPs commonly contain only "dir/file.txt" and no directory entry of their own.
             // The UI still projects "dir" as a folder, but there is no archive entry to rename
             // (and renaming would require prefix-rewriting every child). Fail fast with an
@@ -1630,7 +1677,7 @@ public partial class MainWindow
                     _sessionController.ArchiveEntries, target.ArchiveIndex, target.RelativePath) is null)
             {
                 CancelInlineRename();
-                MessageDialog.Error(this, LocalizationService.T("Cmd.RenameVirtualMissing", "该文件夹由归档中的文件路径推导而来，没有独立的目录条目，无法重命名。"), LocalizationService.T("Common.Rename", "重命名"));
+                MessageDialog.Error(this, LocalizationService.T("Cmd.RenameVirtualMissing", "该文件夹由压缩包中的文件路径推导而来，没有独立的目录条目，无法重命名。"), LocalizationService.T("Common.Rename", "重命名"));
                 return;
             }
         }
@@ -1744,7 +1791,7 @@ public partial class MainWindow
             if (targetIdx is null)
             {
                 CancelInlineRename();
-                MessageDialog.Error(this, LocalizationService.T("Cmd.RenameVirtualMissing", "该文件夹由归档中的文件路径推导而来，没有独立的目录条目，无法重命名。"), LocalizationService.T("Common.Rename", "重命名"));
+                MessageDialog.Error(this, LocalizationService.T("Cmd.RenameVirtualMissing", "该文件夹由压缩包中的文件路径推导而来，没有独立的目录条目，无法重命名。"), LocalizationService.T("Common.Rename", "重命名"));
                 return;
             }
             var needsPassword = _sessionController.NeedsPassword;
@@ -1859,7 +1906,12 @@ public partial class MainWindow
         try
         {
             if (!Clipboard.ContainsFileDropList())
+            {
+                MessageDialog.Info(this,
+                    LocalizationService.T("Cmd.ClipboardNoFiles", "剪贴板中没有可粘贴的文件。"),
+                    LocalizationService.T("Cmd.PasteTitle", "粘贴"));
                 return;
+            }
             var files = Clipboard.GetFileDropList();
             var cut = false;
             var effectData = Clipboard.GetData("Preferred DropEffect");
@@ -2050,13 +2102,13 @@ public partial class MainWindow
             }
             catch (Exception exception)
             {
-                MessageDialog.Error(this, LocalizationService.F("Cmd.OpenExtractedFailed", "无法打开已提取的条目：{0}", exception.Message), LocalizationService.T("Msg.OpenFileTitle", "打开文件"));
+                MessageDialog.Error(this, LocalizationService.F("Cmd.OpenExtractedFailed", "无法打开已解压的条目：{0}", exception.Message), LocalizationService.T("Msg.OpenFileTitle", "打开文件"));
             }
         }
     }
 
     private void OptionsButton_Click(object sender, RoutedEventArgs e)
-        => ExecuteExclusive(OptionsButtonCore, LocalizationService.T("Toolbar.Options", "选项"));
+        => ExecuteExclusive(OptionsButtonCore, LocalizationService.T("Toolbar.Options", "设置"));
 
     private void MoreShortcuts_Click(object sender, RoutedEventArgs e) => ShowShortcutHelp();
 
@@ -2081,7 +2133,7 @@ public partial class MainWindow
     }
 
     private void MoreSplit_Click(object sender, RoutedEventArgs e)
-        => ExecuteExclusive(MoreSplitCore, LocalizationService.T("Cmd.SplitDoneTitle", "分卷"));
+        => ExecuteExclusive(MoreSplitCore, LocalizationService.T("Cmd.SplitDoneTitle", "分卷完成"));
 
     private void MoreSplitCore()
     {
@@ -2091,7 +2143,7 @@ public partial class MainWindow
         var selected = SelectedItems();
         if (!FileSelectionRules.CanSplit(mode, SelectionInfos(selected), selected.Count == 1 ? selected[0].Name : null))
         {
-            MessageDialog.Info(this, LocalizationService.T("Cmd.SplitSingleSelection", "分卷一次仅支持处理一个文件。请只选择一个非 .001 分卷的文件，或取消选择后使用文件选择器。"), LocalizationService.T("Cmd.SplitDoneTitle", "分卷"));
+            MessageDialog.Info(this, LocalizationService.T("Cmd.SplitSingleSelection", "分卷一次仅支持处理一个文件。请只选择一个非 .001 分卷的文件，或取消选择后使用文件选择器。"), LocalizationService.T("Cmd.SplitDoneTitle", "分卷完成"));
             return;
         }
         var file = selected.Count == 1 ? selected[0].FullPath : null;
@@ -2131,7 +2183,7 @@ public partial class MainWindow
     }
 
     private void MoreCombine_Click(object sender, RoutedEventArgs e)
-        => ExecuteExclusive(MoreCombineCore, LocalizationService.T("Cmd.CombineDoneTitle", "合并分卷"));
+        => ExecuteExclusive(MoreCombineCore, LocalizationService.T("Cmd.CombineDoneTitle", "合并完成"));
 
     private void MoreCombineCore()
     {
@@ -2141,7 +2193,7 @@ public partial class MainWindow
         var selected = SelectedItems();
         if (!FileSelectionRules.CanCombine(mode, SelectionInfos(selected), selected.Count == 1 ? selected[0].Name : null))
         {
-            MessageDialog.Info(this, LocalizationService.T("Cmd.CombineSingleSelection", "合并分卷一次仅支持选择一个 .001 起始分卷。请只选择一个 .001 文件，或取消选择后使用文件选择器。"), LocalizationService.T("Cmd.CombineDoneTitle", "合并分卷"));
+            MessageDialog.Info(this, LocalizationService.T("Cmd.CombineSingleSelection", "合并分卷一次仅支持选择一个 .001 起始分卷。请只选择一个 .001 文件，或取消选择后使用文件选择器。"), LocalizationService.T("Cmd.CombineDoneTitle", "合并完成"));
             return;
         }
         var file = selected.Count == 1 ? selected[0].FullPath : null;
@@ -2225,7 +2277,7 @@ public partial class MainWindow
     }
 
     private void HashSelected()
-        => ExecuteExclusive(HashSelectedCore, LocalizationService.T("Toolbar.Hash", "哈希"));
+        => ExecuteExclusive(HashSelectedCore, LocalizationService.T("Toolbar.Hash", "哈希校验"));
 
     private void HashSelectedCore()
     {
@@ -2236,7 +2288,7 @@ public partial class MainWindow
             // The command is disabled in these cases. Tell a caller that got here anyway (for
             // example a future shortcut) that no item was silently picked out of a multi-selection.
             if (mode == ViewMode.FileSystem && selected.Count > 0)
-                MessageDialog.Info(this, LocalizationService.T("Cmd.HashSingleOnly", "一次仅支持对一个文件计算哈希。请只选择一个文件。"), LocalizationService.T("Toolbar.Hash", "哈希"));
+                MessageDialog.Info(this, LocalizationService.T("Cmd.HashSingleOnly", "一次仅支持对一个文件计算哈希。请只选择一个文件。"), LocalizationService.T("Toolbar.Hash", "哈希校验"));
             return;
         }
         new HashWindow(this, selected[0].FullPath).ShowDialog();

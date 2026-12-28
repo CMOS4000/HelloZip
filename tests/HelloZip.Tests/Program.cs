@@ -13,6 +13,7 @@ using HelloZip.Services;
 using HelloZip.Windows;
 using HelloZip.Core;
 using HelloZip.Core.Diagnostics;
+using HelloZip.Core.Settings;
 using HelloZip.Core.Storage;
 using HelloZip.Core.Utilities;
 
@@ -80,12 +81,32 @@ internal static class Program
         Run("Archive session controller async open retries credentials at most three times", ArchiveSessionControllerAsyncOpenRetries);
         Run("MainWindow async archive open prompts for passwords on the UI thread", MainWindowAsyncOpenPromptsOnUiThread);
         Run("MainWindow More menu and shortcut help contracts", MoreMenuAndShortcutHelpContracts);
+        Run("MainWindow toolbar structure contract", MainWindowToolbarStructureContract);
         Run("Theme and XAML accessibility contracts", AccessibilityStyleContracts);
         Run("Localization keys used by code and XAML exist in both resw files", LocalizationKeysConsistent);
+        Run("Code fallbacks match zh-Hans resources and retired keys stay removed", CodeFallbackTextsMatchZhHans);
         Run("UI-01 rejected mutation passwords are never cached", MutationPasswordFailuresAreNotCached);
+        Run("Settings window rolls back and reports repeated save failures", SettingsWindowSaveFailuresRollbackAndReport);
+        Run("Settings window exposes seven pages in order", SettingsWindowSevenPagesContract);
+        Run("Settings removable-only option follows the work folder mode", SettingsWorkRemovableCheckFollowsWorkFolderMode);
+        Run("zh-Hans UI terminology follows the unified glossary", TerminologyForbiddenWordsGuard);
+        Run("Main window settings persistence failures are reported", MainWindowSettingsSaveFailuresAreReported);
+        Run("GridView column order skips rebuild when the desired sequence already matches", GridViewColumnOrderSkipsRebuildWhenUnchanged);
+        Run("Async diagnostics generation shows error dialog immediately and cancels on close", AsyncDiagnosticsGenerationInDialogAndSettings);
+        Run("Archive empty-folder delete explains instead of silently returning", ArchiveEmptyFolderDeleteExplains);
+        Run("Read-only archive F2 rename explains instead of silently returning", ReadOnlyArchiveRenameExplains);
+        Run("Empty clipboard paste explains instead of silently returning", EmptyClipboardPasteExplains);
+        Run("Toolbar command availability refreshes before the first directory load", ToolbarAvailabilityRefreshesBeforeFirstLoad);
         Run("UI-02 single-item commands reject multi-selection in rules, menus and handlers", SingleItemCommandRulesAndMainWindowAvailability);
         Run("UI-04 inline rename is cancelled when the selection changes", InlineRenameIsCancelledWhenSelectionChanges);
         Run("UI-05/06 dialogs stay inside the work area and scroll long bodies", DialogWorkAreaAndScrollContracts);
+        Run("UI-05/06 main window stays inside 1366x768@150% work area without clipping", MainWindowWorkAreaConstraintBoundary);
+        Run("Portable read-only folder falls back to temp profile and saves settings", PortableReadOnlyFallbackTempProfileAndSave);
+        Run("Portable read-only fallback degrades to memory read-only and shows localized notice", PortableReadOnlyFallbackMemoryAndNotice);
+        Run("Password book unreadable state, rebuild confirmation and settings summary", PasswordBookReadOnlyUiAndRebuild);
+        Run("Password dialogs clear inputs on close and do not mirror hidden plaintext", PasswordDialogsClearInputsOnClose);
+        Run("Credential lifecycle static contracts (HZ_PASSWORD, protocol frame zeroing)", CredentialLifecycleStaticContracts);
+        Run("Large selection --paths-file handoff validation, merge and immediate delete (SHELL-01)", LargeSelectionPathsFileHandoff);
         Run("UI-07 virtual archive folders fail fast before an inline rename", VirtualFolderRenameFailsFastAndArchiveAddressValidation);
         Run("UI-08 sort and refresh restore the selected rows", SortAndRefreshPreserveSelection);
         Run("UI-09 accessible names and keyboard help are wired into XAML", AccessibilityLabelContracts);
@@ -98,6 +119,9 @@ internal static class Program
         Run("User flow: overwriting the open archive reopens it (single and individual)", UserFlowOverwriteOpenArchiveReopens);
         Run("User flow: case-only rename of a file and a directory", UserFlowCaseOnlyRenameFileAndDirectory);
         Run("User flow: deleting the open archive after extraction exits archive mode", UserFlowDeleteOpenArchiveAfterExtractExitsArchiveMode);
+        Run("User flow: compress with a reparse point in the source keeps every source", UserFlowCompressReparseSourceKeepsSources);
+        Run("User flow: partially failed individual compression keeps every source", UserFlowCompressIndividuallyPartialFailureKeepsSources);
+        Run("Accessibility: dialog initial focus, Esc cancel and input labels", AccessibilityFocusAndEscapeContracts);
         Run("Progress window pause toggle updates label, taskbar state and status", ProgressWindowPauseToggleUpdatesLabelAndState);
         Run("Progress window background toggle routes priority to the supplied target", ProgressWindowBackgroundToggleRoutesToTarget);
         Run("MainWindow progress windows are created through the engine/local factories", ProgressWindowsUseEngineOrLocalFactories);
@@ -380,11 +404,11 @@ internal static class Program
             }
         }
         service.Apply("en");
-        Equal("Add", service.Get("HelloZip/Toolbar.Add", string.Empty), "English toolbar Add");
+        Equal("Compress", service.Get("HelloZip/Toolbar.Add", string.Empty), "English toolbar Add");
         Equal("This folder is empty", service.Get("HelloZip/FileList.Empty", string.Empty), "English empty state");
         Equal("Modified", service.Get("HelloZip/FileList.ModifiedHeader", string.Empty), "English modified header");
         service.Apply("zh-Hans");
-        Equal("添加", service.Get("HelloZip/Toolbar.Add", string.Empty), "Chinese toolbar Add");
+        Equal("压缩", service.Get("HelloZip/Toolbar.Add", string.Empty), "Chinese toolbar Add");
         Equal("此文件夹为空", service.Get("HelloZip/FileList.Empty", string.Empty), "Chinese empty state");
         Equal("修改时间", service.Get("HelloZip/FileList.ModifiedHeader", string.Empty), "Chinese modified header");
         Equal("fallback-value", service.Get("__missing_key__", "fallback-value"), "missing key still falls back");
@@ -500,6 +524,16 @@ internal static class Program
         var missingDataDir = AppOptions.Parse(["--data-dir", "--open"]);
         Check(missingDataDir.Error is not null, "--data-dir followed by another option is missing a value");
         Equal((string?)null, missingDataDir.DataDirectory, "missing --data-dir value is not consumed as a path");
+
+        // CRED-01: the GUI unknown-option error feeds both the message box and the --self-test
+        // report, so password spellings must already be masked in Options.Error.
+        const string guiSecret = "topsecret-cred01-gui";
+        var passwordLike = AppOptions.Parse(["--self-test", "--password=" + guiSecret]);
+        Check(passwordLike.Error is not null, "--password=... is rejected as an unknown GUI option");
+        Check(!passwordLike.Error!.Contains(guiSecret, StringComparison.Ordinal),
+            "GUI option error must not contain the plaintext password: " + passwordLike.Error);
+        Check(passwordLike.Error.Contains("--password=***", StringComparison.Ordinal),
+            "GUI option error should mask the password value: " + passwordLike.Error);
     }
 
     private static void ArchiveOptionBuilderTar()
@@ -2951,6 +2985,32 @@ internal static class Program
         public void Dispose() => Disposed = true;
     }
 
+    private sealed class SimulatedReadOnlyRegistryBackend : IRegistryBackend
+    {
+        private readonly IRegistryBackend _inner;
+        public SimulatedReadOnlyRegistryBackend(IRegistryBackend inner) => _inner = inner;
+        public string? GetString(string subKey, string valueName) => _inner.GetString(subKey, valueName);
+        public uint? GetDWord(string subKey, string valueName) => _inner.GetDWord(subKey, valueName);
+        public RegistryWriteResult SetString(string subKey, string valueName, string value)
+            => RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, "simulated read-only profile");
+        public RegistryWriteResult SetDWord(string subKey, string valueName, uint value)
+            => RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, "simulated read-only profile");
+    }
+
+    private sealed class ReadFailingRegistryBackend : IRegistryBackend
+    {
+        private readonly IRegistryBackend _inner;
+        public ReadFailingRegistryBackend(IRegistryBackend inner) => _inner = inner;
+        public string? GetString(string subKey, string valueName) => _inner.GetString(subKey, valueName);
+        public uint? GetDWord(string subKey, string valueName) => _inner.GetDWord(subKey, valueName);
+        public RegistryWriteResult SetString(string subKey, string valueName, string value)
+            => _inner.SetString(subKey, valueName, value);
+        public RegistryWriteResult SetDWord(string subKey, string valueName, uint value)
+            => _inner.SetDWord(subKey, valueName, value);
+        public RegistryStringResult ReadString(string subKey, string valueName)
+            => new(null, RegistryOperationStatus.InvalidData, "simulated read failure");
+    }
+
     private sealed class FakeArchiveEngine : IArchiveEngine
     {
         public Func<string, string?, IArchiveSession> OpenHandler { get; set; } = (_, _) => new FakeArchiveSession();
@@ -3473,6 +3533,196 @@ internal static class Program
         }
     }
 
+    private static bool TryCreateJunction(string junctionPath, string targetPath)
+    {
+        try
+        {
+            var startInfo = new ProcessStartInfo("cmd.exe")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                Arguments = $"/d /c mklink /J \"{junctionPath}\" \"{targetPath}\"",
+            };
+            using var process = Process.Start(startInfo);
+            if (process is null)
+                return false;
+            if (!process.WaitForExit(15000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+            return process.ExitCode == 0 &&
+                   Directory.Exists(junctionPath) &&
+                   (File.GetAttributes(junctionPath) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void RemoveJunction(string junctionPath)
+    {
+        try
+        {
+            if (!Directory.Exists(junctionPath) ||
+                (File.GetAttributes(junctionPath) & FileAttributes.ReparsePoint) == 0)
+                return;
+            var startInfo = new ProcessStartInfo("cmd.exe")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                Arguments = $"/d /c rmdir \"{junctionPath}\"",
+            };
+            using var process = Process.Start(startInfo);
+            if (process is not null && !process.WaitForExit(15000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static void UserFlowCompressReparseSourceKeepsSources()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        ProgressWindow.RunWorkHeadlessForTests = true;
+        var errors = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (_, _) => { };
+        MessageDialog.ConfirmSink = (_, _) => false;
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        session.Settings.DeleteSourceToRecycleBin = false; // never touch the real Recycle Bin in tests
+        session.Settings.SuppressCompressCompletePrompt = true;
+        var root = CreateTestRoot("flow-reparse-compress");
+        var outside = Path.Combine(root, "outside-target");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "target.txt"), "outside sentinel", new UTF8Encoding(false));
+        var sourceDir = Path.Combine(root, "source");
+        Directory.CreateDirectory(sourceDir);
+        File.WriteAllText(Path.Combine(sourceDir, "keep.txt"), "source payload", new UTF8Encoding(false));
+        var junction = Path.Combine(sourceDir, "junction-link");
+        var junctionReady = TryCreateJunction(junction, outside);
+        using var engine = ArchiveEngineFactory.CreateDefault();
+        var window = new MainWindow(session, AppOptions.Parse([]), engine);
+        try
+        {
+            Check(junctionReady, "the junction fixture must be created");
+            window.TestUiMode = true;
+            window.CompletionDialogOverride = _ => false;
+            var output = Path.Combine(root, "archive.zip");
+            var create = window.ExecuteCreateAsync(new CreateArchiveRequest(
+                [sourceDir], output, "zip", ZipOptions(), null, false, false, DeleteAfterToRecycleBin: true));
+            PumpUntil(create);
+            Equal(1, errors.Count, "compression with a reparse point in the source tree must report an error");
+            Equal(LocalizationService.T("Cmd.CompressFailedTitle", "压缩失败"), errors[0].Title,
+                "compression failure title");
+            Check(errors[0].Message.Contains("重解析点", StringComparison.Ordinal) ||
+                  errors[0].Message.Contains("reparse point", StringComparison.OrdinalIgnoreCase),
+                "the error explains the reparse-point refusal: " + errors[0].Message);
+            Check(!File.Exists(output), "no archive may be created when a source entry cannot be archived");
+            Check(!Directory.EnumerateFiles(root, ".hz-tmp-*").Any(), "no staging temp may remain after the refused creation");
+            Check(File.Exists(Path.Combine(sourceDir, "keep.txt")),
+                "delete-after-compress must not run after the engine refused the source tree");
+            Check(Directory.Exists(junction) && (File.GetAttributes(junction) & FileAttributes.ReparsePoint) != 0,
+                "the junction must remain intact");
+            Check(File.Exists(Path.Combine(outside, "target.txt")), "the junction target content must remain intact");
+            Equal(2, Directory.GetFileSystemEntries(sourceDir).Length,
+                "the source directory itself must remain untouched");
+        }
+        finally
+        {
+            window.Close();
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            RemoveJunction(junction);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void UserFlowCompressIndividuallyPartialFailureKeepsSources()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        ProgressWindow.RunWorkHeadlessForTests = true;
+        var errors = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (_, _) => { };
+        MessageDialog.ConfirmSink = (_, _) => false;
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        session.Settings.DeleteSourceToRecycleBin = false; // permanent delete would destroy sources if the gate failed
+        session.Settings.SuppressCompressCompletePrompt = true;
+        var root = CreateTestRoot("flow-each-partial");
+        var outside = Path.Combine(root, "outside-target");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "target.txt"), "outside sentinel", new UTF8Encoding(false));
+        var goodDir = Path.Combine(root, "good-source");
+        Directory.CreateDirectory(goodDir);
+        File.WriteAllText(Path.Combine(goodDir, "good.txt"), "good payload", new UTF8Encoding(false));
+        var badDir = Path.Combine(root, "bad-source");
+        Directory.CreateDirectory(badDir);
+        File.WriteAllText(Path.Combine(badDir, "bad.txt"), "bad payload", new UTF8Encoding(false));
+        var junction = Path.Combine(badDir, "junction-link");
+        var junctionReady = TryCreateJunction(junction, outside);
+        var outDir = Path.Combine(root, "out");
+        Directory.CreateDirectory(outDir);
+        using var engine = ArchiveEngineFactory.CreateDefault();
+        var window = new MainWindow(session, AppOptions.Parse([]), engine);
+        try
+        {
+            Check(junctionReady, "the junction fixture must be created");
+            window.TestUiMode = true;
+            window.CompletionDialogOverride = _ => false;
+            var request = new CreateArchiveRequest(
+                [goodDir, badDir], Path.Combine(root, "unused.zip"), "zip", ZipOptions(), null, false, false,
+                DeleteAfterToRecycleBin: true, CompressIndividually: true, OutputDirectory: outDir);
+            var create = window.ExecuteCreateAsync(request);
+            PumpUntil(create);
+
+            // The first item succeeds while the second fails; the run's normal completion must
+            // still block source deletion for EVERY item (errors.Count > 0).
+            Check(File.Exists(Path.Combine(outDir, "good-source.zip")),
+                "the good item must still produce its own archive");
+            Equal(1, errors.Count, "the partially failed run reports its summary once");
+            Equal(LocalizationService.T("Cmd.EachTitle", "分别压缩"), errors[0].Title,
+                "individual compression summary title");
+            Check(errors[0].Message.Contains("good-so", StringComparison.OrdinalIgnoreCase) == false,
+                "the successful item is not listed as an error: " + errors[0].Message);
+            Check(errors[0].Message.Contains("bad-source", StringComparison.OrdinalIgnoreCase) ||
+                  errors[0].Message.Contains("重解析点", StringComparison.Ordinal) ||
+                  errors[0].Message.Contains("reparse point", StringComparison.OrdinalIgnoreCase),
+                "the failed item is reported: " + errors[0].Message);
+            Check(errors[0].Message.Contains(LocalizationService.F(
+                    "Cmd.EachDeleteSkippedErrors",
+                    "\n\n由于本次分别压缩有 {0} 项失败，已跳过删除所有源文件（源文件均保留）。", 1)),
+                "the summary explains why source deletion was skipped: " + errors[0].Message);
+            Check(File.Exists(Path.Combine(goodDir, "good.txt")),
+                "H1-P1-1: a partial failure must never delete sources of items that succeeded first");
+            Check(Directory.Exists(goodDir), "the successful item's source directory must be kept");
+            Check(File.Exists(Path.Combine(badDir, "bad.txt")), "the failed item's source must be kept");
+            Check(Directory.Exists(junction) && (File.GetAttributes(junction) & FileAttributes.ReparsePoint) != 0,
+                "the junction in the failed item must be kept");
+            Check(File.Exists(Path.Combine(outside, "target.txt")), "the junction target content must be kept");
+        }
+        finally
+        {
+            window.Close();
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            RemoveJunction(junction);
+            DeleteTestRoot(root);
+        }
+    }
+
     private static ProgressWindowContext AttachProgressWindowContext(ProgressWindow window)
     {
         var context = new ProgressWindowContext(window);
@@ -3487,6 +3737,95 @@ internal static class Program
     private static bool BackgroundModeOf(ProgressWindow window)
         => (bool)typeof(ProgressWindow).GetField("_backgroundMode", BindingFlags.NonPublic | BindingFlags.Instance)!
             .GetValue(window)!;
+
+    private static void AccessibilityFocusAndEscapeContracts()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        try
+        {
+            // OverwriteWindow: initial logical focus is the non-destructive Cancel action, not "Yes".
+            var overwrite = new OverwriteWindow(
+                null, new OverwriteContext(@"C:\tmp\sample.txt", 10, 0, 20, 0), 1);
+            try
+            {
+                Check(ReferenceEquals(
+                        overwrite.CancelButton,
+                        System.Windows.Input.FocusManager.GetFocusedElement(overwrite)),
+                    "OverwriteWindow initial focus must be the non-destructive Cancel button");
+                Check(overwrite.CancelButton.IsCancel, "OverwriteWindow Cancel remains the Esc action");
+                var overwriteCode = Read("src", "HelloZip", "Windows", "OverwriteWindow.xaml.cs");
+                Check(overwriteCode.Contains("FocusManager.SetFocusedElement(this, CancelButton)", StringComparison.Ordinal) &&
+                      overwriteCode.Contains("CancelButton.Focus()", StringComparison.Ordinal),
+                    "OverwriteWindow applies the initial focus both declaratively and on Loaded");
+            }
+            finally
+            {
+                overwrite.Close();
+            }
+
+            // ProgressWindow: Esc triggers the same graceful cancel path as Cancel_Click.
+            var progress = new ProgressWindow(null, "测试", "Esc 取消", _ => Task.CompletedTask);
+            var progressContext = AttachProgressWindowContext(progress);
+            try
+            {
+                Check(!progress.HandleKey(System.Windows.Input.Key.Enter),
+                    "ProgressWindow does not intercept keys other than Esc");
+                Check(progress.HandleKey(System.Windows.Input.Key.Escape),
+                    "ProgressWindow handles Esc");
+                Check(progressContext.Control.IsCancellationRequested,
+                    "Esc in ProgressWindow must request cancellation through the shared control");
+                Check(!progress.CancelButton.IsEnabled, "Esc disables the cancel button just like Cancel_Click");
+                Equal(LocalizationService.T("Progress.Cancelling", "正在取消…"), progress.CurrentFileText.Text,
+                    "Esc shows the canceling status line");
+                Check(Read("src", "HelloZip", "Windows", "ProgressWindow.xaml")
+                        .Contains("KeyDown=\"Window_KeyDown\"", StringComparison.Ordinal) &&
+                      Read("src", "HelloZip", "Windows", "ProgressWindow.xaml.cs")
+                        .Contains("Cancel_Click(this, new RoutedEventArgs())", StringComparison.Ordinal),
+                    "ProgressWindow wires Esc to the same cancel path as Cancel_Click");
+            }
+            finally
+            {
+                progress.Close();
+                progressContext.Control.Dispose();
+            }
+
+            // MainWindow: initial focus belongs to the file list, not the first toolbar button.
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            var main = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
+            try
+            {
+                main.TestUiMode = true;
+                Check(ReferenceEquals(
+                        main.FileList,
+                        System.Windows.Input.FocusManager.GetFocusedElement(main)),
+                    "MainWindow initial focus must be FileList");
+                var mainCode = Read("src", "HelloZip", "MainWindow.xaml.cs");
+                Check(mainCode.Contains("FocusManager.SetFocusedElement(this, FileList)", StringComparison.Ordinal) &&
+                      mainCode.Contains("FileList.Focus()", StringComparison.Ordinal),
+                    "MainWindow keeps the explicit FileList initial focus contract");
+            }
+            finally
+            {
+                main.Close();
+            }
+
+            // Input labels on the two dialogs are covered by AccessibilityLabelContracts (XAML).
+            var passwordEntry = Read("src", "HelloZip", "Windows", "PasswordEntryDialog.xaml");
+            var textInput = Read("src", "HelloZip", "Windows", "TextInputDialog.xaml");
+            Check(passwordEntry.Contains("x:Name=\"NameLabel\"", StringComparison.Ordinal) &&
+                  passwordEntry.Contains("x:Name=\"PasswordLabel\"", StringComparison.Ordinal) &&
+                  textInput.Contains("x:Name=\"LabelText\"", StringComparison.Ordinal) &&
+                  textInput.Contains("AutomationProperties.LabeledBy=\"{Binding ElementName=LabelText}\"", StringComparison.Ordinal),
+                "password and text input dialogs label their editors through AutomationProperties.LabeledBy");
+        }
+        finally
+        {
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
 
     private static void ProgressWindowPauseToggleUpdatesLabelAndState()
     {
@@ -3937,12 +4276,14 @@ internal static class Program
             foreach (var required in new[]
                      {
                          "rename", "newfolder", "copy", "cut", "paste", "hash", "properties",
-                         "split", "combine", "shortcuts", "options",
+                         "split", "combine", "shortcuts",
                      })
             {
                 Check(keys.Contains(required), "More menu must contain the '" + required + "' action");
                 Check(window.MoreMenuItem(required) is not null, "More menu exposes item '" + required + "'");
             }
+            Check(!keys.Contains("options") && window.MoreMenuItem("options") is null,
+                "More menu must not duplicate the Settings entry with an options item");
 
             // The right-click visibility mask must not hide the More menu entries.
             session.Settings.ContextMenuMask = 0;
@@ -3952,7 +4293,6 @@ internal static class Program
             updateMenuStates.Invoke(window, null);
             foreach (var key in keys)
                 Equal(Visibility.Visible, window.MoreMenuItem(key)!.Visibility, "More menu item '" + key + "' stays visible with a zero context mask");
-            Check(window.MoreMenuItem("options")!.IsEnabled, "More/options is always enabled");
             Check(window.MoreMenuItem("shortcuts")!.IsEnabled, "More/shortcuts is always enabled");
             Check(window.MoreMenuItem("split")!.IsEnabled, "More/split is enabled while browsing the file system");
             Check(window.MoreMenuItem("combine")!.IsEnabled, "More/combine is enabled while browsing the file system");
@@ -3976,6 +4316,57 @@ internal static class Program
             window.Close();
             SynchronizationContext.SetSynchronizationContext(previousContext);
         }
+    }
+
+    private static void MainWindowToolbarStructureContract()
+    {
+        var root = FindRepoRoot();
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine(new[] { root }.Concat(parts).ToArray()));
+        var xaml = Read("src", "HelloZip", "MainWindow.xaml");
+        var theme = Read("src", "HelloZip", "Themes", "Theme.xaml");
+
+        Check(theme.Contains("<Style x:Key=\"ToolbarLabelButtonStyle\" TargetType=\"Button\" BasedOn=\"{StaticResource ToolbarButtonStyle}\">",
+                StringComparison.Ordinal),
+            "Theme.xaml must define ToolbarLabelButtonStyle based on ToolbarButtonStyle");
+        var labelStyle = System.Text.RegularExpressions.Regex.Match(
+            theme, "<Style x:Key=\"ToolbarLabelButtonStyle\"[^>]*>(?<body>.*?)</Style>",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+        Check(labelStyle.Success && labelStyle.Groups["body"].Value.Contains("<Setter Property=\"Width\" Value=\"Auto\"", StringComparison.Ordinal),
+            "ToolbarLabelButtonStyle must auto-size labeled toolbar buttons");
+
+        var leftStart = xaml.IndexOf("<StackPanel Grid.Column=\"0\" Orientation=\"Horizontal\"", StringComparison.Ordinal);
+        var rightStart = xaml.IndexOf("<StackPanel Grid.Column=\"2\" Orientation=\"Horizontal\"", StringComparison.Ordinal);
+        Check(leftStart >= 0 && rightStart > leftStart, "toolbar must have left Grid.Column=0 and right Grid.Column=2 StackPanels");
+        var rightEnd = xaml.IndexOf("</Grid>", rightStart, StringComparison.Ordinal);
+        var left = xaml.Substring(leftStart, rightStart - leftStart);
+        var right = xaml.Substring(rightStart, rightEnd - rightStart);
+
+        foreach (var (name, tooltipKey) in new[]
+                 {
+                     ("AddButton", "Toolbar.Add"), ("ExtractButton", "Toolbar.Extract"),
+                     ("TestButton", "Toolbar.Test"), ("DeleteButton", "Toolbar.Delete"),
+                 })
+        {
+            var button = System.Text.RegularExpressions.Regex.Match(
+                left, "<Button[^>]*x:Name=\"" + name + "\"[^>]*>", System.Text.RegularExpressions.RegexOptions.Singleline);
+            Check(button.Success, name + " must be in the left toolbar group");
+            Check(button.Value.Contains("Style=\"{StaticResource ToolbarLabelButtonStyle}\"", StringComparison.Ordinal),
+                name + " must use ToolbarLabelButtonStyle");
+            Check(!button.Value.Contains("Width=\"46\"", StringComparison.Ordinal),
+                name + " must not override Width inline");
+            Check(left.Contains("Text=\"{DynamicResource Loc." + tooltipKey + "}\"", StringComparison.Ordinal),
+                name + " must show the localized " + tooltipKey + " label");
+        }
+
+        var badgeIndex = right.IndexOf("x:Name=\"ArchiveModeBadge\"", StringComparison.Ordinal);
+        var optionsIndex = right.IndexOf("x:Name=\"OptionsButton\"", StringComparison.Ordinal);
+        var moreIndex = right.IndexOf("x:Name=\"MoreButton\"", StringComparison.Ordinal);
+        Check(badgeIndex >= 0 && optionsIndex > badgeIndex && moreIndex > optionsIndex,
+            "right toolbar group must order ArchiveModeBadge, OptionsButton, MoreButton");
+        Check(right.Contains("Text=\"&#xE713;\"", StringComparison.Ordinal),
+            "OptionsButton must keep the gear icon");
+        Check(right.Contains("{DynamicResource Loc.Toolbar.Options}", StringComparison.Ordinal),
+            "OptionsButton must use the Settings label");
     }
 
     private static void AccessibilityStyleContracts()
@@ -4082,6 +4473,41 @@ internal static class Program
             "localization keys used by code/XAML must exist in both resw files: " + string.Join(", ", missing));
     }
 
+    private static void CodeFallbackTextsMatchZhHans()
+    {
+        var root = FindRepoRoot();
+        var service = new LocalizationService();
+        var zh = service.GetBareEntries("zh-Hans");
+        var en = service.GetBareEntries("en");
+        Check(!zh.ContainsKey("Common.InvalidChars") && !en.ContainsKey("Common.InvalidChars"),
+            "retired Common.InvalidChars must stay removed from both resw files");
+        var sourceRoot = Path.Combine(root, "src", "HelloZip");
+        var callPattern = new System.Text.RegularExpressions.Regex(
+            "LocalizationService\\.[TF]\\(\\s*\"([A-Za-z0-9_.]+)\"\\s*,\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+        var parsed = 0;
+        var mismatches = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories))
+        {
+            if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+                file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var text = File.ReadAllText(file);
+            foreach (System.Text.RegularExpressions.Match match in callPattern.Matches(text))
+            {
+                var key = match.Groups[1].Value;
+                var fallback = System.Text.RegularExpressions.Regex.Unescape(match.Groups[2].Value);
+                if (!zh.TryGetValue(key, out var expected))
+                    continue;
+                parsed++;
+                if (!string.Equals(fallback, expected, StringComparison.Ordinal))
+                    mismatches.Add($"{Path.GetFileName(file)}:{key}: '{fallback}' != '{expected}'");
+            }
+        }
+        Check(parsed > 400, $"fallback scan should cover the expected calls (found {parsed})");
+        Check(mismatches.Count == 0,
+            "code fallbacks must match zh-Hans resources: " + string.Join(" | ", mismatches));
+    }
+
     private static HashSet<string> ReadReswKeys(string path)
     {
         var text = File.ReadAllText(path);
@@ -4097,6 +4523,8 @@ internal static class Program
         DiagnosticsService.ResetLastError();
         DiagnosticsService.RecordError(new HelloZipException("simulated failure password=hidden-pw", unchecked((int)0x8007052E)));
         var report = DiagnosticsService.BuildReport(session);
+        Equal(report, DiagnosticsService.BuildReportAsync(session).GetAwaiter().GetResult(),
+            "BuildReportAsync must produce output byte-identical to the synchronous BuildReport");
         var version = typeof(AppSession).Assembly.GetName().Version?.ToString(3) ?? "unknown";
         Check(report.Contains("HelloZip diagnostics", StringComparison.Ordinal), "report has a header");
         Check(report.Contains("version=" + version, StringComparison.Ordinal), "report includes the app version");
@@ -4120,9 +4548,10 @@ internal static class Program
         try
         {
             Check(MessageDialog.DiagnosticsProvider is not null, "MainWindow wires the error-dialog diagnostics provider");
-            var dialogText = MessageDialog.DiagnosticsProvider!();
+            var dialogText = MessageDialog.DiagnosticsProvider!(CancellationToken.None).GetAwaiter().GetResult();
             Check(dialogText is not null && dialogText.Contains("HelloZip diagnostics", StringComparison.Ordinal),
-                "error dialog diagnostics provider returns the report");
+                "error dialog diagnostics provider returns the report asynchronously");
+            Equal(report, dialogText, "error dialog async diagnostics provider matches the synchronous report");
         }
         finally
         {
@@ -4382,6 +4811,23 @@ internal static class Program
         Check(settingsXaml.Contains("x:Name=\"ContentScrollViewer\"", StringComparison.Ordinal) &&
               settingsXaml.Contains("VerticalScrollBarVisibility=\"Auto\"", StringComparison.Ordinal),
             "SettingsWindow already keeps its content in a vertical scroll viewer");
+        Check(settingsXaml.Contains("<ColumnDefinition Width=\"Auto\" MinWidth=\"220\" MaxWidth=\"280\" />", StringComparison.Ordinal) &&
+              !settingsXaml.Contains("<ColumnDefinition Width=\"220\" />", StringComparison.Ordinal),
+            "the Settings navigation column adapts to larger English labels at 13pt while keeping the 220px default width");
+        var extractOnOpenStart = settingsXaml.IndexOf("x:Name=\"ExtractOnOpenCheck\"", StringComparison.Ordinal);
+        var extractOnOpenEnd = extractOnOpenStart >= 0
+            ? settingsXaml.IndexOf("</CheckBox>", extractOnOpenStart, StringComparison.Ordinal)
+            : -1;
+        Check(extractOnOpenStart > 0 && extractOnOpenEnd > extractOnOpenStart,
+            "SettingsWindow must contain the ExtractOnOpenCheck block");
+        var extractOnOpenBlock = settingsXaml[extractOnOpenStart..(extractOnOpenEnd + "</CheckBox>".Length)];
+        Check(!extractOnOpenBlock.Contains("Content=\"{DynamicResource Loc.Settings.ExtractOnOpen}\"", StringComparison.Ordinal) &&
+              extractOnOpenBlock.Contains("<TextBlock Text=\"{DynamicResource Loc.Settings.ExtractOnOpen}\" TextWrapping=\"Wrap\" />", StringComparison.Ordinal) &&
+              extractOnOpenBlock.Contains("AutomationProperties.Name=\"{DynamicResource Loc.Settings.ExtractOnOpen}\"", StringComparison.Ordinal),
+            "the long English ExtractOnOpen checkbox wraps inside the card at 13pt/740px and keeps its accessible name");
+        Check(extractOnOpenBlock.Contains("Checked=\"ImmediateSetting_Changed\"", StringComparison.Ordinal) &&
+              extractOnOpenBlock.Contains("Unchecked=\"ImmediateSetting_Changed\"", StringComparison.Ordinal),
+            "the wrapped ExtractOnOpen checkbox keeps its immediate-save handlers");
 
         // UI-06 round 2: every remaining top-level dialog that is SizeToContent=Height or has a
         // fixed tall height scrolls its body in the star row (or has a star content area) and
@@ -4473,6 +4919,611 @@ internal static class Program
         }
     }
 
+    private static void MainWindowWorkAreaConstraintBoundary()
+    {
+        var repo = FindRepoRoot();
+        var mainCode = File.ReadAllText(Path.Combine(repo, "src", "HelloZip", "MainWindow.xaml.cs"));
+        var ctorStart = mainCode.IndexOf(
+            "internal MainWindow(AppSession session, AppOptions options, IArchiveEngine? engineOverride)",
+            StringComparison.Ordinal);
+        Check(ctorStart >= 0, "MainWindow constructor must exist");
+        var ctorInit = mainCode.IndexOf("InitializeComponent();", ctorStart, StringComparison.Ordinal);
+        var ctorConstrain = mainCode.IndexOf(
+            "WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);", ctorInit, StringComparison.Ordinal);
+        var ctorSession = ctorInit >= 0
+            ? mainCode.IndexOf("_session = session;", ctorInit, StringComparison.Ordinal)
+            : -1;
+        Check(ctorInit > ctorStart && ctorConstrain > ctorInit && ctorSession > ctorConstrain,
+            "MainWindow must call ConstrainToWorkArea(capHeight: true) after InitializeComponent and before session field setup");
+
+        const double margin = WindowAppearanceHelper.DialogWorkAreaMargin;
+        Check(Math.Abs(margin - 16.0) < 0.001, "work-area safety margin stays 16 DIP");
+        var mainXaml = File.ReadAllText(Path.Combine(repo, "src", "HelloZip", "MainWindow.xaml"));
+        Check(mainXaml.Contains("Width=\"900\"", StringComparison.Ordinal) &&
+              mainXaml.Contains("Height=\"570\"", StringComparison.Ordinal) &&
+              mainXaml.Contains("MinWidth=\"760\"", StringComparison.Ordinal) &&
+              mainXaml.Contains("MinHeight=\"500\"", StringComparison.Ordinal),
+            "MainWindow declared preferred/minimum size stays unchanged");
+
+        // 1366x768 at 150% scaling with a 40 px taskbar:
+        // physical work area 1366x728 -> logical 910.67x485.33 DIP; allowed 878.67x453.33 DIP.
+        const double workWidth1366 = 1366 / 1.5;
+        const double workHeight768 = (768 - 40) / 1.5;
+        var allowedWidth1366 = WindowAppearanceHelper.LimitToWorkArea(double.PositiveInfinity, workWidth1366);
+        var allowedHeight768 = WindowAppearanceHelper.LimitToWorkArea(double.PositiveInfinity, workHeight768);
+        Check(Math.Abs(allowedWidth1366 - (workWidth1366 - 2 * margin)) < 0.001, "1366@150% allowed width excludes both margins");
+        Check(Math.Abs(allowedHeight768 - (workHeight768 - 2 * margin)) < 0.001, "768@150% allowed height excludes taskbar and both margins");
+
+        var tight = WindowAppearanceHelper.ComputeEffectiveLimits(
+            760, 500, double.PositiveInfinity, double.PositiveInfinity,
+            allowedWidth1366, allowedHeight768, capHeight: true);
+        Check(Math.Abs(tight.MinWidth - 760) < 0.001, "1366@150% keeps MinWidth 760 because it fits in 878.67 DIP");
+        Check(Math.Abs(tight.MaxWidth - allowedWidth1366) < 0.001, "1366@150% caps MaxWidth to the allowed width");
+        Check(Math.Abs(tight.MinHeight - allowedHeight768) < 0.001, "768@150% lowers MinHeight from 500 to the 453.33 DIP allowed height");
+        Check(Math.Abs(tight.MaxHeight - allowedHeight768) < 0.001, "768@150% caps MaxHeight to the allowed height");
+        Check(tight.MinHeight <= tight.MaxHeight + 0.001, "MinHeight must never exceed the capped MaxHeight");
+        var effectiveWidth1366 = Math.Min(900, tight.MaxWidth);
+        var effectiveHeight768 = Math.Min(570, tight.MaxHeight);
+        Check(effectiveWidth1366 <= workWidth1366 - 2 * margin + 0.001 &&
+              effectiveHeight768 <= workHeight768 - 2 * margin + 0.001,
+            "main window 900x570 is coerced inside the 1366x768@150% work area");
+        Check(effectiveHeight768 + 2 * margin <= workHeight768 + 0.001 &&
+              effectiveWidth1366 + 2 * margin <= workWidth1366 + 0.001,
+            "bottom/right edges plus margin stay inside the 1366x768@150% work area");
+
+        // Narrower 1024x768@150% (682.67 DIP wide) must also lower MinWidth instead of overflowing.
+        var narrowWorkWidth = 1024 / 1.5;
+        var narrowAllowed = WindowAppearanceHelper.LimitToWorkArea(double.PositiveInfinity, narrowWorkWidth);
+        var narrow = WindowAppearanceHelper.ComputeEffectiveLimits(
+            760, 500, double.PositiveInfinity, double.PositiveInfinity,
+            narrowAllowed, allowedHeight768, capHeight: true);
+        Check(Math.Abs(narrow.MinWidth - narrowAllowed) < 0.001, "1024@150% lowers MinWidth below 760 to the 650.67 DIP allowed width");
+        Check(Math.Abs(narrow.MaxWidth - narrowAllowed) < 0.001, "1024@150% caps MaxWidth to the allowed width");
+        Check(Math.Min(900, narrow.MaxWidth) + 2 * margin <= narrowWorkWidth + 0.001,
+            "1024x768@150% effective width stays inside the work area with margin");
+
+        // Normal 1920x1080@150% work area (1280x693.33 DIP): declared main size 900x570 is untouched.
+        var normalWorkWidth = 1920 / 1.5;
+        var normalWorkHeight = (1080 - 40) / 1.5;
+        var normal = WindowAppearanceHelper.ComputeEffectiveLimits(
+            760, 500, double.PositiveInfinity, double.PositiveInfinity,
+            WindowAppearanceHelper.LimitToWorkArea(double.PositiveInfinity, normalWorkWidth),
+            WindowAppearanceHelper.LimitToWorkArea(double.PositiveInfinity, normalWorkHeight),
+            capHeight: true);
+        Check(Math.Abs(normal.MinWidth - 760) < 0.001 && Math.Abs(normal.MinHeight - 500) < 0.001,
+            "normal work area restores declared MinWidth/MinHeight");
+        Check(Math.Min(900, normal.MaxWidth) == 900 && Math.Min(570, normal.MaxHeight) == 570,
+            "normal work area keeps the 900x570 preferred main-window size unchanged");
+
+        // Moving back from a small monitor to a large one restores the original minimums.
+        var restored = WindowAppearanceHelper.ComputeEffectiveLimits(
+            760, 500, double.PositiveInfinity, double.PositiveInfinity,
+            allowedWidth1366 + 400, allowedHeight768 + 300, capHeight: true);
+        Check(Math.Abs(restored.MinWidth - 760) < 0.001 && Math.Abs(restored.MinHeight - 500) < 0.001,
+            "declared minimums are restored when the work area grows again");
+    }
+
+    private static void PortableReadOnlyFallbackTempProfileAndSave()
+    {
+        var root = CreateTestRoot("portable-ro-temp");
+        try
+        {
+            var appBase = Path.Combine(root, "portable-app");
+            Directory.CreateDirectory(appBase);
+            File.WriteAllText(Path.Combine(appBase, "portable.mode"), "1");
+            var tempRoot = Path.Combine(root, "temp-root");
+            var portablePrefix = Path.GetFullPath(appBase) + Path.DirectorySeparatorChar;
+            RegistryWriteResult Probe(string directory)
+            {
+                var full = Path.GetFullPath(directory);
+                if (full.StartsWith(portablePrefix, StringComparison.OrdinalIgnoreCase))
+                    return RegistryWriteResult.Fail(RegistryOperationStatus.PermissionDenied, "simulated read-only portable folder");
+                return PortableStorageResolver.ProbeWritableDirectory(directory);
+            }
+
+            var resolution = PortableStorageResolver.Resolve(appBase, tempRoot, Probe);
+            Check(resolution.Mode == PortableStorageMode.TempFallback, "read-only portable folder must fall back to a temp profile");
+            Check(resolution.Backend is FileRegistryBackend, "temp fallback uses the JSON file backend");
+            Check(!string.IsNullOrEmpty(resolution.FallbackProfilePath) &&
+                  resolution.FallbackProfilePath!.StartsWith(Path.GetFullPath(tempRoot) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase),
+                "fallback profile must live under the temp root");
+            Check(resolution.FallbackProfilePath!.Contains(PortableStorageResolver.TempFallbackFolderName, StringComparison.Ordinal),
+                "fallback profile uses the dedicated PortableFallback folder");
+            Check(resolution.Reason is not null && resolution.Reason.Contains("simulated", StringComparison.Ordinal),
+                "fallback reason is preserved for the notice");
+            Check(!Directory.Exists(Path.Combine(appBase, "data")), "the read-only portable folder must not be created or written");
+
+            bool savedValue;
+            using (var session = new AppSession(resolution.Backend))
+            {
+                var changed = session.Settings.Clone();
+                changed.ShowTypeColumn = !changed.ShowTypeColumn;
+                savedValue = changed.ShowTypeColumn;
+                Check(session.PersistSettings(changed), "saving settings through the temp fallback must succeed");
+                Check(session.LastPersistResult.Succeeded, "persist result reports success for the temp fallback");
+            }
+            var reloaded = new SettingsStore(new FileRegistryBackend(resolution.FallbackProfilePath!)).Load();
+            Check(reloaded.ShowTypeColumn == savedValue, "saved setting must persist in the temp profile");
+            Check(!Directory.Exists(Path.Combine(appBase, "data")), "saving must never write into the portable folder");
+
+            var again = PortableStorageResolver.Resolve(appBase, tempRoot, Probe);
+            Check(again.Mode == PortableStorageMode.TempFallback && again.FallbackProfilePath == resolution.FallbackProfilePath,
+                "temp fallback path must be stable for the same portable folder");
+            using (var session2 = new AppSession(again.Backend))
+                Check(session2.Settings.ShowTypeColumn == savedValue, "temp fallback profile is reloaded on the next launch");
+
+            // Real filesystem probe: a regular file occupying the data path makes the portable
+            // directory unusable without relying on ACLs or administrator permissions.
+            var blockedBase = Path.Combine(root, "portable-blocked");
+            Directory.CreateDirectory(blockedBase);
+            File.WriteAllText(Path.Combine(blockedBase, "portable.mode"), "1");
+            File.WriteAllText(Path.Combine(blockedBase, "data"), "blocker");
+            var blockedResolution = PortableStorageResolver.Resolve(blockedBase, tempRoot, PortableStorageResolver.ProbeWritableDirectory);
+            Check(blockedResolution.Mode == PortableStorageMode.TempFallback,
+                "a non-directory data path must trigger temp fallback through the real writability probe");
+            Check(!File.Exists(Path.Combine(blockedBase, "data", "profile.json")), "the blocker file must stay untouched");
+
+            // Writable portable folder keeps the normal portable profile and no fallback.
+            var writableBase = Path.Combine(root, "portable-writable");
+            Directory.CreateDirectory(writableBase);
+            File.WriteAllText(Path.Combine(writableBase, "portable.mode"), "1");
+            var writable = PortableStorageResolver.Resolve(writableBase, tempRoot, PortableStorageResolver.ProbeWritableDirectory);
+            Check(writable.Mode == PortableStorageMode.Portable && writable.FallbackProfilePath is null,
+                "writable portable folder keeps the normal portable profile");
+            Check(writable.Backend is FileRegistryBackend fileBackend &&
+                  string.Equals(fileBackend.FilePath, Path.Combine(writableBase, "data", "profile.json"), StringComparison.OrdinalIgnoreCase),
+                "writable portable backend points at <app>/data/profile.json");
+            Check(!Directory.EnumerateFiles(Path.Combine(writableBase, "data"), ".hz-write-probe-*").Any(),
+                "writability probe must clean up its temporary probe file");
+        }
+        finally
+        {
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void PortableReadOnlyFallbackMemoryAndNotice()
+    {
+        EnsureWpfApplication();
+        var root = CreateTestRoot("portable-ro-memory");
+        var previousDiagnosticsProvider = MessageDialog.DiagnosticsProvider;
+        try
+        {
+            var appBase = Path.Combine(root, "portable-app");
+            var dataDir = Path.Combine(appBase, "data");
+            Directory.CreateDirectory(dataDir);
+            File.WriteAllText(Path.Combine(appBase, "portable.mode"), "1");
+            var profile = Path.Combine(dataDir, "profile.json");
+            var seed = new HelloZipSettings { ShowTypeColumn = true };
+            Check(new SettingsStore(new FileRegistryBackend(profile)).Save(seed), "seed portable profile");
+            var originalBytes = File.ReadAllBytes(profile);
+            var tempRoot = Path.Combine(root, "temp-root");
+
+            var resolution = PortableStorageResolver.Resolve(
+                appBase, tempRoot, _ => RegistryWriteResult.Fail(RegistryOperationStatus.PermissionDenied, "simulated read-only filesystem"));
+            Check(resolution.Mode == PortableStorageMode.ReadOnlyMemory,
+                "fallback must use memory read-only when neither portable nor temp storage is writable");
+            Check(resolution.Backend is ReadOnlyRegistryBackend, "read-only memory fallback uses the read-only backend wrapper");
+            Check(!Directory.Exists(Path.Combine(tempRoot, "HelloZip")), "no temp directory should be created when the temp probe fails");
+            using (var session = new AppSession(resolution.Backend))
+            {
+                Check(session.Settings.ShowTypeColumn, "readable existing portable settings are shown in read-only memory mode");
+                var changed = session.Settings.Clone();
+                changed.ShowTypeColumn = false;
+                Check(!session.PersistSettings(changed), "settings save must be refused in read-only memory mode");
+                Check(session.LastPersistResult.Status == RegistryOperationStatus.ReadOnly,
+                    "read-only refusal reports RegistryOperationStatus.ReadOnly");
+                Check(session.Settings.ShowTypeColumn, "in-memory settings stay unchanged after a refused save");
+            }
+            Check(File.ReadAllBytes(profile).SequenceEqual(originalBytes), "the original portable profile must stay byte-identical");
+
+            // The resw keys exist in both languages and keep the required placeholders.
+            var localization = new LocalizationService();
+            localization.Apply("zh-Hans");
+            Check(localization.Get("HelloZip/Portable.FallbackTitle", "__missing__") == "便携模式提示", "zh-Hans notice title");
+            Check(localization.Get("HelloZip/Portable.FallbackTempMessage", "__missing__").Contains("临时配置", StringComparison.Ordinal) &&
+                  localization.Get("HelloZip/Portable.FallbackTempMessage", "__missing__").Contains("{0}", StringComparison.Ordinal) &&
+                  localization.Get("HelloZip/Portable.FallbackTempMessage", "__missing__").Contains("{1}", StringComparison.Ordinal),
+                "zh-Hans temp fallback notice has path and reason placeholders");
+            Check(localization.Get("HelloZip/Portable.FallbackReadOnlyMessage", "__missing__").Contains("只读模式", StringComparison.Ordinal),
+                "zh-Hans read-only fallback notice");
+            localization.Apply("en");
+            Check(localization.Get("HelloZip/Portable.FallbackTitle", "__missing__") == "Portable mode notice", "en notice title");
+            Check(localization.Get("HelloZip/Portable.FallbackTempMessage", "__missing__").Contains("temporary profile", StringComparison.Ordinal) &&
+                  localization.Get("HelloZip/Portable.FallbackTempMessage", "__missing__").Contains("{0}", StringComparison.Ordinal) &&
+                  localization.Get("HelloZip/Portable.FallbackTempMessage", "__missing__").Contains("{1}", StringComparison.Ordinal),
+                "en temp fallback notice has path and reason placeholders");
+            Check(localization.Get("HelloZip/Portable.FallbackReadOnlyMessage", "__missing__").Contains("read-only mode", StringComparison.Ordinal),
+                "en read-only fallback notice");
+
+            // MainWindow shows a non-blocking, dismissible banner and re-localizes it on language change.
+            using var uiSession = new AppSession(new InMemoryRegistryBackend());
+            Check(uiSession.PersistSettings(new HelloZipSettings { Language = "zh-Hans" }), "set UI language to zh-Hans");
+            uiSession.ApplyResources();
+            var window = new MainWindow(uiSession, AppOptions.Parse([]), new FakeArchiveEngine());
+            try
+            {
+                window.ShowPortableFallbackNotice(resolution);
+                Check(window.PortableFallbackBanner.Visibility == Visibility.Visible, "fallback notice banner is visible");
+                var zhNotice = window.PortableFallbackNoticeText.Text;
+                Check(zhNotice.Contains("只读模式", StringComparison.Ordinal) &&
+                      zhNotice.Contains("simulated read-only filesystem", StringComparison.Ordinal),
+                    "Chinese banner shows the read-only message and reason: " + zhNotice);
+
+                var english = uiSession.Settings.Clone();
+                english.Language = "en";
+                Check(uiSession.PersistSettings(english), "switch UI language to en");
+                var enNotice = window.PortableFallbackNoticeText.Text;
+                Check(enNotice.Contains("read-only mode", StringComparison.Ordinal) &&
+                      enNotice.Contains("simulated read-only filesystem", StringComparison.Ordinal),
+                    "English banner re-localizes with the stored fallback state: " + enNotice);
+                Check(!enNotice.Any(c => c >= '\u4e00' && c <= '\u9fff'), "English fallback banner must not contain CJK text");
+
+                window.PortableFallbackDismissButton.RaiseEvent(
+                    new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Check(window.PortableFallbackBanner.Visibility == Visibility.Collapsed,
+                    "dismissing the notice hides the non-blocking banner");
+                window.ShowPortableFallbackNotice(resolution);
+                Check(window.PortableFallbackBanner.Visibility == Visibility.Visible,
+                    "a new fallback notice re-shows the banner");
+            }
+            finally
+            {
+                window.Close();
+                MessageDialog.DiagnosticsProvider = null;
+            }
+        }
+        finally
+        {
+            MessageDialog.DiagnosticsProvider = previousDiagnosticsProvider;
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void LargeSelectionPathsFileHandoff()
+    {
+        var tempRoot = Path.GetTempPath();
+        var tracked = new List<string>();
+        string CreateList(string content)
+        {
+            var path = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
+            File.WriteAllText(path, content, new UTF8Encoding(false));
+            tracked.Add(path);
+            return path;
+        }
+        var expected = new[]
+        {
+            @"C:\folder with spaces\quote""file.txt",
+            @"\\?\C:\long\中文 文件.txt",
+            @"C:\dir with trailing backslash\",
+            "--leading-option.zip",
+            @"relative\path.txt",
+        };
+        try
+        {
+            // Parse defers reading so a secondary single-instance process can forward the raw
+            // arguments untouched; the primary resolves, merges and deletes the temp list.
+            var listPath = CreateList(string.Join("\n", expected) + "\n");
+            var parsed = AppOptions.Parse(["--compress", "--paths-file", listPath]);
+            Check(parsed.Error is null, "valid --paths-file parses without inline paths: " + parsed.Error);
+            Check(File.Exists(listPath), "parse must not read or delete the paths file before primary resolution");
+            Equal(0, parsed.CommandPaths.Count, "paths stay deferred until ResolvePathsFile");
+            var resolved = parsed.ResolvePathsFile();
+            Check(resolved.Error is null, "valid path list resolves: " + resolved.Error);
+            Check(!File.Exists(listPath), "ResolvePathsFile deletes the handoff file immediately after reading");
+            Check(resolved.CommandPaths.SequenceEqual(expected),
+                "resolved paths preserve exact lines including quotes, trailing backslash, -- prefix and Unicode");
+            Check(resolved.Command == CliCommand.Compress && resolved.IsHeadlessCommand,
+                "resolved options keep the shell compress command headless");
+
+            // Inline paths and CRLF list lines combine in order.
+            var listPath2 = CreateList(string.Join("\r\n", expected) + "\r\n");
+            var combined = AppOptions.Parse(["--hash", @"C:\inline.txt", "--paths-file", listPath2]).ResolvePathsFile();
+            Check(combined.Error is null, "combined inline + list paths resolve: " + combined.Error);
+            Equal(expected.Length + 1, combined.CommandPaths.Count, "combined path count");
+            Equal(@"C:\inline.txt", combined.CommandPaths[0], "inline path stays first");
+            Check(combined.CommandPaths.Skip(1).SequenceEqual(expected), "list paths follow inline paths in order");
+            Check(!File.Exists(listPath2), "combined list file is deleted");
+
+            // Missing, empty, invalid UTF-8 and invalid entry cases fail closed.
+            var missing = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
+            var missingResolved = AppOptions.Parse(["--compress", "--paths-file", missing]).ResolvePathsFile();
+            Check(missingResolved.Error is not null && missingResolved.CommandPaths.Count == 0,
+                "missing path list reports an error");
+
+            var emptyList = CreateList("");
+            var emptyResolved = AppOptions.Parse(["--compress", "--paths-file", emptyList]).ResolvePathsFile();
+            Check(emptyResolved.Error is not null, "empty path list is rejected");
+            Check(!File.Exists(emptyList), "empty handoff list is deleted");
+
+            var badUtf8 = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
+            File.WriteAllBytes(badUtf8, new byte[] { 0xC3, 0x28, 0x0A });
+            tracked.Add(badUtf8);
+            var badResolved = AppOptions.Parse(["--compress", "--paths-file", badUtf8]).ResolvePathsFile();
+            Check(badResolved.Error is not null, "invalid UTF-8 path list is rejected");
+            Check(!File.Exists(badUtf8), "invalid UTF-8 handoff list is deleted");
+
+            var nulList = CreateList("C:\\bad\0name.txt\n");
+            var nulResolved = AppOptions.Parse(["--compress", "--paths-file", nulList]).ResolvePathsFile();
+            Check(nulResolved.Error is not null, "NUL path entry is rejected");
+            Check(!File.Exists(nulList), "invalid-entry handoff list is deleted");
+
+            // Security: only plain hz-paths-*.lst files directly in the current user's temp root
+            // may be read/deleted. Anything else is rejected without touching the file.
+            var outsideRoot = CreateTestRoot("paths-file-security");
+            try
+            {
+                var outside = Path.Combine(outsideRoot, "hz-paths-outside.lst");
+                File.WriteAllText(outside, @"C:\x.txt");
+                var outsideResolved = AppOptions.Parse(["--compress", "--paths-file", outside]).ResolvePathsFile();
+                Check(outsideResolved.Error is not null, "path list outside the temp directory is rejected");
+                Check(File.Exists(outside), "rejected outside file must not be deleted");
+
+                var wrongName = Path.Combine(tempRoot, "user-notes-" + Guid.NewGuid().ToString("N") + ".txt");
+                File.WriteAllText(wrongName, @"C:\x.txt");
+                tracked.Add(wrongName);
+                var wrongNameResolved = AppOptions.Parse(["--compress", "--paths-file", wrongName]).ResolvePathsFile();
+                Check(wrongNameResolved.Error is not null, "file without the hz-paths-*.lst name is rejected");
+                Check(File.Exists(wrongName), "wrong-name file must not be deleted");
+
+                var dirNamedList = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
+                Directory.CreateDirectory(dirNamedList);
+                try
+                {
+                    var dirResolved = AppOptions.Parse(["--compress", "--paths-file", dirNamedList]).ResolvePathsFile();
+                    Check(dirResolved.Error is not null, "directory named like a path list is rejected");
+                    Check(Directory.Exists(dirNamedList), "rejected directory must not be deleted");
+                }
+                finally
+                {
+                    try { Directory.Delete(dirNamedList); } catch { }
+                }
+            }
+            finally
+            {
+                DeleteTestRoot(outsideRoot);
+            }
+        }
+        finally
+        {
+            foreach (var path in tracked)
+            {
+                try { if (File.Exists(path)) File.Delete(path); } catch { }
+            }
+        }
+    }
+
+    private static void PasswordBookReadOnlyUiAndRebuild()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var errors = new List<(string Message, string Title)>();
+        var confirms = new List<(string Message, string Title)>();
+        var confirmResult = false;
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (_, _) => { };
+        MessageDialog.ConfirmSink = (message, title) =>
+        {
+            confirms.Add((message, title));
+            return confirmResult;
+        };
+        try
+        {
+            var backend = new InMemoryRegistryBackend();
+            const string oldCipher = "!!!not-base64!!!";
+            backend.SetString("Software\\HelloZip\\PasswordBook", "EntriesProtected", oldCipher);
+            using var session = new AppSession(backend);
+            Check(session.PasswordBook.ProtectedLoadFailed, "unreadable protected ciphertext enters read-only state");
+
+            // Settings summary must not misreport an unreadable book as "0 passwords".
+            var settings = new SettingsWindow(null!, session);
+            try
+            {
+                Equal(LocalizationService.T("Settings.PasswordBookUnreadable", "密码本无法解密（只读）"),
+                    settings.PasswordBookSummaryText.Text,
+                    "settings page shows the read-only/undecryptable summary instead of a misleading count");
+            }
+            finally
+            {
+                settings.Close();
+            }
+
+            var window = new PasswordBookWindow(null!, session);
+            try
+            {
+                Check(window.ReadOnlyBanner.Visibility == Visibility.Visible,
+                    "read-only banner is visible for an unreadable protected password book");
+                Check((window.ReadOnlyBannerText.Text.Contains("只读", StringComparison.Ordinal) ||
+                       window.ReadOnlyBannerText.Text.Contains("read-only", StringComparison.OrdinalIgnoreCase)) &&
+                      window.ReadOnlyBannerText.Text.Contains(session.PasswordBook.ProtectedLoadError ?? "\0", StringComparison.Ordinal),
+                    "read-only banner explains the state and includes the load error: " + window.ReadOnlyBannerText.Text);
+                Check(!window.AddButton.IsEnabled && !window.EditButton.IsEnabled &&
+                      !window.DeleteButton.IsEnabled && !window.MoveUpButton.IsEnabled &&
+                      !window.MoveDownButton.IsEnabled,
+                    "edit controls are disabled in read-only mode");
+
+                // OK still surfaces the real reason instead of the generic save failure text.
+                window.OkButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Equal(1, errors.Count, "saving a read-only book reports the save failure");
+                Check(errors[0].Message.Contains(session.PasswordBook.ProtectedLoadError ?? "\0", StringComparison.Ordinal),
+                    "save failure includes the real read-only reason: " + errors[0].Message);
+                Equal(oldCipher, backend.GetString("Software\\HelloZip\\PasswordBook", "EntriesProtected"),
+                    "failed read-only save leaves the original ciphertext untouched");
+                errors.Clear();
+
+                // Rebuild requires explicit confirmation: declining changes nothing.
+                confirmResult = false;
+                window.RebuildButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Equal(1, confirms.Count, "rebuild asks for confirmation first");
+                Equal(oldCipher, backend.GetString("Software\\HelloZip\\PasswordBook", "EntriesProtected"),
+                    "declining confirmation leaves the old ciphertext untouched");
+                Check(window.ReadOnlyBanner.Visibility == Visibility.Visible, "declined rebuild keeps the read-only state");
+
+                // Confirming rebuild replaces the unreadable ciphertext and clears read-only mode.
+                confirmResult = true;
+                window.RebuildButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Equal(2, confirms.Count, "rebuild asks for confirmation again on retry");
+                Check(!session.PasswordBook.ProtectedLoadFailed, "confirmed rebuild clears the read-only state");
+                var newCipher = backend.GetString("Software\\HelloZip\\PasswordBook", "EntriesProtected");
+                Check(!string.IsNullOrEmpty(newCipher) && newCipher != oldCipher,
+                    "confirmed rebuild writes a fresh protected value");
+                Equal(string.Empty, backend.GetString("Software\\HelloZip\\PasswordBook", "Entries") ?? string.Empty,
+                    "rebuild leaves no legacy plaintext value");
+                Check(window.ReadOnlyBanner.Visibility == Visibility.Collapsed, "rebuild hides the read-only banner");
+                Check(window.AddButton.IsEnabled && window.EditButton.IsEnabled && window.DeleteButton.IsEnabled,
+                    "rebuild re-enables editing controls");
+                Equal(0, errors.Count, "successful rebuild reports no error");
+            }
+            finally
+            {
+                window.Close();
+                ResetFlowTestHooks();
+            }
+
+            // Read failure (not decrypt failure): the backend cannot read the value. Load returns
+            // a read-only empty list without legacy fallback, and every UI surface says "read".
+            var readFailInner = new InMemoryRegistryBackend();
+            readFailInner.SetString("Software\\HelloZip\\PasswordBook", "Entries",
+                PasswordBookStore.Serialize([new PasswordEntry("legacy-visible", "legacy-secret")]));
+            using var readFailSession = new AppSession(new ReadFailingRegistryBackend(readFailInner));
+            Check(readFailSession.PasswordBook.ProtectedLoadFailed && readFailSession.PasswordBook.ProtectedReadFailed,
+                "backend read failure enters the read-only state and is flagged as a read failure");
+            Check(readFailSession.PasswordBook.Load().Count == 0,
+                "read failure returns a read-only empty list instead of legacy plaintext entries");
+            var readFailSettings = new SettingsWindow(null!, readFailSession);
+            try
+            {
+                Equal(LocalizationService.T("Settings.PasswordBookReadFailed", "密码本读取失败（只读）"),
+                    readFailSettings.PasswordBookSummaryText.Text,
+                    "settings summary distinguishes a read failure from a decryption failure");
+            }
+            finally
+            {
+                readFailSettings.Close();
+            }
+            var readFailWindow = new PasswordBookWindow(null!, readFailSession);
+            try
+            {
+                var banner = readFailWindow.ReadOnlyBannerText.Text;
+                Check((banner.Contains("无法读取密码本配置", StringComparison.Ordinal) ||
+                       banner.Contains("could not be read", StringComparison.OrdinalIgnoreCase)) &&
+                      !banner.Contains("只显示旧版明文", StringComparison.Ordinal) &&
+                      banner.Contains("simulated read failure", StringComparison.Ordinal),
+                    "read-failure banner uses read-failure wording and includes the backend reason: " + banner);
+            }
+            finally
+            {
+                readFailWindow.Close();
+                ResetFlowTestHooks();
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            ResetFlowTestHooks();
+        }
+    }
+
+    private static void PasswordDialogsClearInputsOnClose()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        MessageDialog.ErrorSink = (_, _) => { };
+        MessageDialog.InfoSink = (_, _) => { };
+        var root = CreateTestRoot("password-dialog-clear");
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            const string secret = "dialog-secret-2026";
+
+            var entryDialog = new PasswordEntryDialog(null!, "title", "name", secret);
+            try
+            {
+                Equal(secret, entryDialog.PasswordInput.Password, "entry dialog keeps the masked password");
+                Equal(string.Empty, entryDialog.PasswordPlain.Text, "hidden plain-text box is not mirrored");
+                entryDialog.ShowPasswordCheck.IsChecked = true;
+                Equal(secret, entryDialog.PasswordPlain.Text, "showing the password copies it once to the visible box");
+                entryDialog.ShowPasswordCheck.IsChecked = false;
+                Check(entryDialog.PasswordPlain.Text.Length == 0, "hiding the password clears the plain-text box");
+            }
+            finally
+            {
+                entryDialog.Close();
+            }
+            Check(entryDialog.PasswordInput.Password.Length == 0 && entryDialog.PasswordPlain.Text.Length == 0,
+                "closing PasswordEntryDialog clears both password controls");
+
+            var archivePath = Path.Combine(root, "sample.zip");
+            File.WriteAllText(archivePath, "placeholder");
+            var extractWindow = new ExtractWindow(null, session, archivePath, null, false, secret);
+            try
+            {
+                Equal(secret, extractWindow.PasswordInput.Password, "extract window receives the initial password in the masked box");
+                Equal(string.Empty, extractWindow.PasswordPlain.Text, "extract window hidden plain-text box is not mirrored");
+            }
+            finally
+            {
+                extractWindow.Close();
+            }
+            Check(extractWindow.PasswordInput.Password.Length == 0 && extractWindow.PasswordPlain.Text.Length == 0,
+                "closing ExtractWindow clears both password controls");
+
+            var input = Path.Combine(root, "input.txt");
+            File.WriteAllText(input, "payload");
+            var createWindow = new CreateArchiveWindow(null, session, [input]);
+            try
+            {
+                createWindow.PasswordInput.Password = secret;
+                Check(createWindow.PasswordInput.Password == secret, "create window masked input holds the password");
+                Equal(string.Empty, createWindow.PasswordPlain.Text, "create window hidden plain-text box is not mirrored");
+                createWindow.ShowPasswordCheck.IsChecked = true;
+                Equal(secret, createWindow.PasswordPlain.Text, "showing the password mirrors the visible box");
+                createWindow.ShowPasswordCheck.IsChecked = false;
+                Check(createWindow.PasswordPlain.Text.Length == 0, "hiding the password clears the plain-text box");
+            }
+            finally
+            {
+                createWindow.Close();
+            }
+            Check(createWindow.PasswordInput.Password.Length == 0 && createWindow.PasswordPlain.Text.Length == 0,
+                "closing CreateArchiveWindow clears both password controls");
+        }
+        finally
+        {
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void CredentialLifecycleStaticContracts()
+    {
+        var root = FindRepoRoot();
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine(new[] { root }.Concat(parts).ToArray()));
+
+        // CRED-04: CLI clears HZ_PASSWORD from the current process after reading it.
+        var cli = Read("src", "HelloZip.Cli", "CliApplication.cs");
+        var readEnv = cli.IndexOf("Environment.GetEnvironmentVariable(\"HZ_PASSWORD\")", StringComparison.Ordinal);
+        var clearEnv = cli.IndexOf("Environment.SetEnvironmentVariable(\"HZ_PASSWORD\", null)", StringComparison.Ordinal);
+        Check(readEnv >= 0 && clearEnv > readEnv,
+            "CLI must clear HZ_PASSWORD from the process environment right after reading it");
+
+        // CRED-04: protocol frame byte[] buffers are zeroed on write and after parsing a read frame.
+        var protocol = Read("src", "HelloZip.Core", "Worker", "WorkerProtocol.cs");
+        var writeStart = protocol.IndexOf("public async Task WriteAsync", StringComparison.Ordinal);
+        var readStart = protocol.IndexOf("public async Task<JsonElement?> ReadAsync", StringComparison.Ordinal);
+        Check(writeStart >= 0 && readStart > writeStart, "WorkerProtocol must define WriteAsync before ReadAsync");
+        Check(protocol[writeStart..readStart].Contains("CryptographicOperations.ZeroMemory(bytes)", StringComparison.Ordinal),
+            "protocol write path must zero serialized frame buffers");
+        Check(protocol[readStart..].Contains("CryptographicOperations.ZeroMemory(bytes)", StringComparison.Ordinal),
+            "protocol read path must zero the received frame buffer after parsing");
+        var connection = Read("src", "HelloZip.Core", "Worker", "WorkerConnection.cs");
+        Check(connection.Contains("CryptographicOperations.ZeroMemory(frame)", StringComparison.Ordinal),
+            "host request frames must be zeroed after sending");
+    }
+
     private static void VirtualFolderRenameFailsFastAndArchiveAddressValidation()
     {
         EnsureWpfApplication();
@@ -4534,7 +5585,7 @@ internal static class Program
                     "no rename target is set for the rejected virtual folder");
                 Equal(0, engine.RenameCalls, "no archive rename is attempted");
                 Check(errors.Count == 1, "one explicit explanation is shown");
-                Equal(LocalizationService.T("Cmd.RenameVirtualMissing", "该文件夹由归档中的文件路径推导而来，没有独立的目录条目，无法重命名。"), errors[0].Message,
+                Equal(LocalizationService.T("Cmd.RenameVirtualMissing", "该文件夹由压缩包中的文件路径推导而来，没有独立的目录条目，无法重命名。"), errors[0].Message,
                     "the explanation states why the virtual folder cannot be renamed");
 
                 var controller = ControllerOf(window);
@@ -4702,6 +5753,16 @@ internal static class Program
                  })
             CheckElementHasAttribute(settings, control, "AutomationProperties.LabeledBy=", "SettingsWindow.xaml");
         CheckLabeledByTargetsExist(settings, "SettingsWindow.xaml");
+
+        var passwordEntry = Read("src", "HelloZip", "Windows", "PasswordEntryDialog.xaml");
+        foreach (var control in new[] { "NameBox", "PasswordInput", "PasswordPlain" })
+            CheckElementHasAttribute(passwordEntry, control, "AutomationProperties.LabeledBy=", "PasswordEntryDialog.xaml");
+        CheckLabeledByTargetsExist(passwordEntry, "PasswordEntryDialog.xaml");
+
+        var textInput = Read("src", "HelloZip", "Windows", "TextInputDialog.xaml");
+        foreach (var control in new[] { "InputBox", "PasswordInput" })
+            CheckElementHasAttribute(textInput, control, "AutomationProperties.LabeledBy=", "TextInputDialog.xaml");
+        CheckLabeledByTargetsExist(textInput, "TextInputDialog.xaml");
 
         var strategy = Read("src", "HelloZip", "Windows", "SmartExtractStrategyWindow.xaml");
         foreach (var control in new[] { "SingleCombo", "MultiCombo" })
@@ -5030,6 +6091,642 @@ internal static class Program
         }
     }
 
+    private static void SettingsWindowSaveFailuresRollbackAndReport()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var errors = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (_, _) => { };
+        SettingsWindow? window = null;
+        try
+        {
+            using var session = new AppSession(new SimulatedReadOnlyRegistryBackend(new InMemoryRegistryBackend()));
+            window = new SettingsWindow(null!, session);
+            var before = window.CascadedExplorerMenuCheck.IsChecked;
+            window.CascadedExplorerMenuCheck.IsChecked = !before;
+            Check(window.CascadedExplorerMenuCheck.IsChecked == before,
+                "a failed settings save rolls the changed control back to the persisted value");
+            Equal(before, session.Settings.CascadedExplorerMenu, "a failed save leaves the session settings unchanged");
+            Check(!session.LastPersistResult.Succeeded, "the failed save records a non-success result");
+            Equal(1, errors.Count, "the first failed save reports an error");
+            Equal(LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"), errors[0].Message,
+                "the save failure uses the localized Settings.SaveFailed message");
+            Equal(LocalizationService.T("Settings.Title", "设置"), errors[0].Title, "the save failure uses the settings title");
+
+            window.CascadedExplorerMenuCheck.IsChecked = !before;
+            Equal(2, errors.Count, "a second failed save reports again instead of being suppressed");
+            Check(window.CascadedExplorerMenuCheck.IsChecked == before, "the second failure also rolls the control back");
+
+            window.WorkPathBox.Text = @"C:\temp\unsaved-work-folder";
+            var closing = new System.ComponentModel.CancelEventArgs();
+            typeof(SettingsWindow).GetMethod("Window_Closing", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(window, [null, closing]);
+            Check(closing.Cancel, "closing is cancelled when the debounced pending edit fails to save");
+            Equal(3, errors.Count, "the closing flush failure is reported");
+            Equal(session.Settings.WorkFolderPath, window.WorkPathBox.Text,
+                "the closing flush failure rolls the pending path edit back");
+            var closingAgain = new System.ComponentModel.CancelEventArgs();
+            typeof(SettingsWindow).GetMethod("Window_Closing", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(window, [null, closingAgain]);
+            Check(!closingAgain.Cancel, "closing is allowed again once no pending edit remains");
+        }
+        finally
+        {
+            try { window?.Close(); } catch { }
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private static void SettingsWindowSevenPagesContract()
+    {
+        var root = FindRepoRoot();
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine(new[] { root }.Concat(parts).ToArray()));
+        var xaml = Read("src", "HelloZip", "Windows", "SettingsWindow.xaml");
+        var code = Read("src", "HelloZip", "Windows", "SettingsWindow.xaml.cs");
+
+        var navStart = xaml.IndexOf("<ListBox x:Name=\"NavList\"", StringComparison.Ordinal);
+        var navEnd = navStart >= 0 ? xaml.IndexOf("</ListBox>", navStart, StringComparison.Ordinal) : -1;
+        Check(navStart >= 0 && navEnd > navStart, "SettingsWindow.xaml must define NavList");
+        var navBlock = xaml[navStart..navEnd];
+        var navKeys = System.Text.RegularExpressions.Regex.Matches(
+                navBlock, "Content=\"\\{DynamicResource Loc\\.Settings\\.(Nav[A-Za-z]+)\\}\"")
+            .Select(m => m.Groups[1].Value).ToArray();
+        Check(navKeys.SequenceEqual(new[]
+            {
+                "NavGeneral", "NavAppearance", "NavCompress", "NavIntegration",
+                "NavPasswords", "NavFilesTools", "NavAbout",
+            }),
+            "SettingsWindow NavList must contain the 7 navigation items in order: " + string.Join(",", navKeys));
+
+        foreach (var panel in new[]
+                 {
+                     "GeneralPanel", "AppearancePanel", "CompressPanel", "IntegrationPanel",
+                     "PasswordsPanel", "FilesAndToolsPanel", "AboutPanel",
+                 })
+            Check(xaml.Contains("x:Name=\"" + panel + "\"", StringComparison.Ordinal),
+                "SettingsWindow.xaml must define " + panel);
+
+        Check(!xaml.Contains("ShowTypeColumnCheck", StringComparison.Ordinal) &&
+              !xaml.Contains("ShowRealIconsCheck", StringComparison.Ordinal) &&
+              !code.Contains("ShowTypeColumnCheck", StringComparison.Ordinal) &&
+              !code.Contains("ShowRealIconsCheck", StringComparison.Ordinal),
+            "SettingsWindow must not duplicate the column-layout view toggles");
+        Check(code.Contains("TextWrapping = TextWrapping.Wrap", StringComparison.Ordinal) &&
+              code.Contains("AutomationProperties.SetName", StringComparison.Ordinal),
+            "context menu checkboxes must use wrapped TextBlock content with an accessible name");
+
+        foreach (var key in new[]
+                 {
+                     "Settings.NavIntegration", "Settings.NavPasswords", "Settings.ResetMenu",
+                     "Settings.ResetAllButton", "Settings.SmartExtractStrategyNote",
+                 })
+            Check(xaml.Contains("Loc." + key, StringComparison.Ordinal) || code.Contains(key, StringComparison.Ordinal),
+                "SettingsWindow must use the new key " + key);
+
+        foreach (var locale in new[] { "zh-Hans", "en" })
+        {
+            var resw = Read("src", "HelloZip", "Resources", "Strings", locale, "HelloZip.resw");
+            foreach (var retired in new[] { "Main.MoreOptions", "Settings.ShowRealIcons", "Settings.ShowTypeColumn" })
+                Check(!resw.Contains("name=\"" + retired + "\"", StringComparison.Ordinal),
+                    locale + " resw must not define retired key " + retired);
+            foreach (var key in new[]
+                     {
+                         "Settings.NavIntegration", "Settings.NavPasswords", "Settings.ResetMenu",
+                         "Settings.ResetAllButton", "Settings.SmartExtractStrategyNote",
+                     })
+                Check(resw.Contains("name=\"" + key + "\"", StringComparison.Ordinal),
+                    locale + " resw must define " + key);
+        }
+
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        SettingsWindow? window = null;
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            window = new SettingsWindow(null!, session);
+            Equal(7, window.NavList.Items.Count, "NavList exposes seven settings pages");
+            var panels = new (string Name, UIElement Panel)[]
+            {
+                ("General", window.GeneralPanel), ("Appearance", window.AppearancePanel),
+                ("Compress", window.CompressPanel), ("Integration", window.IntegrationPanel),
+                ("Passwords", window.PasswordsPanel), ("FilesAndTools", window.FilesAndToolsPanel),
+                ("About", window.AboutPanel),
+            };
+            Check(panels[0].Panel.Visibility == Visibility.Visible, "settings opens on the General page");
+            for (var index = 0; index < panels.Length; index++)
+            {
+                window.SelectSection(index);
+                Equal(index, window.NavList.SelectedIndex, "SelectSection selects index " + index);
+                for (var other = 0; other < panels.Length; other++)
+                    Equal(other == index ? Visibility.Visible : Visibility.Collapsed,
+                        panels[other].Panel.Visibility,
+                        $"page {index} shows only {panels[index].Name} (checked {panels[other].Name})");
+            }
+            window.SelectSection(99);
+            Equal(6, window.NavList.SelectedIndex, "SelectSection clamps to the last page");
+            Check(window.AboutPanel.Visibility == Visibility.Visible, "clamped upper section shows the About page");
+            window.SelectSection(-5);
+            Equal(0, window.NavList.SelectedIndex, "SelectSection clamps to the first page");
+            Check(window.GeneralPanel.Visibility == Visibility.Visible, "clamped lower section shows the General page");
+        }
+        finally
+        {
+            try { window?.Close(); } catch { }
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private static void SettingsWorkRemovableCheckFollowsWorkFolderMode()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        SettingsWindow? window = null;
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            session.Settings.WorkFolderMode = 1;
+            session.Settings.WorkFolderRemovableOnly = true;
+            window = new SettingsWindow(null!, session);
+            Check(window.WorkRemovableCheck.IsChecked == true, "stored removable-only value is loaded");
+            Check(window.WorkRemovableCheck.IsEnabled, "removable-only is enabled in current-folder mode");
+
+            window.WorkTempRadio.IsChecked = true;
+            Check(!window.WorkRemovableCheck.IsEnabled, "removable-only is disabled in system temp mode");
+            Check(window.WorkRemovableCheck.IsChecked == true, "stored removable-only value is kept while disabled");
+            Equal(0u, session.Settings.WorkFolderMode, "switching to temp mode persists the mode");
+            Check(session.Settings.WorkFolderRemovableOnly, "switching to temp mode keeps the removable-only setting");
+
+            window.WorkCustomRadio.IsChecked = true;
+            Check(window.WorkRemovableCheck.IsEnabled, "removable-only is enabled in custom folder mode");
+            Check(window.WorkRemovableCheck.IsChecked == true, "stored removable-only value survives mode changes");
+
+            window.WorkCurrentRadio.IsChecked = true;
+            Check(window.WorkRemovableCheck.IsEnabled, "removable-only is enabled in current-folder mode again");
+        }
+        finally
+        {
+            try { window?.Close(); } catch { }
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private static void TerminologyForbiddenWordsGuard()
+    {
+        var service = new LocalizationService();
+        var zh = service.GetBareEntries("zh-Hans");
+        Check(zh.Count > 400, "zh-Hans resw should expose all UI entries");
+        var optionWhitelist = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Adv.Title", "Create.AdvancedBtn", "Create.ErrInvalidOptions",
+            "Adv.MetadataNote", "SmartStrategy.GroupHelpName", "Settings.CascadedNote",
+        };
+        var violations = new List<string>();
+        foreach (var (key, value) in zh)
+        {
+            if (value.Contains("提取", StringComparison.Ordinal))
+                violations.Add(key + ": 提取");
+            if (value.Contains("归档", StringComparison.Ordinal))
+                violations.Add(key + ": 归档");
+            if (key != "Create.StreamTarHint" && value.Contains("压缩文件", StringComparison.Ordinal))
+                violations.Add(key + ": 压缩文件");
+            // "所选项目" contains the 选项 substring but is not the word "option(s)".
+            var withoutSelectedItems = value.Replace("所选项目", string.Empty, StringComparison.Ordinal);
+            if (!optionWhitelist.Contains(key) && withoutSelectedItems.Contains("选项", StringComparison.Ordinal))
+                violations.Add(key + ": 选项");
+        }
+        Check(violations.Count == 0,
+            "zh-Hans UI strings must follow the unified terminology: " + string.Join(" | ", violations));
+        Check(zh.ContainsKey("Create.StreamTarHint"), "the whitelisted Create.StreamTarHint entry stays present");
+    }
+
+    private static void AsyncDiagnosticsGenerationInDialogAndSettings()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var errors = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (_, _) => { };
+        var createDialog = typeof(MessageDialog).GetMethod("Create", BindingFlags.NonPublic | BindingFlags.Static)!;
+        try
+        {
+            var calls = 0;
+            Func<CancellationToken, Task<string?>> provider = async ct =>
+            {
+                Interlocked.Increment(ref calls);
+                await Task.Delay(80, ct).ConfigureAwait(false);
+                return "diagnostics password=secret";
+            };
+            var dialog = (MessageDialog)createDialog.Invoke(
+                null, new object?[] { null, "title", "message", "OK", null, null, null, provider })!;
+            try
+            {
+                Check(dialog.CopyDiagnosticsButton.Visibility == Visibility.Visible,
+                    "provider-backed error dialog shows the copy diagnostics button immediately");
+                Equal(0, calls, "showing the error dialog must not invoke the async provider");
+                dialog.CopyDiagnosticsButton.RaiseEvent(
+                    new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Equal(1, calls, "first copy click starts async diagnostics generation");
+                Check(!dialog.CopyDiagnosticsButton.IsEnabled, "copy button is disabled while diagnostics are generated");
+                dialog.CopyDiagnosticsButton.RaiseEvent(
+                    new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Equal(1, calls, "clicking again while busy must not start a second generation");
+                var doneText = LocalizationService.T("Common.CopyDiagnosticsDone", "已复制");
+                var failedText = LocalizationService.T("Common.CopyDiagnosticsFailed", "复制失败");
+                PumpUntilCondition(() => dialog.CopyDiagnosticsButton.IsEnabled &&
+                    ((dialog.CopyDiagnosticsButton.Content as string) == doneText ||
+                     (dialog.CopyDiagnosticsButton.Content as string) == failedText));
+                Equal(1, calls, "diagnostics generation runs exactly once");
+            }
+            finally
+            {
+                dialog.Close();
+            }
+
+            // Closing the dialog while generation is in flight cancels the token.
+            var started = new ManualResetEventSlim();
+            var canceled = new ManualResetEventSlim();
+            var never = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Func<CancellationToken, Task<string?>> slowProvider = ct =>
+            {
+                started.Set();
+                ct.Register(() =>
+                {
+                    canceled.Set();
+                    never.TrySetCanceled(ct);
+                });
+                return never.Task;
+            };
+            var cancellable = (MessageDialog)createDialog.Invoke(
+                null, new object?[] { null, "title", "message", "OK", null, null, null, slowProvider })!;
+            try
+            {
+                cancellable.CopyDiagnosticsButton.RaiseEvent(
+                    new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Check(started.Wait(2000), "async provider starts on copy click");
+                cancellable.Close();
+                Check(canceled.Wait(2000), "closing the error dialog cancels in-flight diagnostics generation");
+            }
+            finally
+            {
+                try { cancellable.Close(); } catch { }
+            }
+
+            // Settings page copy also goes through the async report path and the button recovers.
+            using (var session = new AppSession(new InMemoryRegistryBackend()))
+            {
+                var settings = new SettingsWindow(null!, session);
+                try
+                {
+                    errors.Clear();
+                    settings.CopyDiagnosticsButton.RaiseEvent(
+                        new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    var doneText = LocalizationService.T("Common.CopyDiagnosticsDone", "已复制");
+                    PumpUntilCondition(() => settings.CopyDiagnosticsButton.IsEnabled &&
+                        ((settings.CopyDiagnosticsButton.Content as string) == doneText || errors.Count > 0));
+                    Check(settings.CopyDiagnosticsButton.IsEnabled, "settings copy diagnostics re-enables the button");
+                    Check((settings.CopyDiagnosticsButton.Content as string) == doneText || errors.Count > 0,
+                        "settings diagnostics copy either succeeds or reports the clipboard failure without hanging");
+                }
+                finally
+                {
+                    settings.Close();
+                }
+            }
+
+            // Static contracts: no synchronous SHA on UI paths, and dialog/provider + cancellation wiring.
+            var root = FindRepoRoot();
+            var messageCode = File.ReadAllText(Path.Combine(root, "src", "HelloZip", "Windows", "MessageDialog.xaml.cs"));
+            var settingsCode = File.ReadAllText(Path.Combine(root, "src", "HelloZip", "Windows", "SettingsWindow.xaml.cs"));
+            Check(!messageCode.Contains("DiagnosticsProvider?.Invoke()", StringComparison.Ordinal),
+                "MessageDialog.Error must not invoke DiagnosticsProvider synchronously before showing");
+            Check(messageCode.Contains("Func<CancellationToken, Task<string?>>?", StringComparison.Ordinal) &&
+                  messageCode.Contains("_diagnosticsCts.Cancel()", StringComparison.Ordinal),
+                "MessageDialog uses an async provider with close cancellation");
+            Check(settingsCode.Contains("DiagnosticsService.BuildReportAsync", StringComparison.Ordinal) &&
+                  !settingsCode.Contains("DiagnosticsService.BuildReport(", StringComparison.Ordinal),
+                "SettingsWindow copy diagnostics must use BuildReportAsync");
+        }
+        finally
+        {
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private static void GridViewColumnOrderSkipsRebuildWhenUnchanged()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        var window = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
+        try
+        {
+            window.TestUiMode = true;
+            var apply = typeof(MainWindow).GetMethod("ApplySettingsToUi", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            apply.Invoke(window, null);
+            Equal(3, window.DetailsGridView.Columns.Count, "default settings hide the Type column");
+            Check(ReferenceEquals(window.DetailsGridView.Columns[0], window.NameColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[1], window.SizeColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[2], window.ModifiedColumn),
+                "default column sequence is Name, Size, Modified");
+
+            var columnChanges = 0;
+            window.DetailsGridView.Columns.CollectionChanged += (_, _) => columnChanges++;
+            apply.Invoke(window, null);
+            Equal(0, columnChanges, "re-applying identical settings must skip Columns.Clear/Add entirely");
+
+            var unrelated = session.Settings.Clone();
+            unrelated.DeleteSourceToRecycleBin = !unrelated.DeleteSourceToRecycleBin;
+            Check(session.PersistSettings(unrelated), "persist an unrelated setting");
+            Equal(0, columnChanges, "changing an unrelated setting must not rebuild GridView columns");
+            Equal(3, window.DetailsGridView.Columns.Count, "columns stay unchanged after unrelated setting");
+            apply.Invoke(window, null);
+            Equal(0, columnChanges, "repeated unrelated settings still skip column rebuild");
+
+            var toggle = typeof(MainWindow).GetMethod("TrySetShowTypeColumn", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            Check((bool)toggle.Invoke(window, [true])!, "showing the Type column succeeds");
+            Equal(4, window.DetailsGridView.Columns.Count, "Type column is added when enabled");
+            Check(ReferenceEquals(window.DetailsGridView.Columns[0], window.NameColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[1], window.SizeColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[2], window.TypeColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[3], window.ModifiedColumn),
+                "Type column is inserted after Size");
+            Check(columnChanges > 0, "an actual column layout change still rebuilds the columns");
+
+            // Persisting a drag order must not trigger a second Clear/Add rebuild.
+            window.DetailsGridView.Columns.Move(0, 1);
+            PumpUntilCondition(() => session.Settings.ColumnOrder == "1,0,3,2");
+            var changesAfterDrag = columnChanges;
+            Equal(4, window.DetailsGridView.Columns.Count, "dragged column count stays 4");
+            Check(ReferenceEquals(window.DetailsGridView.Columns[0], window.SizeColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[1], window.NameColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[2], window.TypeColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[3], window.ModifiedColumn),
+                "dragged column objects remain in place");
+            Equal(changesAfterDrag, columnChanges,
+                "persisting the dragged order must skip redundant column rebuild");
+
+            Check((bool)toggle.Invoke(window, [false])!, "hiding the Type column succeeds");
+            Equal(3, window.DetailsGridView.Columns.Count, "Type column is removed when disabled");
+            Check(ReferenceEquals(window.DetailsGridView.Columns[0], window.SizeColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[1], window.NameColumn) &&
+                  ReferenceEquals(window.DetailsGridView.Columns[2], window.ModifiedColumn),
+                "hiding Type preserves the persisted relative order of the visible columns");
+            Check(columnChanges > changesAfterDrag, "hiding Type column is a real layout change");
+        }
+        finally
+        {
+            window.Close();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private static void MainWindowSettingsSaveFailuresAreReported()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var errors = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (_, _) => { };
+        var root = CreateTestRoot("mainwindow-settings-readonly");
+        try
+        {
+            using var session = new AppSession(new SimulatedReadOnlyRegistryBackend(new InMemoryRegistryBackend()));
+            var window = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
+            try
+            {
+                window.TestUiMode = true;
+                var typeColumnResult = (bool)typeof(MainWindow)
+                    .GetMethod("TrySetShowTypeColumn", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .Invoke(window, [true])!;
+                Check(!typeColumnResult, "a read-only profile rejects the Type column toggle");
+                Check(!session.Settings.ShowTypeColumn, "the rejected Type column toggle does not mutate the session");
+                Equal(1, errors.Count, "the rejected Type column toggle reports a save failure");
+
+                var realIconsResult = (bool)typeof(MainWindow)
+                    .GetMethod("TrySetShowRealIcons", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .Invoke(window, [!session.Settings.ShowRealFileIcons])!;
+                Check(!realIconsResult, "a read-only profile rejects the real icons toggle");
+                Check(session.Settings.ShowRealFileIcons, "the rejected real icons toggle does not mutate the session");
+                Equal(2, errors.Count, "the rejected real icons toggle reports a save failure");
+
+                var remembered = (bool)typeof(MainWindow)
+                    .GetMethod("TryRememberSmartExtractFolder", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .Invoke(window, [root])!;
+                Check(!remembered, "a read-only profile rejects remembering the smart extract folder");
+                Equal(string.Empty, session.Settings.SmartExtractLastFolder,
+                    "the rejected smart extract folder save does not mutate the session");
+                Equal(3, errors.Count, "the rejected smart extract folder save reports a failure");
+
+                window.DetailsGridView.Columns.Move(0, 1);
+                PumpUntilCondition(() => errors.Count >= 4);
+                Equal(4, errors.Count, "a failed column-order persistence reports a save failure");
+                Equal("0,1,2", session.Settings.ColumnOrder,
+                    "a failed column-order persistence does not mutate the session order");
+            }
+            finally
+            {
+                window.Close();
+            }
+        }
+        finally
+        {
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void ArchiveEmptyFolderDeleteExplains()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var info = new List<(string Message, string Title)>();
+        var errors = new List<(string Message, string Title)>();
+        MessageDialog.InfoSink = (message, title) => info.Add((message, title));
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        var root = CreateTestRoot("archive-empty-folder-delete");
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            var archivePath = Path.Combine(root, "empty.zip");
+            File.WriteAllText(archivePath, "placeholder", new UTF8Encoding(false));
+            var engine = new FakeArchiveEngine
+            {
+                OpenHandler = (_, _) => new FakeArchiveSession
+                {
+                    FormatName = "zip",
+                    Entries = [TestEntry(0, "empty", isDirectory: true)],
+                },
+            };
+            var window = new MainWindow(session, AppOptions.Parse([]), engine);
+            try
+            {
+                window.TestUiMode = true;
+                var open = window.OpenArchiveWithPromptAsync(archivePath);
+                PumpUntil(open);
+                Check(open.GetAwaiter().GetResult(), "the archive with an empty folder opens");
+                window.SelectFileByName("empty");
+                InvokeAndPump(window, "DeleteSelectedCoreAsync");
+                Equal(1, info.Count, "deleting an empty archive folder shows one information notice");
+                Equal(LocalizationService.T("Cmd.NoDeletableItems", "所选项目没有可删除的文件数据。"), info[0].Message,
+                    "the empty archive folder delete explanation is localized");
+                Equal(LocalizationService.T("Common.Delete", "删除"), info[0].Title, "the explanation uses the Delete title");
+                Equal(0, engine.DeleteCalls, "no archive rewrite is attempted for an empty folder selection");
+                Equal(0, errors.Count, "the empty folder delete does not report an error");
+            }
+            finally
+            {
+                window.Close();
+                ResetFlowTestHooks();
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void ReadOnlyArchiveRenameExplains()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var info = new List<(string Message, string Title)>();
+        MessageDialog.InfoSink = (message, title) => info.Add((message, title));
+        MessageDialog.ErrorSink = (_, _) => { };
+        var root = CreateTestRoot("readonly-archive-rename");
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            var archivePath = Path.Combine(root, "readonly.rar");
+            File.WriteAllText(archivePath, "placeholder", new UTF8Encoding(false));
+            var engine = new FakeArchiveEngine
+            {
+                OpenHandler = (_, _) => new FakeArchiveSession
+                {
+                    FormatName = "rar",
+                    Entries = [TestEntry(0, "a.txt", size: 1)],
+                },
+            };
+            var window = new MainWindow(session, AppOptions.Parse([]), engine);
+            try
+            {
+                window.TestUiMode = true;
+                var open = window.OpenArchiveWithPromptAsync(archivePath);
+                PumpUntil(open);
+                Check(open.GetAwaiter().GetResult(), "the read-only archive opens");
+                Check(!ControllerOf(window).CanMutateOpenArchive, "the rar archive is read-only for mutations");
+                window.SelectFileByName("a.txt");
+                window.RenameSelectedCore();
+                Equal(1, info.Count, "F2 on a read-only archive shows one information notice");
+                Equal(LocalizationService.T("Cmd.RenameReadOnlyArchive", "当前压缩包为只读格式，无法重命名其中的项目。"), info[0].Message,
+                    "the read-only rename explanation is localized");
+                Equal(LocalizationService.T("Common.Rename", "重命名"), info[0].Title, "the explanation uses the Rename title");
+                Equal(Visibility.Collapsed, window.RenameBar.Visibility, "no inline rename editor opens for a read-only archive");
+                Check(typeof(MainWindow).GetField("_renameTarget", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(window) is null,
+                    "no rename target is retained for a read-only archive");
+                Equal(0, engine.RenameCalls, "no archive rename is attempted for a read-only archive");
+            }
+            finally
+            {
+                window.Close();
+                ResetFlowTestHooks();
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void EmptyClipboardPasteExplains()
+    {
+        var commandsSource = Read("src", "HelloZip", "MainWindow.Commands.cs");
+        Check(commandsSource.Contains("Cmd.ClipboardNoFiles", StringComparison.Ordinal),
+            "PasteClipboardCore reports an empty-file clipboard instead of returning silently");
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var info = new List<(string Message, string Title)>();
+        MessageDialog.InfoSink = (message, title) => info.Add((message, title));
+        MessageDialog.ErrorSink = (_, _) => { };
+        var root = CreateTestRoot("empty-clipboard-paste");
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            var window = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
+            try
+            {
+                window.TestUiMode = true;
+                var load = window.LoadFileSystemAsync(root);
+                PumpUntil(load);
+                Check(load.GetAwaiter().GetResult(), "the paste target directory loads");
+                bool clipboardHasFiles;
+                try { clipboardHasFiles = Clipboard.ContainsFileDropList(); }
+                catch { clipboardHasFiles = true; }
+                if (!clipboardHasFiles)
+                {
+                    InvokeAndPump(window, "PasteClipboardCore");
+                    Equal(1, info.Count, "pasting with an empty clipboard shows one information notice");
+                    Equal(LocalizationService.T("Cmd.ClipboardNoFiles", "剪贴板中没有可粘贴的文件。"), info[0].Message,
+                        "the empty clipboard explanation is localized");
+                    Equal(LocalizationService.T("Cmd.PasteTitle", "粘贴"), info[0].Title, "the explanation uses the Paste title");
+                }
+            }
+            finally
+            {
+                window.Close();
+                ResetFlowTestHooks();
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void ToolbarAvailabilityRefreshesBeforeFirstLoad()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        var window = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
+        try
+        {
+            window.TestUiMode = true;
+            var service = new ControlledFileSystemListService();
+            window.FileSystemList = service;
+            window.PreloadStartupDirectory();
+            Equal(1, service.Requests.Count, "the startup directory load is still pending");
+            Check(window.AddButton.IsEnabled, "Add stays available in file-system mode before the first load completes");
+            Check(!window.ExtractButton.IsEnabled, "Extract is disabled while the first directory load is pending");
+            Check(!window.TestButton.IsEnabled, "Test is disabled while the first directory load is pending");
+            Check(!window.DeleteButton.IsEnabled, "Delete is disabled while the first directory load is pending");
+            Check(window.OptionsButton.IsEnabled, "Options remains available before the first directory load");
+            window.CancelPendingViewRequests();
+        }
+        finally
+        {
+            window.Close();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
     private static void SingleItemCommandRulesAndMainWindowAvailability()
     {
         EnsureWpfApplication();
@@ -5116,7 +6813,7 @@ internal static class Program
                 info.Clear();
                 InvokeAndPump(window, "HandleExtractCommandAsync");
                 Equal(1, info.Count, "direct extract invocation on two archives explains the limit instead of prompting for a folder");
-                Equal(LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持提取一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"), info[0].Message,
+                Equal(LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持解压一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"), info[0].Message,
                     "extract handler explains that only one archive is supported");
                 Equal(0, engine.OpenCalls, "extract handler does not silently open the first archive");
                 InvokeAndPump(window, "HandleTestCommandAsync");
@@ -5152,7 +6849,7 @@ internal static class Program
                 info.Clear();
                 InvokeAndPump(window, "HandleExtractCommandAsync");
                 Equal(1, info.Count, "direct extract on a non-archive file explains the limit");
-                Check(info[0].Message == LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持提取一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"),
+                Check(info[0].Message == LocalizationService.T("Cmd.ExtractSingleOnly", "一次仅支持解压一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。"),
                     "non-archive direct extract uses the same explicit explanation");
                 info.Clear();
 

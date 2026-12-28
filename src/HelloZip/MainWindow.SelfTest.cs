@@ -175,8 +175,8 @@ public partial class MainWindow
             }
             // Toggling another setting right after switching language must not revert Language.
             window.SelectLanguageForTest("en");
-            var beforeToggle = _session.Settings.ShowTypeColumn;
-            window.ShowTypeColumnCheck.IsChecked = !beforeToggle;
+            var beforeToggle = _session.Settings.CascadedExplorerMenu;
+            window.CascadedExplorerMenuCheck.IsChecked = !beforeToggle;
             if (!string.Equals(_session.Settings.Language, "en", StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(window.SelectedLanguageValue, "en", StringComparison.OrdinalIgnoreCase))
             {
@@ -248,10 +248,10 @@ public partial class MainWindow
                     };
                     if (window is SettingsWindow settingsWindow)
                     {
-                        for (var tab = 0; tab < 5; tab++)
+                        for (var tab = 0; tab < 7; tab++)
                         {
                             settingsWindow.SelectSection(tab);
-                            CaptureWindowPreview(settingsWindow, $"settings-tab-{tab}", closeAfter: tab == 4);
+                            CaptureWindowPreview(settingsWindow, $"settings-tab-{tab}", closeAfter: tab == 6);
                         }
                     }
                     else if (previewName is not null)
@@ -355,7 +355,7 @@ public partial class MainWindow
             var progressCalls = 0;
             var engine = _engine;
             var dialog = new ProgressWindow(
-                this, "自检", "正在验证进度窗口、ZSTD 创建与提取流程",
+                this, "自检", "正在验证进度窗口、ZSTD 创建与解压流程",
                 ctx =>
                 {
                     engine.CreateArchive([input], archivePath, "7z", new CreateArchiveOptions

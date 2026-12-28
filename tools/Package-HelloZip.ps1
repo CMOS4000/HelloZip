@@ -232,7 +232,7 @@ function Write-InstallReadme {
         '-----',
         'Password-book entries are protected with Windows DPAPI (CurrentUser) before storage.',
         'The same Windows user on this machine is required to decrypt them.',
-        'Official 7-Zip 26.06 and ZS 26.05 R1 are both required. CAB/LZX is always handled by the official backend.',
+        'Official 7-Zip 26.06 and ZS 26.05 R1 are both required. All LZX-capable formats (CAB, CHM, HXS/LIT, WIM/SWM/ESD/PPKG) are always handled by the official backend.',
         'Official 7-Zip 26.06 bare SFX stubs (7z.sfx / 7zCon.sfx) are bundled under engine\ for self-extracting .exe archives.',
         'The standalone console tool hz.exe is installed next to HelloZip.exe. It is not added to PATH automatically;',
         'run it by full path, or add the application folder to PATH yourself. Use hz.exe --help for commands.',
@@ -702,9 +702,9 @@ try {
         '-------',
         'Official 7-Zip 26.06 and 7-Zip ZS 26.05 / v1.5.7 R1 notices are in licenses/.',
         'Both engine/7z-official.dll and engine/7z.dll are mandatory and dynamically loaded.',
-        'CAB/LZX is always decoded by the official 26.06 backend, never by the older ZS CAB handler.',
+        'All LZX-capable formats (CAB, CHM, HXS/LIT, WIM/SWM/ESD/PPKG) are always decoded by the official 26.06 backend; the ZS 26.05 backend never invokes any LZX handler.',
         'See THIRD_PARTY_NOTICES.md, PROVENANCE.md, third_party\ and licenses/ for details.',
-        'The ZS 26.05 binary remains pinned for its extra codecs; the official 26.06 backend supplies CAB/LZX.'
+        'The ZS 26.05 binary remains pinned for its extra codecs; the official 26.06 backend handles all LZX-capable formats.'
     )
     [System.IO.File]::WriteAllText((Join-Path $portableStaging 'README-PORTABLE.txt'), (($readmeLines -join "`r`n") + "`r`n"), $utf8NoBom)
     [System.IO.File]::WriteAllText((Join-Path $portableStaging 'portable.mode'), "HelloZip portable profile mode`r`n", $utf8NoBom)

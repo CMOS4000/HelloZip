@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -90,33 +91,50 @@ public sealed class JsonFrameStream : IDisposable
     public async Task WriteAsync(object payload, CancellationToken cancellationToken = default)
     {
         var bytes = WorkerProtocol.Serialize(payload);
-        if (bytes.Length <= 0 || bytes.Length > WorkerProtocol.MaxFrameBytes)
-            throw new InvalidDataException($"Worker protocol frame is too large ({bytes.Length} bytes).");
-        await WriteSerializedAsync(bytes, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (bytes.Length <= 0 || bytes.Length > WorkerProtocol.MaxFrameBytes)
+                throw new InvalidDataException($"Worker protocol frame is too large ({bytes.Length} bytes).");
+            await WriteSerializedAsync(bytes, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (bytes.Length > 0)
+                CryptographicOperations.ZeroMemory(bytes);
+        }
     }
 
     /// <summary>
     /// Writes an already serialized frame. Callers validate the size before enqueueing pending
     /// work; an over-limit frame is still rejected here before a single byte reaches the pipe.
+    /// The frame buffer may contain Base64-encoded credentials, so it is zeroed on every exit.
     /// </summary>
     internal async Task WriteSerializedAsync(byte[] bytes, CancellationToken cancellationToken = default)
     {
-        if (bytes.Length <= 0 || bytes.Length > WorkerProtocol.MaxFrameBytes)
-            throw new InvalidDataException($"Worker protocol frame is too large ({bytes.Length} bytes).");
-        await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            // Once a frame starts it must be written completely. Cancelling a pipe write partway
-            // would leave a partial length prefix/payload and corrupt every later frame.
-            var length = new byte[4];
-            BinaryPrimitives.WriteInt32LittleEndian(length, bytes.Length);
-            await _stream.WriteAsync(length, CancellationToken.None).ConfigureAwait(false);
-            await _stream.WriteAsync(bytes, CancellationToken.None).ConfigureAwait(false);
-            await _stream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+            if (bytes.Length <= 0 || bytes.Length > WorkerProtocol.MaxFrameBytes)
+                throw new InvalidDataException($"Worker protocol frame is too large ({bytes.Length} bytes).");
+            await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                // Once a frame starts it must be written completely. Cancelling a pipe write partway
+                // would leave a partial length prefix/payload and corrupt every later frame.
+                var length = new byte[4];
+                BinaryPrimitives.WriteInt32LittleEndian(length, bytes.Length);
+                await _stream.WriteAsync(length, CancellationToken.None).ConfigureAwait(false);
+                await _stream.WriteAsync(bytes, CancellationToken.None).ConfigureAwait(false);
+                await _stream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            finally
+            {
+                try { _writeGate.Release(); } catch (ObjectDisposedException) { }
+            }
         }
         finally
         {
-            try { _writeGate.Release(); } catch (ObjectDisposedException) { }
+            if (bytes.Length > 0)
+                CryptographicOperations.ZeroMemory(bytes);
         }
     }
 
@@ -146,8 +164,16 @@ public sealed class JsonFrameStream : IDisposable
             if (read == 0) throw new EndOfStreamException("Worker protocol stream ended inside a frame payload.");
             got += read;
         }
-        using var document = JsonDocument.Parse(bytes);
-        return document.RootElement.Clone();
+        try
+        {
+            using var document = JsonDocument.Parse(bytes);
+            return document.RootElement.Clone();
+        }
+        finally
+        {
+            if (bytes.Length > 0)
+                CryptographicOperations.ZeroMemory(bytes);
+        }
     }
 
     public void Dispose()

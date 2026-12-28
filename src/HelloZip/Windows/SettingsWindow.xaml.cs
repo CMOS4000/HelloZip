@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Navigation;
@@ -13,6 +14,7 @@ using Microsoft.Win32;
 
 namespace HelloZip.Windows;
 
+#pragma warning disable CA1001 // Owned CancellationTokenSource is cancelled and disposed in the Closed handler.
 public partial class SettingsWindow : Window
 {
     private sealed record SimplifiedMenuToggle(string LocKey, string FallbackLabel, ContextMenuCommands Flags);
@@ -54,8 +56,8 @@ public partial class SettingsWindow : Window
         new("Settings.MenuDelete", "删除", ContextMenuCommands.Delete),
         new("Settings.MenuCopyCutPaste", "复制 / 剪切 / 粘贴", ContextMenuCommands.Copy | ContextMenuCommands.Cut | ContextMenuCommands.Paste),
         new("Settings.MenuNewFolder", "新建文件夹", ContextMenuCommands.NewFolder),
-        new("Settings.MenuAddToArchive", "添加到压缩文件", ContextMenuCommands.AddToArchive),
-        new("Settings.MenuExtract", "解压（解压到 / 当前目录）", ContextMenuCommands.Extract | ContextMenuCommands.ExtractHere),
+        new("Settings.MenuAddToArchive", "添加到压缩包", ContextMenuCommands.AddToArchive),
+        new("Settings.MenuExtract", "解压（解压到 / 当前文件夹）", ContextMenuCommands.Extract | ContextMenuCommands.ExtractHere),
         new("Settings.MenuTest", "测试压缩包", ContextMenuCommands.TestArchive),
         new("Settings.MenuHash", "哈希校验", ContextMenuCommands.Hash),
         new("Settings.MenuProperties", "属性 / 压缩包信息", ContextMenuCommands.Properties),
@@ -77,10 +79,12 @@ public partial class SettingsWindow : Window
     private uint _smartMulti;
     private bool _smartGroup;
     private bool _initializing = true;
-    private bool _saveErrorShown;
     private readonly List<CheckBox> _menuBoxes = [];
     private readonly MutableChoice[] _languageChoices;
     private readonly MutableChoice[] _zoneIdChoices;
+    private readonly CancellationTokenSource _diagnosticsCts = new();
+    private bool _diagnosticsBusy;
+    private bool _closed;
 
     public SettingsWindow(Window owner, AppSession session)
     {
@@ -109,13 +113,15 @@ public partial class SettingsWindow : Window
 
         foreach (var item in SimplifiedMenuItems)
         {
+            var label = LocalizationService.T(item.LocKey, item.FallbackLabel);
             var box = new CheckBox
             {
-                Content = LocalizationService.T(item.LocKey, item.FallbackLabel),
+                Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap },
                 Tag = item.Flags,
                 Margin = new Thickness(0, 2, 14, 2),
                 Style = (Style)FindResource("SettingsCheckBoxStyle"),
             };
+            AutomationProperties.SetName(box, label);
             box.Checked += ContextBox_Changed;
             box.Unchecked += ContextBox_Changed;
             _menuBoxes.Add(box);
@@ -146,7 +152,13 @@ public partial class SettingsWindow : Window
         LoadSettingsIntoUi(_working);
         UpdateAssetSummaries();
         _session.SettingsChanged += Session_SettingsChanged;
-        Closed += (_, _) => _session.SettingsChanged -= Session_SettingsChanged;
+        Closed += (_, _) =>
+        {
+            _session.SettingsChanged -= Session_SettingsChanged;
+            _closed = true;
+            try { _diagnosticsCts.Cancel(); } catch (ObjectDisposedException) { }
+            _diagnosticsCts.Dispose();
+        };
         ShowSection(0);
     }
 
@@ -184,7 +196,14 @@ public partial class SettingsWindow : Window
         try
         {
             for (var i = 0; i < SimplifiedMenuItems.Length && i < _menuBoxes.Count; i++)
-                _menuBoxes[i].Content = LocalizationService.T(SimplifiedMenuItems[i].LocKey, SimplifiedMenuItems[i].FallbackLabel);
+            {
+                var label = LocalizationService.T(SimplifiedMenuItems[i].LocKey, SimplifiedMenuItems[i].FallbackLabel);
+                if (_menuBoxes[i].Content is TextBlock textBlock)
+                    textBlock.Text = label;
+                else
+                    _menuBoxes[i].Content = label;
+                AutomationProperties.SetName(_menuBoxes[i], label);
+            }
 
             var selectable = _session.Localization.SelectableLocales;
             for (var i = 0; i < _languageChoices.Length && i < selectable.Count; i++)
@@ -232,7 +251,7 @@ public partial class SettingsWindow : Window
             _smartMulti = _working.SmartExtractMultiMode;
             _smartGroup = _working.SmartExtractGroupIntoFolder;
 
-            // 0: 常规
+            // 3: 菜单与集成
             ExpOpenCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.Open) != 0;
             ExpTestCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.Test) != 0;
             ExpSmartExtractCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.SmartExtract) != 0;
@@ -249,14 +268,14 @@ public partial class SettingsWindow : Window
                 box.IsChecked = (_contextMenuMask & flags) != 0;
             }
 
-            // 1: 外观
-            ShowRealIconsCheck.IsChecked = _working.ShowRealFileIcons;
-            ShowTypeColumnCheck.IsChecked = _working.ShowTypeColumn;
-            SizeUnitCombo.SelectedItem = SizeUnitCombo.ItemsSource.Cast<Choice>().FirstOrDefault(c => c.Value == _working.FileSizeUnit.ToString())
-                                         ?? SizeUnitCombo.ItemsSource.Cast<Choice>().First();
+            // 0: 常规 — 界面语言
             var wantedLang = NormalizeSelectableLanguage(_working.Language);
             LanguageCombo.SelectedItem = _languageChoices.FirstOrDefault(c => string.Equals(c.Value, wantedLang, StringComparison.OrdinalIgnoreCase))
                                          ?? _languageChoices[0];
+
+            // 1: 外观
+            SizeUnitCombo.SelectedItem = SizeUnitCombo.ItemsSource.Cast<Choice>().FirstOrDefault(c => c.Value == _working.FileSizeUnit.ToString())
+                                         ?? SizeUnitCombo.ItemsSource.Cast<Choice>().First();
 
             var fonts = FontHelper.EnumerateDisplayFontFamilies().ToList();
             var resolvedCurrent = FontHelper.Resolve(_working.FontFamily, _working.FontSizeTenths * 96.0 / 720.0);
@@ -268,12 +287,12 @@ public partial class SettingsWindow : Window
             PopulateFontWeights(resolvedCurrent.FamilyName, resolvedCurrent.Weight);
             FontSizeSlider.Value = Math.Clamp(_working.FontSizeTenths / 10.0, 6.0, 32.0);
 
-            // 2: 压缩与密码本
+            // 2: 压缩与解压
             SuppressCompressPromptCheck.IsChecked = _working.SuppressCompressCompletePrompt;
             SuppressExtractPromptCheck.IsChecked = _working.SuppressExtractCompletePrompt;
             DeleteSourceToRecycleBinCheck.IsChecked = _working.DeleteSourceToRecycleBin;
 
-            // 3: 文件与工具
+            // 5: 工具与高级
             WorkTempRadio.IsChecked = _working.WorkFolderMode == 0;
             WorkCurrentRadio.IsChecked = _working.WorkFolderMode == 1;
             WorkCustomRadio.IsChecked = _working.WorkFolderMode == 2;
@@ -298,15 +317,19 @@ public partial class SettingsWindow : Window
 
     internal void SelectSection(int index)
     {
-        NavList.SelectedIndex = Math.Clamp(index, 0, 4);
+        NavList.SelectedIndex = Math.Clamp(index, 0, 6);
         ShowSection(NavList.SelectedIndex);
         ContentScrollViewer.ScrollToHome();
     }
 
     private void UpdateAssetSummaries()
     {
-        var pwdCount = _session.PasswordBook.Load().Count;
-        PasswordBookSummaryText.Text = LocalizationService.F("Settings.PasswordCountFmt", "已保存 {0} 条密码", pwdCount);
+        var entries = _session.PasswordBook.Load();
+        PasswordBookSummaryText.Text = _session.PasswordBook.ProtectedLoadFailed
+            ? (_session.PasswordBook.ProtectedReadFailed
+                ? LocalizationService.T("Settings.PasswordBookReadFailed", "密码本读取失败（只读）")
+                : LocalizationService.T("Settings.PasswordBookUnreadable", "密码本无法解密（只读）"))
+            : LocalizationService.F("Settings.PasswordCountFmt", "已保存 {0} 条密码", entries.Count);
     }
 
     private void NavList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -322,8 +345,10 @@ public partial class SettingsWindow : Window
         GeneralPanel.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
         AppearancePanel.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
         CompressPanel.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
-        FilesAndToolsPanel.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
-        AboutPanel.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
+        IntegrationPanel.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
+        PasswordsPanel.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
+        FilesAndToolsPanel.Visibility = index == 5 ? Visibility.Visible : Visibility.Collapsed;
+        AboutPanel.Visibility = index == 6 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void Window_KeyDown(object sender, KeyEventArgs e)
@@ -332,7 +357,11 @@ public partial class SettingsWindow : Window
             Close();
     }
 
-    private void Window_Closing(object? sender, CancelEventArgs e) => FlushDebouncedCommit();
+    private void Window_Closing(object? sender, CancelEventArgs e)
+    {
+        if (!FlushDebouncedCommit())
+            e.Cancel = true;
+    }
 
     private void ScheduleDebouncedCommit()
     {
@@ -342,12 +371,12 @@ public partial class SettingsWindow : Window
         _debouncedCommitTimer.Start();
     }
 
-    private void FlushDebouncedCommit()
+    private bool FlushDebouncedCommit()
     {
         if (!_debouncedCommitTimer.IsEnabled)
-            return;
+            return true;
         _debouncedCommitTimer.Stop();
-        CommitSettings();
+        return CommitSettings();
     }
 
     private void ImmediateSetting_Changed(object sender, RoutedEventArgs e)
@@ -374,7 +403,7 @@ public partial class SettingsWindow : Window
             MessageDialog.Error(
                 this,
                 LocalizationService.F("Settings.OpenWinSettingsFailed", "无法打开 Windows 设置：{0}", ex.Message),
-                LocalizationService.T("Settings.Title", "选项"));
+                LocalizationService.T("Settings.Title", "设置"));
         }
     }
 
@@ -419,25 +448,66 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void CopyDiagnostics_Click(object sender, RoutedEventArgs e)
+    private async void CopyDiagnostics_Click(object sender, RoutedEventArgs e)
     {
-        var title = LocalizationService.T("Settings.DiagnosticsTitle", "诊断信息");
-        if (!DiagnosticsService.TryCopy(DiagnosticsService.BuildReport(_session)))
+        try
         {
-            MessageDialog.Error(
-                this,
-                LocalizationService.T("Settings.DiagnosticsCopyFailed", "无法访问剪贴板，诊断信息复制失败。"),
-                title);
-            return;
+            if (_diagnosticsBusy || _closed)
+                return;
+            var title = LocalizationService.T("Settings.DiagnosticsTitle", "诊断信息");
+            _diagnosticsBusy = true;
+            CopyDiagnosticsButton.IsEnabled = false;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_diagnosticsCts.Token);
+            string report;
+            try
+            {
+                report = await DiagnosticsService.BuildReportAsync(_session, linked.Token).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch
+            {
+                if (!_closed && !Dispatcher.HasShutdownStarted)
+                {
+                    MessageDialog.Error(
+                        this,
+                        LocalizationService.T("Settings.DiagnosticsCopyFailed", "无法访问剪贴板，诊断信息复制失败。"),
+                        title);
+                }
+                return;
+            }
+            finally
+            {
+                _diagnosticsBusy = false;
+                if (!_closed && !Dispatcher.HasShutdownStarted)
+                    CopyDiagnosticsButton.IsEnabled = true;
+            }
+            if (_closed || Dispatcher.HasShutdownStarted)
+                return;
+            if (!DiagnosticsService.TryCopy(report))
+            {
+                MessageDialog.Error(
+                    this,
+                    LocalizationService.T("Settings.DiagnosticsCopyFailed", "无法访问剪贴板，诊断信息复制失败。"),
+                    title);
+                return;
+            }
+            CopyDiagnosticsButton.Content = LocalizationService.T("Common.CopyDiagnosticsDone", "已复制");
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                if (!_closed && !Dispatcher.HasShutdownStarted)
+                    CopyDiagnosticsButton.Content = LocalizationService.T("Common.CopyDiagnostics", "复制诊断信息");
+            };
+            timer.Start();
         }
-        CopyDiagnosticsButton.Content = LocalizationService.T("Common.CopyDiagnosticsDone", "已复制");
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        timer.Tick += (_, _) =>
+        catch
         {
-            timer.Stop();
-            CopyDiagnosticsButton.Content = LocalizationService.T("Common.CopyDiagnostics", "复制诊断信息");
-        };
-        timer.Start();
+            // async void event handler: never let an exception escape to the dispatcher.
+        }
     }
 
     private void ProjectLink_RequestNavigate(object sender, RequestNavigateEventArgs e)
@@ -466,6 +536,9 @@ public partial class SettingsWindow : Window
         var enabled = WorkCustomRadio.IsChecked == true;
         WorkPathBox.IsEnabled = enabled;
         WorkBrowseButton.IsEnabled = enabled;
+        // The removable-drive restriction only applies when the work folder is not the system temp folder;
+        // keep the stored value while the control is disabled so switching modes never loses it.
+        WorkRemovableCheck.IsEnabled = WorkCurrentRadio.IsChecked == true || WorkCustomRadio.IsChecked == true;
     }
 
     private void BrowseWorkFolder_Click(object sender, RoutedEventArgs e)
@@ -636,7 +709,7 @@ public partial class SettingsWindow : Window
                 this,
                 LocalizationService.T(
                     "Settings.ResetAllConfirm",
-                    "确定要将所有设置恢复为出厂默认值吗？\n\n此操作会重置字体、外观、右键菜单、解压策略、工作文件夹与外部工具等选项；已保存的密码本会保留。"),
+                    "确定要将所有设置恢复为出厂默认值吗？\n\n此操作会重置语言、字体、外观、菜单、压缩与解压、工作文件夹与外部工具等设置；已保存的密码本会保留。"),
                 LocalizationService.T("Settings.ResetAllTitle", "恢复默认设置"),
                 LocalizationService.T("Common.ResetDefault", "恢复默认")))
         {
@@ -651,7 +724,6 @@ public partial class SettingsWindow : Window
                 LocalizationService.T("Settings.ResetAllTitle", "恢复默认设置"));
             return;
         }
-        _saveErrorShown = false;
         LoadSettingsIntoUi(_session.Settings);
         ApplyLocalizedDynamicText(_session.Settings.Language, _session.Settings.PropagateZoneId);
     }
@@ -676,8 +748,6 @@ public partial class SettingsWindow : Window
         updated.SmartExtractGroupIntoFolder = _smartGroup;
         updated.ContextMenuMask = _contextMenuMask;
 
-        updated.ShowRealFileIcons = ShowRealIconsCheck.IsChecked == true;
-        updated.ShowTypeColumn = ShowTypeColumnCheck.IsChecked == true;
         updated.FileSizeUnit = uint.TryParse((SizeUnitCombo.SelectedItem as Choice)?.Value, out var unit) ? unit : 0;
         updated.Language = (LanguageCombo.SelectedItem as MutableChoice)?.Value ?? string.Empty;
         updated.FontFamily = GetSelectedFontFamilySpec();
@@ -710,24 +780,22 @@ public partial class SettingsWindow : Window
         LanguageCombo.SelectedItem = match;
     }
 
-    private void CommitSettings()
+    private bool CommitSettings()
     {
         if (_initializing)
-            return;
+            return true;
         var updated = BuildSettingsSnapshot();
         if (!_session.PersistSettings(updated))
         {
-            if (!_saveErrorShown)
-            {
-                _saveErrorShown = true;
-                MessageDialog.Error(
-                    this,
-                    LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"),
-                    LocalizationService.T("Settings.Title", "选项"));
-            }
-            return;
+            _debouncedCommitTimer.Stop();
+            LoadSettingsIntoUi(_session.Settings);
+            MessageDialog.Error(
+                this,
+                LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"),
+                LocalizationService.T("Settings.Title", "设置"));
+            return false;
         }
         _working = _session.Settings.Clone();
-        _saveErrorShown = false;
+        return true;
     }
 }

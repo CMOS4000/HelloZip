@@ -69,7 +69,7 @@ public static class HelloZipDefaults
         new(ContextMenuCommands.Cut, "cut", "剪切", "Cut"),
         new(ContextMenuCommands.Paste, "paste", "粘贴", "Paste"),
         new(ContextMenuCommands.NewFolder, "newfolder", "新建文件夹", "New folder"),
-        new(ContextMenuCommands.AddToArchive, "addtoarchive", "添加到压缩文件...", "Add to archive..."),
+        new(ContextMenuCommands.AddToArchive, "addtoarchive", "添加到压缩包...", "Add to archive..."),
         new(ContextMenuCommands.Extract, "extract", "解压到...", "Extract to..."),
         new(ContextMenuCommands.ExtractHere, "extracthere", "解压到当前文件夹", "Extract here"),
         new(ContextMenuCommands.TestArchive, "testarchive", "测试压缩包", "Test archive"),

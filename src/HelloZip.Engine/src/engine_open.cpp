@@ -10,6 +10,47 @@
 
 namespace {
 
+bool EnvFlagIsOne(const wchar_t* name)
+{
+    wchar_t value[8]{};
+    const DWORD length = ::GetEnvironmentVariableW(name, value, _countof(value));
+    return length == 1 && value[0] == L'1';
+}
+
+bool TestHooksEnabled()
+{
+    return EnvFlagIsOne(L"HELLOZIP_ENGINE_TEST_HOOKS");
+}
+
+// Test-only: lowers the item limit (only ever lowers) so archive-open limit
+// regressions can use small fixtures. Requires the master test switch.
+uint64_t MaxArchiveItemsLimit()
+{
+    if (!TestHooksEnabled())
+        return kMaxArchiveItems;
+    wchar_t value[32]{};
+    const DWORD length = ::GetEnvironmentVariableW(
+        L"HELLOZIP_ENGINE_TEST_MAX_ARCHIVE_ITEMS", value, _countof(value));
+    if (length == 0 || length >= _countof(value))
+        return kMaxArchiveItems;
+    uint64_t parsed = 0;
+    for (DWORD i = 0; i < length; ++i) {
+        if (value[i] < L'0' || value[i] > L'9')
+            return kMaxArchiveItems;
+        parsed = parsed * 10 + static_cast<uint64_t>(value[i] - L'0');
+        if (parsed > kMaxArchiveItems)
+            return kMaxArchiveItems;
+    }
+    return parsed == 0 ? kMaxArchiveItems : parsed;
+}
+
+// Test-only: simulates the ZS backend failing after the official backend already
+// opened the archive and yielded, to exercise restoring the official result.
+bool FailZsAfterYieldInjected()
+{
+    return TestHooksEnabled() && EnvFlagIsOne(L"HELLOZIP_ENGINE_TEST_FAIL_ZS_AFTER_YIELD");
+}
+
 std::wstring ArchiveExtensionOf(const std::wstring& absolutePath)
 {
     const size_t slash = absolutePath.find_last_of(L"\\/");
@@ -231,6 +272,12 @@ public:
 
     HRESULT STDMETHODCALLTYPE GetProperty(PROPID propID, PROPVARIANT* value) override
     {
+        HZ_COM_TRY { return GetPropertyImpl(propID, value); }
+        HZ_COM_CATCH_HRESULT
+    }
+
+    HRESULT GetPropertyImpl(PROPID propID, PROPVARIANT* value)
+    {
         if (!value)
             return E_POINTER;
         hz::InitProp(value);
@@ -359,9 +406,10 @@ HRESULT OpenOnBackend(
             std::wstring handlerName;
             if (SUCCEEDED(ReadHandlerProperty(backend, i, 0 /* kName */, &nameProp.value)))
                 PropVariantToString(nameProp.value, &handlerName);
-            // Defense in depth: never invoke the older ZS Cab handler under any circumstance
-            // (even for disguised, split or PE-prefixed MSCF payloads).
-            if (!backend->isOfficial && _wcsicmp(handlerName.c_str(), L"Cab") == 0)
+            // Defense in depth: the ZS 26.05 backend must never invoke any LZX-capable
+            // handler (Cab/Chm/Hxs/Wim), even for renamed, PE-prefixed or preferZs opens.
+            if (!backend->isOfficial &&
+                hz::routing::IsOfficialOnlyLzxHandlerName(handlerName))
                 continue;
             hz::PropGuard extProp;
             std::wstring handlerExtensions;
@@ -609,12 +657,14 @@ HZ_EXPORT_TRY
         }
     }
 
-    // CAB/LZX is the security-sensitive handler: when the extension or the
-    // MSCF magic identifies it, only the patched official backend may touch it.
-    const bool cabLocked = archiveExtension == L"cab" ||
-        (prefixSize >= 4 && std::memcmp(prefix.data(), "MSCF", 4) == 0);
+    // CAB, CHM, HXS/LIT and WIM/SWM/ESD/PPKG are the LZX-capable formats: when the
+    // extension or the file magic identifies one, only the patched official backend
+    // may touch it (the ZS 26.05 LZX decoder lacks the 26.06 security fixes).
+    const bool officialOnlyLzx =
+        hz::routing::IsOfficialOnlyLzxExtension(archiveExtension) ||
+        hz::routing::IsOfficialOnlyLzxMagic(prefix.data(), prefixSize);
     HZ_Backend* order[2] = {nullptr, nullptr};
-    if (cabLocked) {
+    if (officialOnlyLzx) {
         order[0] = &engine->official;
     } else if (hz::routing::IsZsPreferredExtension(archiveExtension) || preferZs) {
         order[0] = &engine->zs;
@@ -640,6 +690,15 @@ HZ_EXPORT_TRY
         cachedPassword.clear();
         hasCachedPassword = false;
     };
+    const uint64_t maxArchiveItems = MaxArchiveItemsLimit();
+    // When the official backend opened the archive and yielded to ZS, keep the open
+    // official result until ZS is known to succeed; if ZS fails to open, restore it
+    // instead of failing the whole open (ENG-06).
+    hz::ComPtr<hz::IInArchive> yieldedOfficial;
+    std::wstring yieldedFormatName;
+    bool yieldedHeadersEncrypted = false;
+    bool yieldedPePrefixedContainer = false;
+    HZ_Backend* yieldedBackend = nullptr;
     for (int attempt = 0; attempt < 2 && !opened; ++attempt) {
         HZ_Backend* backend = order[attempt];
         if (!backend)
@@ -648,6 +707,8 @@ HZ_EXPORT_TRY
             engine->zsOpenAttempts.fetch_add(1, std::memory_order_relaxed);
         else
             engine->officialOpenAttempts.fetch_add(1, std::memory_order_relaxed);
+        if (backend == &engine->zs && yieldedOfficial && FailZsAfterYieldInjected())
+            continue; // Test-only: force the ZS attempt to fail after a yield.
         CachedPasswordContext replayCtx{&cachedPassword};
         HZ_PasswordCallback attemptPwdCb = hasCachedPassword ? ReplayCachedPasswordCallback : pwdCb;
         void* attemptUserData = hasCachedPassword ? &replayCtx : userData;
@@ -656,6 +717,11 @@ HZ_EXPORT_TRY
             backend, absolute, archiveExtension, volumeSet, stream,
             prefix, prefixSize, attemptPwdCb, attemptUserData, &result);
         if (FAILED(hr)) {
+            if (yieldedOfficial) {
+                // A backend attempted after the official yield failed hard (for example
+                // out of memory): fall back to the already-open official result.
+                break;
+            }
             wipeCachedPassword();
             return hr;
         }
@@ -670,22 +736,51 @@ HZ_EXPORT_TRY
         }
         if (!result.iface)
             continue;
-        if (attempt == 0 && !cabLocked && backend == &engine->official &&
-            hz::routing::OfficialOpenShouldYieldToZs(result.iface.get(), result.formatName)) {
-            if (result.hasCachedPassword) {
+        if (attempt == 0 && !officialOnlyLzx && backend == &engine->official) {
+            // Enforce the archive item limit before the pre-yield method scan walks
+            // every declared item, so a malicious item count cannot amplify open CPU.
+            uint32_t probeCount = 0;
+            if (SUCCEEDED(result.iface->GetNumberOfItems(&probeCount)) &&
+                probeCount > maxArchiveItems) {
+                result.iface->Close();
                 wipeCachedPassword();
-                cachedPassword = result.cachedPassword;
-                hasCachedPassword = true;
+                return FailEngine(
+                    engine, HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA),
+                    L"Archive '%s' contains too many items (%u; limit %llu)",
+                    absolute.c_str(), probeCount,
+                    static_cast<unsigned long long>(maxArchiveItems));
             }
-            result.iface->Close();
-            result.iface.reset();
-            continue;
+            if (hz::routing::OfficialOpenShouldYieldToZs(result.iface.get(), result.formatName)) {
+                if (result.hasCachedPassword) {
+                    wipeCachedPassword();
+                    cachedPassword = result.cachedPassword;
+                    hasCachedPassword = true;
+                }
+                yieldedOfficial = std::move(result.iface);
+                yieldedFormatName = std::move(result.formatName);
+                yieldedHeadersEncrypted = result.headersEncrypted;
+                yieldedPePrefixedContainer = result.pePrefixedContainer;
+                yieldedBackend = backend;
+                continue;
+            }
         }
         opened = std::move(result.iface);
         openedFormatName = std::move(result.formatName);
         openedHeadersEncrypted = result.headersEncrypted;
         openedPePrefixedContainer = result.pePrefixedContainer;
         openedBackend = backend;
+    }
+    if (!opened && yieldedOfficial) {
+        // The backend that received the yield did not open the archive: restore the
+        // official instance that did open successfully.
+        opened = std::move(yieldedOfficial);
+        openedFormatName = std::move(yieldedFormatName);
+        openedHeadersEncrypted = yieldedHeadersEncrypted;
+        openedPePrefixedContainer = yieldedPePrefixedContainer;
+        openedBackend = yieldedBackend;
+    } else if (yieldedOfficial) {
+        yieldedOfficial->Close();
+        yieldedOfficial.reset();
     }
     wipeCachedPassword();
 
@@ -714,13 +809,13 @@ HZ_EXPORT_TRY
         opened->Close();
         return FailEngine(engine, hr, L"Could not count items in '%s'", absolute.c_str());
     }
-    if (itemCount > kMaxArchiveItems) {
+    if (itemCount > maxArchiveItems) {
         opened->Close();
         return FailEngine(
             engine, HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA),
             L"Archive '%s' contains too many items (%u; limit %llu)",
             absolute.c_str(), itemCount,
-            static_cast<unsigned long long>(kMaxArchiveItems));
+            static_cast<unsigned long long>(maxArchiveItems));
     }
 
     auto result = std::unique_ptr<HZ_Archive>(new (std::nothrow) HZ_Archive());

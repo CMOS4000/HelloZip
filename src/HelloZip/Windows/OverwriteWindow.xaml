@@ -75,7 +75,7 @@
                 <Button Content="{DynamicResource Loc.Overwrite.YesAll}" Margin="0,0,0,6" Click="OverwriteAll_Click" />
                 <Button Content="{DynamicResource Loc.Overwrite.NoAll}" Margin="0,0,0,6" Click="SkipAll_Click" />
                 <Button Content="{DynamicResource Loc.Overwrite.Rename}" Margin="0,0,0,6" Click="Rename_Click" />
-                <Button Content="{DynamicResource Loc.Common.Cancel}" IsCancel="True" Click="Cancel_Click" />
+                <Button x:Name="CancelButton" Content="{DynamicResource Loc.Common.Cancel}" IsCancel="True" Click="Cancel_Click" />
             </StackPanel>
         </Border>
     </Grid>

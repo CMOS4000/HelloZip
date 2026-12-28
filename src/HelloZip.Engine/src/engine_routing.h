@@ -14,5 +14,10 @@ bool IsTarCompoundAliasExtension(const std::wstring& extensionLower);
 bool ContainsZsMethodMarker(const std::wstring& text);
 bool MethodStringNeedsZs(const std::wstring& method, bool sevenZipContainer);
 bool OfficialOpenShouldYieldToZs(hz::IInArchive* iface, const std::wstring& formatName);
+// LZX-capable formats (CAB, CHM, HXS/LIT, WIM/SWM/ESD/PPKG) must always be
+// handled by the official 26.06 backend: the ZS 26.05 LZX decoder is vulnerable.
+bool IsOfficialOnlyLzxExtension(const std::wstring& extensionLower);
+bool IsOfficialOnlyLzxMagic(const unsigned char* data, size_t size);
+bool IsOfficialOnlyLzxHandlerName(const std::wstring& handlerName);
 
 } // namespace hz::routing

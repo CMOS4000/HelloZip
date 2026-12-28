@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <root>
   <!-- Original 10 keys preserved verbatim for test compatibility -->
-  <data name="Toolbar.Add" xml:space="preserve"><value>添加</value></data>
-  <data name="Toolbar.Extract" xml:space="preserve"><value>提取</value></data>
+  <data name="Toolbar.Add" xml:space="preserve"><value>压缩</value></data>
+  <data name="Toolbar.Extract" xml:space="preserve"><value>解压</value></data>
   <data name="Toolbar.Test" xml:space="preserve"><value>测试</value></data>
   <data name="Toolbar.Delete" xml:space="preserve"><value>删除</value></data>
-  <data name="Toolbar.Options" xml:space="preserve"><value>选项</value></data>
+  <data name="Toolbar.Options" xml:space="preserve"><value>设置</value></data>
   <data name="Toolbar.Hash" xml:space="preserve"><value>哈希校验</value></data>
   <data name="FileList.Empty" xml:space="preserve"><value>此文件夹为空</value></data>
   <data name="FileList.AccessibleName" xml:space="preserve"><value>文件列表</value></data>
@@ -52,7 +52,6 @@
   <data name="Common.CopyDiagnosticsFailed" xml:space="preserve"><value>复制失败</value></data>
   <data name="Common.BusyMessage" xml:space="preserve"><value>当前已有任务正在执行，请等待其完成。</value></data>
   <data name="Common.EmptyNotAllowed" xml:space="preserve"><value>内容不能为空。</value></data>
-  <data name="Common.InvalidChars" xml:space="preserve"><value>名称包含无效字符。</value></data>
   <data name="Common.InvalidName" xml:space="preserve"><value>名称无效：不能包含非法字符、结尾的点或空格、保留设备名，且长度不能超过 255 个字符。</value></data>
 
   <!-- Main window -->
@@ -103,7 +102,6 @@
   <data name="Main.MoreSplit" xml:space="preserve"><value>分卷文件...</value></data>
   <data name="Main.MoreCombine" xml:space="preserve"><value>合并分卷...</value></data>
   <data name="Main.MoreShortcuts" xml:space="preserve"><value>快捷键帮助</value></data>
-  <data name="Main.MoreOptions" xml:space="preserve"><value>选项...</value></data>
   <data name="Main.ShortcutHelpTitle" xml:space="preserve"><value>快捷键帮助</value></data>
   <data name="Main.ShortcutHelpBody" xml:space="preserve"><value>F1  显示快捷键帮助
 F2  重命名
@@ -137,26 +135,26 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Msg.DragDropTitle" xml:space="preserve"><value>拖放</value></data>
   <data name="Msg.DragAppendTitle" xml:space="preserve"><value>追加到压缩包</value></data>
   <data name="Msg.DragAppendConfirm" xml:space="preserve"><value>是否将拖入的 {0} 个项目追加到当前压缩包？</value></data>
-  <data name="Msg.DragAppendUnsupported" xml:space="preserve"><value>当前压缩包不支持直接追加（仅 7z/zip 支持；分卷、SFX 或只读归档不可修改），或可拖入另一个压缩包切换查看。</value></data>
+  <data name="Msg.DragAppendUnsupported" xml:space="preserve"><value>当前压缩包不支持直接追加（仅 7z/zip 支持；分卷、SFX 或只读压缩包不可修改），或可拖入另一个压缩包切换查看。</value></data>
   <data name="Msg.DragCopyIntoSelf" xml:space="preserve"><value>不能将文件夹复制到自身或自身的子目录中。</value></data>
   <data name="Msg.DragFolderExists" xml:space="preserve"><value>目标文件夹已存在：{0}</value></data>
   <data name="Msg.DragFailed" xml:space="preserve"><value>部分项目无法拖入：
 {0}</value></data>
   <data name="Msg.DragExtractFailed" xml:space="preserve"><value>拖出失败：{0}</value></data>
-  <data name="Msg.DragEntryMissing" xml:space="preserve"><value>无法从压缩包提取拖出文件。</value></data>
+  <data name="Msg.DragEntryMissing" xml:space="preserve"><value>无法从压缩包解压拖出的文件。</value></data>
 <data name="Msg.ExternalArgsFailed" xml:space="preserve"><value>无法处理转交的启动参数：{0}</value></data>
 
   <data name="Cmd.AddSelectFirst" xml:space="preserve"><value>请先选择要压缩的文件或文件夹。</value></data>
   <data name="Cmd.InputMissing" xml:space="preserve"><value>部分输入路径不存在。</value></data>
-  <data name="Cmd.DeleteSourceSkippedInside" xml:space="preserve"><value>已跳过“压缩后删除源”：输出归档位于选中的源文件/文件夹内（或与源文件相同），删除源会把刚生成的归档一并删除，因此所有源文件均已保留。</value></data>
-  <data name="Cmd.DeleteSourceSkippedMissing" xml:space="preserve"><value>未找到刚生成的输出归档，已跳过“压缩后删除源”并将所有源文件保留。</value></data>
+  <data name="Cmd.DeleteSourceSkippedInside" xml:space="preserve"><value>已跳过“压缩后删除源文件”：输出压缩包位于选中的源文件/文件夹内（或与源文件相同），删除源会把刚生成的压缩包一并删除，因此所有源文件均已保留。</value></data>
+  <data name="Cmd.DeleteSourceSkippedMissing" xml:space="preserve"><value>未找到刚生成的输出压缩包，已跳过“压缩后删除源文件”并将所有源文件保留。</value></data>
 <data name="Cmd.DeleteSourceEmptyPath" xml:space="preserve"><value>路径为空。</value></data>
 <data name="Cmd.DeleteSourceStillExists" xml:space="preserve"><value>项目仍然存在（可能被占用或权限不足）。</value></data>
-  <data name="Cmd.VolumeTargetExists" xml:space="preserve"><value>分卷创建要求目标归档尚不存在（已存在同名分卷文件，例如 .001）。请先移走或重命名已有分卷，或更改输出名称/位置。</value></data>
+  <data name="Cmd.VolumeTargetExists" xml:space="preserve"><value>分卷创建要求目标压缩包尚不存在（已存在同名分卷文件，例如 .001）。请先移走或重命名已有分卷，或更改输出名称/位置。</value></data>
   <data name="Cmd.ConfirmReplaceArchive" xml:space="preserve"><value>目标文件“{0}”已存在。
-替换会保留原归档，直到新归档完整写入成功后才会生效。</value></data>
+替换会保留原压缩包，直到新压缩包完整写入成功后才会生效。</value></data>
   <data name="Cmd.CompressingTitle" xml:space="preserve"><value>正在压缩</value></data>
-  <data name="Cmd.CompressingDesc" xml:space="preserve"><value>正在创建 {0}{1} 归档：{2}</value></data>
+  <data name="Cmd.CompressingDesc" xml:space="preserve"><value>正在创建 {0}{1} 压缩包：{2}</value></data>
   <data name="Cmd.SfxTag" xml:space="preserve"><value>SFX 自解压 </value></data>
   <data name="Cmd.ReadingAndCompressing" xml:space="preserve"><value>正在读取并压缩…</value></data>
   <data name="Cmd.PackingTar" xml:space="preserve"><value>正在打包为 TAR…</value></data>
@@ -190,21 +188,22 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
 <data name="Cmd.DeleteArchiveFailed" xml:space="preserve"><value>有 {0} 个原压缩包文件未能移至回收站：
 {1}</value></data>
   <data name="Cmd.CompressFailedTitle" xml:space="preserve"><value>压缩失败</value></data>
+  <data name="Cmd.CompressFailedReparse" xml:space="preserve"><value>压缩已取消：源文件或文件夹中包含符号链接、联接点或云占位文件（重解析点）。这些内容无法安全写入压缩包，为避免丢失数据，所有源文件均已保留。</value></data>
 
   <data name="Cmd.EachTitle" xml:space="preserve"><value>分别压缩</value></data>
   <data name="Cmd.EachCalcFailed" xml:space="preserve"><value>无法计算分别压缩的输出路径：{0}</value></data>
-  <data name="Cmd.EachCollisions" xml:space="preserve"><value>以下项目会输出到同一个压缩文件，已取消分别压缩（未创建任何归档，也未删除任何源文件）：
+  <data name="Cmd.EachCollisions" xml:space="preserve"><value>以下项目会输出到同一个压缩包，已取消分别压缩（未创建任何压缩包，也未删除任何源文件）：
 {0}
 
 请分别压缩，或先重命名其中一个项目。</value></data>
-  <data name="Cmd.EachVolumeExists" xml:space="preserve"><value>目标文件夹中已存在同名压缩文件，而分卷压缩不能覆盖已有归档。请先移走或重命名已存在的归档，或更换输出文件夹。</value></data>
-  <data name="Cmd.EachReplaceConfirm" xml:space="preserve"><value>目标文件夹中已存在 {0} 个同名压缩文件。
-是否替换这些已存在的归档？</value></data>
+  <data name="Cmd.EachVolumeExists" xml:space="preserve"><value>目标文件夹中已存在同名压缩包，而分卷压缩不能覆盖已有压缩包。请先移走或重命名已存在的压缩包，或更换输出文件夹。</value></data>
+  <data name="Cmd.EachReplaceConfirm" xml:space="preserve"><value>目标文件夹中已存在 {0} 个同名压缩包。
+是否替换这些已存在的压缩包？</value></data>
   <data name="Cmd.EachProgressTitle" xml:space="preserve"><value>正在分别压缩</value></data>
   <data name="Cmd.EachProgressDesc" xml:space="preserve"><value>共 {0} 个项目 → {1}</value></data>
-  <data name="Cmd.EachOutputMissing" xml:space="preserve"><value>压缩已结束，但未找到输出归档：{0}</value></data>
-  <data name="Cmd.EachRecycleMissing" xml:space="preserve"><value>{0}（未找到输出归档）</value></data>
-  <data name="Cmd.EachRecycleInside" xml:space="preserve"><value>{0}（输出归档位于其目录树内或与其相同）</value></data>
+  <data name="Cmd.EachOutputMissing" xml:space="preserve"><value>压缩已结束，但未找到输出压缩包：{0}</value></data>
+  <data name="Cmd.EachRecycleMissing" xml:space="preserve"><value>{0}（未找到输出压缩包）</value></data>
+  <data name="Cmd.EachRecycleInside" xml:space="preserve"><value>{0}（输出压缩包位于其目录树内或与其相同）</value></data>
   <data name="Cmd.EachSummaryFail" xml:space="preserve"><value>完成 {0}/{1} 个。
 失败项：
 {2}</value></data>
@@ -212,17 +211,21 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
 {1}</value></data>
   <data name="Cmd.EachRecycleHeader" xml:space="preserve"><value>
 
-以下源文件/文件夹未删除（删除会移除刚生成的归档或没有对应输出）：
+以下源文件/文件夹未删除（删除会移除刚生成的压缩包或没有对应输出）：
 {0}</value></data>
 <data name="Cmd.EachDeleteFailedHeader" xml:space="preserve"><value>
 
 以下源文件/文件夹未能删除（仍保留在磁盘上）：
 {0}</value></data>
 <data name="Cmd.EachDeleteFailedItem" xml:space="preserve"><value>{0}（{1}）</value></data>
+<data name="Cmd.EachDeleteSkippedErrors" xml:space="preserve"><value>
+
+由于本次分别压缩有 {0} 项失败，已跳过删除所有源文件（源文件均保留）。</value></data>
 
   <data name="Cmd.ExtractSelectFirst" xml:space="preserve"><value>请先打开一个压缩包，或选择要解压的压缩包文件。</value></data>
-  <data name="Cmd.ExtractSingleOnly" xml:space="preserve"><value>一次仅支持提取一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。</value></data>
-  <data name="Cmd.NoExtractableItems" xml:space="preserve"><value>所选项目没有可提取的文件。</value></data>
+  <data name="Cmd.ExtractSingleOnly" xml:space="preserve"><value>一次仅支持解压一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。</value></data>
+  <data name="Cmd.NoExtractableItems" xml:space="preserve"><value>所选项目没有可解压的文件。</value></data>
+  <data name="Cmd.NoDeletableItems" xml:space="preserve"><value>所选项目没有可删除的文件数据。</value></data>
   <data name="Cmd.ExtractTitle" xml:space="preserve"><value>解压</value></data>
   <data name="Cmd.CreateDestFailed" xml:space="preserve"><value>无法创建目标文件夹：{0}</value></data>
   <data name="Cmd.ExtractingTitle" xml:space="preserve"><value>正在解压</value></data>
@@ -253,7 +256,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
 请重新输入密码：</value></data>
 
   <data name="Cmd.DeleteEntriesConfirm" xml:space="preserve"><value>确定从压缩包中永久删除选中的 {0} 个条目吗？</value></data>
-  <data name="Cmd.DeleteEntriesTitle" xml:space="preserve"><value>删除归档条目</value></data>
+  <data name="Cmd.DeleteEntriesTitle" xml:space="preserve"><value>删除压缩包条目</value></data>
   <data name="Cmd.DeletingEntriesTitle" xml:space="preserve"><value>正在删除条目</value></data>
   <data name="Cmd.DeleteFailedTitle" xml:space="preserve"><value>删除失败</value></data>
   <data name="Cmd.RecycleSingleConfirm" xml:space="preserve"><value>确定将“{0}”移至回收站吗？</value></data>
@@ -262,14 +265,15 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Cmd.DeletePartialFailed" xml:space="preserve"><value>部分项目无法删除：
 {0}</value></data>
 
-  <data name="Cmd.RenameVirtualMissing" xml:space="preserve"><value>该文件夹由归档中的文件路径推导而来，没有独立的目录条目，无法重命名。</value></data>
+  <data name="Cmd.RenameVirtualMissing" xml:space="preserve"><value>该文件夹由压缩包中的文件路径推导而来，没有独立的目录条目，无法重命名。</value></data>
+  <data name="Cmd.RenameReadOnlyArchive" xml:space="preserve"><value>当前压缩包为只读格式，无法重命名其中的项目。</value></data>
   <data name="Cmd.RenamingTitle" xml:space="preserve"><value>正在重命名条目</value></data>
   <data name="Cmd.RenameFailedTitle" xml:space="preserve"><value>重命名失败</value></data>
   <data name="Cmd.ItemExists" xml:space="preserve"><value>同名项目已存在。</value></data>
   <data name="Cmd.RenameFailedMsg" xml:space="preserve"><value>重命名失败：{0}</value></data>
-  <data name="Cmd.OutputInsideInput" xml:space="preserve"><value>输出归档“{0}”已存在且位于待压缩的输入目录内，覆盖或追加会把旧归档包含进新归档。
+  <data name="Cmd.OutputInsideInput" xml:space="preserve"><value>输出压缩包“{0}”已存在且位于待压缩的输入目录内，覆盖或追加会把旧压缩包包含进新压缩包。
 请将输出位置移到输入目录之外，或先移除旧文件。</value></data>
-  <data name="Cmd.OutputInsideInputEach" xml:space="preserve"><value>输出归档“{0}”已存在且位于输入目录内，覆盖会把旧归档包含进新归档。</value></data>
+  <data name="Cmd.OutputInsideInputEach" xml:space="preserve"><value>输出压缩包“{0}”已存在且位于输入目录内，覆盖会把旧压缩包包含进新压缩包。</value></data>
   <data name="FileOp.RenameFolderUnknown" xml:space="preserve"><value>无法确定重命名所在的文件夹。</value></data>
   <data name="Cmd.NewFolderTitle" xml:space="preserve"><value>新建文件夹</value></data>
   <data name="Cmd.NewFolderLabel" xml:space="preserve"><value>文件夹名称：</value></data>
@@ -281,6 +285,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Cmd.ClipboardWriteFailed" xml:space="preserve"><value>无法写入剪贴板：{0}</value></data>
   <data name="Cmd.ClipboardReadFailed" xml:space="preserve"><value>无法读取剪贴板：{0}</value></data>
   <data name="Cmd.PasteTitle" xml:space="preserve"><value>粘贴</value></data>
+  <data name="Cmd.ClipboardNoFiles" xml:space="preserve"><value>剪贴板中没有可粘贴的文件。</value></data>
   <data name="Cmd.MoveOrCopyIntoSelf" xml:space="preserve"><value>不能将文件夹移动或复制到自身或自身的子目录中</value></data>
   <data name="Cmd.TargetFolderExists" xml:space="preserve"><value>目标文件夹已存在</value></data>
   <data name="Cmd.PastePartialFailed" xml:space="preserve"><value>部分项目无法粘贴：
@@ -296,7 +301,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Cmd.OpenEntryRetryPassword" xml:space="preserve"><value>无法打开条目“{0}”：{1}
 
 请重新输入密码：</value></data>
-  <data name="Cmd.OpenExtractedFailed" xml:space="preserve"><value>无法打开已提取的条目：{0}</value></data>
+  <data name="Cmd.OpenExtractedFailed" xml:space="preserve"><value>无法打开已解压的条目：{0}</value></data>
 
   <data name="Cmd.SplitPickFile" xml:space="preserve"><value>选择要分卷的文件</value></data>
   <data name="Cmd.SplitSingleSelection" xml:space="preserve"><value>分卷一次仅支持处理一个文件。请只选择一个非 .001 分卷的文件，或取消选择后使用文件选择器。</value></data>
@@ -330,7 +335,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
 
 请重新输入密码：</value></data>
   <data name="Tool.EditorTitle" xml:space="preserve"><value>外部编辑器</value></data>
-  <data name="Tool.EditorNotConfigured" xml:space="preserve"><value>请先在“选项 → 文件与工具”中配置有效的编辑器路径。</value></data>
+  <data name="Tool.EditorNotConfigured" xml:space="preserve"><value>请先在“设置 → 工具与高级”中配置有效的编辑器路径。</value></data>
   <data name="Tool.EditorLaunchFailed" xml:space="preserve"><value>无法启动外部编辑器：{0}</value></data>
   <data name="Tool.EditorArchiveReadOnlyConfirm" xml:space="preserve"><value>当前处于压缩包浏览模式：文件将被解压到临时目录供查看（临时副本，不是压缩包内文件）。
 
@@ -344,19 +349,24 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
 
 是否继续？</value></data>
   <data name="Tool.DiffTitle" xml:space="preserve"><value>文件比较</value></data>
-  <data name="Tool.DiffNotConfigured" xml:space="preserve"><value>请先在“选项 → 文件与工具”中配置有效的文件比较工具路径。</value></data>
+  <data name="Tool.DiffNotConfigured" xml:space="preserve"><value>请先在“设置 → 工具与高级”中配置有效的文件比较工具路径。</value></data>
   <data name="Tool.DiffSelectTwo" xml:space="preserve"><value>请同时选中两个文件后再执行比较。</value></data>
   <data name="Tool.DiffLaunchFailed" xml:space="preserve"><value>无法启动文件比较工具：{0}</value></data>
 
   <!-- Settings window -->
-  <data name="Settings.Title" xml:space="preserve"><value>选项</value></data>
+  <data name="Settings.Title" xml:space="preserve"><value>设置</value></data>
   <data name="Settings.NavGeneral" xml:space="preserve"><value>常规</value></data>
   <data name="Settings.NavAppearance" xml:space="preserve"><value>外观</value></data>
-  <data name="Settings.NavCompress" xml:space="preserve"><value>压缩与密码</value></data>
-  <data name="Settings.NavFilesTools" xml:space="preserve"><value>文件与工具</value></data>
+  <data name="Settings.NavCompress" xml:space="preserve"><value>压缩与解压</value></data>
+  <data name="Settings.NavIntegration" xml:space="preserve"><value>菜单与集成</value></data>
+  <data name="Settings.NavPasswords" xml:space="preserve"><value>密码本</value></data>
+  <data name="Settings.NavFilesTools" xml:space="preserve"><value>工具与高级</value></data>
   <data name="Settings.NavAbout" xml:space="preserve"><value>关于</value></data>
-  <data name="Settings.PortableTitle" xml:space="preserve"><value>安装版集成功能</value></data>
+  <data name="Settings.PortableTitle" xml:space="preserve"><value>便携模式限制</value></data>
   <data name="Settings.PortableDesc" xml:space="preserve"><value>当前为便携模式，不会写入系统注册表。默认文件关联与资源管理器右键菜单仅安装版（MSI）可用。</value></data>
+  <data name="Portable.FallbackTitle" xml:space="preserve"><value>便携模式提示</value></data>
+  <data name="Portable.FallbackTempMessage" xml:space="preserve"><value>当前便携程序目录不可写，已自动改用临时配置保存设置：&#10;{0}&#10;应用可继续正常使用；如需便携保存，请将程序移动到可写目录。&#10;原始便携目录未被写入（原因：{1}）。</value></data>
+  <data name="Portable.FallbackReadOnlyMessage" xml:space="preserve"><value>当前便携程序目录不可写，且无法创建临时配置，已以只读模式启动：设置修改不会被保存，应用其余功能仍可正常使用。&#10;原始便携目录未被写入（原因：{0}）。</value></data>
   <data name="Settings.DefaultAssocTitle" xml:space="preserve"><value>默认文件关联</value></data>
   <data name="Settings.DefaultAssocDesc" xml:space="preserve"><value>在系统设置中关联 .7z、.zip 等压缩格式。</value></data>
   <data name="Settings.OpenSystemSettings" xml:space="preserve"><value>打开系统设置</value></data>
@@ -366,28 +376,27 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.ExpTest" xml:space="preserve"><value>测试压缩包</value></data>
   <data name="Settings.ExpSmartExtract" xml:space="preserve"><value>智能解压</value></data>
   <data name="Settings.SmartExtractStrategyBtn" xml:space="preserve"><value>解压策略</value></data>
+  <data name="Settings.SmartExtractStrategyNote" xml:space="preserve"><value>适用于所有智能解压操作（包括应用内与资源管理器右键菜单）。</value></data>
   <data name="Settings.ExpSmartExtractFolder" xml:space="preserve"><value>智能解压到文件夹</value></data>
   <data name="Settings.ExpCompress" xml:space="preserve"><value>新建压缩包</value></data>
   <data name="Settings.ExpHash" xml:space="preserve"><value>哈希校验</value></data>
-  <data name="Settings.CompressSingle" xml:space="preserve"><value>单个压缩文件显示“新建压缩包”</value></data>
+  <data name="Settings.CompressSingle" xml:space="preserve"><value>对选中的单个压缩包也显示“新建压缩包”</value></data>
   <data name="Settings.CascadedExplorerMenu" xml:space="preserve"><value>层叠右键菜单</value></data>
   <data name="Settings.HideExplorerMenuIcons" xml:space="preserve"><value>右键菜单不显示图标</value></data>
   <data name="Settings.CascadedNote" xml:space="preserve"><value>层叠开关仅影响经典右键菜单（Win11“显示更多选项”或旧版菜单）。</value></data>
   <data name="Settings.AppMenuTitle" xml:space="preserve"><value>软件内右键菜单</value></data>
-  <data name="Settings.AppMenuNote" xml:space="preserve"><value>此处仅控制文件列表的右键菜单；工具栏“更多”菜单与快捷键始终可用，分卷、对比等操作按选中文件自动显示。</value></data>
+  <data name="Settings.AppMenuNote" xml:space="preserve"><value>此处仅控制文件列表的右键菜单；工具栏“更多”菜单与快捷键始终可用，分卷、文件比较等操作按选中文件自动显示。</value></data>
   <data name="Settings.MenuOpen" xml:space="preserve"><value>打开</value></data>
   <data name="Settings.MenuRename" xml:space="preserve"><value>重命名</value></data>
   <data name="Settings.MenuDelete" xml:space="preserve"><value>删除</value></data>
   <data name="Settings.MenuCopyCutPaste" xml:space="preserve"><value>复制 / 剪切 / 粘贴</value></data>
   <data name="Settings.MenuNewFolder" xml:space="preserve"><value>新建文件夹</value></data>
-  <data name="Settings.MenuAddToArchive" xml:space="preserve"><value>添加到压缩文件</value></data>
-  <data name="Settings.MenuExtract" xml:space="preserve"><value>解压（解压到 / 当前目录）</value></data>
+  <data name="Settings.MenuAddToArchive" xml:space="preserve"><value>添加到压缩包</value></data>
+  <data name="Settings.MenuExtract" xml:space="preserve"><value>解压（解压到 / 当前文件夹）</value></data>
   <data name="Settings.MenuTest" xml:space="preserve"><value>测试压缩包</value></data>
   <data name="Settings.MenuHash" xml:space="preserve"><value>哈希校验</value></data>
   <data name="Settings.MenuProperties" xml:space="preserve"><value>属性 / 压缩包信息</value></data>
   <data name="Settings.FileListTitle" xml:space="preserve"><value>文件列表</value></data>
-  <data name="Settings.ShowRealIcons" xml:space="preserve"><value>显示真实文件图标</value></data>
-  <data name="Settings.ShowTypeColumn" xml:space="preserve"><value>显示“类型”列</value></data>
   <data name="Settings.SizeUnitLabel" xml:space="preserve"><value>文件大小单位</value></data>
   <data name="Settings.LanguageTitle" xml:space="preserve"><value>界面语言</value></data>
   <data name="Settings.LanguageDesc" xml:space="preserve"><value>切换后即时生效（当前完整支持简体中文与英语）</value></data>
@@ -398,21 +407,23 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.PreviewLabel" xml:space="preserve"><value>预览</value></data>
   <data name="Settings.PreviewSample" xml:space="preserve"><value>HelloZip 字体预览 0123456789 · 压缩与解压</value></data>
   <data name="Settings.DefaultBehaviorTitle" xml:space="preserve"><value>默认行为</value></data>
-  <data name="Settings.SuppressCompressPrompt" xml:space="preserve"><value>压缩完成后关闭提示</value></data>
-  <data name="Settings.SuppressExtractPrompt" xml:space="preserve"><value>解压完成后关闭提示</value></data>
+  <data name="Settings.SuppressCompressPrompt" xml:space="preserve"><value>压缩完成后不显示完成提示</value></data>
+  <data name="Settings.SuppressExtractPrompt" xml:space="preserve"><value>解压完成后不显示完成提示</value></data>
   <data name="Settings.DeleteSourceToRecycleBin" xml:space="preserve"><value>删除源文件时放入回收站</value></data>
   <data name="Settings.DeleteSourceToRecycleBinNote" xml:space="preserve"><value>关闭后永久删除，不进回收站。</value></data>
   <data name="Settings.PasswordBookTitle" xml:space="preserve"><value>密码本</value></data>
   <data name="Settings.ManagePasswordBook" xml:space="preserve"><value>管理密码本</value></data>
   <data name="Settings.PasswordCountFmt" xml:space="preserve"><value>已保存 {0} 条密码</value></data>
+  <data name="Settings.PasswordBookUnreadable" xml:space="preserve"><value>密码本无法解密（只读）</value></data>
+  <data name="Settings.PasswordBookReadFailed" xml:space="preserve"><value>密码本读取失败（只读）</value></data>
   <data name="Settings.WorkFolderTitle" xml:space="preserve"><value>工作文件夹</value></data>
   <data name="Settings.WorkTemp" xml:space="preserve"><value>系统临时文件夹</value></data>
   <data name="Settings.WorkCurrent" xml:space="preserve"><value>当前文件夹</value></data>
   <data name="Settings.WorkCustom" xml:space="preserve"><value>指定位置</value></data>
   <data name="Settings.WorkPathPlaceholder" xml:space="preserve"><value>选择自定义临时工作目录</value></data>
-  <data name="Settings.WorkRemovableOnly" xml:space="preserve"><value>仅用于可移动设备</value></data>
+  <data name="Settings.WorkRemovableOnly" xml:space="preserve"><value>仅对可移动设备上的压缩包使用</value></data>
   <data name="Settings.PickWorkFolder" xml:space="preserve"><value>选择工作文件夹</value></data>
-  <data name="Settings.OpenSecurityTitle" xml:space="preserve"><value>打开与安全</value></data>
+  <data name="Settings.OpenSecurityTitle" xml:space="preserve"><value>解压与安全</value></data>
   <data name="Settings.ExtractOnOpen" xml:space="preserve"><value>打开压缩包时直接解压（按住 Shift 跳过）</value></data>
   <data name="Settings.ZoneIdTitle" xml:space="preserve"><value>传播 Zone.Identifier 标记</value></data>
   <data name="Settings.ZoneIdDesc" xml:space="preserve"><value>解压时保留下载来源标记</value></data>
@@ -426,14 +437,16 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.PickExternalTool" xml:space="preserve"><value>选择外部程序</value></data>
   <data name="Settings.ExeFilter" xml:space="preserve"><value>可执行文件 (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|所有文件 (*.*)|*.*</value></data>
   <data name="Settings.ResetAllTitle" xml:space="preserve"><value>恢复默认设置</value></data>
-  <data name="Settings.ResetAllDesc" xml:space="preserve"><value>将外观、字体、菜单、解压策略、工作文件夹及外部工具等恢复为出厂默认值（保留已保存的密码本）。</value></data>
+  <data name="Settings.ResetMenu" xml:space="preserve"><value>恢复菜单默认</value></data>
+  <data name="Settings.ResetAllButton" xml:space="preserve"><value>恢复全部默认设置</value></data>
+  <data name="Settings.ResetAllDesc" xml:space="preserve"><value>将语言、外观、字体、压缩与解压、菜单、工作文件夹及外部工具等恢复为出厂默认值（保留已保存的密码本）。</value></data>
   <data name="Settings.ResetAllConfirm" xml:space="preserve"><value>确定要将所有设置恢复为出厂默认值吗？
 
-此操作会重置字体、外观、右键菜单、解压策略、工作文件夹与外部工具等选项；已保存的密码本会保留。</value></data>
+此操作会重置语言、字体、外观、菜单、压缩与解压、工作文件夹与外部工具等设置；已保存的密码本会保留。</value></data>
   <data name="Settings.ResetAllFailed" xml:space="preserve"><value>恢复默认设置失败：配置存储不可写。</value></data>
   <data name="Settings.SaveFailed" xml:space="preserve"><value>保存设置失败：配置存储不可写。</value></data>
   <data name="Settings.AboutVersionFmt" xml:space="preserve"><value>HelloZip {0}.{1}.{2}（x64）</value></data>
-  <data name="Settings.AboutTagline" xml:space="preserve"><value>现代轻量化压缩文件管理器</value></data>
+  <data name="Settings.AboutTagline" xml:space="preserve"><value>现代轻量化压缩包管理器</value></data>
   <data name="Settings.DiagnosticsTitle" xml:space="preserve"><value>诊断信息</value></data>
   <data name="Settings.DiagnosticsDesc" xml:space="preserve"><value>复制版本、引擎后端路径与 SHA-256、最近错误、工作进程重启次数及 stderr 尾部（已脱敏密码/令牌），便于反馈问题。</value></data>
   <data name="Settings.DiagnosticsCopyFailed" xml:space="preserve"><value>无法访问剪贴板，诊断信息复制失败。</value></data>
@@ -468,7 +481,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="ArchiveInfo.Modified" xml:space="preserve"><value>修改时间</value></data>
 
   <!-- Create Archive window -->
-  <data name="Create.Title" xml:space="preserve"><value>新建压缩文件</value></data>
+  <data name="Create.Title" xml:space="preserve"><value>新建压缩包</value></data>
   <data name="Create.ColPath" xml:space="preserve"><value>文件路径</value></data>
   <data name="Create.SummaryWithSize" xml:space="preserve"><value>共 {0} 个项目，总大小：{1}</value></data>
   <data name="Create.SummaryNoSize" xml:space="preserve"><value>共 {0} 个项目</value></data>
@@ -514,17 +527,17 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Create.MemDecompress" xml:space="preserve"><value>解压内存：</value></data>
   <data name="Create.HwThreads" xml:space="preserve"><value>硬件线程：</value></data>
   <data name="Create.AdvancedBtn" xml:space="preserve"><value>高级选项...</value></data>
-  <data name="Create.PreviewEachFmt" xml:space="preserve"><value>将分别为 {0} 个项目生成独立 {1} 归档 → {2}</value></data>
+  <data name="Create.PreviewEachFmt" xml:space="preserve"><value>将分别为 {0} 个项目生成独立 {1} 压缩包 → {2}</value></data>
   <data name="Create.PreviewSfxFmt" xml:space="preserve"><value>SFX 自解压输出：{0}</value></data>
   <data name="Create.PreviewOutputFmt" xml:space="preserve"><value>输出：{0}</value></data>
   <data name="Create.PreviewVolumeFmt" xml:space="preserve"><value>分卷输出：{0}.001 …</value></data>
   <data name="Create.PreviewTagAppend" xml:space="preserve"><value>追加</value></data>
   <data name="Create.ErrFolderMissing" xml:space="preserve"><value>请选择存在的输出文件夹。</value></data>
-  <data name="Create.ErrInvalidName" xml:space="preserve"><value>请输入有效的压缩文件名（不能包含非法字符、结尾的点或空格、保留设备名，且长度不能超过 255 个字符）。</value></data>
+  <data name="Create.ErrInvalidName" xml:space="preserve"><value>请输入有效的压缩包名称（不能包含非法字符、结尾的点或空格、保留设备名，且长度不能超过 255 个字符）。</value></data>
   <data name="Create.ErrHeaderPassword" xml:space="preserve"><value>勾选“加密文件名”时必须输入密码。</value></data>
   <data name="Create.ErrSfxVolume" xml:space="preserve"><value>自解压文件（SFX）不能同时启用分卷。</value></data>
   <data name="Create.ErrSfxModule" xml:space="preserve"><value>请选择有效的 SFX 模块。</value></data>
-  <data name="Create.ErrVolumeExists" xml:space="preserve"><value>分卷创建要求目标归档路径尚不存在。</value></data>
+  <data name="Create.ErrVolumeExists" xml:space="preserve"><value>分卷创建要求目标压缩包路径尚不存在。</value></data>
   <data name="Create.ErrInvalidOutput" xml:space="preserve"><value>输出路径无效：{0}</value></data>
 <data name="Create.ErrInvalidOptions" xml:space="preserve"><value>压缩参数无效，请检查高级选项中的自定义参数（多个参数请用空格分隔，不能包含分号或换行）。</value></data>
 <data name="Create.ConfirmPermanentDelete" xml:space="preserve"><value>确定在压缩完成后永久删除这 {0} 个源项目吗？
@@ -533,17 +546,17 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Create.ErrOutputSameAsInput" xml:space="preserve"><value>输出路径不能与源文件相同：
 {0}
 请更改输出名称或保存位置。</value></data>
-  <data name="Create.ErrOutputInsideDeleted" xml:space="preserve"><value>已勾选“压缩后删除原文件”，但输出文件位于将被删除的源文件夹内：
+  <data name="Create.ErrOutputInsideDeleted" xml:space="preserve"><value>已勾选“压缩后删除源文件”，但输出文件位于将被删除的源文件夹内：
 {0}
-请更改输出位置，或取消勾选“压缩后删除原文件”。</value></data>
+请更改输出位置，或取消勾选“压缩后删除源文件”。</value></data>
 
   <!-- Advanced Options window -->
   <data name="Adv.Title" xml:space="preserve"><value>高级选项</value></data>
   <data name="Adv.TypeFmt" xml:space="preserve"><value>类型：{0}</value></data>
   <data name="Adv.BehaviorCard" xml:space="preserve"><value>行为与加密</value></data>
   <data name="Adv.UpdateMode" xml:space="preserve"><value>更新方式：</value></data>
-  <data name="Adv.ModeReplace" xml:space="preserve"><value>创建或替换归档</value></data>
-  <data name="Adv.ModeAppend" xml:space="preserve"><value>追加到已有归档（保留原内容）</value></data>
+  <data name="Adv.ModeReplace" xml:space="preserve"><value>创建或替换压缩包</value></data>
+  <data name="Adv.ModeAppend" xml:space="preserve"><value>追加到已有压缩包</value></data>
   <data name="Adv.Encryption" xml:space="preserve"><value>加密算法：</value></data>
   <data name="Adv.AesRecommended" xml:space="preserve"><value>AES-256（推荐）</value></data>
   <data name="Adv.ZipCryptoLegacy" xml:space="preserve"><value>ZipCrypto（兼容旧软件）</value></data>
@@ -567,7 +580,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <!-- Extract window -->
   <data name="Extract.Title" xml:space="preserve"><value>解压文件</value></data>
   <data name="Extract.SummaryAll" xml:space="preserve"><value>压缩包：{0}</value></data>
-  <data name="Extract.SummarySelected" xml:space="preserve"><value>压缩包：{0} · 仅提取选中的 {1} 个项目</value></data>
+  <data name="Extract.SummarySelected" xml:space="preserve"><value>压缩包：{0} · 仅解压选中的 {1} 个项目</value></data>
   <data name="Extract.DestLabel" xml:space="preserve"><value>解压到：</value></data>
   <data name="Extract.PickDest" xml:space="preserve"><value>选择解压目标文件夹</value></data>
   <data name="Extract.OverwriteLabel" xml:space="preserve"><value>覆盖模式：</value></data>
@@ -639,6 +652,13 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="PwdBook.OverwriteConfirm" xml:space="preserve"><value>名称“{0}”已存在，是否覆盖该条目？</value></data>
   <data name="PwdBook.DuplicateName" xml:space="preserve"><value>名称“{0}”已存在。</value></data>
   <data name="PwdBook.SaveFailed" xml:space="preserve"><value>无法写入密码本配置。</value></data>
+  <data name="PwdBook.SaveFailedFmt" xml:space="preserve"><value>无法写入密码本配置：{0}</value></data>
+  <data name="PwdBook.ReadOnlyBannerFmt" xml:space="preserve"><value>已保存的受保护密码本无法解密，本次为只读模式：{0}
+修改不会被保存，原密文不会被覆盖。</value></data>
+  <data name="PwdBook.ReadOnlyBannerReadFailedFmt" xml:space="preserve"><value>无法读取密码本配置，本次为只读模式：{0}
+修改不会被保存，原有数据不会被覆盖。</value></data>
+  <data name="PwdBook.Rebuild" xml:space="preserve"><value>重新建立密码本</value></data>
+  <data name="PwdBook.RebuildConfirmMsg" xml:space="preserve"><value>重新建立密码本会清除当前无法解密的受保护数据（原密码本无法恢复），并保存当前列表。是否继续？</value></data>
   <data name="PwdBook.ConfirmDeleteMsg" xml:space="preserve"><value>确定删除密码条目“{0}”吗？</value></data>
   <data name="PwdEntry.NameLabel" xml:space="preserve"><value>显示名称：</value></data>
   <data name="PwdEntry.PasswordLabel" xml:space="preserve"><value>密码：</value></data>

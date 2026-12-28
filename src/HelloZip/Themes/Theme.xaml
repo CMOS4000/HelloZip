@@ -274,6 +274,12 @@
         <Setter Property="Template" Value="{StaticResource ToolbarButtonTemplate}" />
     </Style>
 
+    <Style x:Key="ToolbarLabelButtonStyle" TargetType="Button" BasedOn="{StaticResource ToolbarButtonStyle}">
+        <Setter Property="Width" Value="Auto" />
+        <Setter Property="MinWidth" Value="46" />
+        <Setter Property="Padding" Value="10,0" />
+    </Style>
+
     <Style x:Key="SubtleIconButtonStyle" TargetType="Button">
         <Setter Property="Width" Value="28" />
         <Setter Property="Height" Value="28" />

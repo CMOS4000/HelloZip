@@ -60,7 +60,7 @@ public partial class ExtractWindow : Window
         SubfolderNameBox.Text = stem;
         ArchiveSummaryText.Text = selectedIndices is null
             ? LocalizationService.F("Extract.SummaryAll", "压缩包：{0}", fileName)
-            : LocalizationService.F("Extract.SummarySelected", "压缩包：{0} · 仅提取选中的 {1} 个项目", fileName, selectedIndices.Count);
+            : LocalizationService.F("Extract.SummarySelected", "压缩包：{0} · 仅解压选中的 {1} 个项目", fileName, selectedIndices.Count);
 
         StripFolderCheck.IsEnabled = singleTopFolder;
         StripFolderCheck.IsChecked = singleTopFolder;
@@ -78,12 +78,23 @@ public partial class ExtractWindow : Window
 
         LoadPasswordBook();
         if (!string.IsNullOrEmpty(initialPassword))
+            SetPassword(initialPassword);
+        Closed += (_, _) =>
         {
             _updatingPassword = true;
-            PasswordInput.Password = initialPassword;
-            PasswordPlain.Text = initialPassword;
+            PasswordInput.Clear();
+            PasswordPlain.Clear();
+            _passwordEntries.Clear();
             _updatingPassword = false;
-        }
+        };
+    }
+
+    private void SetPassword(string value)
+    {
+        _updatingPassword = true;
+        PasswordInput.Password = value;
+        PasswordPlain.Text = ShowPasswordCheck.IsChecked == true ? value : string.Empty;
+        _updatingPassword = false;
     }
 
     public IReadOnlyList<uint>? SelectedIndices { get; }
@@ -127,13 +138,7 @@ public partial class ExtractWindow : Window
             foreach (var entry in _passwordEntries)
             {
                 var item = new MenuItem { Header = entry.Name };
-                item.Click += (_, _) =>
-                {
-                    _updatingPassword = true;
-                    PasswordInput.Password = entry.Password;
-                    PasswordPlain.Text = entry.Password;
-                    _updatingPassword = false;
-                };
+                item.Click += (_, _) => SetPassword(entry.Password);
                 menu.Items.Add(item);
             }
         }
@@ -146,6 +151,9 @@ public partial class ExtractWindow : Window
     {
         if (_updatingPassword)
             return;
+        // The hidden PasswordPlain text box must not keep a plaintext mirror.
+        if (ShowPasswordCheck.IsChecked != true)
+            return;
         _updatingPassword = true;
         PasswordPlain.Text = PasswordInput.Password;
         _updatingPassword = false;
@@ -154,6 +162,8 @@ public partial class ExtractWindow : Window
     private void PasswordPlain_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_updatingPassword)
+            return;
+        if (ShowPasswordCheck.IsChecked != true)
             return;
         _updatingPassword = true;
         PasswordInput.Password = PasswordPlain.Text;
@@ -164,6 +174,7 @@ public partial class ExtractWindow : Window
     {
         if (PasswordPlain is null || PasswordInput is null)
             return;
+        _updatingPassword = true;
         if (ShowPasswordCheck.IsChecked == true)
         {
             PasswordPlain.Text = PasswordInput.Password;
@@ -173,9 +184,11 @@ public partial class ExtractWindow : Window
         else
         {
             PasswordInput.Password = PasswordPlain.Text;
+            PasswordPlain.Text = string.Empty;
             PasswordInput.Visibility = Visibility.Visible;
             PasswordPlain.Visibility = Visibility.Collapsed;
         }
+        _updatingPassword = false;
     }
 
     private void SplitDestCheck_Changed(object sender, RoutedEventArgs e)

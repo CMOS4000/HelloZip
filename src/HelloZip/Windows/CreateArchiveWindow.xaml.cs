@@ -103,7 +103,15 @@ public partial class CreateArchiveWindow : Window
             NameBox.SelectAll();
             UpdatePreviewListHeightLimit();
         };
-        Closed += (_, _) => _closed = true;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _updatingPassword = true;
+            PasswordInput.Clear();
+            PasswordPlain.Clear();
+            _passwordEntries.Clear();
+            _updatingPassword = false;
+        };
     }
 
     public CreateArchiveRequest? Request { get; private set; }
@@ -640,7 +648,7 @@ public partial class CreateArchiveWindow : Window
     {
         var dialog = new OpenFolderDialog
         {
-            Title = LocalizationService.T("Create.PickFolderTooltip", "选择保存压缩文件的文件夹"),
+            Title = LocalizationService.T("Create.PickFolderTooltip", "选择保存文件夹"),
             InitialDirectory = Directory.Exists(TargetFolderBox.Text) ? TargetFolderBox.Text : Environment.CurrentDirectory,
         };
         if (dialog.ShowDialog(this) == true)
@@ -690,7 +698,7 @@ public partial class CreateArchiveWindow : Window
     {
         _updatingPassword = true;
         PasswordInput.Password = value;
-        PasswordPlain.Text = value;
+        PasswordPlain.Text = ShowPasswordCheck?.IsChecked == true ? value : string.Empty;
         _updatingPassword = false;
         UpdateOptionsUi();
     }
@@ -699,9 +707,13 @@ public partial class CreateArchiveWindow : Window
     {
         if (_updatingPassword)
             return;
-        _updatingPassword = true;
-        PasswordPlain.Text = PasswordInput.Password;
-        _updatingPassword = false;
+        // Never mirror the hidden PasswordPlain text box unless explicitly showing the password.
+        if (ShowPasswordCheck?.IsChecked == true)
+        {
+            _updatingPassword = true;
+            PasswordPlain.Text = PasswordInput.Password;
+            _updatingPassword = false;
+        }
         if (!_initializing)
             UpdateOptionsUi();
     }
@@ -710,9 +722,12 @@ public partial class CreateArchiveWindow : Window
     {
         if (_updatingPassword)
             return;
-        _updatingPassword = true;
-        PasswordInput.Password = PasswordPlain.Text;
-        _updatingPassword = false;
+        if (ShowPasswordCheck?.IsChecked == true)
+        {
+            _updatingPassword = true;
+            PasswordInput.Password = PasswordPlain.Text;
+            _updatingPassword = false;
+        }
         if (!_initializing)
             UpdateOptionsUi();
     }
@@ -722,22 +737,21 @@ public partial class CreateArchiveWindow : Window
         if (PasswordPlain is null || PasswordInput is null)
             return;
         var show = ShowPasswordCheck.IsChecked == true;
+        _updatingPassword = true;
         if (show)
         {
-            _updatingPassword = true;
             PasswordPlain.Text = PasswordInput.Password;
-            _updatingPassword = false;
             PasswordInput.Visibility = Visibility.Collapsed;
             PasswordPlain.Visibility = Visibility.Visible;
         }
         else
         {
-            _updatingPassword = true;
             PasswordInput.Password = PasswordPlain.Text;
-            _updatingPassword = false;
+            PasswordPlain.Text = string.Empty;
             PasswordPlain.Visibility = Visibility.Collapsed;
             PasswordInput.Visibility = Visibility.Visible;
         }
+        _updatingPassword = false;
         if (!_initializing)
             UpdateOptionsUi();
     }
@@ -845,7 +859,7 @@ public partial class CreateArchiveWindow : Window
             }
             OutputPreviewText.Text = string.IsNullOrEmpty(folder)
                 ? string.Empty
-                : LocalizationService.F("Create.PreviewEachFmt", "将分别为 {0} 个项目生成独立 {1} 归档 → {2}", _inputPaths.Count, ext, folder) + flagSuffix;
+                : LocalizationService.F("Create.PreviewEachFmt", "将分别为 {0} 个项目生成独立 {1} 压缩包 → {2}", _inputPaths.Count, ext, folder) + flagSuffix;
             OutputPreviewText.ToolTip = folder;
             return;
         }
@@ -883,7 +897,7 @@ public partial class CreateArchiveWindow : Window
         var folder = TargetFolderBox.Text.Trim();
         var name = NameBox.Text.Trim();
         var each = CompressEachCheck.IsChecked == true;
-        var title = LocalizationService.T("Create.Title", "新建压缩文件");
+        var title = LocalizationService.T("Create.Title", "新建压缩包");
         if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
         {
             MessageDialog.Error(this, LocalizationService.T("Create.ErrFolderMissing", "请选择存在的输出文件夹。"), title);
@@ -891,7 +905,7 @@ public partial class CreateArchiveWindow : Window
         }
         if (!each && !PathNameRules.IsValidSubfolderName(name))
         {
-            MessageDialog.Error(this, LocalizationService.T("Create.ErrInvalidName", "请输入有效的压缩文件名（不能包含非法字符、结尾的点或空格、保留设备名，且长度不能超过 255 个字符）。"), title);
+            MessageDialog.Error(this, LocalizationService.T("Create.ErrInvalidName", "请输入有效的压缩包名称（不能包含非法字符、结尾的点或空格、保留设备名，且长度不能超过 255 个字符）。"), title);
             return;
         }
         var supportsPwd = ArchiveOptionBuilder.SupportsPassword(_format);
@@ -925,7 +939,7 @@ public partial class CreateArchiveWindow : Window
         if (!each && !string.IsNullOrEmpty(volume) &&
             (File.Exists(output) || Directory.Exists(output) || File.Exists(output + ".001")))
         {
-            MessageDialog.Error(this, LocalizationService.T("Create.ErrVolumeExists", "分卷创建要求目标归档路径尚不存在。"), title);
+            MessageDialog.Error(this, LocalizationService.T("Create.ErrVolumeExists", "分卷创建要求目标压缩包路径尚不存在。"), title);
             return;
         }
         var append = _advanced.AppendExisting && CanAppendNow();

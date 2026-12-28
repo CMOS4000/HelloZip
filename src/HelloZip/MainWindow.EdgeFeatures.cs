@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using HelloZip.Services;
 using HelloZip.Windows;
 using HelloZip.Core;
@@ -21,6 +22,8 @@ public partial class MainWindow
     private bool _dragArmed;
     private readonly OperationGate _operationGate = new();
     private bool _applyingColumnOrder;
+    private string? _pendingColumnOrder;
+    private bool _columnOrderCommitPending;
     private MenuItem? _splitMenuItem;
     private MenuItem? _combineMenuItem;
     private MenuItem? _externalEditMenuItem;
@@ -671,7 +674,7 @@ public partial class MainWindow
                         lock (committedLock)
                             extractedPath = committed.FirstOrDefault() ?? Path.Combine(tempRoot, rel);
                         if (!File.Exists(extractedPath))
-                            throw new FileNotFoundException(LocalizationService.T("Msg.DragEntryMissing", "无法从压缩包提取拖出文件。"), extractedPath);
+                            throw new FileNotFoundException(LocalizationService.T("Msg.DragEntryMissing", "无法从压缩包解压拖出的文件。"), extractedPath);
                         // The actual output was marked in FileCommitted before returning the stream.
                         return new FileStream(extractedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
                     }
@@ -786,7 +789,7 @@ public partial class MainWindow
         var hasDiff = !string.IsNullOrWhiteSpace(_session.Settings.DiffPath) && File.Exists(_session.Settings.DiffPath);
         var fileSelection = selected.Where(i => !i.IsDirectory).ToList();
         _externalEditMenuItem.Header = _sessionController.Mode == ViewMode.Archive
-            ? LocalizationService.T("Main.CtxExternalEditReadOnly", "使用外部编辑器打开（临时只读，不写回）")
+            ? LocalizationService.T("Main.CtxExternalEditReadOnly", "使用外部编辑器打开（临时副本，不写回）")
             : LocalizationService.T("Main.CtxExternalEdit", "使用外部编辑器打开");
         _externalEditMenuItem.Visibility = hasEditor ? Visibility.Visible : Visibility.Collapsed;
         _externalEditMenuItem.IsEnabled = hasEditor && fileSelection.Count == 1;
@@ -890,7 +893,7 @@ public partial class MainWindow
         var editor = _session.Settings.EditorPath;
         if (string.IsNullOrWhiteSpace(editor) || !File.Exists(editor))
         {
-            MessageDialog.Error(this, LocalizationService.T("Tool.EditorNotConfigured", "请先在“选项 → 文件与工具”中配置有效的编辑器路径。"), LocalizationService.T("Tool.EditorTitle", "外部编辑器"));
+            MessageDialog.Error(this, LocalizationService.T("Tool.EditorNotConfigured", "请先在“设置 → 工具与高级”中配置有效的编辑器路径。"), LocalizationService.T("Tool.EditorTitle", "外部编辑器"));
             return;
         }
         var file = SelectedItems().FirstOrDefault(i => !i.IsDirectory);
@@ -929,7 +932,7 @@ public partial class MainWindow
         var diff = _session.Settings.DiffPath;
         if (string.IsNullOrWhiteSpace(diff) || !File.Exists(diff))
         {
-            MessageDialog.Error(this, LocalizationService.T("Tool.DiffNotConfigured", "请先在“选项 → 文件与工具”中配置有效的文件比较工具路径。"), LocalizationService.T("Tool.DiffTitle", "文件比较"));
+            MessageDialog.Error(this, LocalizationService.T("Tool.DiffNotConfigured", "请先在“设置 → 工具与高级”中配置有效的文件比较工具路径。"), LocalizationService.T("Tool.DiffTitle", "文件比较"));
             return;
         }
         var files = SelectedItems().Where(i => !i.IsDirectory).ToList();
@@ -975,17 +978,34 @@ public partial class MainWindow
             if (ids.Count is 3 or 4)
             {
                 var serialized = string.Join(",", ids);
-                _session.Settings.ColumnOrder = serialized;
-                SettingsStore.SaveColumnOrder(_session.Backend, serialized);
+                if (string.Equals(serialized, _session.Settings.ColumnOrder, StringComparison.Ordinal))
+                    return;
+                _pendingColumnOrder = serialized;
+                if (_columnOrderCommitPending)
+                    return;
+                _columnOrderCommitPending = true;
+                Dispatcher.BeginInvoke(new Action(CommitPendingColumnOrder), DispatcherPriority.Background);
             }
         };
     }
 
-    private void ApplyColumnOrder()
+    private void CommitPendingColumnOrder()
     {
-        if (DetailsGridView is null)
+        _columnOrderCommitPending = false;
+        var serialized = _pendingColumnOrder;
+        _pendingColumnOrder = null;
+        if (_windowClosed || Dispatcher.HasShutdownStarted || string.IsNullOrEmpty(serialized) ||
+            string.Equals(serialized, _session.Settings.ColumnOrder, StringComparison.Ordinal))
             return;
-        var raw = _session.Settings.ColumnOrder ?? "0,1,2";
+        var updated = _session.Settings.Clone();
+        updated.ColumnOrder = serialized;
+        if (!_session.PersistSettings(updated))
+            ShowSettingsSaveFailed();
+    }
+
+    private static List<int> NormalizeColumnIds(string? columnOrder, bool showTypeColumn)
+    {
+        var raw = columnOrder ?? "0,1,2";
         var ids = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(s => int.TryParse(s, out var v) ? v : -1)
             .Where(v => v is >= 0 and <= 3)
@@ -1001,20 +1021,52 @@ public partial class MainWindow
             var sizeIndex = ids.IndexOf(1);
             ids.Insert(sizeIndex >= 0 ? sizeIndex + 1 : ids.Count, 3);
         }
+        if (!showTypeColumn)
+            ids.Remove(3);
+        return ids;
+    }
+
+    private int ColumnIdOf(GridViewColumn column)
+    {
+        if (ReferenceEquals(column, NameColumn)) return 0;
+        if (ReferenceEquals(column, SizeColumn)) return 1;
+        if (ReferenceEquals(column, ModifiedColumn)) return 2;
+        if (ReferenceEquals(column, TypeColumn)) return 3;
+        return -1;
+    }
+
+    private bool ColumnsMatchDesired(IReadOnlyList<int> desired)
+    {
+        if (DetailsGridView.Columns.Count != desired.Count)
+            return false;
+        for (var i = 0; i < desired.Count; i++)
+        {
+            if (ColumnIdOf(DetailsGridView.Columns[i]) != desired[i])
+                return false;
+        }
+        return true;
+    }
+
+    private void ApplyColumnOrder()
+    {
+        if (DetailsGridView is null)
+            return;
+        var desired = NormalizeColumnIds(_session.Settings.ColumnOrder, _showTypeColumn);
+        if (ColumnsMatchDesired(desired))
+            return; // Unrelated settings or persisted column drags: exact sequence already matches.
         _applyingColumnOrder = true;
         try
         {
             DetailsGridView.Columns.Clear();
-            foreach (var id in ids)
+            foreach (var id in desired)
             {
-                if (id == 3)
+                DetailsGridView.Columns.Add(id switch
                 {
-                    if (_showTypeColumn)
-                        DetailsGridView.Columns.Add(TypeColumn);
-                    continue;
-                }
-                var col = id switch { 1 => SizeColumn, 2 => ModifiedColumn, _ => NameColumn };
-                DetailsGridView.Columns.Add(col);
+                    1 => SizeColumn,
+                    2 => ModifiedColumn,
+                    3 => TypeColumn,
+                    _ => NameColumn,
+                });
             }
         }
         finally
@@ -1026,11 +1078,11 @@ public partial class MainWindow
     private void ApplyLocalizedLabels()
     {
         var loc = _session.Localization;
-        AddButton.ToolTip = loc.Get("HelloZip/Toolbar.Add", "添加");
-        ExtractButton.ToolTip = loc.Get("HelloZip/Toolbar.Extract", "提取");
+        AddButton.ToolTip = loc.Get("HelloZip/Toolbar.Add", "压缩");
+        ExtractButton.ToolTip = loc.Get("HelloZip/Toolbar.Extract", "解压");
         TestButton.ToolTip = loc.Get("HelloZip/Toolbar.Test", "测试");
         DeleteButton.ToolTip = loc.Get("HelloZip/Toolbar.Delete", "删除");
-        OptionsButton.ToolTip = loc.Get("HelloZip/Toolbar.Options", "选项");
+        OptionsButton.ToolTip = loc.Get("HelloZip/Toolbar.Options", "设置");
         EmptyStateText.Text = loc.Get("HelloZip/FileList.Empty", "此文件夹为空");
         var isEn = loc.IsEnglish;
         foreach (var item in HelloZip.Core.Settings.HelloZipDefaults.ContextMenuCatalog)
@@ -1057,6 +1109,44 @@ public partial class MainWindow
         // The properties action is labelled "Archive info" while browsing an archive; re-apply
         // that context-sensitive header after a language/theme refresh.
         UpdateMenuStates();
+        ApplyPortableFallbackNotice();
+    }
+
+    internal void ShowPortableFallbackNotice(PortableStorageResolution resolution)
+    {
+        _portableFallback = resolution;
+        _portableFallbackDismissed = false;
+        ApplyPortableFallbackNotice();
+    }
+
+    private void ApplyPortableFallbackNotice()
+    {
+        if (PortableFallbackBanner is null)
+            return;
+        if (_portableFallback is { Mode: not PortableStorageMode.Portable } notice && !_portableFallbackDismissed)
+        {
+            PortableFallbackNoticeText.Text = notice.Mode == PortableStorageMode.TempFallback
+                ? LocalizationService.F(
+                    "Portable.FallbackTempMessage",
+                    "当前便携程序目录不可写，已自动改用临时配置保存设置：\n{0}\n应用可继续正常使用；如需便携保存，请将程序移动到可写目录。\n原始便携目录未被写入（原因：{1}）。",
+                    notice.FallbackProfilePath ?? string.Empty,
+                    notice.Reason ?? string.Empty)
+                : LocalizationService.F(
+                    "Portable.FallbackReadOnlyMessage",
+                    "当前便携程序目录不可写，且无法创建临时配置，已以只读模式启动：设置修改不会被保存，应用其余功能仍可正常使用。\n原始便携目录未被写入（原因：{0}）。",
+                    notice.Reason ?? string.Empty);
+            PortableFallbackBanner.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            PortableFallbackBanner.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void PortableFallbackDismiss_Click(object sender, RoutedEventArgs e)
+    {
+        _portableFallbackDismissed = true;
+        ApplyPortableFallbackNotice();
     }
 
     private void UpdateMoreMenuLabels()
@@ -1079,7 +1169,5 @@ public partial class MainWindow
             _moreCombineMenuItem.Header = LocalizationService.T("Main.MoreCombine", "合并分卷...");
         if (_moreShortcutsMenuItem is not null)
             _moreShortcutsMenuItem.Header = LocalizationService.T("Main.MoreShortcuts", "快捷键帮助");
-        if (_moreOptionsMenuItem is not null)
-            _moreOptionsMenuItem.Header = LocalizationService.T("Main.MoreOptions", "选项...");
     }
 }

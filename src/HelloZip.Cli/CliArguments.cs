@@ -1,3 +1,5 @@
+using HelloZip.Core.Diagnostics;
+
 namespace HelloZip.Cli;
 
 internal sealed class UsageException : Exception
@@ -54,7 +56,10 @@ internal sealed class CliArguments
                 continue;
             }
             if (!specs.TryGetValue(token, out var spec))
-                throw new UsageException(CliText.L($"未知选项 '{token}'。", $"Unknown option '{token}'."));
+            {
+                var safeToken = DiagnosticsReport.Redact(token);
+                throw new UsageException(CliText.L($"未知选项 '{safeToken}'。", $"Unknown option '{safeToken}'."));
+            }
             if (!result._seen.Add(spec.Canonical))
                 throw new UsageException(CliText.L(
                     $"选项 '{token}' 重复给出；每个选项最多只能指定一次（短/长别名视为同一选项，重复值不会被静默覆盖）。",

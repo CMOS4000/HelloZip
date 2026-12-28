@@ -14,7 +14,8 @@ internal static class CliApplication
     private const int ExitOk = 0;
     private const int ExitFailure = 1;
     private const int ExitUsage = 2;
-    private const int ExitPassword = 3;
+    private const int ExitPassword = 3; // wrong password (documented contract also maps cancellation to 3)
+    private const int ExitCancelled = 3;
     private const int MaxPasswordLength = 4096;
 
     private static string L(string zh, string en) => CliText.L(zh, en);
@@ -101,6 +102,7 @@ internal static class CliApplication
 
     public static int Run(string[] args)
     {
+        using var cancellation = new RunCancellation();
         try
         {
             args = ExtractLanguageOption(args);
@@ -122,13 +124,13 @@ internal static class CliApplication
             return command switch
             {
                 "l" => ListArchive(rest),
-                "t" => TestArchive(rest),
-                "x" => ExtractArchive(rest),
-                "a" => AddArchive(rest),
-                "d" => DeleteArchiveItems(rest),
-                "rn" => RenameArchiveItem(rest),
-                "combine" => CombineVolumes(rest),
-                "h" => HashFile(rest),
+                "t" => TestArchive(rest, cancellation),
+                "x" => ExtractArchive(rest, cancellation),
+                "a" => AddArchive(rest, cancellation),
+                "d" => DeleteArchiveItems(rest, cancellation),
+                "rn" => RenameArchiveItem(rest, cancellation),
+                "combine" => CombineVolumes(rest, cancellation),
+                "h" => HashFile(rest, cancellation),
                 "formats" => ShowFormats(rest),
                 "diag" => ShowDiagnostics(rest),
                 _ => throw new UsageException(L($"未知子命令 '{args[0]}'。", $"Unknown subcommand '{args[0]}'.")),
@@ -136,29 +138,134 @@ internal static class CliApplication
         }
         catch (UsageException ex)
         {
-            Console.Error.WriteLine("hz: " + EscapeUntrustedText(ex.Message));
+            Console.Error.WriteLine("hz: " + SafeErrorText(ex.Message));
             Console.Error.WriteLine(L("使用 'hz --help' 查看用法。", "Run 'hz --help' for usage."));
             return ExitUsage;
         }
         catch (CliFailureException ex)
         {
-            Console.Error.WriteLine("hz: " + EscapeUntrustedText(ex.Message));
+            Console.Error.WriteLine("hz: " + SafeErrorText(ex.Message));
             return ExitFailure;
         }
         catch (CliCredentialException ex)
         {
-            Console.Error.WriteLine("hz: " + EscapeUntrustedText(ex.Message));
+            Console.Error.WriteLine("hz: " + SafeErrorText(ex.Message));
             return ExitPassword;
+        }
+        catch (OperationCanceledException)
+        {
+            Console.Error.WriteLine("hz: " + SafeErrorText(L("操作已取消。", "Operation cancelled.")));
+            return ExitCancelled;
         }
         catch (HelloZipException ex)
         {
-            Console.Error.WriteLine("hz: " + EscapeUntrustedText(ex.Message));
+            if (ex.Category == HelloZipErrorCategory.Cancelled)
+            {
+                Console.Error.WriteLine("hz: " + SafeErrorText(L("操作已取消。", "Operation cancelled.")));
+                return ExitCancelled;
+            }
+            Console.Error.WriteLine("hz: " + SafeErrorText(ex.Message));
             return IsPasswordFailure(ex) ? ExitPassword : ExitFailure;
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine("hz: " + EscapeUntrustedText(ex.Message));
+            Console.Error.WriteLine("hz: " + SafeErrorText(ex.Message));
             return ExitFailure;
+        }
+    }
+
+    /// <summary>
+    /// Process-wide graceful cancellation: the first Ctrl+C (or Ctrl+Break) cancels the shared
+    /// <see cref="ArchiveControl"/> and token passed to long-running commands so the engine and
+    /// Worker can clean up staging files before the process exits with code 3. A second Ctrl+C
+    /// falls back to the default hard termination.
+    /// </summary>
+    private sealed class RunCancellation : IDisposable
+    {
+        private readonly ConsoleCancelEventHandler _handler;
+        private readonly Thread? _testCancelThread;
+        private int _cancelRequested;
+        private int _disposed;
+
+        public RunCancellation()
+        {
+            Control = new ArchiveControl();
+            TokenSource = new CancellationTokenSource();
+            _handler = OnCancelKeyPress;
+            Console.CancelKeyPress += _handler;
+            var triggerFile = TestCancelTriggerFile();
+            if (triggerFile is not null)
+            {
+                if (File.Exists(triggerFile))
+                {
+                    RequestCancel();
+                }
+                else
+                {
+                    _testCancelThread = new Thread(() =>
+                    {
+                        try
+                        {
+                            while (Volatile.Read(ref _disposed) == 0 && !File.Exists(triggerFile))
+                                Thread.Sleep(10);
+                            if (Volatile.Read(ref _disposed) == 0)
+                                RequestCancel();
+                        }
+                        catch
+                        {
+                            // Test-only trigger thread; never affect the CLI result.
+                        }
+                    })
+                    { IsBackground = true, Name = "HelloZip CLI test cancel trigger" };
+                    _testCancelThread.Start();
+                }
+            }
+        }
+
+        public ArchiveControl Control { get; }
+        public CancellationTokenSource TokenSource { get; }
+        public CancellationToken Token => TokenSource.Token;
+
+        private static string? TestCancelTriggerFile()
+        {
+            if (!string.Equals(
+                    Environment.GetEnvironmentVariable("HELLOZIP_CLI_TEST_HOOKS"), "1", StringComparison.Ordinal))
+                return null;
+            var value = Environment.GetEnvironmentVariable("HELLOZIP_CLI_TEST_CANCEL_TRIGGER_FILE");
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+
+        private void OnCancelKeyPress(object? sender, ConsoleCancelEventArgs e)
+        {
+            if (Interlocked.CompareExchange(ref _cancelRequested, 1, 0) == 0)
+            {
+                e.Cancel = true;
+                CancelCore();
+            }
+            else
+            {
+                e.Cancel = false;
+            }
+        }
+
+        private void RequestCancel()
+        {
+            Interlocked.Exchange(ref _cancelRequested, 1);
+            CancelCore();
+        }
+
+        private void CancelCore()
+        {
+            try { Control.Cancel(); } catch (ObjectDisposedException) { }
+            try { TokenSource.Cancel(); } catch (ObjectDisposedException) { }
+        }
+
+        public void Dispose()
+        {
+            Interlocked.Exchange(ref _disposed, 1);
+            Console.CancelKeyPress -= _handler;
+            TokenSource.Dispose();
+            Control.Dispose();
         }
     }
 
@@ -167,11 +274,15 @@ internal static class CliApplication
     /// otherwise "--help --help" or "--help &lt;anything&gt;" would be silently accepted
     /// instead of following the single-occurrence / usage-error contract.
     /// </summary>
+    private static string SafeErrorText(string message)
+        => EscapeUntrustedText(DiagnosticsReport.Redact(message));
+
     private static int ShowTopLevelHelp(string[] args)
     {
-        foreach (var token in args.Skip(1))
+        foreach (var rawToken in args.Skip(1))
         {
-            if (token is "-h" or "--help" or "help")
+            var token = DiagnosticsReport.Redact(rawToken);
+            if (rawToken is "-h" or "--help" or "help")
             {
                 throw new UsageException(L(
                     $"选项 '{token}' 重复给出；help 最多只能指定一次。",
@@ -214,8 +325,8 @@ internal static class CliApplication
                     "--version cannot be combined with help."));
             }
             throw new UsageException(L(
-                $"--version 不支持参数 '{token}'（仅支持一次 --verbose）。",
-                $"Option '{token}' is not supported after --version (only one --verbose is accepted)."));
+                $"--version 不支持参数 '{DiagnosticsReport.Redact(token)}'（仅支持一次 --verbose）。",
+                $"Option '{DiagnosticsReport.Redact(token)}' is not supported after --version (only one --verbose is accepted)."));
         }
         Console.WriteLine("hz " + VersionText());
         if (verbose)
@@ -277,7 +388,8 @@ internal static class CliApplication
                         CliText.IsEnglish = false;
                         break;
                     default:
-                        throw new UsageException(L($"不支持的语言 '{language}'（可选：zh、en）。", $"Unsupported language '{language}' (allowed: zh, en)."));
+                        var safeLanguage = DiagnosticsReport.Redact(language);
+                        throw new UsageException(L($"不支持的语言 '{safeLanguage}'（可选：zh、en）。", $"Unsupported language '{safeLanguage}' (allowed: zh, en)."));
                 }
                 continue;
             }
@@ -339,7 +451,7 @@ internal static class CliApplication
         return ExitOk;
     }
 
-    private static int TestArchive(string[] tokens)
+    private static int TestArchive(string[] tokens, RunCancellation cancellation)
     {
         var args = CliArguments.Parse(tokens, TestSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
@@ -354,12 +466,17 @@ internal static class CliApplication
         {
             archive.Test(new ExtractOptions
             {
+                Control = cancellation.Control,
                 Callbacks = new ArchiveCallbacks
                 {
                     PasswordProvider = PasswordProvider(password),
                     Progress = progress => reporter.Report(progress),
                 },
             });
+        }
+        catch (HelloZipException ex) when (ex.Category == HelloZipErrorCategory.Cancelled)
+        {
+            throw;
         }
         catch (HelloZipException ex) when (IsCredentialFailureForArchive(ex, archive))
         {
@@ -374,7 +491,7 @@ internal static class CliApplication
         return ExitOk;
     }
 
-    private static int ExtractArchive(string[] tokens)
+    private static int ExtractArchive(string[] tokens, RunCancellation cancellation)
     {
         var args = CliArguments.Parse(tokens, ExtractSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
@@ -440,6 +557,7 @@ internal static class CliApplication
         {
             archive.Extract(destination, new ExtractOptions
             {
+                Control = cancellation.Control,
                 StripSingleTopFolder = args.Has("strip"),
                 Callbacks = callbacks,
             });
@@ -447,6 +565,10 @@ internal static class CliApplication
         catch (HelloZipException) when (conflict || renameFailed)
         {
             throw new CliFailureException(ConflictMessage(renameFailed));
+        }
+        catch (HelloZipException ex) when (ex.Category == HelloZipErrorCategory.Cancelled)
+        {
+            throw;
         }
         catch (HelloZipException ex) when (IsCredentialFailureForArchive(ex, archive))
         {
@@ -473,7 +595,7 @@ internal static class CliApplication
         : L("目标文件已存在；请使用 --overwrite、--skip 或 --rename 明确选择处理方式。",
             "The destination file already exists; specify --overwrite, --skip, or --rename to choose how to handle it.");
 
-    private static int AddArchive(string[] tokens)
+    private static int AddArchive(string[] tokens, RunCancellation cancellation)
     {
         var args = CliArguments.Parse(tokens, AddSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
@@ -654,9 +776,14 @@ internal static class CliApplication
                     Options = options,
                     Password = password,
                     EncryptHeaders = encryptHeaders,
+                    Control = cancellation.Control,
                     Progress = progress => reporter.Report(progress),
                 }),
-                new CreateArchiveOptions { Progress = progress => reporter.Report(progress) });
+                new CreateArchiveOptions
+                {
+                    Control = cancellation.Control,
+                    Progress = progress => reporter.Report(progress),
+                });
         }
         finally
         {
@@ -667,7 +794,7 @@ internal static class CliApplication
         return ExitOk;
     }
 
-    private static int DeleteArchiveItems(string[] tokens)
+    private static int DeleteArchiveItems(string[] tokens, RunCancellation cancellation)
     {
         var args = CliArguments.Parse(tokens, MutationSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
@@ -697,10 +824,14 @@ internal static class CliApplication
             engine.DeleteArchiveItems(
                 archivePath,
                 indices,
-                control: null,
+                control: cancellation.Control,
                 progress: progress => reporter.Report(progress),
                 password: password,
                 encryptHeaders: args.Has("he") ? 1 : -1);
+        }
+        catch (HelloZipException ex) when (ex.Category == HelloZipErrorCategory.Cancelled)
+        {
+            throw;
         }
         catch (HelloZipException ex) when (IsPasswordFailure(ex))
         {
@@ -715,7 +846,7 @@ internal static class CliApplication
         return ExitOk;
     }
 
-    private static int RenameArchiveItem(string[] tokens)
+    private static int RenameArchiveItem(string[] tokens, RunCancellation cancellation)
     {
         var args = CliArguments.Parse(tokens, MutationSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
@@ -741,10 +872,14 @@ internal static class CliApplication
                 archivePath,
                 index,
                 newRelativePath,
-                control: null,
+                control: cancellation.Control,
                 progress: progress => reporter.Report(progress),
                 password: password,
                 encryptHeaders: args.Has("he") ? 1 : -1);
+        }
+        catch (HelloZipException ex) when (ex.Category == HelloZipErrorCategory.Cancelled)
+        {
+            throw;
         }
         catch (HelloZipException ex) when (IsPasswordFailure(ex))
         {
@@ -759,7 +894,7 @@ internal static class CliApplication
         return ExitOk;
     }
 
-    private static int CombineVolumes(string[] tokens)
+    private static int CombineVolumes(string[] tokens, RunCancellation cancellation)
     {
         var args = CliArguments.Parse(tokens, CombineSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
@@ -783,9 +918,9 @@ internal static class CliApplication
             FileSplitter.Combine(
                 first,
                 output,
-                CancellationToken.None,
+                cancellation.Token,
                 (processed, total, _) => reporter.Report(processed, total),
-                control: null);
+                control: cancellation.Control);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
         {
@@ -800,7 +935,7 @@ internal static class CliApplication
         return ExitOk;
     }
 
-    private static int HashFile(string[] tokens)
+    private static int HashFile(string[] tokens, RunCancellation cancellation)
     {
         var args = CliArguments.Parse(tokens, HashSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
@@ -818,7 +953,7 @@ internal static class CliApplication
                 $"未知哈希算法 '{algorithm}'（可选：crc32、crc64、sha1、sha256、blake3、xxhash64）。",
                 $"Unknown hash algorithm '{algorithm}' (available: crc32, crc64, sha1, sha256, blake3, xxhash64).")),
         };
-        var result = FileHasher.ComputeFile(args.Positionals[0], kind);
+        var result = FileHasher.ComputeFile(args.Positionals[0], kind, cancellation.Token);
         Console.WriteLine($"{result.Hex}  {EscapeUntrustedText(args.Positionals[0])}");
         return ExitOk;
     }
@@ -935,6 +1070,11 @@ internal static class CliApplication
     /// </summary>
     private static string? ReadPassword(CliArguments args)
     {
+        // Read and immediately remove HZ_PASSWORD from this process environment so a crash dump
+        // or environment snapshot cannot retain the credential (CRED-04).
+        var envPassword = Environment.GetEnvironmentVariable("HZ_PASSWORD");
+        if (envPassword is not null)
+            Environment.SetEnvironmentVariable("HZ_PASSWORD", null);
         string? password;
         if (args.Has("password"))
         {
@@ -945,6 +1085,10 @@ internal static class CliApplication
         else if (args.Has("passwordStdin"))
         {
             password = Console.In.ReadLine();
+            // A UTF-8 BOM (Windows PowerShell 5.1 Set-Content -Encoding UTF8, some editors)
+            // decodes to U+FEFF at the start of the first line; it is not part of the password.
+            if (!string.IsNullOrEmpty(password) && password[0] == '\uFEFF')
+                password = password[1..];
             if (string.IsNullOrEmpty(password))
                 throw new UsageException(L(
                     "未从标准输入读取到密码（--password-stdin 需要一行密码）。",
@@ -952,7 +1096,7 @@ internal static class CliApplication
         }
         else
         {
-            password = Environment.GetEnvironmentVariable("HZ_PASSWORD");
+            password = envPassword;
             if (string.IsNullOrEmpty(password)) return null;
         }
         if (password.Length > MaxPasswordLength)

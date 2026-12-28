@@ -1,5 +1,7 @@
 #include "engine_routing.h"
 
+#include <cstring>
+#include <cwchar>
 #include <cwctype>
 
 namespace hz::routing {
@@ -37,11 +39,14 @@ std::wstring NormalizeMethodHex(std::wstring token)
 
 bool IsStandardSevenZipMethodToken(const std::wstring& token)
 {
+    // Standard method IDs registered by the pinned official 7-Zip 26.06 backend
+    // (GetMethodProperty index/ID); keep in sync when the backend pin changes so a
+    // standard archive is never needlessly yielded to ZS (ENG-06).
     static constexpr const wchar_t* kStandard[] = {
-        L"0", L"3", L"21", L"20302", L"20304", L"30101", L"30401", L"40108",
-        L"40109", L"40202", L"3030103", L"303011b", L"3030205", L"3030401",
-        L"3030501", L"3030701", L"3030805", L"6f00101", L"6f00141", L"6f00181",
-        L"6f10701",
+        L"0", L"3", L"a", L"b", L"21", L"20302", L"20304", L"30101", L"30401",
+        L"40108", L"40109", L"40202", L"40301", L"40302", L"40303", L"40305",
+        L"3030103", L"303011b", L"3030205", L"3030401", L"3030501", L"3030701",
+        L"3030805", L"6f00101", L"6f00141", L"6f00181", L"6f10701",
     };
     for (const wchar_t* standard : kStandard) {
         if (token == standard)
@@ -137,9 +142,50 @@ bool MethodStringNeedsZs(const std::wstring& method, bool sevenZipContainer)
     return false;
 }
 
+bool IsOfficialOnlyLzxExtension(const std::wstring& extensionLower)
+{
+    static constexpr const wchar_t* kExtensions[] = {
+        L"cab",
+        L"chm", L"chi", L"chq", L"chw",
+        L"hxs", L"hxi", L"hxr", L"hxq", L"hxw", L"lit",
+        L"wim", L"swm", L"esd", L"ppkg",
+    };
+    for (const wchar_t* candidate : kExtensions) {
+        if (extensionLower == candidate)
+            return true;
+    }
+    return false;
+}
+
+bool IsOfficialOnlyLzxMagic(const unsigned char* data, size_t size)
+{
+    auto startsWith = [&](const char* signature, size_t length) {
+        return data && size >= length && std::memcmp(data, signature, length) == 0;
+    };
+    return startsWith("MSCF", 4) ||          // CAB
+           startsWith("ITSF", 4) ||          // CHM (ITSF/ITSS containers)
+           startsWith("ITOL", 4) ||          // HXS/LIT (ITOL/ITLS)
+           startsWith("ITLS", 4) ||
+           startsWith("MSWIM\0\0\0", 8);     // WIM/SWM/ESD/PPKG
+}
+
+bool IsOfficialOnlyLzxHandlerName(const std::wstring& handlerName)
+{
+    static constexpr const wchar_t* kHandlers[] = {
+        L"Cab", L"Chm", L"Hxs", L"Wim",
+    };
+    for (const wchar_t* candidate : kHandlers) {
+        if (_wcsicmp(handlerName.c_str(), candidate) == 0)
+            return true;
+    }
+    return false;
+}
+
 bool OfficialOpenShouldYieldToZs(hz::IInArchive* iface, const std::wstring& formatName)
 {
     const std::wstring lower = LowerCopy(formatName);
+    if (IsOfficialOnlyLzxHandlerName(lower))
+        return false;
     if (IsZsOnlyStreamFormat(lower))
         return true;
     const bool sevenZip = lower == L"7z";
@@ -149,6 +195,10 @@ bool OfficialOpenShouldYieldToZs(hz::IInArchive* iface, const std::wstring& form
 
     UInt32 count = 0;
     if (FAILED(iface->GetNumberOfItems(&count)))
+        return false;
+    // The caller rejects archives above kMaxArchiveItems before yielding; never walk an
+    // unbounded declared item count during the pre-yield method scan (ENG-06).
+    if (count > kMaxArchiveItems)
         return false;
     for (UInt32 i = 0; i < count; ++i) {
         hz::PropGuard method;

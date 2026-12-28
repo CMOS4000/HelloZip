@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Reflection;
 using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Text;
@@ -8,7 +9,7 @@ using HelloZip.Core.Utilities;
 
 namespace HelloZip.Cli.Tests;
 
-internal static class Program
+internal static partial class Program
 {
     private sealed record CliResult(int ExitCode, string StandardOutput, string StandardError, string CommandLine)
     {
@@ -21,7 +22,7 @@ internal static class Program
     private static int _failed;
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
         var config = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).Parent?.Name ?? "Release";
@@ -35,7 +36,7 @@ internal static class Program
         _root = Path.Combine(Path.GetTempPath(), "HelloZip.Cli.Tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
 
-        var tests = new (string Name, Action Body)[]
+        var normalTests = new (string Name, Action Body)[]
         {
             ("help, version and usage errors", HelpAndUsageErrors),
             ("formats exposes merged dual-engine capabilities", FormatsCapabilities),
@@ -56,10 +57,69 @@ internal static class Program
             ("tar-wrap rejects output inside input dir and unsupported alias", TarWrapSelfEmbedAndAliasRejected),
             ("follow-up hardening: strip paths, control chars, zone, self-embed, many dirs", FollowupHardening),
             ("password sources: --password-stdin, HZ_PASSWORD, priority and no echo", PasswordInputSources),
+            ("--password-stdin decodes UTF-8 (Chinese/Emoji) and strips a leading BOM", StdinPasswordUtf8AndBom),
+            ("Ctrl+C cancellation exits 3 and cleans up staging files", CancellationExitsWithCleanup),
             ("output language selection --lang zh|en", LanguageSelection),
             ("diagnostics: --version --verbose and diag", DiagnosticsOutput),
             ("delete/rename entries, combine volumes, quiet and progress", MaintenanceAndOutputOptions),
+            ("mutation password sources and exit codes for d/rn", MutationPasswordSourcesAndExitCodes),
+            ("SFX containers: list/test/extract and read-only mutation exit codes", SfxCliReadbackAndReadOnlyBoundaries),
+            ("trailing-space extended source path never archives a sibling (S1)", TrailingSpaceSourcePathExactMatch),
         };
+
+        // Stress tests are marked [Trait("Category", "Stress")] and are opt-in through
+        // --category Stress / HZ_TEST_CATEGORY=Stress so the default suite stays fast.
+        var category = Environment.GetEnvironmentVariable("HZ_TEST_CATEGORY");
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--category" && i + 1 < args.Length)
+                category = args[++i];
+            else if (args[i].StartsWith("--category=", StringComparison.Ordinal))
+                category = args[i]["--category=".Length..];
+        }
+        if (!string.IsNullOrWhiteSpace(category) && !string.Equals(category, "Stress", StringComparison.OrdinalIgnoreCase))
+        {
+            Console.Error.WriteLine($"Unknown test category '{category}'. Supported category: Stress.");
+            return 2;
+        }
+        var stressOnly = string.Equals(category, "Stress", StringComparison.OrdinalIgnoreCase);
+        (string Name, Action Body)[] tests;
+        if (stressOnly)
+        {
+            var discovered = new List<(string Name, Action Body)>();
+            foreach (var method in typeof(Program).GetMethods(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)
+                         .OrderBy(m => m.MetadataToken))
+            {
+                var trait = method.GetCustomAttribute<TraitAttribute>();
+                if (trait is null ||
+                    !string.Equals(trait.Name, "Category", StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(trait.Value, "Stress", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var captured = method;
+                Action body = () =>
+                {
+                    try
+                    {
+                        captured.Invoke(null, null);
+                    }
+                    catch (TargetInvocationException exception) when (exception.InnerException is not null)
+                    {
+                        throw exception.InnerException;
+                    }
+                };
+                discovered.Add((captured.Name, body));
+            }
+            tests = discovered.ToArray();
+            if (tests.Length == 0)
+            {
+                Console.Error.WriteLine("No tests marked Trait(\"Category\", \"Stress\") were found.");
+                return 2;
+            }
+        }
+        else
+        {
+            tests = normalTests;
+        }
 
         try
         {
@@ -87,10 +147,39 @@ internal static class Program
             if (Environment.GetEnvironmentVariable("HZ_KEEP_TEST_OUTPUT") != "1")
             {
                 try { Directory.Delete(_root, recursive: true); } catch { }
+                try
+                {
+                    var parent = Path.GetDirectoryName(_root);
+                    if (!string.IsNullOrEmpty(parent) && Directory.Exists(parent) &&
+                        !Directory.EnumerateFileSystemEntries(parent).Any())
+                        Directory.Delete(parent);
+                }
+                catch
+                {
+                    // best-effort empty parent cleanup
+                }
             }
             else
             {
                 Console.WriteLine("kept test output: " + _root);
+            }
+            if (Environment.GetEnvironmentVariable("HZ_KEEP_TEST_OUTPUT") != "1")
+            {
+                try
+                {
+                    // The CLI leaves an empty %TEMP%\HelloZip\Cli directory behind for stream formats;
+                    // remove it (and its parent) only when empty so the run leaves zero temp residue.
+                    var cliTemp = Path.Combine(Path.GetTempPath(), "HelloZip", "Cli");
+                    if (Directory.Exists(cliTemp) && !Directory.EnumerateFileSystemEntries(cliTemp).Any())
+                        Directory.Delete(cliTemp);
+                    var helloZipTemp = Path.Combine(Path.GetTempPath(), "HelloZip");
+                    if (Directory.Exists(helloZipTemp) && !Directory.EnumerateFileSystemEntries(helloZipTemp).Any())
+                        Directory.Delete(helloZipTemp);
+                }
+                catch
+                {
+                    // best-effort empty CLI temp directory cleanup
+                }
             }
         }
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed");
@@ -246,6 +335,245 @@ internal static class Program
         Check(!File.Exists(Path.Combine(dir, "broken-out.bin")), "failed combine must not leave an output file");
     }
 
+    private static void MutationPasswordSourcesAndExitCodes()
+    {
+        var dir = PathOf("mutation-password-sources");
+        Directory.CreateDirectory(dir);
+        var fileA = Path.Combine(dir, "alpha.txt");
+        var fileB = Path.Combine(dir, "beta.txt");
+        var fileC = Path.Combine(dir, "gamma.txt");
+        WriteText(fileA, "mutation alpha");
+        WriteText(fileB, "mutation beta");
+        WriteText(fileC, "mutation gamma");
+        var archive = Path.Combine(dir, "mutation-he.7z");
+        const string right = "mutation-stdin-env-right-pw";
+        const string wrong = "mutation-stdin-env-wrong-pw";
+        Expect(0, "create header-encrypted archive for mutation tests", "a", archive, fileA, fileB, fileC, "-p", right, "--he");
+
+        uint IndexOf(string name)
+        {
+            using var doc = Json(Expect(0, "list encrypted mutation archive", "l", archive, "--json", "-p", right));
+            foreach (var entry in doc.RootElement.GetProperty("entries").EnumerateArray())
+            {
+                if (string.Equals(entry.GetProperty("path").GetString(), name, StringComparison.OrdinalIgnoreCase))
+                    return entry.GetProperty("index").GetUInt32();
+            }
+            throw new Exception($"entry '{name}' not found in encrypted archive");
+        }
+
+        List<string> Names()
+        {
+            using var doc = Json(Expect(0, "list encrypted mutation archive after change", "l", archive, "--json", "-p", right));
+            return doc.RootElement.GetProperty("entries").EnumerateArray()
+                .Where(e => !e.GetProperty("isDirectory").GetBoolean())
+                .Select(e => e.GetProperty("path").GetString() ?? string.Empty)
+                .ToList();
+        }
+
+        // Normal path: delete multiple entries with --password-stdin (and never echo the password).
+        var betaIndex = IndexOf("beta.txt");
+        var gammaIndex = IndexOf("gamma.txt");
+        var deleteStdin = RunCliWithInput(right + "\r\n", null, null,
+            "d", archive, betaIndex.ToString(), gammaIndex.ToString(), "--password-stdin");
+        Equal(0, deleteStdin.ExitCode, "multi-index delete with --password-stdin must exit 0\n" + deleteStdin.Both);
+        Check(deleteStdin.StandardOutput.Contains("已删除条目", StringComparison.Ordinal), "stdin delete should print its status line");
+        Check(!deleteStdin.Both.Contains(right, StringComparison.Ordinal), "stdin delete must never echo the password");
+        var afterDelete = Names();
+        Equal(1, afterDelete.Count, "multi-index delete should leave one file entry");
+        Check(afterDelete.Contains("alpha.txt"), "remaining alpha entry after multi-delete");
+
+        // Normal path: rename with --password-stdin (stdin wins over a wrong HZ_PASSWORD), then with HZ_PASSWORD.
+        var alphaIndex = IndexOf("alpha.txt");
+        var wrongEnv = new Dictionary<string, string> { ["HZ_PASSWORD"] = wrong };
+        var renameStdin = RunCliWithInput(right + "\n", null, wrongEnv,
+            "rn", archive, alphaIndex.ToString(), "renamed-by-stdin.txt", "--password-stdin");
+        Equal(0, renameStdin.ExitCode, "rename with --password-stdin must exit 0\n" + renameStdin.Both);
+        Check(renameStdin.StandardOutput.Contains("已重命名条目", StringComparison.Ordinal), "stdin rename should print its status line");
+        Check(!renameStdin.Both.Contains(right, StringComparison.Ordinal) && !renameStdin.Both.Contains(wrong, StringComparison.Ordinal),
+            "stdin rename must never echo either password");
+        var renamedIndex = IndexOf("renamed-by-stdin.txt");
+
+        var env = new Dictionary<string, string> { ["HZ_PASSWORD"] = right };
+        var renameEnv = RunCliIn(null, env, "rn", archive, renamedIndex.ToString(), "renamed-by-env.txt");
+        Equal(0, renameEnv.ExitCode, "rename with HZ_PASSWORD must exit 0\n" + renameEnv.Both);
+        Check(renameEnv.StandardOutput.Contains("已重命名条目", StringComparison.Ordinal), "env rename should print its status line");
+        Check(!renameEnv.Both.Contains(right, StringComparison.Ordinal), "env rename must never echo the password");
+        var envRenamedIndex = IndexOf("renamed-by-env.txt");
+
+        // Mutation option priority: -p > --password-stdin > HZ_PASSWORD.
+        var priorityRename = RunCliWithInput(wrong + "\r\n", null, wrongEnv,
+            "rn", archive, envRenamedIndex.ToString(), "renamed-by-priority.txt", "--password-stdin", "-p", right);
+        Equal(0, priorityRename.ExitCode, "-p must win over stdin/env for mutations\n" + priorityRename.Both);
+        Check(!priorityRename.Both.Contains(right, StringComparison.Ordinal) && !priorityRename.Both.Contains(wrong, StringComparison.Ordinal),
+            "priority rename must never echo passwords");
+        var finalIndex = IndexOf("renamed-by-priority.txt");
+
+        // --quiet / --progress are accepted by d/rn and behave consistently.
+        var quietRename = RunCliIn(null, env, "rn", archive, finalIndex.ToString(), "renamed-quiet.txt", "--quiet");
+        Equal(0, quietRename.ExitCode, "quiet rename with HZ_PASSWORD must exit 0\n" + quietRename.Both);
+        Check(string.IsNullOrWhiteSpace(quietRename.StandardOutput) && string.IsNullOrWhiteSpace(quietRename.StandardError),
+            "quiet rename must not print status/progress");
+        var quietIndex = IndexOf("renamed-quiet.txt");
+        Equal(2, RunCliIn(null, env, "rn", archive, quietIndex.ToString(), "never.txt", "--quiet", "--progress").ExitCode,
+            "quiet+progress conflict on rename must exit 2");
+        var quietDeleteIndex = IndexOf("renamed-quiet.txt");
+        var progressDelete = RunCliIn(null, env, "d", archive, quietDeleteIndex.ToString(), "--progress");
+        Equal(0, progressDelete.ExitCode, "progress delete with HZ_PASSWORD must exit 0\n" + progressDelete.Both);
+        Check(progressDelete.StandardOutput.Contains("已删除条目", StringComparison.Ordinal),
+            "progress delete keeps the stdout status line");
+        Check(progressDelete.StandardError.Contains("进度", StringComparison.Ordinal), "progress delete writes progress to stderr");
+        Check(!progressDelete.Both.Contains(right, StringComparison.Ordinal), "progress delete must never echo the password");
+        Check(Names().Count == 0, "delete should remove the last file entry");
+
+        // Usage errors (exit 2), including empty stdin / empty target and missing indices.
+        var usageCases = new (string Description, CliResult Result)[]
+        {
+            ("d empty index token", RunCli("d", archive, "", "-p", right)),
+            ("d missing index", RunCli("d", archive, "-p", right)),
+            ("rn empty target", RunCli("rn", archive, "0", "", "-p", right)),
+            ("d empty stdin line", RunCliWithInput("\n", null, null, "d", archive, "0", "--password-stdin")),
+            ("d closed stdin", RunCliWithInput("", null, null, "d", archive, "0", "--password-stdin")),
+            ("rn empty stdin line", RunCliWithInput("\n", null, null, "rn", archive, "0", "x.txt", "--password-stdin")),
+            ("rn closed stdin", RunCliWithInput("", null, null, "rn", archive, "0", "x.txt", "--password-stdin")),
+        };
+        foreach (var (description, result) in usageCases)
+            Equal(2, result.ExitCode, $"{description} must exit 2\n" + result.Both);
+
+        // Credential failures (exit 3): missing, empty env, wrong stdin/env; archive stays unchanged.
+        Expect(0, "recreate encrypted archive entries for failure checks", "a", archive, fileA, fileB, "-p", right, "--he", "--overwrite");
+        var guardedHash = Sha256File(archive);
+        var badIndex = IndexOf("alpha.txt");
+        var credentialCases = new (string Description, CliResult Result, string? Secret)[]
+        {
+            ("d without password", RunCli("d", archive, badIndex.ToString()), null),
+            ("rn without password", RunCli("rn", archive, badIndex.ToString(), "x.txt"), null),
+            ("d empty HZ_PASSWORD", RunCliIn(null, new Dictionary<string, string> { ["HZ_PASSWORD"] = "" }, "d", archive, badIndex.ToString()), null),
+            ("rn empty HZ_PASSWORD", RunCliIn(null, new Dictionary<string, string> { ["HZ_PASSWORD"] = "" }, "rn", archive, badIndex.ToString(), "x.txt"), null),
+            ("d wrong stdin password", RunCliWithInput(wrong + "\r\n", null, null, "d", archive, badIndex.ToString(), "--password-stdin"), wrong),
+            ("rn wrong stdin password", RunCliWithInput(wrong + "\r\n", null, null, "rn", archive, badIndex.ToString(), "x.txt", "--password-stdin"), wrong),
+            ("d wrong HZ_PASSWORD", RunCliIn(null, new Dictionary<string, string> { ["HZ_PASSWORD"] = wrong }, "d", archive, badIndex.ToString()), wrong),
+            ("rn wrong HZ_PASSWORD", RunCliIn(null, new Dictionary<string, string> { ["HZ_PASSWORD"] = wrong }, "rn", archive, badIndex.ToString(), "x.txt"), wrong),
+        };
+        foreach (var (description, result, secret) in credentialCases)
+        {
+            Equal(3, result.ExitCode, $"{description} must exit 3\n" + result.Both);
+            Check(secret is null || !result.Both.Contains(secret, StringComparison.Ordinal), $"{description} must not echo the password");
+        }
+        Equal(guardedHash, Sha256File(archive), "credential failures must leave the archive unchanged");
+
+        // Operation failures (exit 1): out-of-range index, missing archive, invalid rename path.
+        var operationCases = new (string Description, CliResult Result)[]
+        {
+            ("d out-of-range index", RunCli("d", archive, "9999", "-p", right)),
+            ("rn out-of-range index", RunCli("rn", archive, "9999", "x.txt", "-p", right)),
+            ("d missing archive", RunCli("d", Path.Combine(dir, "missing-delete.7z"), "0")),
+            ("rn missing archive", RunCli("rn", Path.Combine(dir, "missing-rename.7z"), "0", "x.txt")),
+            ("rn traversal target", RunCli("rn", archive, badIndex.ToString(), "../escape.txt", "-p", right)),
+        };
+        foreach (var (description, result) in operationCases)
+            Equal(1, result.ExitCode, $"{description} must exit 1\n" + result.Both);
+        Equal(guardedHash, Sha256File(archive), "operation failures must leave the archive unchanged");
+        Check(!File.Exists(Path.Combine(dir, "..", "escape.txt")), "rejected traversal rename must not create a file outside the archive");
+        Expect(0, "encrypted archive still tests cleanly after all failures", "t", archive, "-p", right);
+    }
+
+    private static void TrailingSpaceSourcePathExactMatch()
+    {
+        var dir = PathOf("trailing-space-s1");
+        Directory.CreateDirectory(dir);
+        var plain = Path.Combine(dir, "trail.txt");
+        var trailing = ExtendedPath(Path.Combine(dir, "trail.txt "));
+        WriteText(plain, "plain sibling must never be archived by mistake");
+        WriteText(trailing, "trailing-space payload");
+        Check(File.Exists(plain), "plain sibling fixture exists");
+        Check(File.Exists(trailing), "extended trailing-space fixture exists");
+
+        var archive = Path.Combine(dir, "out.zip");
+        var result = RunCli("a", archive, trailing, "-f", "zip", "--lang", "en");
+        Equal(1, result.ExitCode,
+            "trailing-space extended source path must fail closed instead of archiving the sibling\n" + result.Both);
+        Check(!File.Exists(archive), "rejected trailing-space source must not produce an archive");
+        Check(result.StandardError.Contains("trail.txt", StringComparison.Ordinal),
+            "error should identify the rejected source path: " + result.StandardError);
+        Check(!File.Exists(Path.Combine(dir, "out.zip")),
+            "no alternate archive may be written for a rejected trailing-space source");
+
+        // Also verify the exact same request without a sibling still fails closed cleanly.
+        var soloDir = Path.Combine(dir, "solo");
+        Directory.CreateDirectory(soloDir);
+        var soloTrailing = ExtendedPath(Path.Combine(soloDir, "only.txt "));
+        WriteText(soloTrailing, "solo trailing payload");
+        var soloArchive = Path.Combine(soloDir, "out.7z");
+        var solo = RunCli("a", soloArchive, soloTrailing, "-f", "7z", "--lang", "en");
+        Equal(1, solo.ExitCode, "solo trailing-space source must fail closed\n" + solo.Both);
+        Check(!File.Exists(soloArchive), "solo trailing-space source must not produce an archive");
+    }
+
+    private static void SfxCliReadbackAndReadOnlyBoundaries()
+    {
+        var dir = PathOf("sfx-cli");
+        Directory.CreateDirectory(dir);
+        var input = Path.Combine(dir, "inside.txt");
+        WriteText(input, "cli sfx payload content");
+        var payload = Path.Combine(dir, "payload.7z");
+        Expect(0, "create payload archive for CLI SFX", "a", payload, input);
+
+        var stub = Path.Combine(dir, "7z.sfx");
+        File.Copy(_hzPath, stub);
+        Check(SfxBuilder.IsValidSfxStub(stub, out var stubReason), "hz.exe copied to 7z.sfx must be a valid PE stub: " + stubReason);
+        var sfx = Path.Combine(dir, "cli-self-extract.exe");
+        SfxBuilder.Build(payload, sfx, stub);
+        var sha = Sha256File(sfx);
+
+        // Read-only lifecycle: list, test and extract must work on a PE+7z .exe.
+        var list = Expect(0, "list SFX via CLI", "l", sfx, "--json");
+        using (var doc = Json(list))
+        {
+            var paths = doc.RootElement.GetProperty("entries").EnumerateArray()
+                .Select(e => e.GetProperty("path").GetString() ?? string.Empty).ToList();
+            Check(paths.Any(p => p.Equals("inside.txt", StringComparison.OrdinalIgnoreCase)), "CLI list must enumerate the SFX payload");
+        }
+        Expect(0, "test SFX via CLI", "t", sfx);
+        var outDir = Path.Combine(dir, "sfx-out");
+        Expect(0, "extract SFX via CLI", "x", sfx, "-o", outDir);
+        Equal("cli sfx payload content", ReadText(Path.Combine(outDir, "inside.txt")), "CLI SFX extraction content");
+
+        // Read-only mutations must fail with exit 1 and leave the executable byte-identical.
+        var deleteResult = RunCli("d", sfx, "0");
+        Equal(1, deleteResult.ExitCode, "CLI delete on SFX must exit 1\n" + deleteResult.Both);
+        Check(!string.IsNullOrWhiteSpace(deleteResult.StandardError), "CLI delete on SFX must explain the failure");
+        Equal(sha, Sha256File(sfx), "failed CLI delete must leave SFX unchanged");
+        var renameResult = RunCli("rn", sfx, "0", "renamed.txt");
+        Equal(1, renameResult.ExitCode, "CLI rename on SFX must exit 1\n" + renameResult.Both);
+        Check(!string.IsNullOrWhiteSpace(renameResult.StandardError), "CLI rename on SFX must explain the failure");
+        Equal(sha, Sha256File(sfx), "failed CLI rename must leave SFX unchanged");
+
+        // A renamed SFX copy still reads/tests and stays read-only through CLI.
+        var disguised = Path.Combine(dir, "cli-self-extract.7z");
+        File.Copy(sfx, disguised);
+        Expect(0, "test renamed SFX via CLI", "t", disguised);
+        Equal(1, RunCli("d", disguised, "0").ExitCode, "CLI delete on renamed SFX must exit 1");
+        Equal(sha, Sha256File(disguised), "failed CLI delete must leave renamed SFX unchanged");
+
+        // Encrypted SFX through CLI password sources: correct 0, wrong 3, read-only mutation 1.
+        const string password = "sfx-cli-password-2026";
+        var encPayload = Path.Combine(dir, "enc-payload.7z");
+        Expect(0, "create encrypted payload for CLI SFX", "a", encPayload, input, "-p", password, "--he");
+        var encSfx = Path.Combine(dir, "cli-encrypted-sfx.exe");
+        SfxBuilder.Build(encPayload, encSfx, stub);
+        var encSha = Sha256File(encSfx);
+        var encOk = RunCliWithInput(password + "\r\n", null, null, "t", encSfx, "--password-stdin");
+        Equal(0, encOk.ExitCode, "CLI test of encrypted SFX with --password-stdin must exit 0\n" + encOk.Both);
+        Check(!encOk.Both.Contains(password, StringComparison.Ordinal), "stdin password must not echo for encrypted SFX");
+        var encEnv = RunCliIn(null, new Dictionary<string, string> { ["HZ_PASSWORD"] = password }, "l", encSfx, "--json");
+        Equal(0, encEnv.ExitCode, "CLI list of encrypted SFX with HZ_PASSWORD must exit 0\n" + encEnv.Both);
+        var encWrong = RunCliWithInput("wrong-sfx-pw\r\n", null, null, "t", encSfx, "--password-stdin");
+        Equal(3, encWrong.ExitCode, "CLI test of encrypted SFX with wrong stdin password must exit 3\n" + encWrong.Both);
+        var encDelete = RunCli("d", encSfx, "0", "-p", password);
+        Equal(1, encDelete.ExitCode, "CLI delete on encrypted SFX must exit 1\n" + encDelete.Both);
+        Equal(encSha, Sha256File(encSfx), "failed encrypted SFX mutation must leave bytes unchanged");
+    }
+
     private static void WriteText(string path, string content)
     {
         var parent = Path.GetDirectoryName(path);
@@ -267,6 +595,9 @@ internal static class Program
         => RunCliWithInput(null, workingDirectory, environment, args);
 
     private static CliResult RunCliWithInput(string? standardInput, string? workingDirectory, IDictionary<string, string>? environment, params string[] args)
+        => RunCliWithRawInput(standardInput is null ? null : Encoding.UTF8.GetBytes(standardInput), workingDirectory, environment, args);
+
+    private static CliResult RunCliWithRawInput(byte[]? standardInput, string? workingDirectory, IDictionary<string, string>? environment, params string[] args)
     {
         var info = new ProcessStartInfo(_hzPath)
         {
@@ -290,7 +621,7 @@ internal static class Program
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
         if (standardInput is not null)
-            process.StandardInput.Write(standardInput);
+            process.StandardInput.BaseStream.Write(standardInput, 0, standardInput.Length);
         process.StandardInput.Close();
         if (!process.WaitForExit(180_000))
         {
@@ -417,6 +748,29 @@ internal static class Program
         var helpWithTrailingLanguage = Expect(0, "--help --lang en", "--help", "--lang", "en");
         Check(helpWithTrailingLanguage.StandardOutput.Contains("Top-level help/version", StringComparison.Ordinal),
             "--help --lang en still works and prints the English tail-validation contract");
+
+        // CRED-01: unknown option and extra argument errors must mask password spellings
+        // instead of echoing --password=secret / -psecret in stdout/stderr.
+        const string echoedSecret = "topsecret-cred01";
+        var credentialEchoCases = new[]
+        {
+            new[] { "l", PathOf("missing.7z"), "--password=" + echoedSecret },
+            new[] { "l", PathOf("missing.7z"), "-p" + echoedSecret },
+            new[] { "--version", "--password=" + echoedSecret },
+            new[] { "--help", "--password=" + echoedSecret },
+            new[] { "--lang=--password=" + echoedSecret, "formats" },
+            new[] { "--password=" + echoedSecret },
+        };
+        foreach (var credentialArgs in credentialEchoCases)
+        {
+            var echo = RunCli(credentialArgs);
+            Equal(2, echo.ExitCode, "credential echo case must be a usage error: " + string.Join(" ", credentialArgs) + "\n" + echo.Both);
+            Check(!echo.StandardOutput.Contains(echoedSecret, StringComparison.Ordinal) &&
+                  !echo.StandardError.Contains(echoedSecret, StringComparison.Ordinal),
+                "password spelling must be masked in stdout/stderr: " + string.Join(" ", credentialArgs) + "\n" + echo.Both);
+            Check(echo.StandardError.Contains("***", StringComparison.Ordinal),
+                "masked credential should be shown as ***: " + string.Join(" ", credentialArgs) + "\n" + echo.Both);
+        }
 
         // The help documents both new contracts.
         Check(help.StandardOutput.Contains("重复选项", StringComparison.Ordinal) &&
@@ -1286,6 +1640,161 @@ internal static class Program
         Check(help.StandardOutput.Contains("--password-stdin", StringComparison.Ordinal), "help must document --password-stdin");
         Check(help.StandardOutput.Contains("HZ_PASSWORD", StringComparison.Ordinal), "help must document HZ_PASSWORD");
     }
+
+    private static void StdinPasswordUtf8AndBom()
+    {
+        var dir = PathOf("stdin-utf8");
+        Directory.CreateDirectory(dir);
+        var input = Path.Combine(dir, "secret.txt");
+        WriteText(input, "utf8 password payload");
+        const string unicodePassword = "密码-🔐-Pässwörd-测试";
+        const string wrongUnicode = "错误-🔐-密码";
+        var archive = Path.Combine(dir, "unicode-he.7z");
+        Expect(0, "create encrypted archive with a Unicode password", "a", archive, input, "-p", unicodePassword, "--he");
+
+        var utf8Bytes = Encoding.UTF8.GetBytes(unicodePassword + "\r\n");
+        var bomBytes = new byte[] { 0xEF, 0xBB, 0xBF }
+            .Concat(Encoding.UTF8.GetBytes(unicodePassword + "\n"))
+            .ToArray();
+        foreach (var (label, payload) in new[]
+                 {
+                     ("UTF-8 stdin password", utf8Bytes),
+                     ("UTF-8 BOM stdin password", bomBytes),
+                 })
+        {
+            var tested = RunCliWithRawInput(payload, null, null, "t", archive, "--password-stdin");
+            Equal(0, tested.ExitCode, $"{label} must authenticate\n" + tested.Both);
+            Check(!tested.Both.Contains(unicodePassword, StringComparison.Ordinal), "Unicode password must never be echoed");
+            var listed = RunCliWithRawInput(payload, null, null, "l", archive, "--password-stdin", "--json");
+            using var doc = Json(listed);
+            Check(doc.RootElement.GetProperty("headersEncrypted").GetBoolean(), $"{label} must open encrypted headers");
+        }
+        var extractedDir = Path.Combine(dir, "out");
+        var extracted = RunCliWithRawInput(bomBytes, null, null, "x", archive, "-o", extractedDir, "--password-stdin");
+        Equal(0, extracted.ExitCode, "extract with UTF-8 BOM stdin password\n" + extracted.Both);
+        Equal("utf8 password payload", ReadText(Path.Combine(extractedDir, "secret.txt")), "extracted content with Unicode password");
+
+        var created = Path.Combine(dir, "stdin-unicode.7z");
+        var createdResult = RunCliWithRawInput(utf8Bytes, null, null, "a", created, input, "--password-stdin");
+        Equal(0, createdResult.ExitCode, "create encrypted archive with UTF-8 stdin password\n" + createdResult.Both);
+        Expect(0, "test archive created with UTF-8 stdin password", "t", created, "-p", unicodePassword);
+
+        var wrong = RunCliWithRawInput(Encoding.UTF8.GetBytes(wrongUnicode + "\r\n"), null, null, "t", archive, "--password-stdin");
+        Equal(3, wrong.ExitCode, "wrong Unicode stdin password must exit 3\n" + wrong.Both);
+        Check(!wrong.Both.Contains(wrongUnicode, StringComparison.Ordinal), "wrong Unicode password must never be echoed");
+    }
+
+    private static void CancellationExitsWithCleanup()
+    {
+        var dir = PathOf("cancel");
+        Directory.CreateDirectory(dir);
+        var input = Path.Combine(dir, "small.txt");
+        WriteText(input, "cancel payload");
+        var smallArchive = Path.Combine(dir, "small.7z");
+        Expect(0, "create small archive for cancellation checks", "a", smallArchive, input, "-p", "cancel-pw");
+
+        // Pre-existing trigger file: the deterministic test hook cancels through the same path
+        // as Ctrl+C before the command starts, proving each long-running command receives the
+        // shared token/control instead of CancellationToken.None / null.
+        var preTrigger = Path.Combine(dir, "pre-cancel.trigger");
+        File.WriteAllText(preTrigger, "cancel");
+        var hookEnv = new Dictionary<string, string>
+        {
+            ["HELLOZIP_CLI_TEST_HOOKS"] = "1",
+            ["HELLOZIP_CLI_TEST_CANCEL_TRIGGER_FILE"] = preTrigger,
+        };
+        var hashCancel = RunCliIn(null, hookEnv, "h", input);
+        Equal(3, hashCancel.ExitCode, "cancelled hash must exit 3\n" + hashCancel.Both);
+        Check(string.IsNullOrWhiteSpace(hashCancel.StandardOutput), "cancelled hash must not print a digest");
+        Check(IsCancellationMessage(hashCancel.StandardError), "hash cancellation should print a cancellation message: " + hashCancel.StandardError);
+
+        var testCancel = RunCliIn(null, hookEnv, "t", smallArchive, "-p", "cancel-pw");
+        Equal(3, testCancel.ExitCode, "cancelled test must exit 3\n" + testCancel.Both);
+        Check(IsCancellationMessage(testCancel.StandardError), "test cancellation should print a cancellation message: " + testCancel.StandardError);
+
+        var extractOut = Path.Combine(dir, "pre-cancel-out");
+        var extractCancel = RunCliIn(null, hookEnv, "x", smallArchive, "-p", "cancel-pw", "-o", extractOut);
+        Equal(3, extractCancel.ExitCode, "cancelled extract must exit 3\n" + extractCancel.Both);
+        if (Directory.Exists(extractOut))
+            Check(!Directory.EnumerateFiles(extractOut, "hz-ext-*.tmp", SearchOption.AllDirectories).Any(),
+                "cancelled extract must not leave temporary output files");
+        File.Delete(preTrigger);
+
+        // Mid-operation cancellation: create the trigger file only after the compression engine
+        // has created its .hz-tmp-* staging file, then verify a graceful exit 3 leaves neither a
+        // published archive, staging temp files, nor an orphaned Worker process.
+        var bigInput = Path.Combine(dir, "big.bin");
+        var data = new byte[16 * 1024 * 1024];
+        new Random(20261228).NextBytes(data);
+        File.WriteAllBytes(bigInput, data);
+        var outDir = Path.Combine(dir, "cancel-out");
+        Directory.CreateDirectory(outDir);
+        var output = Path.Combine(outDir, "cancel.7z");
+        var trigger = Path.Combine(dir, "mid-cancel.trigger");
+        var baselineWorkers = WorkerPids();
+
+        var info = new ProcessStartInfo(_hzPath)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            WorkingDirectory = _root,
+        };
+        info.Environment.Remove("HZ_PASSWORD");
+        info.Environment["HELLOZIP_CLI_TEST_HOOKS"] = "1";
+        info.Environment["HELLOZIP_CLI_TEST_CANCEL_TRIGGER_FILE"] = trigger;
+        foreach (var arg in new[] { "a", output, bigInput, "-m", "LZMA2", "-l", "9", "-t", "1" })
+            info.ArgumentList.Add(arg);
+        using var process = Process.Start(info) ?? throw new Exception("Could not start hz.exe.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        process.StandardInput.Close();
+
+        var sawStaging = false;
+        var deadline = Environment.TickCount64 + 60_000;
+        while (Environment.TickCount64 < deadline && !process.HasExited)
+        {
+            if (Directory.EnumerateFiles(outDir, ".hz-tmp-*").Any())
+            {
+                sawStaging = true;
+                break;
+            }
+            Thread.Sleep(10);
+        }
+        try
+        {
+            if (!process.HasExited && sawStaging)
+                File.WriteAllText(trigger, "cancel");
+            if (!process.WaitForExit(60_000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                throw new TimeoutException("hz.exe did not exit after cancellation");
+            }
+            var outText = stdout.GetAwaiter().GetResult();
+            var errText = stderr.GetAwaiter().GetResult();
+            Check(sawStaging,
+                $"expected to observe the .hz-tmp-* staging file before cancelling (exit {process.ExitCode})\nSTDERR:\n{errText}");
+            Equal(3, process.ExitCode, $"cancelled compression must exit 3\nSTDOUT:\n{outText}\nSTDERR:\n{errText}");
+            Check(IsCancellationMessage(errText), "cancelled compression should print a cancellation message: " + errText);
+            Check(!File.Exists(output), "cancelled compression must not publish the target archive");
+            Check(!Directory.EnumerateFiles(outDir, ".hz-tmp-*", SearchOption.AllDirectories).Any(),
+                "cancelled compression must remove its staging temp file");
+            Check(File.Exists(bigInput), "the source file must remain after a cancelled compression");
+            AssertNoNewWorkers(baselineWorkers, "cancelled compression");
+        }
+        finally
+        {
+            try { if (File.Exists(trigger)) File.Delete(trigger); } catch { }
+        }
+    }
+
+    private static bool IsCancellationMessage(string text)
+        => text.Contains("取消", StringComparison.Ordinal) ||
+           text.Contains("cancelled", StringComparison.OrdinalIgnoreCase);
 
     private static void LanguageSelection()
     {

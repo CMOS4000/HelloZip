@@ -74,6 +74,13 @@ std::wstring ParentDirectory(const std::wstring& fullPath)
         return {};
     if (slash == 2 && fullPath.size() >= 3 && fullPath[1] == L':')
         return fullPath.substr(0, 3);
+    // Extended drive root: the last separator is the root separator of "\\?\X:\...",
+    // so the parent of "\\?\X:\file" is the 7-character root "\\?\X:\" (ENG-01).
+    if (slash == 6 && fullPath.size() >= 7 && fullPath.rfind(L"\\\\?\\", 0) == 0 &&
+        ((fullPath[4] >= L'A' && fullPath[4] <= L'Z') ||
+         (fullPath[4] >= L'a' && fullPath[4] <= L'z')) &&
+        fullPath[5] == L':' && fullPath[6] == L'\\')
+        return fullPath.substr(0, 7);
     return fullPath.substr(0, slash);
 }
 

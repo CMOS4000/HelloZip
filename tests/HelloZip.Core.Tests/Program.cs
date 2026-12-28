@@ -9,6 +9,7 @@ using HelloZip.Core.Settings;
 using HelloZip.Core.Diagnostics;
 using HelloZip.Core.Storage;
 using HelloZip.Core.Utilities;
+using HelloZip.Core.Worker;
 using Microsoft.Win32.SafeHandles;
 
 namespace HelloZip.Core.Tests;
@@ -26,6 +27,7 @@ internal static class Program
         Run(nameof(FileRegistryBackendPersists), FileRegistryBackendPersists);
         Run(nameof(FileRegistryBackendSurvivesCorruptProfile), FileRegistryBackendSurvivesCorruptProfile);
         Run(nameof(PasswordBookRoundtrip), PasswordBookRoundtrip);
+        Run(nameof(PasswordBookFailClosedAndProtocolZeroing), PasswordBookFailClosedAndProtocolZeroing);
         Run(nameof(SmartExtractPolicyMatrix), SmartExtractPolicyMatrix);
         Run(nameof(ArchiveTypesAndSplitter), ArchiveTypesAndSplitter);
         Run(nameof(FileSizeFormatting), FileSizeFormatting);
@@ -321,6 +323,107 @@ internal static class Program
         Equal("auto-legacy-password", autoStore.Load()[0].Password,
             "startup-migrated password decrypts");
         Check(autoStore.MigrateLegacyPlaintext(), "second startup migration is a no-op");
+    }
+
+    private static void PasswordBookFailClosedAndProtocolZeroing()
+    {
+        // CRED-03: a structured ReadString failure (permission/IO/read-only) is fail-closed:
+        // Load/Migrate mark the book read-only, Save refuses without any write, and the stored
+        // protected ciphertext stays byte-identical.
+        foreach (var status in new[]
+                 {
+                     RegistryOperationStatus.PermissionDenied,
+                     RegistryOperationStatus.IoFailure,
+                     RegistryOperationStatus.ReadOnly,
+                     RegistryOperationStatus.InvalidData,
+                     RegistryOperationStatus.Unknown,
+                 })
+        {
+            var inner = new InMemoryRegistryBackend();
+            const string cipher = "original-protected-ciphertext";
+            inner.SetString("Software\\HelloZip\\PasswordBook", "EntriesProtected", cipher);
+            inner.SetString("Software\\HelloZip\\PasswordBook", "Entries",
+                PasswordBookStore.Serialize([new PasswordEntry("legacy", "legacy-secret")]));
+            var backend = new ReadFailingBackend(inner)
+            {
+                ReadStatus = status,
+                ReadError = "simulated read failure: " + status,
+            };
+            var store = new PasswordBookStore(backend);
+            var loaded = store.Load();
+            Check(store.ProtectedLoadFailed, $"read failure {status} must set ProtectedLoadFailed");
+            Check(store.ProtectedReadFailed, $"read failure {status} must be flagged as a read failure");
+            Check(!string.IsNullOrWhiteSpace(store.ProtectedLoadError) &&
+                  store.ProtectedLoadError!.Contains("simulated read failure", StringComparison.Ordinal),
+                $"read failure {status} must surface the backend reason: {store.ProtectedLoadError}");
+            Equal(0, loaded.Count, $"read failure {status} must not report a misleading non-empty book");
+            Check(!store.Save([new PasswordEntry("new", "pw")]),
+                $"read failure {status} must refuse Save");
+            Equal(0, backend.Writes.Count, $"read failure {status} must not perform any backend write");
+            Equal(cipher, inner.GetString("Software\\HelloZip\\PasswordBook", "EntriesProtected"),
+                $"read failure {status} must leave the original ciphertext intact");
+            Check(store.MigrateLegacyPlaintext(), $"read failure {status} migration stays non-fatal at startup");
+            Check(store.ProtectedLoadFailed, $"read failure {status} keeps ProtectedLoadFailed after migration");
+            Check(store.ProtectedReadFailed, $"read failure {status} stays flagged as a read failure after migration");
+            Equal(0, backend.Writes.Count, $"read failure {status} migration must not write");
+            Equal(cipher, inner.GetString("Software\\HelloZip\\PasswordBook", "EntriesProtected"),
+                $"read failure {status} migration must leave the original ciphertext intact");
+        }
+
+        // CRED-02: explicit Rebuild replaces the unreadable protected value with a fresh
+        // DPAPI-protected book and clears the read-only state; the new value loads normally.
+        var rebuildBackend = new InMemoryRegistryBackend();
+        rebuildBackend.SetString("Software\\HelloZip\\PasswordBook", "EntriesProtected", "!!!not-base64!!!");
+        var rebuildStore = new PasswordBookStore(rebuildBackend);
+        Check(rebuildStore.Load().Count == 0 && rebuildStore.ProtectedLoadFailed,
+            "damaged protected value sets the read-only state");
+        Check(!rebuildStore.ProtectedReadFailed,
+            "undecryptable ciphertext is a decryption failure, not a read failure");
+        Check(rebuildStore.Rebuild([new PasswordEntry("recovered", "new-secret")]),
+            "explicit Rebuild overwrites the unreadable ciphertext with a fresh protected book");
+        Check(!rebuildStore.ProtectedLoadFailed && !rebuildStore.ProtectedReadFailed && rebuildStore.ProtectedLoadError is null,
+            "Rebuild clears the read-only and read-failure state after success");
+        var rebuilt = rebuildStore.Load();
+        Check(rebuilt.Count == 1 && rebuilt[0] == new PasswordEntry("recovered", "new-secret"),
+            "rebuilt password book decrypts with the new entries");
+        Check(!rebuildBackend.GetString("Software\\HelloZip\\PasswordBook", "EntriesProtected")!
+                .Contains("!!!not-base64!!!", StringComparison.Ordinal),
+            "Rebuild replaces the old ciphertext");
+
+        // CRED-04: serialized protocol frames containing credentials are zeroed after writing.
+        var frame = WorkerProtocol.Serialize(new { type = "request", password = "secret-value" });
+        Check(frame.Length > 0 && !frame.All(b => b == 0), "serialized frame initially contains data");
+        using (var stream = new MemoryStream())
+        using (var frames = new JsonFrameStream(stream))
+        {
+            frames.WriteSerializedAsync(frame).GetAwaiter().GetResult();
+        }
+        Check(frame.All(b => b == 0), "WriteSerializedAsync must zero the serialized frame buffer");
+    }
+
+    /// <summary>Wraps a backend so every ReadString fails with a chosen structured status and writes are counted.</summary>
+    private sealed class ReadFailingBackend : IRegistryBackend
+    {
+        private readonly IRegistryBackend _inner;
+        public ReadFailingBackend(IRegistryBackend inner) => _inner = inner;
+        public RegistryOperationStatus ReadStatus { get; set; } = RegistryOperationStatus.PermissionDenied;
+        public string? ReadError { get; set; }
+        public List<string> Writes { get; } = [];
+
+        public string? GetString(string subKey, string valueName) => _inner.GetString(subKey, valueName);
+        public uint? GetDWord(string subKey, string valueName) => _inner.GetDWord(subKey, valueName);
+        public RegistryStringResult ReadString(string subKey, string valueName)
+            => new(null, ReadStatus, ReadError);
+        public RegistryWriteResult SetString(string subKey, string valueName, string value)
+        {
+            Writes.Add(valueName);
+            return _inner.SetString(subKey, valueName, value);
+        }
+        public RegistryWriteResult SetDWord(string subKey, string valueName, uint value)
+        {
+            Writes.Add(valueName);
+            return _inner.SetDWord(subKey, valueName, value);
+        }
     }
 
     private static void SmartExtractPolicyMatrix()
@@ -3546,6 +3649,26 @@ internal static class Program
                 sha, "ComputeSha256 matches SHA-256 of the file");
             Equal(null, DiagnosticsReport.ComputeSha256(Path.Combine(root, "missing.dll")), "missing file yields null hash");
             Equal(null, DiagnosticsReport.ComputeSha256(null), "null path yields null hash");
+            Equal(sha, DiagnosticsReport.ComputeSha256Async(backendFile).AsTask().GetAwaiter().GetResult(),
+                "ComputeSha256Async matches the synchronous hash");
+            Equal(null, DiagnosticsReport.ComputeSha256Async(Path.Combine(root, "missing.dll")).AsTask().GetAwaiter().GetResult(),
+                "async missing file yields null hash");
+            Equal(null, DiagnosticsReport.ComputeSha256Async(null).AsTask().GetAwaiter().GetResult(),
+                "async null path yields null hash");
+            using (var canceled = new CancellationTokenSource())
+            {
+                canceled.Cancel();
+                var canceledThrown = false;
+                try
+                {
+                    DiagnosticsReport.ComputeSha256Async(backendFile, canceled.Token).AsTask().GetAwaiter().GetResult();
+                }
+                catch (OperationCanceledException)
+                {
+                    canceledThrown = true;
+                }
+                Check(canceledThrown, "ComputeSha256Async propagates OperationCanceledException for a cancelled token");
+            }
 
             // Redaction removes password/token assignments, command-line switches, and the profile path.
             var profile = @"C:\Users\Alice";
@@ -4035,6 +4158,12 @@ internal static class Program
         Equal("run: -p *** --flag", DiagnosticsReport.Redact("run: -p mypass --flag"), "-p switch still masked");
         Equal("password: *** token=***", DiagnosticsReport.Redact("password: s3cr3t token=abc123"), "plain assignment still masked");
         Equal("prefix path/suffix", DiagnosticsReport.Redact("prefix path/suffix"), "/p inside a path is not treated as a switch");
+        Equal("Unknown option '--password=***'.", DiagnosticsReport.Redact("Unknown option '--password=topsecret'."),
+            "quoted --password=value is masked for error text");
+        Equal("Unknown option '-p***'.", DiagnosticsReport.Redact("Unknown option '-psecret'."),
+            "quoted glued -pvalue is masked for error text");
+        Equal("--password=*** -p***", DiagnosticsReport.Redact("--password=abc -pdef"),
+            "equals and glued password switches are masked together");
     }
 
     private static bool SettingsEqual(HelloZipSettings x, HelloZipSettings y)

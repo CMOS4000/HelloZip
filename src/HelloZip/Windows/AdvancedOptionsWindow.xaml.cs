@@ -45,8 +45,8 @@ public partial class AdvancedOptionsWindow : Window
         TypeInfoText.Text = LocalizationService.F("Adv.TypeFmt", "类型：{0}", _format);
         UpdateModeCombo.ItemsSource = new[]
         {
-            new Choice(LocalizationService.T("Adv.ModeReplace", "创建或替换归档"), "replace"),
-            new Choice(LocalizationService.T("Adv.ModeAppend", "追加到已有归档（保留原内容）"), "append"),
+            new Choice(LocalizationService.T("Adv.ModeReplace", "创建或替换压缩包"), "replace"),
+            new Choice(LocalizationService.T("Adv.ModeAppend", "追加到已有压缩包"), "append"),
         };
         UpdateModeCombo.SelectedIndex = (_result.AppendExisting && canAppend) ? 1 : 0;
         UpdateModeCombo.IsEnabled = canAppend;
