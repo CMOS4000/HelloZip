@@ -249,16 +249,50 @@ public sealed record AppOptions(
                 "--paths-file 必须是指向普通临时文件的路径清单。",
                 "--paths-file must be a plain temporary path-list file.");
         }
-        string text;
+        string text = string.Empty;
         try
         {
-            var info = new FileInfo(fullPath);
-            if (info.Length <= 0 || info.Length > MaxPathsFileBytes)
+            // Single-handle bounded read: File.ReadAllText(..., StrictUtf8) auto-detects
+            // UTF-16/32 BOMs despite the strict encoding and checks size separately from the
+            // read. Decode bytes explicitly without BOM autodetection so only an optional
+            // UTF-8 BOM is accepted (stripped below); UTF-16/32 BOMs and invalid bytes fail.
+            var sizeOutOfRange = false;
+            using (var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var length = stream.Length;
+                if (length <= 0 || length > MaxPathsFileBytes)
+                {
+                    sizeOutOfRange = true;
+                }
+                else
+                {
+                    var expectedLength = checked((int)length);
+                    var bytes = new byte[expectedLength];
+                    var readTotal = 0;
+                    while (readTotal < expectedLength)
+                    {
+                        var read = stream.Read(bytes, readTotal, expectedLength - readTotal);
+                        if (read == 0)
+                            break;
+                        readTotal += read;
+                    }
+                    if (readTotal == expectedLength)
+                    {
+                        var probe = new byte[1];
+                        if (stream.Read(probe, 0, 1) > 0)
+                            sizeOutOfRange = true;
+                    }
+                    if (!sizeOutOfRange)
+                        text = StrictUtf8.GetString(bytes, 0, readTotal);
+                }
+            }
+            if (sizeOutOfRange)
+            {
                 return FailPathsFile(
                     "--paths-file 路径清单大小超出允许范围。",
                     "The --paths-file path list size is out of range.",
                     deleteOwnedFile: true);
-            text = File.ReadAllText(fullPath, StrictUtf8);
+            }
         }
         catch (DecoderFallbackException)
         {
@@ -274,6 +308,8 @@ public sealed record AppOptions(
                 $"Could not read the --paths-file path list ({exception.Message}).",
                 deleteOwnedFile: true);
         }
+        if (text.Length > 0 && text[0] == '\uFEFF')
+            text = text[1..];
         // The shell extension hands ownership to this process: delete immediately after reading.
         TryDeleteOwnedPathsFile(fullPath);
         var listed = new List<string>();

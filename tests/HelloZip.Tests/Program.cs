@@ -6709,6 +6709,11 @@ internal static class Program
                 "resolved paths preserve exact lines including quotes, trailing backslash, -- prefix and Unicode");
             Check(resolved.Command == CliCommand.Compress && resolved.IsHeadlessCommand,
                 "resolved options keep the shell compress command headless");
+            Check(resolved.PathsFile is null, "resolved options clear PathsFile after the single consumption");
+            var consumedAgain = resolved.ResolvePathsFile();
+            Check(consumedAgain.Error is null && consumedAgain.PathsFile is null &&
+                  consumedAgain.CommandPaths.SequenceEqual(expected) && !File.Exists(listPath),
+                "a second ResolvePathsFile is a no-op after primary consumption");
 
             // Inline paths and CRLF list lines combine in order.
             var listPath2 = CreateList(string.Join("\r\n", expected) + "\r\n");
@@ -6733,7 +6738,10 @@ internal static class Program
             var badUtf8 = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
             File.WriteAllBytes(badUtf8, new byte[] { 0xC3, 0x28, 0x0A });
             tracked.Add(badUtf8);
-            var badResolved = AppOptions.Parse(["--compress", "--paths-file", badUtf8]).ResolvePathsFile();
+            var badParsed = AppOptions.Parse(["--compress", "--paths-file", badUtf8]);
+            Check(badParsed.Error is null && badParsed.CommandPaths.Count == 0 && File.Exists(badUtf8),
+                "parse must not read or delete an invalid UTF-8 list; the primary instance resolves it");
+            var badResolved = badParsed.ResolvePathsFile();
             Check(badResolved.Error is not null, "invalid UTF-8 path list is rejected");
             Check(!File.Exists(badUtf8), "invalid UTF-8 handoff list is deleted");
 
@@ -6741,6 +6749,92 @@ internal static class Program
             var nulResolved = AppOptions.Parse(["--compress", "--paths-file", nulList]).ResolvePathsFile();
             Check(nulResolved.Error is not null, "NUL path entry is rejected");
             Check(!File.Exists(nulList), "invalid-entry handoff list is deleted");
+
+            // UTF-8 BOM is stripped; App path lists have no comment syntax ('#' lines stay literal)
+            // and preserve spaces. Parsing still defers all file access to the primary instance.
+            var bomList = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
+            tracked.Add(bomList);
+            File.WriteAllBytes(bomList, new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding.UTF8.GetBytes(
+                "# literal hash path.txt\r\nC:\\folder with spaces\\bom.txt\n")).ToArray());
+            var bomParsed = AppOptions.Parse(["--compress", "--paths-file", bomList]);
+            Check(bomParsed.Error is null && bomParsed.CommandPaths.Count == 0 && File.Exists(bomList),
+                "parse must not read or delete a UTF-8 BOM list");
+            var bomResolved = bomParsed.ResolvePathsFile();
+            Check(bomResolved.Error is null, "UTF-8 BOM path list resolves: " + bomResolved.Error);
+            Check(bomResolved.CommandPaths.SequenceEqual(["# literal hash path.txt", @"C:\folder with spaces\bom.txt"]),
+                "UTF-8 BOM is stripped; '#' is a literal path and spaces are preserved");
+            Check(!File.Exists(bomList), "successfully consumed UTF-8 BOM handoff list is deleted");
+
+            // Strict UTF-8: UTF-16/32 BOMs must be rejected rather than auto-detected.
+            var badBomCases = new (string Label, byte[] Bytes)[]
+            {
+                ("utf16le", Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes("C:\\bom.txt\n")).ToArray()),
+                ("utf16be", Encoding.BigEndianUnicode.GetPreamble().Concat(Encoding.BigEndianUnicode.GetBytes("C:\\bom.txt\n")).ToArray()),
+                ("utf32le", new UTF32Encoding(false, true).GetPreamble().Concat(new UTF32Encoding(false, false).GetBytes("C:\\bom.txt\n")).ToArray()),
+                ("utf32be", new UTF32Encoding(true, true).GetPreamble().Concat(new UTF32Encoding(true, false).GetBytes("C:\\bom.txt\n")).ToArray()),
+            };
+            foreach (var (label, bytes) in badBomCases)
+            {
+                var badBomList = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
+                File.WriteAllBytes(badBomList, bytes);
+                tracked.Add(badBomList);
+                var badBomParsed = AppOptions.Parse(["--compress", "--paths-file", badBomList]);
+                Check(badBomParsed.Error is null && File.Exists(badBomList),
+                    $"{label}: parse must not touch the BOM list");
+                var badBomResolved = badBomParsed.ResolvePathsFile();
+                Check(badBomResolved.Error is not null && badBomResolved.Error.Contains("UTF-8", StringComparison.Ordinal) &&
+                      badBomResolved.CommandPaths.Count == 0,
+                    $"{label} BOM must be rejected as non-UTF-8 instead of auto-detected");
+                Check(!File.Exists(badBomList), $"{label} invalid owned handoff list is deleted");
+            }
+
+            // 32 MiB exact size is accepted; 32 MiB + 1 is rejected and the owned list deleted.
+            var exactSizeList = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
+            tracked.Add(exactSizeList);
+            var maxLineBytes = new byte[32768];
+            Array.Fill(maxLineBytes, (byte)'a');
+            maxLineBytes[^1] = (byte)'\n';
+            using (var stream = new FileStream(exactSizeList, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                for (var i = 0; i < 1024; i++)
+                    stream.Write(maxLineBytes);
+            }
+            Equal(32L * 1024 * 1024, new FileInfo(exactSizeList).Length, "exact-size fixture is 32 MiB");
+            var exactResolved = AppOptions.Parse(["--compress", "--paths-file", exactSizeList]).ResolvePathsFile();
+            Check(exactResolved.Error is null, "32 MiB path list is accepted: " + exactResolved.Error);
+            Equal(1024, exactResolved.CommandPaths.Count, "32 MiB list yields all 1024 lines");
+            Equal(32767, exactResolved.CommandPaths[0].Length, "32 MiB list preserves full line length");
+            Check(!File.Exists(exactSizeList), "accepted 32 MiB handoff list is deleted after consumption");
+
+            var overSizeList = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
+            tracked.Add(overSizeList);
+            using (var stream = new FileStream(overSizeList, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                for (var i = 0; i < 1024; i++)
+                    stream.Write(maxLineBytes);
+                stream.WriteByte((byte)'b');
+            }
+            Equal(32L * 1024 * 1024 + 1, new FileInfo(overSizeList).Length, "oversize fixture is 32 MiB + 1");
+            var overResolved = AppOptions.Parse(["--compress", "--paths-file", overSizeList]).ResolvePathsFile();
+            Check(overResolved.Error is not null && overResolved.CommandPaths.Count == 0,
+                "32 MiB + 1 path list is rejected");
+            Check(!File.Exists(overSizeList), "oversized owned handoff list is deleted");
+
+            // App list count limit is independent of CLI combined input counting.
+            var maxEntryList = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
+            tracked.Add(maxEntryList);
+            File.WriteAllLines(maxEntryList, Enumerable.Range(0, 100_000).Select(i => "C:\\entry" + i), new UTF8Encoding(false));
+            var maxEntryResolved = AppOptions.Parse(["--compress", "--paths-file", maxEntryList]).ResolvePathsFile();
+            Check(maxEntryResolved.Error is null && maxEntryResolved.CommandPaths.Count == 100_000,
+                "exactly 100000 listed paths are accepted: " + maxEntryResolved.Error);
+            Check(!File.Exists(maxEntryList), "accepted 100000-entry handoff list is deleted");
+            var tooManyEntries = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
+            tracked.Add(tooManyEntries);
+            File.WriteAllLines(tooManyEntries, Enumerable.Range(0, 100_001).Select(i => "C:\\entry" + i), new UTF8Encoding(false));
+            var tooManyResolved = AppOptions.Parse(["--compress", "--paths-file", tooManyEntries]).ResolvePathsFile();
+            Check(tooManyResolved.Error is not null && tooManyResolved.CommandPaths.Count == 0,
+                "100001 listed paths are rejected");
+            Check(!File.Exists(tooManyEntries), "over-limit owned handoff list is deleted");
 
             // Security: only plain hz-paths-*.lst files directly in the current user's temp root
             // may be read/deleted. Anything else is rejected without touching the file.
