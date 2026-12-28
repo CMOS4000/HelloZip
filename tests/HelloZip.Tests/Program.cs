@@ -79,6 +79,7 @@ internal static class Program
         Run("FileSystem list service enumerates metadata in the background and honors cancellation", FileSystemListServiceBackgroundAndCancellation);
         Run("MainWindow discards stale directory loads and keeps the view on cancellation", MainWindowDirectoryLoadsDiscardStaleAndCanceledResults);
         Run("MainWindow keeps the open archive view when opening fails or is cancelled", MainWindowArchiveOpenFailureAndCancelKeepView);
+        Run("MainWindow archive open failures and late switch keep the last committed view", MainWindowArchiveOpenFailuresAndLateSwitchKeepCommittedState);
         Run("Archive session controller async open retries credentials at most three times", ArchiveSessionControllerAsyncOpenRetries);
         Run("MainWindow async archive open prompts for passwords on the UI thread", MainWindowAsyncOpenPromptsOnUiThread);
         Run("MainWindow More menu and shortcut help contracts", MoreMenuAndShortcutHelpContracts);
@@ -2632,6 +2633,169 @@ internal static class Program
         }
     }
 
+    private static void MainWindowArchiveOpenFailuresAndLateSwitchKeepCommittedState()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        var root = CreateTestRoot("mainwindow-open-commit");
+        try
+        {
+            var pathA = Path.Combine(root, "a.7z");
+            var pathOpenFail = Path.Combine(root, "open-fail.7z");
+            var pathEnumFail = Path.Combine(root, "enum-fail.7z");
+            var pathRecover = Path.Combine(root, "recover.7z");
+            var pathLateA = Path.Combine(root, "late-a.7z");
+            var pathLateB = Path.Combine(root, "late-b.7z");
+            var pathLateC = Path.Combine(root, "late-c.7z");
+            var sessionA = new FakeArchiveSession { FormatName = "7z", Entries = [TestEntry(0, "a.txt", size: 1)] };
+            var sessionEnumFail = new FakeArchiveSession
+            {
+                FormatName = "7z",
+                GetEntriesException = new HelloZipException("enumeration failed", ErrorSemantics.HResultFileCorrupt),
+            };
+            var sessionRecover = new FakeArchiveSession { FormatName = "zip", Entries = [TestEntry(0, "recover.txt", size: 2)] };
+            var sessionLateA = new FakeArchiveSession { FormatName = "7z", Entries = [TestEntry(0, "late-a.txt", size: 3)] };
+            var sessionLateB = new FakeArchiveSession { FormatName = "7z", Entries = [TestEntry(0, "late-b.txt", size: 4)] };
+            var sessionLateC = new FakeArchiveSession { FormatName = "zip", Entries = [TestEntry(0, "late-c.txt", size: 5)] };
+            using var startedLateB = new ManualResetEventSlim(false);
+            using var releaseLateB = new ManualResetEventSlim(false);
+            using var engine = new FakeArchiveEngine
+            {
+                OpenWithCodePageHandler = (path, _, _) =>
+                {
+                    if (PathSafety.IsSamePath(path, pathA))
+                        return sessionA;
+                    if (PathSafety.IsSamePath(path, pathOpenFail))
+                        throw new HelloZipException("open failed", ErrorSemantics.HResultFileCorrupt);
+                    if (PathSafety.IsSamePath(path, pathEnumFail))
+                        return sessionEnumFail;
+                    if (PathSafety.IsSamePath(path, pathRecover))
+                        return sessionRecover;
+                    if (PathSafety.IsSamePath(path, pathLateA))
+                        return sessionLateA;
+                    if (PathSafety.IsSamePath(path, pathLateB))
+                    {
+                        startedLateB.Set();
+                        releaseLateB.Wait(TimeSpan.FromSeconds(20));
+                        return sessionLateB;
+                    }
+                    if (PathSafety.IsSamePath(path, pathLateC))
+                        return sessionLateC;
+                    throw new InvalidOperationException("Unexpected archive path: " + path);
+                },
+            };
+            var window = new MainWindow(session, AppOptions.Parse([]), engine);
+            try
+            {
+                var errors = new List<(string Message, string Title)>();
+                window.ErrorNoticeSink = (message, title) => errors.Add((message, title));
+                var prompts = new List<(string Title, string Message)>();
+                window.PasswordPromptOverride = (title, message) => { prompts.Add((title, message)); return null; };
+                var controller = ControllerOf(window);
+
+                void AssertArchiveState(
+                    FakeArchiveSession expectedSession,
+                    string expectedPath,
+                    uint expectedCodePage,
+                    string[] expectedNames,
+                    string expectedAddress,
+                    string label)
+                {
+                    Equal(ArchiveViewMode.Archive, controller.Mode, label + ": controller mode");
+                    Equal(Path.GetFullPath(expectedPath), controller.ArchivePath, label + ": controller path");
+                    Equal(expectedCodePage, controller.ArchiveCodePage, label + ": controller code page");
+                    Check(ReferenceEquals(expectedSession, controller.Archive), label + ": controller session");
+                    Check(!expectedSession.Disposed, label + ": committed session remains live");
+                    Check(ViewNamesOf(window).SequenceEqual(expectedNames), label + ": visible view");
+                    Equal(expectedAddress, window.AddressTextBox.Text, label + ": address");
+                    Check(!IsArchiveViewLoading(window), label + ": loading state ended");
+                }
+
+                var openA = window.OpenArchiveWithPromptAsync(pathA, codePage: 936);
+                PumpUntilWithTimeout(openA, 15000, "initial archive open");
+                Check(openA.GetAwaiter().GetResult(), "archive A opens");
+                var addressA = Path.GetFullPath(pathA) + " :: /";
+                AssertArchiveState(sessionA, pathA, 936u, ["a.txt"], addressA, "initial open A");
+
+                // Open failure: no controller state is committed, and the loading state ends.
+                var openCallsBefore = engine.OpenCalls;
+                var openFail = window.OpenArchiveWithPromptAsync(pathOpenFail);
+                PumpUntilWithTimeout(openFail, 15000, "open failure");
+                Check(!openFail.GetAwaiter().GetResult(), "opening a failing archive returns false");
+                Equal(openCallsBefore + 1, engine.OpenCalls, "a non-credential open failure is not retried");
+                Equal(0, prompts.Count, "open failure does not prompt for a password");
+                Equal(1, errors.Count, "open failure reports one error");
+                Check(errors[0].Message.Contains("open failed", StringComparison.Ordinal), "open failure preserves the engine message");
+                AssertArchiveState(sessionA, pathA, 936u, ["a.txt"], addressA, "after open failure");
+
+                // Enumeration failure: the opened session is disposed and the previous archive/encoding/view stay committed.
+                var enumFail = window.OpenArchiveWithPromptAsync(pathEnumFail);
+                PumpUntilWithTimeout(enumFail, 15000, "enumeration failure");
+                Check(!enumFail.GetAwaiter().GetResult(), "enumeration failure returns false");
+                Check(sessionEnumFail.Disposed, "enumeration failure disposes the opened session");
+                Equal(2, errors.Count, "enumeration failure reports one error");
+                Check(errors[1].Message.Contains("enumeration failed", StringComparison.Ordinal), "enumeration failure preserves the engine message");
+                AssertArchiveState(sessionA, pathA, 936u, ["a.txt"], addressA, "after enumeration failure");
+
+                // The same window can open a healthy archive again after both failures.
+                var recover = window.OpenArchiveWithPromptAsync(pathRecover, codePage: 0);
+                PumpUntilWithTimeout(recover, 15000, "reopen after failures");
+                Check(recover.GetAwaiter().GetResult(), "opening a healthy archive succeeds after failures");
+                var addressRecover = Path.GetFullPath(pathRecover) + " :: /";
+                AssertArchiveState(sessionRecover, pathRecover, 0u, ["recover.txt"], addressRecover, "after reopening");
+                Check(sessionA.Disposed, "previous archive A is disposed after a successful new open");
+
+                // A -> B (late) -> C: C commits first; late B must be discarded without overwriting view, address or encoding.
+                var openLateA = window.OpenArchiveWithPromptAsync(pathLateA, codePage: 437);
+                PumpUntilWithTimeout(openLateA, 15000, "late switch A");
+                Check(openLateA.GetAwaiter().GetResult(), "late switch A opens");
+                var addressLateA = Path.GetFullPath(pathLateA) + " :: /";
+                AssertArchiveState(sessionLateA, pathLateA, 437u, ["late-a.txt"], addressLateA, "late switch A");
+                Check(sessionRecover.Disposed, "recover session is disposed after late switch A");
+
+                var openLateB = window.OpenArchiveWithPromptAsync(pathLateB, codePage: 1252);
+                try
+                {
+                    Check(startedLateB.Wait(TimeSpan.FromSeconds(5)), "late B open started");
+                    var openLateC = window.OpenArchiveWithPromptAsync(pathLateC, codePage: 932);
+                    PumpUntilWithTimeout(openLateC, 15000, "late switch C");
+                    Check(openLateC.GetAwaiter().GetResult(), "C succeeds while B is still in flight");
+                    var addressLateC = Path.GetFullPath(pathLateC) + " :: /";
+                    AssertArchiveState(sessionLateC, pathLateC, 932u, ["late-c.txt"], addressLateC, "C committed while B is late");
+                    Check(sessionLateA.Disposed, "late switch A session is disposed after C commits");
+                    var errorsBeforeLateB = errors.Count;
+
+                    releaseLateB.Set();
+                    PumpUntilWithTimeout(openLateB, 15000, "late B completion");
+                    Check(!openLateB.GetAwaiter().GetResult(), "stale B reports failure after C committed");
+                    Check(sessionLateB.Disposed, "stale B session is disposed");
+                    Equal(errorsBeforeLateB, errors.Count, "stale B does not show an error");
+                    AssertArchiveState(sessionLateC, pathLateC, 932u, ["late-c.txt"], addressLateC, "after stale B arrived late");
+                }
+                finally
+                {
+                    releaseLateB.Set();
+                    if (!openLateB.IsCompleted)
+                    {
+                        try { PumpUntilWithTimeout(openLateB, 10000, "late B cleanup"); } catch { }
+                    }
+                }
+            }
+            finally
+            {
+                releaseLateB.Set();
+                window.Close();
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
     private static void ArchiveSessionControllerAsyncOpenRetries()
     {
         var root = CreateTestRoot("archive-session-async");
@@ -2893,6 +3057,41 @@ internal static class Program
         task.GetAwaiter().GetResult();
     }
 
+    private static void PumpUntilWithTimeout(Task task, int timeoutMilliseconds, string label)
+    {
+        var deadline = Environment.TickCount64 + timeoutMilliseconds;
+        if (!task.IsCompleted)
+        {
+            var frame = new DispatcherFrame();
+            var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(10) };
+            timer.Tick += (_, _) =>
+            {
+                if (task.IsCompleted || Environment.TickCount64 >= deadline)
+                {
+                    timer.Stop();
+                    frame.Continue = false;
+                }
+            };
+            timer.Start();
+            try
+            {
+                Dispatcher.PushFrame(frame);
+            }
+            finally
+            {
+                timer.Stop();
+            }
+        }
+        if (!task.IsCompleted)
+            throw new TimeoutException($"{label} did not complete within {timeoutMilliseconds} ms");
+        task.GetAwaiter().GetResult();
+    }
+
+    private static bool IsArchiveViewLoading(MainWindow window)
+        => typeof(MainWindow)
+            .GetField("_statusTextBeforeLoading", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(window) is not null;
+
     private static string CurrentDirectoryOf(MainWindow window)
         => (string)typeof(MainWindow)
             .GetField("_currentDirectory", BindingFlags.NonPublic | BindingFlags.Instance)!
@@ -2984,7 +3183,13 @@ internal static class Program
         public bool Disposed { get; private set; }
         public Action<string, ExtractOptions?>? ExtractHandler { get; set; }
 
-        public IReadOnlyList<EntryInfo> GetEntries() => Entries;
+        public Exception? GetEntriesException { get; set; }
+        public IReadOnlyList<EntryInfo> GetEntries()
+        {
+            if (GetEntriesException is { } exception)
+                throw exception;
+            return Entries;
+        }
         public void Extract(string destinationDirectory, ExtractOptions? options = null)
             => ExtractHandler?.Invoke(destinationDirectory, options);
         public void Test(ExtractOptions? options = null) { }
