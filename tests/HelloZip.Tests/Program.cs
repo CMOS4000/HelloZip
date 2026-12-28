@@ -121,6 +121,7 @@ internal static class Program
         Run("User flow: deleting the open archive after extraction exits archive mode", UserFlowDeleteOpenArchiveAfterExtractExitsArchiveMode);
         Run("User flow: compress with a reparse point in the source keeps every source", UserFlowCompressReparseSourceKeepsSources);
         Run("User flow: partially failed individual compression keeps every source", UserFlowCompressIndividuallyPartialFailureKeepsSources);
+        Run("Accessibility: dialog initial focus, Esc cancel and input labels", AccessibilityFocusAndEscapeContracts);
         Run("Progress window pause toggle updates label, taskbar state and status", ProgressWindowPauseToggleUpdatesLabelAndState);
         Run("Progress window background toggle routes priority to the supplied target", ProgressWindowBackgroundToggleRoutesToTarget);
         Run("MainWindow progress windows are created through the engine/local factories", ProgressWindowsUseEngineOrLocalFactories);
@@ -3737,6 +3738,95 @@ internal static class Program
         => (bool)typeof(ProgressWindow).GetField("_backgroundMode", BindingFlags.NonPublic | BindingFlags.Instance)!
             .GetValue(window)!;
 
+    private static void AccessibilityFocusAndEscapeContracts()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        try
+        {
+            // OverwriteWindow: initial logical focus is the non-destructive Cancel action, not "Yes".
+            var overwrite = new OverwriteWindow(
+                null, new OverwriteContext(@"C:\tmp\sample.txt", 10, 0, 20, 0), 1);
+            try
+            {
+                Check(ReferenceEquals(
+                        overwrite.CancelButton,
+                        System.Windows.Input.FocusManager.GetFocusedElement(overwrite)),
+                    "OverwriteWindow initial focus must be the non-destructive Cancel button");
+                Check(overwrite.CancelButton.IsCancel, "OverwriteWindow Cancel remains the Esc action");
+                var overwriteCode = Read("src", "HelloZip", "Windows", "OverwriteWindow.xaml.cs");
+                Check(overwriteCode.Contains("FocusManager.SetFocusedElement(this, CancelButton)", StringComparison.Ordinal) &&
+                      overwriteCode.Contains("CancelButton.Focus()", StringComparison.Ordinal),
+                    "OverwriteWindow applies the initial focus both declaratively and on Loaded");
+            }
+            finally
+            {
+                overwrite.Close();
+            }
+
+            // ProgressWindow: Esc triggers the same graceful cancel path as Cancel_Click.
+            var progress = new ProgressWindow(null, "测试", "Esc 取消", _ => Task.CompletedTask);
+            var progressContext = AttachProgressWindowContext(progress);
+            try
+            {
+                Check(!progress.HandleKey(System.Windows.Input.Key.Enter),
+                    "ProgressWindow does not intercept keys other than Esc");
+                Check(progress.HandleKey(System.Windows.Input.Key.Escape),
+                    "ProgressWindow handles Esc");
+                Check(progressContext.Control.IsCancellationRequested,
+                    "Esc in ProgressWindow must request cancellation through the shared control");
+                Check(!progress.CancelButton.IsEnabled, "Esc disables the cancel button just like Cancel_Click");
+                Equal(LocalizationService.T("Progress.Cancelling", "正在取消…"), progress.CurrentFileText.Text,
+                    "Esc shows the canceling status line");
+                Check(Read("src", "HelloZip", "Windows", "ProgressWindow.xaml")
+                        .Contains("KeyDown=\"Window_KeyDown\"", StringComparison.Ordinal) &&
+                      Read("src", "HelloZip", "Windows", "ProgressWindow.xaml.cs")
+                        .Contains("Cancel_Click(this, new RoutedEventArgs())", StringComparison.Ordinal),
+                    "ProgressWindow wires Esc to the same cancel path as Cancel_Click");
+            }
+            finally
+            {
+                progress.Close();
+                progressContext.Control.Dispose();
+            }
+
+            // MainWindow: initial focus belongs to the file list, not the first toolbar button.
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            var main = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
+            try
+            {
+                main.TestUiMode = true;
+                Check(ReferenceEquals(
+                        main.FileList,
+                        System.Windows.Input.FocusManager.GetFocusedElement(main)),
+                    "MainWindow initial focus must be FileList");
+                var mainCode = Read("src", "HelloZip", "MainWindow.xaml.cs");
+                Check(mainCode.Contains("FocusManager.SetFocusedElement(this, FileList)", StringComparison.Ordinal) &&
+                      mainCode.Contains("FileList.Focus()", StringComparison.Ordinal),
+                    "MainWindow keeps the explicit FileList initial focus contract");
+            }
+            finally
+            {
+                main.Close();
+            }
+
+            // Input labels on the two dialogs are covered by AccessibilityLabelContracts (XAML).
+            var passwordEntry = Read("src", "HelloZip", "Windows", "PasswordEntryDialog.xaml");
+            var textInput = Read("src", "HelloZip", "Windows", "TextInputDialog.xaml");
+            Check(passwordEntry.Contains("x:Name=\"NameLabel\"", StringComparison.Ordinal) &&
+                  passwordEntry.Contains("x:Name=\"PasswordLabel\"", StringComparison.Ordinal) &&
+                  textInput.Contains("x:Name=\"LabelText\"", StringComparison.Ordinal) &&
+                  textInput.Contains("AutomationProperties.LabeledBy=\"{Binding ElementName=LabelText}\"", StringComparison.Ordinal),
+                "password and text input dialogs label their editors through AutomationProperties.LabeledBy");
+        }
+        finally
+        {
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
     private static void ProgressWindowPauseToggleUpdatesLabelAndState()
     {
         EnsureWpfApplication();
@@ -5663,6 +5753,16 @@ internal static class Program
                  })
             CheckElementHasAttribute(settings, control, "AutomationProperties.LabeledBy=", "SettingsWindow.xaml");
         CheckLabeledByTargetsExist(settings, "SettingsWindow.xaml");
+
+        var passwordEntry = Read("src", "HelloZip", "Windows", "PasswordEntryDialog.xaml");
+        foreach (var control in new[] { "NameBox", "PasswordInput", "PasswordPlain" })
+            CheckElementHasAttribute(passwordEntry, control, "AutomationProperties.LabeledBy=", "PasswordEntryDialog.xaml");
+        CheckLabeledByTargetsExist(passwordEntry, "PasswordEntryDialog.xaml");
+
+        var textInput = Read("src", "HelloZip", "Windows", "TextInputDialog.xaml");
+        foreach (var control in new[] { "InputBox", "PasswordInput" })
+            CheckElementHasAttribute(textInput, control, "AutomationProperties.LabeledBy=", "TextInputDialog.xaml");
+        CheckLabeledByTargetsExist(textInput, "TextInputDialog.xaml");
 
         var strategy = Read("src", "HelloZip", "Windows", "SmartExtractStrategyWindow.xaml");
         foreach (var control in new[] { "SingleCombo", "MultiCombo" })

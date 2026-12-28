@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shell;
 using HelloZip.Services;
@@ -412,6 +413,21 @@ public partial class ProgressWindow : Window
                 path = _lastPath;
             CurrentFileText.Text = path ?? "";
         }
+    }
+
+    private void Window_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (HandleKey(e.Key))
+            e.Handled = true;
+    }
+
+    /// <summary>Keyboard activation shared by the KeyDown handler and headless tests.</summary>
+    internal bool HandleKey(Key key)
+    {
+        if (key != Key.Escape)
+            return false;
+        Cancel_Click(this, new RoutedEventArgs());
+        return true;
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e)

@@ -400,7 +400,15 @@ public partial class MainWindow : Window, IDisposable
         if (!options.IsHeadlessCommand)
             EnsureInteractiveUiInitialized();
         _session.SettingsChanged += Session_SettingsChanged;
+        // Initial keyboard focus belongs to the file list (not the first toolbar button), so
+        // keyboard and screen-reader users land on the content and F2/Delete/Enter work directly.
+        FocusManager.SetFocusedElement(this, FileList);
         Loaded += MainWindow_Loaded;
+        Loaded += (_, _) =>
+        {
+            if (!IsKeyboardFocusWithin)
+                FileList.Focus();
+        };
         Closed += (_, _) =>
         {
             _windowClosed = true;
