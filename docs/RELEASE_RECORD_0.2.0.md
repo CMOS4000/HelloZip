@@ -18,10 +18,10 @@
 - **编译**：原生 Engine + ShellExtension（MSVC `/analyze`）与 9 个托管项目 Release x64 干净重建 0 Warning / 0 Error。
 - **自动化测试**：5 个测试 runner 全绿——Engine 168 / Core 62 / App 101 / CLI 27 / ShellExtension 9，共 **367 passed / 0 failed**；Pressure/Stress 套件 **8/8 通过，0 残留**。
 - **打包与可复现核验**：`tools\Package-HelloZip.ps1 -Clean` 生成 `artifacts\package\` 全部 `0.2.0` 资产；DLL 扫描无本机用户目录或仓库绝对 PDB 路径；跨路径/重复干净构建哈希核对通过。工具链版本、哈希与核验结果详见 `night_reports/v0.2.0_packaging_and_repro.md`。
-- **人工 VM 验收**：按 `night_reports/v0.2.0_vm_checklist.md` 在干净 Windows 10/11 x64 VM 上逐项执行并记录，覆盖无 .NET 10 环境普通版 Setup 纯英文条件页、自包含版直接安装、`v0.1.4 → v0.2.0` 升级覆盖与卸载清洁度。
+- **人工 VM 验收（未执行）**：本次发布跳过无 .NET 10 干净 VM 实机验收（`night_reports/v0.2.0_vm_checklist.md` 中无 .NET 10 环境普通版 Setup 纯英文条件页、自包含版直接安装、`v0.1.4 → v0.2.0` 升级覆盖与卸载清洁度等实机项均未执行，不得标记为 PASS）；缺失 .NET 10 条件页英文文案已通过 `installer/Bundle.wxs` 静态复核（`bal:Condition Message` 为英文，与 en-us Burn BA 主题一致）。
 
 ## 3. 剩余人工项与发布说明
 
 - 本记录对应 `dev/v0.2.0` 上的 RC 验收；正式发布前需按 `docs\RELEASING.md` 在最终干净提交与 `v0.2.0` 标签上重建产物并复核 `SHA256SUMS.txt`。
 - 发布采用未签名路线（`SIGNING.txt` 标注 `UNSIGNED`）；受信任证书签名流程仍需维护者在发布前用真实证书复核。
-- 干净 VM 人工验收结果以执行后的 `night_reports/v0.2.0_vm_checklist.md` 勾选记录为准。
+- 本次发版明确跳过干净 VM 人工验收；后续如补做，以 `night_reports/v0.2.0_vm_checklist.md` 的实际勾选与截图记录为准，未执行前保持未验证状态。
