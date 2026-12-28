@@ -325,6 +325,10 @@ function Assert-ChecksumSummary {
 
 function Invoke-CleanupIfNeeded {
     if ($KeepInstalled) { return }
+    # Only clean up an installation this run itself confirmed installing. A pre-existing
+    # installation refused by preflight, or any state whose ownership is unclear (for
+    # example after a failed install attempt), must never be uninstalled here.
+    if (-not $script:Installed) { return }
     if (-not (Test-IsInstalled)) { return }
     Write-Host '  cleanup: attempting MSI/Burn uninstall to leave the machine clean' -ForegroundColor Yellow
     foreach ($candidateMsi in @($msiPath, $selfMsiPath)) {
@@ -341,6 +345,7 @@ function Invoke-CleanupIfNeeded {
     }
 }
 
+function Invoke-InstallFlow {
 $exitCode = 0
 try {
     $requiredArtifacts = @($msiPath, $setupPath, $manifestPath, $sumsPath)
@@ -407,7 +412,7 @@ try {
 
     Write-Step 'MSI silent uninstall'
     Invoke-MsiUninstall -MsiPath $msiPath
-    $script:Installed = $false
+    $script:Installed = Test-IsInstalled
     Assert-UninstalledState -Label 'MSI uninstall'
 
     if (-not $SkipBurn) {
@@ -421,7 +426,7 @@ try {
 
         Write-Step 'Burn Setup EXE silent uninstall'
         Invoke-BurnUninstall -SetupPath $setupPath -MsiPath $msiPath -Label 'Burn uninstall'
-        $script:Installed = $false
+        $script:Installed = Test-IsInstalled
         Assert-UninstalledState -Label 'Burn uninstall'
     } else {
         Write-Host '  Burn install/uninstall skipped (-SkipBurn).'
@@ -439,7 +444,7 @@ try {
 
         Write-Step 'Self-contained MSI silent uninstall'
         Invoke-MsiUninstall -MsiPath $selfMsiPath
-        $script:Installed = $false
+        $script:Installed = Test-IsInstalled
         Assert-UninstalledState -Label 'self-contained MSI uninstall'
 
         if (-not $SkipBurn) {
@@ -453,7 +458,7 @@ try {
 
             Write-Step 'Self-contained Burn Setup EXE silent uninstall'
             Invoke-BurnUninstall -SetupPath $selfSetupPath -MsiPath $selfMsiPath -Label 'self-contained Burn uninstall'
-            $script:Installed = $false
+            $script:Installed = Test-IsInstalled
             Assert-UninstalledState -Label 'self-contained Burn uninstall'
         } else {
             Write-Host '  Self-contained Burn install/uninstall skipped (-SkipBurn).'
@@ -482,4 +487,8 @@ if ($script:Failures.Count -eq 0) {
     }
     $exitCode = 1
 }
-exit $exitCode
+return $exitCode
+}
+
+if ($MyInvocation.InvocationName -eq '.') { return }
+exit (Invoke-InstallFlow)

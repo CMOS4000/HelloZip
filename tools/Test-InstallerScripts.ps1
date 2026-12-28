@@ -187,6 +187,9 @@ Assert-True ($installFlow.Contains('Assert-True $false "$Label FAILED: $problem;
 Assert-True ($installFlow.Contains('cleanup cannot turn this failure into a pass')) 'msiexec /x fallback must be documented as cleanup only, never as a substitute for Burn success.'
 Assert-True ($installFlow -notmatch 'falling back to msiexec /x') 'Burn uninstall must not silently degrade to msiexec /x and still report PASS.'
 Assert-True ($installFlow -match 'refuses to modify an existing installation') 'Existing-install preflight refusal must be preserved.'
+Assert-True ($installFlow.Contains('if (-not $script:Installed) { return }')) 'Exit cleanup must never uninstall installation state not confirmed by this run.'
+Assert-True ($installFlow.Contains("if (`$MyInvocation.InvocationName -eq '.') { return }")) 'Test-InstallFlow.ps1 must be dot-sourceable for offline tests without running a real install flow.'
+Assert-True (Test-Path -LiteralPath (Join-Path $here 'Test-InstallFlowOffline.ps1') -PathType Leaf) 'Missing offline safety test for Test-InstallFlow.ps1.'
 Assert-True ($verify -notmatch 'Test-InstallFlow\.ps1') 'Verify must not run Test-InstallFlow.ps1 in the default gate.'
 
 Assert-True ($verify -match '--data-dir') 'Verify must pass an explicit isolated --data-dir to the WPF self-test.'
