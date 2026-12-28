@@ -708,9 +708,10 @@ public partial class MainWindow
         var deleteFailures = new List<string>();
         var deleteToRecycleBin = _session.Settings.DeleteSourceToRecycleBin;
         // Source deletion belongs to a run the user let finish. Cancellation ("Cancel" in the
-        // progress window, or closing it while work is running) or a failed run must never
-        // destroy the sources of items that happened to complete first.
-        var deleteSources = dialog.Succeeded && !dialog.WasCancelled;
+        // progress window, or closing it while work is running) or a failed run (any per-item
+        // error, even though the loop itself returned normally) must never destroy the sources
+        // of items that happened to complete first (H1-P1-1).
+        var deleteSources = dialog.Succeeded && !dialog.WasCancelled && errors.Count == 0;
         if (request.DeleteAfterToRecycleBin && deleteSources)
         {
             foreach (var (src, dst) in succeeded)
@@ -754,6 +755,13 @@ public partial class MainWindow
                     "Cmd.EachDeleteFailedHeader",
                     "\n\n以下源文件/文件夹未能删除（仍保留在磁盘上）：\n{0}",
                     string.Join("\n", deleteFailures)));
+            }
+            if (request.DeleteAfterToRecycleBin && errors.Count > 0)
+            {
+                summary.Append(LocalizationService.F(
+                    "Cmd.EachDeleteSkippedErrors",
+                    "\n\n由于本次分别压缩有 {0} 项失败，已跳过删除所有源文件（源文件均保留）。",
+                    errors.Count));
             }
             if (errors.Count > 0 || deleteFailures.Count > 0)
                 MessageDialog.Error(DialogOwner, summary.ToString(), LocalizationService.T("Cmd.EachTitle", "分别压缩"));

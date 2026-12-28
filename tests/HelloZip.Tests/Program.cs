@@ -120,6 +120,7 @@ internal static class Program
         Run("User flow: case-only rename of a file and a directory", UserFlowCaseOnlyRenameFileAndDirectory);
         Run("User flow: deleting the open archive after extraction exits archive mode", UserFlowDeleteOpenArchiveAfterExtractExitsArchiveMode);
         Run("User flow: compress with a reparse point in the source keeps every source", UserFlowCompressReparseSourceKeepsSources);
+        Run("User flow: partially failed individual compression keeps every source", UserFlowCompressIndividuallyPartialFailureKeepsSources);
         Run("Progress window pause toggle updates label, taskbar state and status", ProgressWindowPauseToggleUpdatesLabelAndState);
         Run("Progress window background toggle routes priority to the supplied target", ProgressWindowBackgroundToggleRoutesToTarget);
         Run("MainWindow progress windows are created through the engine/local factories", ProgressWindowsUseEngineOrLocalFactories);
@@ -3621,6 +3622,81 @@ internal static class Program
             Check(File.Exists(Path.Combine(outside, "target.txt")), "the junction target content must remain intact");
             Equal(2, Directory.GetFileSystemEntries(sourceDir).Length,
                 "the source directory itself must remain untouched");
+        }
+        finally
+        {
+            window.Close();
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            RemoveJunction(junction);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void UserFlowCompressIndividuallyPartialFailureKeepsSources()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        ProgressWindow.RunWorkHeadlessForTests = true;
+        var errors = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (_, _) => { };
+        MessageDialog.ConfirmSink = (_, _) => false;
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        session.Settings.DeleteSourceToRecycleBin = false; // permanent delete would destroy sources if the gate failed
+        session.Settings.SuppressCompressCompletePrompt = true;
+        var root = CreateTestRoot("flow-each-partial");
+        var outside = Path.Combine(root, "outside-target");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "target.txt"), "outside sentinel", new UTF8Encoding(false));
+        var goodDir = Path.Combine(root, "good-source");
+        Directory.CreateDirectory(goodDir);
+        File.WriteAllText(Path.Combine(goodDir, "good.txt"), "good payload", new UTF8Encoding(false));
+        var badDir = Path.Combine(root, "bad-source");
+        Directory.CreateDirectory(badDir);
+        File.WriteAllText(Path.Combine(badDir, "bad.txt"), "bad payload", new UTF8Encoding(false));
+        var junction = Path.Combine(badDir, "junction-link");
+        var junctionReady = TryCreateJunction(junction, outside);
+        var outDir = Path.Combine(root, "out");
+        Directory.CreateDirectory(outDir);
+        using var engine = ArchiveEngineFactory.CreateDefault();
+        var window = new MainWindow(session, AppOptions.Parse([]), engine);
+        try
+        {
+            Check(junctionReady, "the junction fixture must be created");
+            window.TestUiMode = true;
+            window.CompletionDialogOverride = _ => false;
+            var request = new CreateArchiveRequest(
+                [goodDir, badDir], Path.Combine(root, "unused.zip"), "zip", ZipOptions(), null, false, false,
+                DeleteAfterToRecycleBin: true, CompressIndividually: true, OutputDirectory: outDir);
+            var create = window.ExecuteCreateAsync(request);
+            PumpUntil(create);
+
+            // The first item succeeds while the second fails; the run's normal completion must
+            // still block source deletion for EVERY item (errors.Count > 0).
+            Check(File.Exists(Path.Combine(outDir, "good-source.zip")),
+                "the good item must still produce its own archive");
+            Equal(1, errors.Count, "the partially failed run reports its summary once");
+            Equal(LocalizationService.T("Cmd.EachTitle", "分别压缩"), errors[0].Title,
+                "individual compression summary title");
+            Check(errors[0].Message.Contains("good-so", StringComparison.OrdinalIgnoreCase) == false,
+                "the successful item is not listed as an error: " + errors[0].Message);
+            Check(errors[0].Message.Contains("bad-source", StringComparison.OrdinalIgnoreCase) ||
+                  errors[0].Message.Contains("重解析点", StringComparison.Ordinal) ||
+                  errors[0].Message.Contains("reparse point", StringComparison.OrdinalIgnoreCase),
+                "the failed item is reported: " + errors[0].Message);
+            Check(errors[0].Message.Contains(LocalizationService.F(
+                    "Cmd.EachDeleteSkippedErrors",
+                    "\n\n由于本次分别压缩有 {0} 项失败，已跳过删除所有源文件（源文件均保留）。", 1)),
+                "the summary explains why source deletion was skipped: " + errors[0].Message);
+            Check(File.Exists(Path.Combine(goodDir, "good.txt")),
+                "H1-P1-1: a partial failure must never delete sources of items that succeeded first");
+            Check(Directory.Exists(goodDir), "the successful item's source directory must be kept");
+            Check(File.Exists(Path.Combine(badDir, "bad.txt")), "the failed item's source must be kept");
+            Check(Directory.Exists(junction) && (File.GetAttributes(junction) & FileAttributes.ReparsePoint) != 0,
+                "the junction in the failed item must be kept");
+            Check(File.Exists(Path.Combine(outside, "target.txt")), "the junction target content must be kept");
         }
         finally
         {

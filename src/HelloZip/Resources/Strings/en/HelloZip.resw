@@ -218,6 +218,9 @@ The following sources were not deleted (deleting would remove the new archive or
 The following source items could not be deleted (they remain on disk):
 {0}</value></data>
 <data name="Cmd.EachDeleteFailedItem" xml:space="preserve"><value>{0} ({1})</value></data>
+<data name="Cmd.EachDeleteSkippedErrors" xml:space="preserve"><value>
+
+Because {0} item(s) failed in this run, source deletion was skipped and all source files were kept.</value></data>
 
   <data name="Cmd.ExtractSelectFirst" xml:space="preserve"><value>Open an archive or select an archive file to extract.</value></data>
   <data name="Cmd.ExtractSingleOnly" xml:space="preserve"><value>Only one archive can be extracted at a time. Select a single archive, or open the archive first.</value></data>

@@ -218,6 +218,9 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
 以下源文件/文件夹未能删除（仍保留在磁盘上）：
 {0}</value></data>
 <data name="Cmd.EachDeleteFailedItem" xml:space="preserve"><value>{0}（{1}）</value></data>
+<data name="Cmd.EachDeleteSkippedErrors" xml:space="preserve"><value>
+
+由于本次分别压缩有 {0} 项失败，已跳过删除所有源文件（源文件均保留）。</value></data>
 
   <data name="Cmd.ExtractSelectFirst" xml:space="preserve"><value>请先打开一个压缩包，或选择要解压的压缩包文件。</value></data>
   <data name="Cmd.ExtractSingleOnly" xml:space="preserve"><value>一次仅支持解压一个压缩包。请只选择一个压缩包，或先打开压缩包后再操作。</value></data>
