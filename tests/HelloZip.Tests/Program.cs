@@ -4630,6 +4630,11 @@ internal static class Program
                 "G8 drag-out and tool materialization inherit the session code page");
             Check(commands.Contains("OpenArchiveWithPromptAsync(request.OutputArchivePath, reopenPassword, promptOnFailure: false, codePage: _sessionController.ArchiveCodePage)", StringComparison.Ordinal),
                 "G8 rewrite reopen preserves the session code page when allowed");
+            var menuTheme = File.ReadAllText(Path.Combine(repo, "src", "HelloZip", "Themes", "Theme.xaml"));
+            Check(menuTheme.Contains("x:Name=\"PART_Popup\"", StringComparison.Ordinal) &&
+                  menuTheme.Contains("IsSubmenuOpen", StringComparison.Ordinal) &&
+                  menuTheme.Contains("TargetName=\"SubmenuArrow\"", StringComparison.Ordinal),
+                "G8 MenuItem template keeps the submenu popup so Reopen with Encoding is reachable");
         }
         finally
         {
