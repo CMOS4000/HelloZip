@@ -1845,6 +1845,24 @@ public:
                     ::CloseHandle(replacedTargetHandle);
                     replacedTargetHandle = INVALID_HANDLE_VALUE;
                 }
+                // The temp file was armed delete-on-close at creation so a killed process
+                // leaves no hz-ext-*.tmp behind. Clear the disposition right before the
+                // handle-relative rename; a failed rename is re-armed by DiscardCurrentTemp.
+                const HRESULT prepareHr = ClearDeleteOnClose(fileHandle);
+                if (FAILED(prepareHr)) {
+                    DiscardCurrentTemp();
+                    RecordFailure(
+                        prepareHr,
+                        L"Could not prepare temporary output for publishing (" +
+                            FormatHResult(prepareHr) + L")",
+                        display);
+                    ResetCurrentItem();
+                    if (replacedTargetHandle != INVALID_HANDLE_VALUE) {
+                        ClearReplacedTargetPin(replacedTargetHandle);
+                        ::CloseHandle(replacedTargetHandle);
+                    }
+                    return S_OK;
+                }
                 HRESULT renameHr = RenameOutFileStreamHandle(
                     fileHandle, parentHandle, leaf, replaceAuthorized, /*flushData=*/false);
                 if (FAILED(renameHr) && replaceAuthorized &&

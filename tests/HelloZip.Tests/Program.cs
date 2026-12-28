@@ -3971,7 +3971,7 @@ internal static class Program
         {
             using var engine = (HelloZip.Core.Worker.WorkerEngine)ArchiveEngineFactory.CreateDefault();
             var input = Path.Combine(root, "crash-payload.bin");
-            var bytes = new byte[16 * 1024 * 1024];
+            var bytes = new byte[64 * 1024 * 1024];
             new Random(20261228).NextBytes(bytes);
             File.WriteAllBytes(input, bytes);
             var archive = Path.Combine(root, "crash-session.zip");
@@ -3990,10 +3990,47 @@ internal static class Program
             var session = controller.Archive!;
             var destination = Path.Combine(root, "crash-out");
             using var control = new ArchiveControl();
-            control.Pause();
+
+            // Kill the worker while an hz-ext-*.tmp staging file is actively open: the temp file
+            // is armed delete-on-close at creation, so only the kernel closing the dead worker's
+            // handle removes it (a normal error path never runs after a hard kill).
+            var stagedTemp = (string?)null;
+            using var tempSeen = new ManualResetEventSlim(false);
+            using var tempWatcher = new FileSystemWatcher(root, "hz-ext-*.tmp")
+            {
+                IncludeSubdirectories = true,
+                NotifyFilter = NotifyFilters.FileName,
+                EnableRaisingEvents = true,
+            };
+            tempWatcher.Created += (_, e) =>
+            {
+                if (Path.GetFileName(e.FullPath).StartsWith("hz-ext-", StringComparison.OrdinalIgnoreCase))
+                {
+                    Interlocked.CompareExchange(ref stagedTemp, e.FullPath, null);
+                    tempSeen.Set();
+                }
+            };
             var extractTask = Task.Run(() => session.Extract(destination, new ExtractOptions { Control = control }));
-            Thread.Sleep(250);
-            Check(!extractTask.IsCompleted, "paused worker extraction should still be in flight before the kill");
+            var tempDeadline = DateTime.UtcNow.AddSeconds(15);
+            while (!tempSeen.IsSet && !extractTask.IsCompleted && DateTime.UtcNow < tempDeadline)
+            {
+                if (Directory.Exists(destination))
+                {
+                    var found = Directory.EnumerateFiles(destination, "hz-ext-*.tmp").FirstOrDefault();
+                    if (found is not null)
+                    {
+                        Interlocked.CompareExchange(ref stagedTemp, found, null);
+                        tempSeen.Set();
+                        break;
+                    }
+                }
+                Thread.Sleep(1);
+            }
+            var observedTemp = stagedTemp;
+            Check(observedTemp is not null && File.Exists(observedTemp),
+                "worker extraction should create a live hz-ext-*.tmp staging file before the kill");
+            Check(!extractTask.IsCompleted,
+                "worker extraction should still be running while hz-ext-*.tmp exists");
             using (var process = Process.GetProcessById(originalPid))
             {
                 process.Kill();
@@ -4009,7 +4046,11 @@ internal static class Program
                   crash.Message.Contains("异常退出", StringComparison.Ordinal) ||
                   crash.Message.Contains("worker", StringComparison.OrdinalIgnoreCase),
                 "crash error should explicitly identify the worker failure: " + crash.Message);
-            control.Resume();
+            var tempDeleteDeadline = DateTime.UtcNow.AddSeconds(3);
+            while (DateTime.UtcNow < tempDeleteDeadline && observedTemp is not null && File.Exists(observedTemp))
+                Thread.Sleep(20);
+            Check(observedTemp is not null && !File.Exists(observedTemp),
+                "kernel delete-on-close must remove the killed worker's hz-ext-*.tmp");
 
             // The old session belongs to the dead worker generation: its next operation reports an
             // explicit stale-session error instead of hanging or using cached entries as if valid.

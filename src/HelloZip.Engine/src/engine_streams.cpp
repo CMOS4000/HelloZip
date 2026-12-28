@@ -772,7 +772,12 @@ HRESULT CreateTransactionalOutFileStreamRelative(
     HANDLE parentDirectory, const std::wstring& leafName,
     hz::IOutStream** outStream, HANDLE* outHandle)
 {
-    return CreateOutFileStreamRelative(parentDirectory, leafName, false, outStream, outHandle);
+    // Arm delete-on-close through the normal delete disposition at creation: a killed worker
+    // closes the handle and the kernel removes the staging file (hz-ext-*.tmp). The commit path
+    // clears the disposition with ClearDeleteOnClose right before the handle-relative rename;
+    // a failed rename re-arms DeleteFileByHandle via DiscardCurrentTemp.
+    return CreateOutFileStreamRelative(
+        parentDirectory, leafName, false, outStream, outHandle, /*deleteOnClose=*/true);
 }
 
 long OpenLockFileRelative(
