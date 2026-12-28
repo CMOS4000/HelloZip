@@ -121,6 +121,7 @@ internal static class Program
         Run("Diagnostics report from session redacts and pins backends", DiagnosticsReportFromSession);
         Run("User flow: open archive, extract conflicts, completion dialog deletes archive", UserFlowOpenExtractConflictsAndCompleteDialog);
         Run("MainWindow ExecuteSafeAsync create/extract errors, cancel and retry restore controls and release temp sessions", MainWindowExecuteSafeCreateExtractErrorCancelRetry);
+        Run("MainWindow individual compression partial success keeps actual outputs and session semantics (S08)", MainWindowIndividualPartialSuccessKeepsActualOutputsAndSessionSemantics);
         Run("User flow: startup --open A then forwarded --open B (including during a headless command)", UserFlowStartupOpenAndForwardedOpen);
         Run("User flow: overwriting the open archive reopens it (single and individual)", UserFlowOverwriteOpenArchiveReopens);
         Run("Overwriting the open archive clears stale custom encoding only on success", RewriteOpenArchiveEncodingRecovery);
@@ -3934,6 +3935,172 @@ internal static class Program
             Equal(openCallsBeforeOtherEach, engine.OpenCalls, "individual compression to another folder does not reopen the current archive");
             Equal(936u, controller.ArchiveCodePage, "individual compression to another folder keeps the session code page");
             Check(PathSafety.IsSamePath(eachArchive, controller.ArchivePath), "individual compression to another folder keeps the open archive path");
+        }
+        finally
+        {
+            window.Close();
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void MainWindowIndividualPartialSuccessKeepsActualOutputsAndSessionSemantics()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        ProgressWindow.RunWorkHeadlessForTests = true;
+        var errors = new List<(string Message, string Title)>();
+        var infos = new List<(string Message, string Title)>();
+        var confirmations = 0;
+        var completions = 0;
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (message, title) => infos.Add((message, title));
+        MessageDialog.ConfirmSink = (_, _) =>
+        {
+            confirmations++;
+            return true;
+        };
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        session.Settings.DeleteSourceToRecycleBin = false; // permanent delete is safe only in the isolated test root
+        session.Settings.SuppressCompressCompletePrompt = false;
+        var root = CreateTestRoot("each-partial-open");
+        using var engine = new FakeArchiveEngine
+        {
+            OpenHandler = (_, _) => new FakeArchiveSession
+            {
+                FormatName = "zip",
+                Entries = [new EntryInfo(0, "entry.txt", false, false, 16, 1, true, 5, 5, 133000000000000000)],
+            },
+        };
+        var window = new MainWindow(session, AppOptions.Parse([]), engine)
+        {
+            TestUiMode = true,
+        };
+        try
+        {
+            window.CompletionDialogOverride = _ =>
+            {
+                completions++;
+                return false;
+            };
+            var controller = ControllerOf(window);
+
+            void OpenCustom(string archivePath, string oldContent)
+            {
+                File.WriteAllText(archivePath, oldContent, new UTF8Encoding(false));
+                var open = window.OpenArchiveWithPromptAsync(
+                    archivePath, null, promptOnFailure: false, preservePrefix: false,
+                    suppressHistoryRecord: true, codePage: 936);
+                PumpUntilWithTimeout(open, 15000, "open custom archive");
+                Check(open.GetAwaiter().GetResult(), "custom-encoding archive opens: " + archivePath);
+                Equal(936u, engine.CodePagesSeen.Last(), "initial open forwards codePage=936");
+                Equal(936u, controller.ArchiveCodePage, "initial open stores codePage=936");
+            }
+
+            void RunCreate(CreateArchiveRequest request)
+            {
+                var task = window.ExecuteCreateAsync(request);
+                PumpUntilWithTimeout(task, 15000, "individual create");
+                task.GetAwaiter().GetResult();
+            }
+
+            // ---- Case A: the currently open archive succeeds, another item fails.
+            var currentArchive = Path.Combine(root, "current.zip");
+            var currentSource = Path.Combine(root, "current.txt");
+            var otherFailArchive = Path.Combine(root, "other-fail.zip");
+            var otherFailSource = Path.Combine(root, "other-fail.txt");
+            File.WriteAllText(currentSource, "current source payload", new UTF8Encoding(false));
+            File.WriteAllText(otherFailSource, "other source payload", new UTF8Encoding(false));
+            OpenCustom(currentArchive, "old current archive bytes");
+            engine.CreateHandler = (_, output, _) =>
+            {
+                if (PathSafety.IsSamePath(output, currentArchive))
+                    File.WriteAllText(output, "rewritten current archive", new UTF8Encoding(false));
+                else if (PathSafety.IsSamePath(output, otherFailArchive))
+                    throw new IOException("simulated other item failure");
+                else
+                    throw new InvalidOperationException("unexpected individual output: " + output);
+            };
+            var confirmationsBeforeA = confirmations;
+            var errorsBeforeA = errors.Count;
+            RunCreate(new CreateArchiveRequest(
+                [currentSource, otherFailSource], Path.Combine(root, "unused-a.zip"), "zip", ZipOptions(), null, false, false,
+                DeleteAfterToRecycleBin: true, CompressIndividually: true, OutputDirectory: root));
+
+            Equal("rewritten current archive", File.ReadAllText(currentArchive), "case A: current archive is actually overwritten");
+            Check(!File.Exists(otherFailArchive), "case A: failed other item produces no archive");
+            Equal(1, confirmations - confirmationsBeforeA, "case A: overwrite confirmation asked once");
+            Equal(1, errors.Count - errorsBeforeA, "case A: partial failure summary shown once");
+            Equal(0, completions, "case A: no completion dialog on partial failure");
+            Equal(0, infos.Count, "case A: no informational summary on partial failure");
+            var summaryA = errors[^1].Message;
+            Equal(LocalizationService.T("Cmd.EachTitle", "分别压缩"), errors[^1].Title, "case A: summary title");
+            Check(summaryA.Contains("1/2", StringComparison.Ordinal), "case A: summary counts one of two outputs: " + summaryA);
+            Check(summaryA.Contains("other-fail.txt", StringComparison.Ordinal), "case A: failed other item is reported: " + summaryA);
+            Check(!summaryA.Contains("current.txt", StringComparison.Ordinal), "case A: successful current item is not reported as failed: " + summaryA);
+            Check(summaryA.Contains(LocalizationService.F(
+                    "Cmd.EachDeleteSkippedErrors",
+                    "\n\n由于本次分别压缩有 {0} 项失败，已跳过删除所有源文件（源文件均保留）。", 1)),
+                "case A: delete decision skips all sources on partial failure: " + summaryA);
+            Check(File.Exists(currentSource) && File.Exists(otherFailSource), "case A: no source deletion executed");
+            Equal(0u, engine.CodePagesSeen.Last(), "case A: successful current overwrite reopens with automatic codePage=0");
+            Equal(0u, controller.ArchiveCodePage, "case A: successful current overwrite clears session encoding lock");
+            Check(PathSafety.IsSamePath(currentArchive, controller.ArchivePath), "case A: reopened path is the current archive");
+            Check(controller.Archive is FakeArchiveSession { Disposed: false }, "case A: reopened archive session is live");
+
+            // ---- Case B: another item succeeds, the currently open archive fails.
+            var currentFailArchive = Path.Combine(root, "current-fail.zip");
+            var currentFailSource = Path.Combine(root, "current-fail.txt");
+            var otherOkArchive = Path.Combine(root, "other-ok.zip");
+            var otherOkSource = Path.Combine(root, "other-ok.txt");
+            File.WriteAllText(currentFailSource, "current fail source", new UTF8Encoding(false));
+            File.WriteAllText(otherOkSource, "other ok source", new UTF8Encoding(false));
+            OpenCustom(currentFailArchive, "old current fail archive bytes");
+            var oldCurrentFailBytes = File.ReadAllBytes(currentFailArchive);
+            engine.CreateHandler = (_, output, _) =>
+            {
+                if (PathSafety.IsSamePath(output, currentFailArchive))
+                    throw new IOException("simulated current archive failure");
+                else if (PathSafety.IsSamePath(output, otherOkArchive))
+                    File.WriteAllText(output, "new other archive", new UTF8Encoding(false));
+                else
+                    throw new InvalidOperationException("unexpected individual output: " + output);
+            };
+            var confirmationsBeforeB = confirmations;
+            var errorsBeforeB = errors.Count;
+            var infosBeforeB = infos.Count;
+            var codePagesBeforeB = engine.CodePagesSeen.Count;
+            RunCreate(new CreateArchiveRequest(
+                [currentFailSource, otherOkSource], Path.Combine(root, "unused-b.zip"), "zip", ZipOptions(), "attempted-secret", false, false,
+                DeleteAfterToRecycleBin: true, CompressIndividually: true, OutputDirectory: root));
+
+            Check(File.ReadAllBytes(currentFailArchive).SequenceEqual(oldCurrentFailBytes),
+                "case B: failed current archive bytes remain unchanged");
+            Equal("new other archive", File.ReadAllText(otherOkArchive), "case B: successful other item archive is actually written");
+            Equal(1, confirmations - confirmationsBeforeB, "case B: overwrite confirmation asked once");
+            Equal(1, errors.Count - errorsBeforeB, "case B: partial failure summary shown once");
+            Equal(0, completions, "case B: no completion dialog on partial failure");
+            Equal(infosBeforeB, infos.Count, "case B: no informational summary on partial failure");
+            var summaryB = errors[^1].Message;
+            Equal(LocalizationService.T("Cmd.EachTitle", "分别压缩"), errors[^1].Title, "case B: summary title");
+            Check(summaryB.Contains("1/2", StringComparison.Ordinal), "case B: summary counts one of two outputs: " + summaryB);
+            Check(summaryB.Contains("current-fail.txt", StringComparison.Ordinal), "case B: failed current item is reported: " + summaryB);
+            Check(!summaryB.Contains("other-ok.txt", StringComparison.Ordinal), "case B: successful other item is not reported as failed: " + summaryB);
+            Check(summaryB.Contains(LocalizationService.F(
+                    "Cmd.EachDeleteSkippedErrors",
+                    "\n\n由于本次分别压缩有 {0} 项失败，已跳过删除所有源文件（源文件均保留）。", 1)),
+                "case B: delete decision skips all sources on partial failure: " + summaryB);
+            Check(File.Exists(currentFailSource) && File.Exists(otherOkSource), "case B: no source deletion executed");
+            Check(engine.CodePagesSeen.Count > codePagesBeforeB, "case B: failed current overwrite reopens the original archive");
+            Equal(936u, engine.CodePagesSeen.Last(), "case B: failed current overwrite keeps codePage=936");
+            Equal(936u, controller.ArchiveCodePage, "case B: failed current overwrite preserves original session encoding");
+            Check(PathSafety.IsSamePath(currentFailArchive, controller.ArchivePath), "case B: reopened path is the original current archive");
+            Check(controller.Archive is FakeArchiveSession { Disposed: false }, "case B: original archive session is restored live");
+            Check(engine.PasswordsSeen.Last() is null, "case B: attempted password is not reused after failed current overwrite");
+            Equal(string.Empty, controller.ArchivePassword, "case B: failed current overwrite does not cache attempted password");
+            Equal(0, infos.Count, "no informational summary was shown in either partial-failure run");
         }
         finally
         {
