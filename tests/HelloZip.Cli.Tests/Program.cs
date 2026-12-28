@@ -65,6 +65,9 @@ internal static partial class Program
             ("mutation password sources and exit codes for d/rn", MutationPasswordSourcesAndExitCodes),
             ("SFX containers: list/test/extract and read-only mutation exit codes", SfxCliReadbackAndReadOnlyBoundaries),
             ("trailing-space extended source path never archives a sibling (S1)", TrailingSpaceSourcePathExactMatch),
+            ("Ctrl+C cancels --password-stdin wait and read-only commands with exit 3", CancellationReadOnlyAndStdinWait),
+            ("positional and rename path syntax errors exit 2; engine conflicts exit 1", PositionalAndRenamePathExitCodes),
+            ("top-level -v --lang and pre-password validation ordering", LanguageAndPrePasswordValidation),
         };
 
         // Stress tests are marked [Trait("Category", "Stress")] and are opt-in through
@@ -431,6 +434,7 @@ internal static partial class Program
             ("d empty index token", RunCli("d", archive, "", "-p", right)),
             ("d missing index", RunCli("d", archive, "-p", right)),
             ("rn empty target", RunCli("rn", archive, "0", "", "-p", right)),
+            ("rn traversal target (syntax)", RunCli("rn", archive, "0", "../escape.txt", "-p", right)),
             ("d empty stdin line", RunCliWithInput("\n", null, null, "d", archive, "0", "--password-stdin")),
             ("d closed stdin", RunCliWithInput("", null, null, "d", archive, "0", "--password-stdin")),
             ("rn empty stdin line", RunCliWithInput("\n", null, null, "rn", archive, "0", "x.txt", "--password-stdin")),
@@ -461,14 +465,13 @@ internal static partial class Program
         }
         Equal(guardedHash, Sha256File(archive), "credential failures must leave the archive unchanged");
 
-        // Operation failures (exit 1): out-of-range index, missing archive, invalid rename path.
+        // Operation failures (exit 1): out-of-range index, missing archive.
         var operationCases = new (string Description, CliResult Result)[]
         {
             ("d out-of-range index", RunCli("d", archive, "9999", "-p", right)),
             ("rn out-of-range index", RunCli("rn", archive, "9999", "x.txt", "-p", right)),
             ("d missing archive", RunCli("d", Path.Combine(dir, "missing-delete.7z"), "0")),
             ("rn missing archive", RunCli("rn", Path.Combine(dir, "missing-rename.7z"), "0", "x.txt")),
-            ("rn traversal target", RunCli("rn", archive, badIndex.ToString(), "../escape.txt", "-p", right)),
         };
         foreach (var (description, result) in operationCases)
             Equal(1, result.ExitCode, $"{description} must exit 1\n" + result.Both);
@@ -596,6 +599,41 @@ internal static partial class Program
 
     private static CliResult RunCliWithInput(string? standardInput, string? workingDirectory, IDictionary<string, string>? environment, params string[] args)
         => RunCliWithRawInput(standardInput is null ? null : Encoding.UTF8.GetBytes(standardInput), workingDirectory, environment, args);
+
+    private static CliResult RunCliWithOpenStdin(TimeSpan timeout, IDictionary<string, string>? environment, params string[] args)
+    {
+        var info = new ProcessStartInfo(_hzPath)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            WorkingDirectory = _root,
+        };
+        info.Environment.Remove("HZ_PASSWORD");
+        if (environment is not null)
+        {
+            foreach (var pair in environment) info.Environment[pair.Key] = pair.Value;
+        }
+        foreach (var arg in args) info.ArgumentList.Add(arg);
+        using var process = Process.Start(info) ?? throw new Exception("Could not start hz.exe.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit((int)timeout.TotalMilliseconds))
+        {
+            try { process.Kill(entireProcessTree: true); } catch { }
+            throw new TimeoutException("hz.exe waited for stdin instead of failing fast: " + string.Join(" ", args));
+        }
+        try { process.StandardInput.Close(); } catch { }
+        return new CliResult(
+            process.ExitCode,
+            stdout.GetAwaiter().GetResult(),
+            stderr.GetAwaiter().GetResult(),
+            "hz " + string.Join(" ", args.Select(QuoteForDisplay)));
+    }
 
     private static CliResult RunCliWithRawInput(byte[]? standardInput, string? workingDirectory, IDictionary<string, string>? environment, params string[] args)
     {
@@ -1901,5 +1939,193 @@ internal static partial class Program
 
         var help = Expect(0, "help mentions diag", "--help");
         Check(help.StandardOutput.Contains("hz diag", StringComparison.Ordinal), "help documents the diag command");
+    }
+
+    private static void CancellationReadOnlyAndStdinWait()
+    {
+        var dir = PathOf("cancel-readonly");
+        Directory.CreateDirectory(dir);
+        var input = Path.Combine(dir, "payload.txt");
+        WriteText(input, "cancel read-only payload");
+        var archive = Path.Combine(dir, "cancel-readonly.zip");
+        Expect(0, "create archive for read-only cancellation", "a", archive, input);
+
+        var preTrigger = Path.Combine(dir, "pre-cancel-readonly.trigger");
+        File.WriteAllText(preTrigger, "cancel");
+        var hookEnv = new Dictionary<string, string>
+        {
+            ["HELLOZIP_CLI_TEST_HOOKS"] = "1",
+            ["HELLOZIP_CLI_TEST_CANCEL_TRIGGER_FILE"] = preTrigger,
+        };
+        foreach (var (label, args) in new (string Label, string[] Args)[]
+                 {
+                     ("l", new[] { "l", archive }),
+                     ("formats", new[] { "formats" }),
+                     ("diag", new[] { "diag" }),
+                 })
+        {
+            var result = RunCliIn(null, hookEnv, args);
+            Equal(3, result.ExitCode, $"cancelled read-only {label} must exit 3\n" + result.Both);
+            Check(IsCancellationMessage(result.StandardError),
+                $"cancelled {label} should print a cancellation message: " + result.StandardError);
+        }
+        File.Delete(preTrigger);
+
+        // Mid-wait cancellation: keep stdin open (no password line) and trigger the same
+        // cancellation path once the process is blocked in --password-stdin.
+        var trigger = Path.Combine(dir, "stdin-wait.trigger");
+        var info = new ProcessStartInfo(_hzPath)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            WorkingDirectory = _root,
+        };
+        info.Environment.Remove("HZ_PASSWORD");
+        info.Environment["HELLOZIP_CLI_TEST_HOOKS"] = "1";
+        info.Environment["HELLOZIP_CLI_TEST_CANCEL_TRIGGER_FILE"] = trigger;
+        foreach (var arg in new[] { "l", archive, "--password-stdin" })
+            info.ArgumentList.Add(arg);
+        using var process = Process.Start(info) ?? throw new Exception("Could not start hz.exe.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        try
+        {
+            Thread.Sleep(300);
+            Check(!process.HasExited, "hz l --password-stdin should be waiting for stdin before cancellation");
+            File.WriteAllText(trigger, "cancel");
+            if (!process.WaitForExit(15_000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                throw new TimeoutException("hz l --password-stdin did not exit after cancellation while waiting for input");
+            }
+            var outText = stdout.GetAwaiter().GetResult();
+            var errText = stderr.GetAwaiter().GetResult();
+            Equal(3, process.ExitCode, $"cancelled password stdin wait must exit 3\nSTDOUT:\n{outText}\nSTDERR:\n{errText}");
+            Check(IsCancellationMessage(errText),
+                "stdin-wait cancellation should print a cancellation message: " + errText);
+            Check(string.IsNullOrWhiteSpace(outText), "cancelled password stdin wait must not print archive entries");
+        }
+        finally
+        {
+            try { process.StandardInput.Close(); } catch { }
+            try { if (File.Exists(trigger)) File.Delete(trigger); } catch { }
+        }
+    }
+
+    private static void PositionalAndRenamePathExitCodes()
+    {
+        var dir = PathOf("path-exit-codes");
+        Directory.CreateDirectory(dir);
+        var alpha = Path.Combine(dir, "alpha.txt");
+        var beta = Path.Combine(dir, "beta.txt");
+        WriteText(alpha, "alpha");
+        WriteText(beta, "beta");
+        var archive = Path.Combine(dir, "paths.zip");
+        Expect(0, "create archive for path exit-code checks", "a", archive, alpha, beta);
+
+        uint IndexOf(string name)
+        {
+            using var doc = Json(Expect(0, "list archive for index lookup", "l", archive, "--json"));
+            foreach (var entry in doc.RootElement.GetProperty("entries").EnumerateArray())
+            {
+                if (string.Equals(entry.GetProperty("path").GetString(), name, StringComparison.OrdinalIgnoreCase))
+                    return entry.GetProperty("index").GetUInt32();
+            }
+            throw new Exception($"entry '{name}' was not found in {archive}");
+        }
+
+        var usageCases = new (string Description, CliResult Result)[]
+        {
+            ("l empty archive path", RunCli("l", "")),
+            ("t whitespace archive path", RunCli("t", "   ")),
+            ("x empty archive path", RunCli("x", "")),
+            ("h empty file path", RunCli("h", "")),
+            ("a empty input path", RunCli("a", Path.Combine(dir, "out-empty-input.zip"), "")),
+            ("a whitespace output path", RunCli("a", "   ", alpha)),
+            ("rn whitespace archive path", RunCli("rn", "   ", "0", "x.txt")),
+        };
+        foreach (var (description, result) in usageCases)
+        {
+            Equal(2, result.ExitCode, $"{description} must be a usage error (exit 2)\n" + result.Both);
+            Check(!result.StandardError.Contains("Value cannot be", StringComparison.OrdinalIgnoreCase),
+                $"{description} must not leak a raw .NET argument exception: " + result.StandardError);
+        }
+        var zhEmpty = RunCli("l", "");
+        Check(zhEmpty.StandardError.Contains("不能为空", StringComparison.Ordinal),
+            "Chinese blank positional error should be localized: " + zhEmpty.StandardError);
+        var enEmpty = RunCli("--lang", "en", "h", "");
+        Equal(2, enEmpty.ExitCode, "English blank hash path must exit 2");
+        Check(enEmpty.StandardError.Contains("must not be empty", StringComparison.OrdinalIgnoreCase),
+            "English blank positional error should be localized: " + enEmpty.StandardError);
+
+        var alphaIndex = IndexOf("alpha.txt");
+        var archiveHash = Sha256File(archive);
+        foreach (var invalidPath in new[]
+                 {
+                     "../escape.txt", "/absolute.txt", "a:b.txt", "CON", "trail.", "wild*card", "a//b", "sub\\..\\x", ".", "..",
+                 })
+        {
+            var result = RunCli("rn", archive, alphaIndex.ToString(), invalidPath);
+            Equal(2, result.ExitCode,
+                $"rn invalid target syntax '{invalidPath}' must be a usage error (exit 2)\n" + result.Both);
+            Check(result.StandardError.Contains("不合法", StringComparison.Ordinal) ||
+                  result.StandardError.Contains("invalid", StringComparison.OrdinalIgnoreCase),
+                $"rn syntax error should be localized and specific: {result.StandardError}");
+        }
+        Equal(archiveHash, Sha256File(archive), "syntax-rejected renames must leave the archive unchanged");
+
+        var conflict = RunCli("rn", archive, alphaIndex.ToString(), "beta.txt");
+        Equal(1, conflict.ExitCode, "renaming onto an existing entry is an engine conflict (exit 1)\n" + conflict.Both);
+        Equal(archiveHash, Sha256File(archive), "engine-conflict rename must leave the archive unchanged");
+    }
+
+    private static void LanguageAndPrePasswordValidation()
+    {
+        var dir = PathOf("lang-v-prevalidation");
+        Directory.CreateDirectory(dir);
+        var input = Path.Combine(dir, "input.txt");
+        WriteText(input, "pre-password validation payload");
+
+        var versionEnglish = Expect(0, "-v --lang en", "-v", "--lang", "en");
+        Check(versionEnglish.StandardOutput.StartsWith("hz ", StringComparison.Ordinal),
+            "-v --lang en must print the version: " + versionEnglish.StandardOutput);
+        Expect(0, "-v --lang=zh", "-v", "--lang=zh");
+        Expect(0, "--version --lang en", "--version", "--lang", "en");
+        Expect(0, "--lang en -v", "--lang", "en", "-v");
+
+        // In the a subcommand -v still consumes its volume value.
+        var volumeOut = Path.Combine(dir, "volume.zip");
+        var volumeCreate = RunCli("a", volumeOut, input, "-v", "16k", "--lang", "en");
+        Equal(0, volumeCreate.ExitCode, "-v <volume> in the a subcommand must still consume its value\n" + volumeCreate.Both);
+        Check(Directory.EnumerateFiles(dir, "volume.zip*").Any(), "volume split output should exist");
+
+        // Every pure-argument validation must run before --password-stdin reads stdin:
+        // the child keeps stdin open, so any validation that still waited for a password
+        // line would hit the timeout instead of exiting 2 immediately.
+        var missingArchive = Path.Combine(dir, "missing.zip");
+        var prePasswordCases = new (string Description, string[] Args)[]
+        {
+            ("x empty output dir", new[] { "x", missingArchive, "-o", "", "--password-stdin" }),
+            ("x whitespace output dir", new[] { "x", missingArchive, "-o", "   ", "--password-stdin" }),
+            ("x conflicting overwrite policies", new[] { "x", missingArchive, "--overwrite", "--skip", "--password-stdin" }),
+            ("x quiet+progress", new[] { "x", missingArchive, "--quiet", "--progress", "--password-stdin" }),
+            ("x blank archive path", new[] { "x", "", "--password-stdin" }),
+            ("a append+overwrite", new[] { "a", Path.Combine(dir, "out.zip"), input, "--append", "--overwrite", "--password-stdin" }),
+            ("a --he on non-7z", new[] { "a", Path.Combine(dir, "out.tar"), input, "--he", "--password-stdin" }),
+            ("a stream append", new[] { "a", Path.Combine(dir, "out.zst"), input, "--append", "--password-stdin" }),
+            ("a volume with append", new[] { "a", Path.Combine(dir, "out2.zip"), input, "-v", "16k", "--append", "--password-stdin" }),
+            ("a blank input path", new[] { "a", Path.Combine(dir, "out3.zip"), "", "--password-stdin" }),
+        };
+        foreach (var (description, args) in prePasswordCases)
+        {
+            var result = RunCliWithOpenStdin(TimeSpan.FromSeconds(15), null, args);
+            Equal(2, result.ExitCode,
+                $"{description} with --password-stdin must exit 2 without waiting for stdin\n" + result.Both);
+        }
     }
 }

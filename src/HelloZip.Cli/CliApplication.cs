@@ -87,7 +87,7 @@ internal static class CliApplication
     private static readonly HashSet<string> ValueTakingOptions = new(StringComparer.Ordinal)
     {
         "-p", "--password", "-o", "--output", "-f", "--format", "-m", "--method",
-        "-l", "--level", "-d", "--dict", "-t", "--threads", "-v", "--volume",
+        "-l", "--level", "-d", "--dict", "-t", "--threads", "--volume",
         "-a", "--algo",
     };
 
@@ -123,7 +123,7 @@ internal static class CliApplication
             var rest = args.Skip(1).ToArray();
             return command switch
             {
-                "l" => ListArchive(rest),
+                "l" => ListArchive(rest, cancellation),
                 "t" => TestArchive(rest, cancellation),
                 "x" => ExtractArchive(rest, cancellation),
                 "a" => AddArchive(rest, cancellation),
@@ -131,8 +131,8 @@ internal static class CliApplication
                 "rn" => RenameArchiveItem(rest, cancellation),
                 "combine" => CombineVolumes(rest, cancellation),
                 "h" => HashFile(rest, cancellation),
-                "formats" => ShowFormats(rest),
-                "diag" => ShowDiagnostics(rest),
+                "formats" => ShowFormats(rest, cancellation),
+                "diag" => ShowDiagnostics(rest, cancellation),
                 _ => throw new UsageException(L($"未知子命令 '{args[0]}'。", $"Unknown subcommand '{args[0]}'.")),
             };
         }
@@ -225,6 +225,18 @@ internal static class CliApplication
         public ArchiveControl Control { get; }
         public CancellationTokenSource TokenSource { get; }
         public CancellationToken Token => TokenSource.Token;
+
+        public void ThrowIfCancellationRequested()
+        {
+            var canceled = TokenSource.IsCancellationRequested;
+            if (!canceled)
+            {
+                try { canceled = Control.IsCancellationRequested; }
+                catch (ObjectDisposedException) { }
+            }
+            if (canceled)
+                throw new OperationCanceledException(TokenSource.Token);
+        }
 
         private static string? TestCancelTriggerFile()
         {
@@ -345,6 +357,8 @@ internal static class CliApplication
         var result = new List<string>(args.Length);
         var endOfOptions = false;
         var languageSeen = false;
+        var seenSubcommand = false;
+        var inAddSubcommand = false;
         for (var i = 0; i < args.Length; i++)
         {
             var token = args[i];
@@ -394,21 +408,34 @@ internal static class CliApplication
                 continue;
             }
             result.Add(token);
-            if (ValueTakingOptions.Contains(token) && i + 1 < args.Length)
+            if (!seenSubcommand && token.Length > 0 && token != "-" && token[0] != '-')
+            {
+                seenSubcommand = true;
+                inAddSubcommand = string.Equals(token, "a", StringComparison.OrdinalIgnoreCase);
+            }
+            // -v is the top-level version flag; only the a subcommand uses -v as a
+            // value-taking alias for --volume, so "hz -v --lang en" keeps its --lang.
+            var takesValue = ValueTakingOptions.Contains(token) ||
+                (inAddSubcommand && string.Equals(token, "-v", StringComparison.Ordinal));
+            if (takesValue && i + 1 < args.Length)
                 result.Add(args[++i]);
         }
         return result.ToArray();
     }
 
-    private static int ListArchive(string[] tokens)
+    private static int ListArchive(string[] tokens, RunCancellation cancellation)
     {
         var args = CliArguments.Parse(tokens, ListSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
         RequirePositionals(args, 1, "l <archive>");
-        var password = ReadPassword(args);
+        RequireNonBlankPositional(args.Positionals[0], "归档路径不能为空。", "The archive path must not be empty.");
+        cancellation.ThrowIfCancellationRequested();
+        var password = ReadPassword(args, cancellation);
         using var engine = OpenEngine();
         using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password));
+        cancellation.ThrowIfCancellationRequested();
         var entries = archive.GetEntries();
+        cancellation.ThrowIfCancellationRequested();
         if (args.Has("json"))
         {
             var model = new
@@ -456,10 +483,11 @@ internal static class CliApplication
         var args = CliArguments.Parse(tokens, TestSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
         RequirePositionals(args, 1, "t <archive>");
+        RequireNonBlankPositional(args.Positionals[0], "归档路径不能为空。", "The archive path must not be empty.");
         var showProgress = ValidateOutputOptions(args);
         var quiet = args.Has("quiet");
         var reporter = new ProgressPrinter(showProgress);
-        var password = ReadPassword(args);
+        var password = ReadPassword(args, cancellation);
         using var engine = OpenEngine();
         using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password));
         try
@@ -496,7 +524,7 @@ internal static class CliApplication
         var args = CliArguments.Parse(tokens, ExtractSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
         RequirePositionals(args, 1, "x <archive> [-o <dir>]");
-        var password = ReadPassword(args);
+        RequireNonBlankPositional(args.Positionals[0], "归档路径不能为空。", "The archive path must not be empty.");
         var output = args.Value("output");
         if (output is not null && string.IsNullOrWhiteSpace(output))
             throw new UsageException(L("选项 '-o' 的目录不能为空。", "The directory for option '-o' must not be empty."));
@@ -510,6 +538,7 @@ internal static class CliApplication
         var showProgress = ValidateOutputOptions(args);
         var quiet = args.Has("quiet");
         var reporter = new ProgressPrinter(showProgress);
+        var password = ReadPassword(args, cancellation);
         var destination = output ?? ".";
         var overwrite = args.Has("overwrite");
         var skip = args.Has("skip");
@@ -609,6 +638,8 @@ internal static class CliApplication
         var inputs = args.Positionals.Skip(1).ToArray();
         if (string.IsNullOrWhiteSpace(output))
             throw new UsageException(L("输出路径不能为空。", "The output path must not be empty."));
+        foreach (var input in inputs)
+            RequireNonBlankPositional(input, "输入路径不能为空。", "Input paths must not be empty.");
         // Replacing the only source with its archive is never a useful in-place update:
         // container formats would embed the old archive inside itself, while stream
         // formats would discard the original file after compressing it. Reject the
@@ -711,21 +742,9 @@ internal static class CliApplication
             threads = parsedThreads.ToString(CultureInfo.InvariantCulture);
         }
 
-        var password = ReadPassword(args);
-        if (password is not null && !formatInfo.SupportsPassword)
-            throw new UsageException(L(
-                $"格式 '{format}' 不支持密码加密。",
-                $"Format '{format}' does not support password encryption."));
         var encryptHeaders = args.Has("he");
-        if (encryptHeaders)
-        {
-            if (format != "7z")
-                throw new UsageException(L("--he 仅支持 7z 归档。", "--he is only supported for 7z archives."));
-            if (password is null)
-                throw new UsageException(L(
-                    "--he 需要同时提供密码（-p、--password-stdin 或 HZ_PASSWORD）。",
-                    "--he requires a password via -p, --password-stdin, or HZ_PASSWORD."));
-        }
+        if (encryptHeaders && format != "7z")
+            throw new UsageException(L("--he 仅支持 7z 归档。", "--he is only supported for 7z archives."));
         var append = args.Has("append");
         var overwrite = args.Has("overwrite");
         if (append && overwrite)
@@ -738,6 +757,16 @@ internal static class CliApplication
             throw new UsageException(L(
                 "-v 分卷不能与 --append 或 --overwrite 同时使用。",
                 "-v volumes cannot be combined with --append or --overwrite."));
+
+        var password = ReadPassword(args, cancellation);
+        if (password is not null && !formatInfo.SupportsPassword)
+            throw new UsageException(L(
+                $"格式 '{format}' 不支持密码加密。",
+                $"Format '{format}' does not support password encryption."));
+        if (encryptHeaders && password is null)
+            throw new UsageException(L(
+                "--he 需要同时提供密码（-p、--password-stdin 或 HZ_PASSWORD）。",
+                "--he requires a password via -p, --password-stdin, or HZ_PASSWORD."));
 
         var options = ArchiveOptionBuilder.Build(
             format, levelText, method, dictionary, threads, solid: format == "7z",
@@ -803,8 +832,7 @@ internal static class CliApplication
                 "d 需要归档路径和至少一个条目索引：hz d <archive> <index>...。",
                 "d requires an archive path and at least one entry index: hz d <archive> <index>..."));
         var archivePath = args.Positionals[0];
-        if (string.IsNullOrWhiteSpace(archivePath))
-            throw new UsageException(L("归档路径不能为空。", "The archive path must not be empty."));
+        RequireNonBlankPositional(archivePath, "归档路径不能为空。", "The archive path must not be empty.");
         var indices = new List<uint>(args.Positionals.Count - 1);
         foreach (var token in args.Positionals.Skip(1))
         {
@@ -816,7 +844,7 @@ internal static class CliApplication
         }
         var showProgress = ValidateOutputOptions(args);
         var quiet = args.Has("quiet");
-        var password = ReadPassword(args);
+        var password = ReadPassword(args, cancellation);
         var reporter = new ProgressPrinter(showProgress);
         using var engine = OpenEngine();
         try
@@ -852,18 +880,17 @@ internal static class CliApplication
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
         RequirePositionals(args, 3, "rn <archive> <index> <newRelativePath>");
         var archivePath = args.Positionals[0];
-        if (string.IsNullOrWhiteSpace(archivePath))
-            throw new UsageException(L("归档路径不能为空。", "The archive path must not be empty."));
+        RequireNonBlankPositional(archivePath, "归档路径不能为空。", "The archive path must not be empty.");
         if (!uint.TryParse(args.Positionals[1], NumberStyles.None, CultureInfo.InvariantCulture, out var index))
             throw new UsageException(L(
                 $"无效的条目索引 '{args.Positionals[1]}'（应为非负整数）。",
                 $"Invalid entry index '{args.Positionals[1]}' (expected a non-negative integer)."));
         var newRelativePath = args.Positionals[2];
-        if (string.IsNullOrWhiteSpace(newRelativePath))
-            throw new UsageException(L("新的归档内路径不能为空。", "The new archive-relative path must not be empty."));
+        RequireNonBlankPositional(newRelativePath, "新的归档内路径不能为空。", "The new archive-relative path must not be empty.");
+        ValidateArchiveRelativePathSyntax(newRelativePath);
         var showProgress = ValidateOutputOptions(args);
         var quiet = args.Has("quiet");
-        var password = ReadPassword(args);
+        var password = ReadPassword(args, cancellation);
         var reporter = new ProgressPrinter(showProgress);
         using var engine = OpenEngine();
         try
@@ -940,6 +967,7 @@ internal static class CliApplication
         var args = CliArguments.Parse(tokens, HashSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
         RequirePositionals(args, 1, "h <file> [--algo ...]");
+        RequireNonBlankPositional(args.Positionals[0], "文件路径不能为空。", "The file path must not be empty.");
         var algorithm = (args.Value("algo") ?? "sha256").Trim().ToLowerInvariant();
         var kind = algorithm switch
         {
@@ -958,14 +986,16 @@ internal static class CliApplication
         return ExitOk;
     }
 
-    private static int ShowFormats(string[] tokens)
+    private static int ShowFormats(string[] tokens, RunCancellation cancellation)
     {
         var args = CliArguments.Parse(tokens, FormatsSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
         RequirePositionals(args, 0, "formats [--json]");
+        cancellation.ThrowIfCancellationRequested();
         using var engine = OpenEngine();
         var formats = engine.GetFormats();
         var methods = engine.GetMethods();
+        cancellation.ThrowIfCancellationRequested();
         if (args.Has("json"))
         {
             var model = new
@@ -1010,11 +1040,12 @@ internal static class CliApplication
         return ExitOk;
     }
 
-    private static int ShowDiagnostics(string[] tokens)
+    private static int ShowDiagnostics(string[] tokens, RunCancellation cancellation)
     {
         var args = CliArguments.Parse(tokens, DiagSpecs);
         if (args.Has("help")) { PrintHelp(); return ExitOk; }
         RequirePositionals(args, 0, "diag");
+        cancellation.ThrowIfCancellationRequested();
         PrintDiagnostics();
         return ExitOk;
     }
@@ -1068,8 +1099,9 @@ internal static class CliApplication
     /// <c>--password-stdin</c> (one line from standard input), then the <c>HZ_PASSWORD</c>
     /// environment variable. The value is never echoed to stdout/stderr.
     /// </summary>
-    private static string? ReadPassword(CliArguments args)
+    private static string? ReadPassword(CliArguments args, RunCancellation cancellation)
     {
+        cancellation.ThrowIfCancellationRequested();
         // Read and immediately remove HZ_PASSWORD from this process environment so a crash dump
         // or environment snapshot cannot retain the credential (CRED-04).
         var envPassword = Environment.GetEnvironmentVariable("HZ_PASSWORD");
@@ -1084,7 +1116,21 @@ internal static class CliApplication
         }
         else if (args.Has("passwordStdin"))
         {
-            password = Console.In.ReadLine();
+            cancellation.ThrowIfCancellationRequested();
+            // Console.In.ReadLine can block indefinitely on an interactive terminal or an open
+            // stdin pipe. Race it against the run cancellation token so the first Ctrl+C exits
+            // gracefully with code 3; the abandoned background read ends with the process.
+            var readTask = Task.Run(Console.In.ReadLine);
+            try
+            {
+                password = readTask.WaitAsync(cancellation.Token).GetAwaiter().GetResult();
+            }
+            catch (Exception) when (cancellation.Token.IsCancellationRequested)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                throw;
+            }
+            cancellation.ThrowIfCancellationRequested();
             // A UTF-8 BOM (Windows PowerShell 5.1 Set-Content -Encoding UTF8, some editors)
             // decodes to U+FEFF at the start of the first line; it is not part of the password.
             if (!string.IsNullOrEmpty(password) && password[0] == '\uFEFF')
@@ -1097,12 +1143,17 @@ internal static class CliApplication
         else
         {
             password = envPassword;
-            if (string.IsNullOrEmpty(password)) return null;
+            if (string.IsNullOrEmpty(password))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                return null;
+            }
         }
         if (password.Length > MaxPasswordLength)
             throw new UsageException(L(
                 $"密码过长（最多 {MaxPasswordLength} 个字符）。",
                 $"Password is too long (at most {MaxPasswordLength} characters)."));
+        cancellation.ThrowIfCancellationRequested();
         return password;
     }
 
@@ -1243,6 +1294,37 @@ internal static class CliApplication
             throw new UsageException(L(
                 $"参数数量不正确。用法：hz {usage}",
                 $"Incorrect number of arguments. Usage: hz {usage}"));
+    }
+
+    private static void RequireNonBlankPositional(string value, string zhError, string enError)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            throw new UsageException(L(zhError, enError));
+    }
+
+    /// <summary>
+    /// Pure syntax validation of an archive-relative target path using the shared Core
+    /// PathNameRules table. Conflicts that depend on archive contents (duplicate paths,
+    /// file/directory tree conflicts, directory into its own descendant) stay engine errors.
+    /// </summary>
+    private static void ValidateArchiveRelativePathSyntax(string path)
+    {
+        var invalid = path[0] is '/' or '\\';
+        if (!invalid)
+        {
+            foreach (var segment in path.Split('/', '\\'))
+            {
+                if (!PathNameRules.IsValidSubfolderName(segment))
+                {
+                    invalid = true;
+                    break;
+                }
+            }
+        }
+        if (invalid)
+            throw new UsageException(L(
+                $"新的归档内路径不合法：'{path}'。",
+                $"The new archive-relative path is invalid: '{path}'."));
     }
 
     private static string VersionText()
