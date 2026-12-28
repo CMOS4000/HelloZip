@@ -49,6 +49,7 @@ internal static partial class Program
             ("hash algorithms match Core", HashAlgorithms),
             ("encrypted archives map password failures to exit 3", PasswordFailures),
             ("existing files require an explicit overwrite policy", OverwritePolicy),
+            ("extract --overwrite failure/cancel preserves existing target and retry succeeds (S03)", ExtractOverwriteFailureCancelAndRetry),
             ("--strip removes a single top-level folder", StripSingleFolder),
             ("operation failures map to exit 1", OperationFailures),
             ("append and overwrite create/update modes", AppendAndOverwrite),
@@ -2155,6 +2156,165 @@ internal static partial class Program
         {
             try { if (File.Exists(trigger)) File.Delete(trigger); } catch { }
         }
+    }
+
+    private static void ExtractOverwriteFailureCancelAndRetry()
+    {
+        var dir = PathOf("extract-retry");
+        Directory.CreateDirectory(dir);
+
+        // Single-file, stored ZIP fixture created through the CLI itself.
+        const string archiveText = "replacement payload from healthy ZIP";
+        var payload = Path.Combine(dir, "payload.txt");
+        WriteText(payload, archiveText);
+        var healthyZip = Path.Combine(dir, "single.zip");
+        Expect(0, "create single-file ZIP fixture", "a", healthyZip, payload, "-f", "zip", "-l", "0", "--lang", "en");
+        Expect(0, "test healthy single-file ZIP fixture", "t", healthyZip, "--lang", "en");
+
+        // Corrupt the stored data byte while keeping the central directory listable.
+        var zipBytes = File.ReadAllBytes(healthyZip);
+        Check(zipBytes.Length > 38 && zipBytes[0] == 0x50 && zipBytes[1] == 0x4B,
+            "single-file ZIP fixture must have a local file header");
+        var nameLength = BitConverter.ToUInt16(zipBytes, 26);
+        var extraLength = BitConverter.ToUInt16(zipBytes, 28);
+        var dataOffset = 30 + nameLength + extraLength;
+        Check(dataOffset < zipBytes.Length, "single-file ZIP fixture must contain stored entry data");
+        var corruptBytes = (byte[])zipBytes.Clone();
+        corruptBytes[dataOffset] ^= 0x5A;
+        var corruptZip = Path.Combine(dir, "single-corrupt.zip");
+        File.WriteAllBytes(corruptZip, corruptBytes);
+        using (var doc = Json(Expect(0, "corrupt single-file ZIP must still list", "l", corruptZip, "--json", "--lang", "en")))
+        {
+            Equal(1, doc.RootElement.GetProperty("count").GetInt32(), "corrupt single-file ZIP must list exactly one entry");
+        }
+        Equal(1, RunCli("t", corruptZip, "--lang", "en").ExitCode, "corrupt single-file ZIP must fail its verification test");
+
+        // Existing target with different local content: every failing path must preserve its bytes.
+        var outDir = Path.Combine(dir, "out");
+        Directory.CreateDirectory(outDir);
+        var target = Path.Combine(outDir, "payload.txt");
+        WriteText(target, "existing local content must survive");
+        var originalHash = Sha256File(target);
+
+        var corruptExtract = RunCli("x", corruptZip, "-o", outDir, "--overwrite", "--lang", "en");
+        Equal(1, corruptExtract.ExitCode, "corrupt ZIP with --overwrite must exit 1\n" + corruptExtract.Both);
+        Equal(originalHash, Sha256File(target), "corrupt ZIP with --overwrite must preserve the existing target hash");
+        CheckExtractDirectoryClean(outDir, "payload.txt");
+
+        // Pre-cancel: trigger exists before the command starts.
+        var preTrigger = Path.Combine(dir, "pre-cancel-extract.trigger");
+        File.WriteAllText(preTrigger, "cancel");
+        var preCancelEnv = new Dictionary<string, string>
+        {
+            ["HELLOZIP_CLI_TEST_HOOKS"] = "1",
+            ["HELLOZIP_CLI_TEST_CANCEL_TRIGGER_FILE"] = preTrigger,
+        };
+        try
+        {
+            var preCancel = RunCliIn(null, preCancelEnv, "x", healthyZip, "-o", outDir, "--overwrite", "--lang", "en");
+            Equal(3, preCancel.ExitCode, "pre-cancelled extraction with --overwrite must exit 3\n" + preCancel.Both);
+            Check(IsCancellationMessage(preCancel.StandardError), "pre-cancelled extraction must print a cancellation message: " + preCancel.StandardError);
+            Equal(originalHash, Sha256File(target), "pre-cancelled extraction must preserve the existing target hash");
+            CheckExtractDirectoryClean(outDir, "payload.txt");
+        }
+        finally
+        {
+            try { if (File.Exists(preTrigger)) File.Delete(preTrigger); } catch { }
+        }
+
+        // Mid-cancel: a larger single-file ZIP gives us a window to cancel while hz-ext-*.tmp exists.
+        var bigInput = Path.Combine(dir, "big.bin");
+        using (var bigStream = File.Create(bigInput))
+            bigStream.SetLength(64L * 1024 * 1024);
+        var bigZip = Path.Combine(dir, "big-single.zip");
+        Expect(0, "create large single-file ZIP fixture", "a", bigZip, bigInput, "-f", "zip", "--lang", "en");
+        var bigOutDir = Path.Combine(dir, "big-out");
+        Directory.CreateDirectory(bigOutDir);
+        var bigTarget = Path.Combine(bigOutDir, "big.bin");
+        WriteText(bigTarget, "old local big target");
+        var bigOriginalHash = Sha256File(bigTarget);
+        var midTrigger = Path.Combine(dir, "mid-cancel-extract.trigger");
+        var baselineWorkers = WorkerPids();
+
+        var info = new ProcessStartInfo(_hzPath)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            WorkingDirectory = _root,
+        };
+        info.Environment.Remove("HZ_PASSWORD");
+        info.Environment["HELLOZIP_CLI_TEST_HOOKS"] = "1";
+        info.Environment["HELLOZIP_CLI_TEST_CANCEL_TRIGGER_FILE"] = midTrigger;
+        foreach (var arg in new[] { "x", bigZip, "-o", bigOutDir, "--overwrite", "--lang", "en" })
+            info.ArgumentList.Add(arg);
+        using (var process = Process.Start(info) ?? throw new Exception("Could not start hz.exe."))
+        {
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            process.StandardInput.Close();
+            var sawTemp = false;
+            var deadline = Environment.TickCount64 + 60_000;
+            while (Environment.TickCount64 < deadline && !process.HasExited)
+            {
+                if (Directory.EnumerateFiles(bigOutDir, "hz-ext-*.tmp", SearchOption.AllDirectories).Any())
+                {
+                    sawTemp = true;
+                    break;
+                }
+                Thread.Sleep(2);
+            }
+            try
+            {
+                if (sawTemp)
+                    File.WriteAllText(midTrigger, "cancel");
+                if (!process.WaitForExit(60_000))
+                {
+                    try { process.Kill(entireProcessTree: true); } catch { }
+                    throw new TimeoutException("hz.exe did not exit after mid-extract cancellation");
+                }
+                var outText = stdout.GetAwaiter().GetResult();
+                var errText = stderr.GetAwaiter().GetResult();
+                Check(sawTemp, $"expected to observe hz-ext-*.tmp before cancelling mid-extract (exit {process.ExitCode})\nSTDERR:\n{errText}");
+                Equal(3, process.ExitCode, $"mid-cancelled extraction with --overwrite must exit 3\nSTDOUT:\n{outText}\nSTDERR:\n{errText}");
+                Check(IsCancellationMessage(errText), "mid-cancelled extraction must print a cancellation message: " + errText);
+                Equal(bigOriginalHash, Sha256File(bigTarget), "mid-cancelled extraction must preserve the existing target hash");
+                CheckExtractDirectoryClean(bigOutDir, "big.bin");
+                AssertNoNewWorkers(baselineWorkers, "mid-cancelled overwrite extraction");
+            }
+            finally
+            {
+                try { if (File.Exists(midTrigger)) File.Delete(midTrigger); } catch { }
+            }
+        }
+
+        // Healthy retry in the same output directories must succeed and overwrite the target.
+        var retrySmall = RunCli("x", healthyZip, "-o", outDir, "--overwrite", "--lang", "en");
+        Equal(0, retrySmall.ExitCode, "healthy retry in the same directory must exit 0\n" + retrySmall.Both);
+        Equal(archiveText, ReadText(target), "healthy retry must replace the target with the archive content");
+        CheckExtractDirectoryClean(outDir, "payload.txt");
+
+        var retryBig = RunCli("x", bigZip, "-o", bigOutDir, "--overwrite", "--lang", "en");
+        Equal(0, retryBig.ExitCode, "healthy big retry in the same directory must exit 0\n" + retryBig.Both);
+        Equal(Sha256File(bigInput), Sha256File(bigTarget), "healthy big retry must restore the archive payload bytes");
+        CheckExtractDirectoryClean(bigOutDir, "big.bin");
+    }
+
+    private static void CheckExtractDirectoryClean(string directory, params string[] expectedFiles)
+    {
+        var actual = Directory.EnumerateFileSystemEntries(directory, "*", SearchOption.AllDirectories)
+            .Select(path => Path.GetRelativePath(directory, path))
+            .OrderBy(path => path, StringComparer.Ordinal)
+            .ToArray();
+        var expected = expectedFiles.OrderBy(path => path, StringComparer.Ordinal).ToArray();
+        Equal(string.Join("|", expected), string.Join("|", actual),
+            "extraction directory must contain only expected files and no temp residue: " + directory);
+        Check(!Directory.EnumerateFiles(directory, "hz-ext-*.tmp", SearchOption.AllDirectories).Any(),
+            "extraction directory must not retain hz-ext-*.tmp staging files: " + directory);
     }
 
     private static bool IsCancellationMessage(string text)
