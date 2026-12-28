@@ -1839,6 +1839,166 @@ internal static class EngineTests
             }
             Assert.True(TestContext.FileExists(Path.Combine(outDir, payload.Name, "Documents", "readme.md")), $"{format} sibling survived");
         }
+
+        // DS-P2-06: rewrite validation, legal empty containers and failure safety.
+        // 1) Deleting the last entry produces a valid non-empty empty-archive container.
+        foreach (var format in new[] { "zip", "7z" })
+        {
+            var onlyFile = ctx.PathOf($"last-item-{format}.txt");
+            TestContext.WriteText(onlyFile, "only entry");
+            var archive = ctx.PathOf($"last-item.{format}");
+            ctx.Engine.CreateArchive(new[] { onlyFile }, archive, format,
+                new Hz.CreateArchiveOptions { Options = "level=0;threads=1" });
+            using (var opened = ctx.Engine.OpenArchive(archive))
+                Assert.Equal(1, opened.Count, $"{format}: single-entry fixture");
+            ctx.Engine.DeleteArchiveItems(archive, new[] { 0u });
+            Assert.True(TestContext.FileExists(archive), $"{format}: deleting the last entry keeps the archive file");
+            var emptyLength = new FileInfo(TestContext.Extended(archive)).Length;
+            Assert.True(emptyLength > 0, $"{format}: empty archive container must not be zero bytes (got {emptyLength})");
+            using (var openedEmpty = ctx.Engine.OpenArchive(archive))
+            {
+                Assert.Equal(0, openedEmpty.Count, $"{format}: empty archive lists no entries");
+                openedEmpty.Test();
+                openedEmpty.Extract(ctx.PathOf($"last-item-out-{format}"));
+            }
+            var emptyLeftovers = Directory.EnumerateFiles(ctx.Root, ".hz-*")
+                .Select(Path.GetFileName).Where(n => n is not null).ToArray();
+            Assert.Equal(0, emptyLeftovers.Length,
+                $"{format}: no lock/staging residue after deleting the last entry: {string.Join(",", emptyLeftovers)}");
+        }
+
+        // 2) Renaming the only entry keeps a valid archive that roundtrips.
+        foreach (var format in new[] { "zip", "7z" })
+        {
+            var onlyFile = ctx.PathOf($"rename-only-{format}.txt");
+            TestContext.WriteText(onlyFile, "rename only entry");
+            var archive = ctx.PathOf($"rename-only.{format}");
+            ctx.Engine.CreateArchive(new[] { onlyFile }, archive, format,
+                new Hz.CreateArchiveOptions { Options = "level=0;threads=1" });
+            ctx.Engine.RenameArchiveItem(archive, 0, "renamed-only.txt");
+            var outDir = ctx.PathOf($"rename-only-out-{format}");
+            using (var opened = ctx.Engine.OpenArchive(archive))
+            {
+                var entry = opened.GetEntries().Single();
+                Assert.Equal("renamed-only.txt", entry.RelativePath.Replace('\\', '/'), $"{format}: only entry renamed");
+                opened.Test();
+                opened.Extract(outDir);
+            }
+            Assert.Equal("rename only entry", TestContext.ReadText(Path.Combine(outDir, "renamed-only.txt")),
+                $"{format}: renamed only entry content roundtrip");
+        }
+
+        // 3) Cancelled or rejected rewrites preserve the original archive bytes and leave no residue.
+        foreach (var format in new[] { "zip", "7z" })
+        {
+            var largeFile = ctx.PathOf($"preserve-a-{format}.txt");
+            var keepFile = ctx.PathOf($"preserve-b-{format}.txt");
+            TestContext.WriteText(largeFile, new string('A', 256 * 1024));
+            TestContext.WriteText(keepFile, "keep this entry");
+            var archive = ctx.PathOf($"preserve.{format}");
+            ctx.Engine.CreateArchive(new[] { largeFile, keepFile }, archive, format,
+                new Hz.CreateArchiveOptions { Options = "level=1;threads=1" });
+            var before = TestContext.Sha256(archive);
+            uint indexA;
+            using (var opened = ctx.Engine.OpenArchive(archive))
+                indexA = opened.GetEntries().Single(e => e.RelativePath.Replace('\\', '/')
+                    .EndsWith($"preserve-a-{format}.txt", StringComparison.OrdinalIgnoreCase)).Index;
+            using (var control = new Hz.ArchiveControl())
+            {
+                control.Cancel();
+                var cancelError = Assert.Throws<Hz.HelloZipException>(
+                    () => ctx.Engine.DeleteArchiveItems(archive, new[] { indexA }, control: control),
+                    $"{format}: pre-cancelled delete must fail");
+                Assert.True(cancelError.HResultCode < 0, $"{format}: cancelled delete reports failure");
+            }
+            Assert.Equal(before, TestContext.Sha256(archive), $"{format}: cancelled delete must keep original archive bytes");
+            Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.RenameArchiveItem(archive, indexA, "../escape.txt"),
+                $"{format}: unsafe rename must fail");
+            Assert.Equal(before, TestContext.Sha256(archive), $"{format}: failed rename must keep original archive bytes");
+            var leftovers = Directory.EnumerateFiles(ctx.Root, ".hz-*")
+                .Select(Path.GetFileName).Where(n => n is not null).ToArray();
+            Assert.Equal(0, leftovers.Length,
+                $"{format}: no staging/lock residue after refused rewrite: {string.Join(",", leftovers)}");
+            using (var reopened = ctx.Engine.OpenArchive(archive))
+            {
+                Assert.Equal(2, reopened.Count, $"{format}: original entries intact after cancelled/failed rewrites");
+                reopened.Test();
+            }
+        }
+
+        // 4) A handler that reports success but leaves a zero-byte staged file must not
+        //    replace the original archive; the temp file is removed and original bytes stay
+        //    valid. Simulated through the existing test-only master-switch hook convention.
+        Assert.Equal(3u, NativeExtractApi.HZ_GetAbiVersion(), "native ABI stays 3 before hooked rewrite");
+        var hookInput = ctx.PathOf("zero-rewrite-input.txt");
+        TestContext.WriteText(hookInput, "zero output hook payload");
+        foreach (var format in new[] { "zip", "7z" })
+        {
+            var hooked = ctx.PathOf($"zero-rewrite.{format}");
+            ctx.Engine.CreateArchive(new[] { hookInput }, hooked, format,
+                new Hz.CreateArchiveOptions { Options = "level=0;threads=1" });
+            var originalHash = TestContext.Sha256(hooked);
+            var engineHr = NativeExtractApi.HZ_CreateEngine(
+                SevenZipDllPath(), OfficialSevenZipDllPath(), out var nativeEngine);
+            Assert.Equal(0, engineHr, "native engine for zero-output rewrite hook");
+            try
+            {
+                WithEngineTestHooks("HELLOZIP_ENGINE_TEST_ZERO_BYTE_REWRITE_OUTPUT", () =>
+                {
+                    var hr = HZ_DeleteArchiveItemsEx(nativeEngine, hooked, new[] { 0u }, 1, null, -1,
+                        IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                    Assert.True(hr < 0, $"{format}: zero-byte rewrite output must fail");
+                    var buffer = new char[2048];
+                    var length = NativeExtractApi.HZ_GetLastErrorMessage(nativeEngine, buffer, (uint)buffer.Length);
+                    var message = new string(buffer, 0, (int)Math.Min(length, (uint)buffer.Length - 1));
+                    Assert.True(message.Contains("produced no usable output", StringComparison.OrdinalIgnoreCase),
+                        $"{format}: zero-byte rewrite failure should be explicit: {message}");
+                });
+            }
+            finally
+            {
+                NativeExtractApi.HZ_DestroyEngine(nativeEngine);
+            }
+            Assert.Equal(originalHash, TestContext.Sha256(hooked),
+                $"{format}: zero-byte rewrite must preserve original archive bytes");
+            var hookedLeftovers = Directory.EnumerateFiles(ctx.Root, ".hz-*")
+                .Select(Path.GetFileName).Where(n => n is not null).ToArray();
+            Assert.Equal(0, hookedLeftovers.Length,
+                $"{format}: zero-byte rewrite must leave no staging/lock residue: {string.Join(",", hookedLeftovers)}");
+            using var intact = ctx.Engine.OpenArchive(hooked);
+            Assert.Equal(1, intact.Count, $"{format}: original entry remains after rejected zero-byte rewrite");
+            intact.Test();
+        }
+    }
+
+    [DllImport("HelloZip.Engine.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    private static extern int HZ_DeleteArchiveItemsEx(
+        IntPtr engine,
+        [MarshalAs(UnmanagedType.LPWStr)] string archivePath,
+        [In] uint[] indices,
+        uint indexCount,
+        [MarshalAs(UnmanagedType.LPWStr)] string? password,
+        int encryptHeaders,
+        IntPtr control,
+        IntPtr progressCallback,
+        IntPtr userData);
+
+    private static void WithEngineTestHooks(string variable, Action body)
+    {
+        var previousMaster = Environment.GetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS");
+        var previousVariable = Environment.GetEnvironmentVariable(variable);
+        Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS", "1");
+        Environment.SetEnvironmentVariable(variable, "1");
+        try
+        {
+            body();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, previousVariable);
+            Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS", previousMaster);
+        }
     }
 
     public static void EncryptedArchiveMutations(TestContext ctx)

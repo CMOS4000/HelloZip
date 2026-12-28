@@ -13,6 +13,21 @@
 
 namespace {
 
+// Test-only fault injection (same master-switch convention as engine_extract.cpp):
+// honoured only when HELLOZIP_ENGINE_TEST_HOOKS=1 is also set, so an unset variable
+// changes nothing in production. Used to exercise the zero-byte rewrite guard below.
+bool CompressTestHookEnabled(const wchar_t* name)
+{
+    wchar_t master[8]{};
+    const DWORD masterLength = ::GetEnvironmentVariableW(
+        L"HELLOZIP_ENGINE_TEST_HOOKS", master, _countof(master));
+    if (masterLength != 1 || master[0] != L'1')
+        return false;
+    wchar_t value[8]{};
+    const DWORD length = ::GetEnvironmentVariableW(name, value, _countof(value));
+    return length == 1 && value[0] == L'1';
+}
+
 std::wstring BaseName(const std::wstring& path)
 {
     std::wstring value = path;
@@ -972,6 +987,32 @@ HRESULT RewriteExistingArchiveAtomic(
         DeleteFileByHandle(fileHandle);
         outStream.reset();
         return FailEngine(engine, hr, L"%s items in '%s' failed", verb, outputAbs.c_str());
+    }
+    if (CompressTestHookEnabled(L"HELLOZIP_ENGINE_TEST_ZERO_BYTE_REWRITE_OUTPUT")) {
+        // Test-only: simulate a handler that reported success without writing any bytes.
+        FILE_END_OF_FILE_INFO truncate{};
+        truncate.EndOfFile.QuadPart = 0;
+        ::SetFileInformationByHandle(fileHandle, FileEndOfFileInfo, &truncate, sizeof(truncate));
+    }
+    {
+        // Same staged-output sanity check as the creation path (DS-P2-06): a handler that
+        // reported success must have produced a regular, non-empty staged file before the
+        // original archive is replaced. Legitimate empty archive containers are still
+        // non-zero (the ZIP end-of-central-directory record is 22 bytes and a 7z signature
+        // header is 32 bytes), so only a zero-byte or otherwise unusable staged output is
+        // rejected here and the original archive is preserved.
+        FILE_STANDARD_INFO staged{};
+        const BOOL infoOk = ::GetFileInformationByHandleEx(
+            fileHandle, FileStandardInfo, &staged, sizeof(staged));
+        if (!infoOk || staged.Directory || staged.EndOfFile.QuadPart <= 0) {
+            const DWORD error = infoOk ? ERROR_SUCCESS : ::GetLastError();
+            DeleteFileByHandle(fileHandle);
+            outStream.reset();
+            return FailEngine(
+                engine, error ? HRESULT_FROM_WIN32(error) : E_FAIL,
+                L"%s items in '%s' produced no usable output",
+                verb, outputAbs.c_str());
+        }
     }
     const HRESULT publishHr = PublishStagedArchiveFile(
         engine, fileHandle, parentHandle, parentPath, outputAbs, /*replace=*/true);
