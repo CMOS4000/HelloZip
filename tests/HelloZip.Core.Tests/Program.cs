@@ -356,6 +356,32 @@ internal static class Program
                     $"{name}: rewriting converts the profile to UTF-8 without a UTF-16 BOM");
             }
 
+            // PR-07: profile.json has an explicit byte cap. At the limit the file still loads;
+            // one byte over fails closed, refuses writes and leaves the original bytes untouched.
+            var atLimit = new byte[FileRegistryBackend.MaxProfileBytes];
+            var jsonBytes = Encoding.UTF8.GetBytes(json);
+            Array.Fill(atLimit, (byte)' ');
+            jsonBytes.CopyTo(atLimit, 0);
+            var atLimitPath = Path.Combine(root, "at-limit.json");
+            File.WriteAllBytes(atLimitPath, atLimit);
+            var atLimitBackend = new FileRegistryBackend(atLimitPath);
+            Check(!atLimitBackend.LoadFailed, "profile exactly at the 8 MiB limit must load");
+            Equal("Cascadia Mono", atLimitBackend.GetString("Software\\HelloZip\\FontSettings", "Family"),
+                "profile at the limit keeps its values");
+
+            var oversized = new byte[FileRegistryBackend.MaxProfileBytes + 1];
+            Array.Fill(oversized, (byte)' ');
+            jsonBytes.CopyTo(oversized, 0);
+            var oversizedPath = Path.Combine(root, "oversized.json");
+            File.WriteAllBytes(oversizedPath, oversized);
+            var oversizedBackend = new FileRegistryBackend(oversizedPath);
+            Check(oversizedBackend.LoadFailed, "profile over 8 MiB must fail closed");
+            Check(!oversizedBackend.SetString("Software\\HelloZip\\FontSettings", "Family", "ShouldNotWrite"),
+                "oversized profile must refuse writes");
+            Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(oversized)),
+                Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(oversizedPath))),
+                "oversized profile bytes must stay untouched");
+
             var malformed = new (string Name, byte[] Bytes)[]
             {
                 ("invalid-utf8", [0x7B, 0xFF, 0xFE, 0x00, 0x7D]),

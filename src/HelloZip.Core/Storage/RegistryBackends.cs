@@ -136,6 +136,9 @@ public sealed class FileRegistryBackend : IRegistryBackend
     /// </summary>
     internal static TimeSpan ProfileWriteLockTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>Maximum accepted profile.json size; larger files fail closed as read-only.</summary>
+    internal const long MaxProfileBytes = 8L * 1024 * 1024;
+
     public FileRegistryBackend(string filePath)
     {
         _filePath = Path.GetFullPath(filePath);
@@ -334,7 +337,24 @@ public sealed class FileRegistryBackend : IRegistryBackend
         string text;
         try
         {
-            text = File.ReadAllText(filePath);
+            // Open once and bound the read so an oversized or concurrently swapped file can
+            // never be decoded into memory; oversized profiles fail closed and stay untouched.
+            using var stream = new FileStream(
+                filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length > MaxProfileBytes)
+            {
+                return new ProfileState
+                {
+                    LoadFailed = true,
+                    LoadFailureReason = CoreText.F(
+                        "配置文件过大（{0} 字节，上限 {1} 字节），无法安全读取。",
+                        "The profile file is too large ({0} bytes; limit {1} bytes) and cannot be read safely.",
+                        stream.Length,
+                        MaxProfileBytes),
+                };
+            }
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            text = reader.ReadToEnd();
         }
         catch (Exception ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException)
         {
