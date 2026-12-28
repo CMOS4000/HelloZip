@@ -2531,5 +2531,24 @@ internal static partial class Program
         var help = Expect(0, "help mentions --files-from", "--help");
         Check(help.StandardOutput.Contains("--files-from", StringComparison.Ordinal),
             "help must document --files-from");
+
+        // P2-1: --files-from is a value-taking option, so --lang preprocessing must consume its
+        // next token literally even when the list file is named "--lang" or "--".
+        var dashDir = Path.Combine(dir, "files-from-dashes");
+        Directory.CreateDirectory(dashDir);
+        File.WriteAllText(Path.Combine(dashDir, "--lang"), p1 + "\n", new UTF8Encoding(false));
+        var dashLangResult = RunCliIn(dashDir, null, "a", "dash-lang.zip", "--files-from", "--lang");
+        Equal(0, dashLangResult.ExitCode,
+            "a --files-from --lang must consume --lang literally as the list path\n" + dashLangResult.Both);
+        using (var doc = Json(Expect(0, "list dash-lang archive", "l", Path.Combine(dashDir, "dash-lang.zip"), "--json")))
+            Equal(1, doc.RootElement.GetProperty("count").GetInt32(), "--files-from --lang archives the listed input");
+        File.WriteAllText(Path.Combine(dashDir, "--"), p1 + "\n", new UTF8Encoding(false));
+        var dashDashResult = RunCliIn(dashDir, null, "a", "dash-dash.zip", "--files-from", "--");
+        Equal(0, dashDashResult.ExitCode,
+            "a --files-from -- must consume -- literally as the list path\n" + dashDashResult.Both);
+        File.WriteAllText(Path.Combine(dashDir, "--lang=en"), p1 + "\n", new UTF8Encoding(false));
+        var dashLangEqResult = RunCliIn(dashDir, null, "a", "dash-lang-eq.zip", "--files-from", "--lang=en");
+        Equal(0, dashLangEqResult.ExitCode,
+            "a --files-from --lang=en must consume the token literally as the list path\n" + dashLangEqResult.Both);
     }
 }

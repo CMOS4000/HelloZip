@@ -96,7 +96,7 @@ internal static class CliApplication
     {
         "-p", "--password", "-o", "--output", "-f", "--format", "-m", "--method",
         "-l", "--level", "-d", "--dict", "-t", "--threads", "--volume",
-        "-a", "--algo", "--encoding",
+        "-a", "--algo", "--encoding", "--files-from",
     };
 
     /// <summary>
