@@ -415,6 +415,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.ManagePasswordBook" xml:space="preserve"><value>管理密码本</value></data>
   <data name="Settings.PasswordCountFmt" xml:space="preserve"><value>已保存 {0} 条密码</value></data>
   <data name="Settings.PasswordBookUnreadable" xml:space="preserve"><value>密码本无法解密（只读）</value></data>
+  <data name="Settings.PasswordBookReadFailed" xml:space="preserve"><value>密码本读取失败（只读）</value></data>
   <data name="Settings.WorkFolderTitle" xml:space="preserve"><value>工作文件夹</value></data>
   <data name="Settings.WorkTemp" xml:space="preserve"><value>系统临时文件夹</value></data>
   <data name="Settings.WorkCurrent" xml:space="preserve"><value>当前文件夹</value></data>
@@ -654,6 +655,8 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="PwdBook.SaveFailedFmt" xml:space="preserve"><value>无法写入密码本配置：{0}</value></data>
   <data name="PwdBook.ReadOnlyBannerFmt" xml:space="preserve"><value>已保存的受保护密码本无法解密，本次为只读模式：{0}
 修改不会被保存，原密文不会被覆盖。</value></data>
+  <data name="PwdBook.ReadOnlyBannerReadFailedFmt" xml:space="preserve"><value>无法读取密码本配置，本次为只读模式：{0}
+修改不会被保存，原有数据不会被覆盖。</value></data>
   <data name="PwdBook.Rebuild" xml:space="preserve"><value>重新建立密码本</value></data>
   <data name="PwdBook.RebuildConfirmMsg" xml:space="preserve"><value>重新建立密码本会清除当前无法解密的受保护数据（原密码本无法恢复），并保存当前列表。是否继续？</value></data>
   <data name="PwdBook.ConfirmDeleteMsg" xml:space="preserve"><value>确定删除密码条目“{0}”吗？</value></data>

@@ -413,7 +413,8 @@ HRESULT LaunchApp(const wchar_t* switchName, const std::vector<std::wstring>& pa
         if (pathsListPath.empty())
             return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
         if (!WritePathsListFile(pathsListPath, paths)) {
-            ::DeleteFileW(pathsListPath.c_str());
+            // WritePathsListFile only creates with CREATE_NEW and deletes its own file when a
+            // post-create write fails; never delete a pre-existing file it did not create.
             return HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
         }
         cmd = QuoteArg(exe) + L" " + switchName + L" --paths-file " + QuoteArg(pathsListPath);

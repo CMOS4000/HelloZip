@@ -105,6 +105,8 @@ internal static class PortableStorageResolver
     {
         if (string.IsNullOrWhiteSpace(directory))
             return RegistryWriteResult.Fail(RegistryOperationStatus.InvalidData, "Directory path is empty.");
+        var existed = Directory.Exists(directory);
+        var succeeded = false;
         string? probe = null;
         try
         {
@@ -113,6 +115,7 @@ internal static class PortableStorageResolver
             using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
             }
+            succeeded = true;
             return RegistryWriteResult.Ok;
         }
         catch (Exception exception)
@@ -125,6 +128,8 @@ internal static class PortableStorageResolver
             {
                 if (probe is not null && File.Exists(probe))
                     File.Delete(probe);
+                if (!succeeded && !existed && Directory.Exists(directory))
+                    Directory.Delete(directory, recursive: false);
             }
             catch
             {

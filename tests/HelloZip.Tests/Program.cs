@@ -2996,6 +2996,20 @@ internal static class Program
             => RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, "simulated read-only profile");
     }
 
+    private sealed class ReadFailingRegistryBackend : IRegistryBackend
+    {
+        private readonly IRegistryBackend _inner;
+        public ReadFailingRegistryBackend(IRegistryBackend inner) => _inner = inner;
+        public string? GetString(string subKey, string valueName) => _inner.GetString(subKey, valueName);
+        public uint? GetDWord(string subKey, string valueName) => _inner.GetDWord(subKey, valueName);
+        public RegistryWriteResult SetString(string subKey, string valueName, string value)
+            => _inner.SetString(subKey, valueName, value);
+        public RegistryWriteResult SetDWord(string subKey, string valueName, uint value)
+            => _inner.SetDWord(subKey, valueName, value);
+        public RegistryStringResult ReadString(string subKey, string valueName)
+            => new(null, RegistryOperationStatus.InvalidData, "simulated read failure");
+    }
+
     private sealed class FakeArchiveEngine : IArchiveEngine
     {
         public Func<string, string?, IArchiveSession> OpenHandler { get; set; } = (_, _) => new FakeArchiveSession();
@@ -5274,6 +5288,43 @@ internal static class Program
             finally
             {
                 window.Close();
+                ResetFlowTestHooks();
+            }
+
+            // Read failure (not decrypt failure): the backend cannot read the value. Load returns
+            // a read-only empty list without legacy fallback, and every UI surface says "read".
+            var readFailInner = new InMemoryRegistryBackend();
+            readFailInner.SetString("Software\\HelloZip\\PasswordBook", "Entries",
+                PasswordBookStore.Serialize([new PasswordEntry("legacy-visible", "legacy-secret")]));
+            using var readFailSession = new AppSession(new ReadFailingRegistryBackend(readFailInner));
+            Check(readFailSession.PasswordBook.ProtectedLoadFailed && readFailSession.PasswordBook.ProtectedReadFailed,
+                "backend read failure enters the read-only state and is flagged as a read failure");
+            Check(readFailSession.PasswordBook.Load().Count == 0,
+                "read failure returns a read-only empty list instead of legacy plaintext entries");
+            var readFailSettings = new SettingsWindow(null!, readFailSession);
+            try
+            {
+                Equal(LocalizationService.T("Settings.PasswordBookReadFailed", "密码本读取失败（只读）"),
+                    readFailSettings.PasswordBookSummaryText.Text,
+                    "settings summary distinguishes a read failure from a decryption failure");
+            }
+            finally
+            {
+                readFailSettings.Close();
+            }
+            var readFailWindow = new PasswordBookWindow(null!, readFailSession);
+            try
+            {
+                var banner = readFailWindow.ReadOnlyBannerText.Text;
+                Check((banner.Contains("无法读取密码本配置", StringComparison.Ordinal) ||
+                       banner.Contains("could not be read", StringComparison.OrdinalIgnoreCase)) &&
+                      !banner.Contains("只显示旧版明文", StringComparison.Ordinal) &&
+                      banner.Contains("simulated read failure", StringComparison.Ordinal),
+                    "read-failure banner uses read-failure wording and includes the backend reason: " + banner);
+            }
+            finally
+            {
+                readFailWindow.Close();
                 ResetFlowTestHooks();
             }
         }

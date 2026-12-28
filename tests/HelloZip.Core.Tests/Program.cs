@@ -352,6 +352,7 @@ internal static class Program
             var store = new PasswordBookStore(backend);
             var loaded = store.Load();
             Check(store.ProtectedLoadFailed, $"read failure {status} must set ProtectedLoadFailed");
+            Check(store.ProtectedReadFailed, $"read failure {status} must be flagged as a read failure");
             Check(!string.IsNullOrWhiteSpace(store.ProtectedLoadError) &&
                   store.ProtectedLoadError!.Contains("simulated read failure", StringComparison.Ordinal),
                 $"read failure {status} must surface the backend reason: {store.ProtectedLoadError}");
@@ -363,6 +364,7 @@ internal static class Program
                 $"read failure {status} must leave the original ciphertext intact");
             Check(store.MigrateLegacyPlaintext(), $"read failure {status} migration stays non-fatal at startup");
             Check(store.ProtectedLoadFailed, $"read failure {status} keeps ProtectedLoadFailed after migration");
+            Check(store.ProtectedReadFailed, $"read failure {status} stays flagged as a read failure after migration");
             Equal(0, backend.Writes.Count, $"read failure {status} migration must not write");
             Equal(cipher, inner.GetString("Software\\HelloZip\\PasswordBook", "EntriesProtected"),
                 $"read failure {status} migration must leave the original ciphertext intact");
@@ -375,10 +377,12 @@ internal static class Program
         var rebuildStore = new PasswordBookStore(rebuildBackend);
         Check(rebuildStore.Load().Count == 0 && rebuildStore.ProtectedLoadFailed,
             "damaged protected value sets the read-only state");
+        Check(!rebuildStore.ProtectedReadFailed,
+            "undecryptable ciphertext is a decryption failure, not a read failure");
         Check(rebuildStore.Rebuild([new PasswordEntry("recovered", "new-secret")]),
             "explicit Rebuild overwrites the unreadable ciphertext with a fresh protected book");
-        Check(!rebuildStore.ProtectedLoadFailed && rebuildStore.ProtectedLoadError is null,
-            "Rebuild clears the read-only state after success");
+        Check(!rebuildStore.ProtectedLoadFailed && !rebuildStore.ProtectedReadFailed && rebuildStore.ProtectedLoadError is null,
+            "Rebuild clears the read-only and read-failure state after success");
         var rebuilt = rebuildStore.Load();
         Check(rebuilt.Count == 1 && rebuilt[0] == new PasswordEntry("recovered", "new-secret"),
             "rebuilt password book decrypts with the new entries");

@@ -415,6 +415,7 @@ Continue?</value></data>
   <data name="Settings.ManagePasswordBook" xml:space="preserve"><value>Manage passwords</value></data>
   <data name="Settings.PasswordCountFmt" xml:space="preserve"><value>{0} passwords saved</value></data>
   <data name="Settings.PasswordBookUnreadable" xml:space="preserve"><value>Password book cannot be decrypted (read-only)</value></data>
+  <data name="Settings.PasswordBookReadFailed" xml:space="preserve"><value>Password book cannot be read (read-only)</value></data>
   <data name="Settings.WorkFolderTitle" xml:space="preserve"><value>Work folder</value></data>
   <data name="Settings.WorkTemp" xml:space="preserve"><value>System temp folder</value></data>
   <data name="Settings.WorkCurrent" xml:space="preserve"><value>Current folder</value></data>
@@ -654,6 +655,8 @@ Choose another location or uncheck "Delete sources".</value></data>
   <data name="PwdBook.SaveFailedFmt" xml:space="preserve"><value>Could not write the password book configuration: {0}</value></data>
   <data name="PwdBook.ReadOnlyBannerFmt" xml:space="preserve"><value>The saved protected password book could not be decrypted; this session is read-only: {0}
 Changes will not be saved and the original ciphertext will not be overwritten.</value></data>
+  <data name="PwdBook.ReadOnlyBannerReadFailedFmt" xml:space="preserve"><value>The password book configuration could not be read; this session is read-only: {0}
+Changes will not be saved and the existing data will not be overwritten.</value></data>
   <data name="PwdBook.Rebuild" xml:space="preserve"><value>Rebuild password book</value></data>
   <data name="PwdBook.RebuildConfirmMsg" xml:space="preserve"><value>Rebuilding the password book will discard the unreadable protected data (the old password book cannot be recovered) and save the current list. Continue?</value></data>
   <data name="PwdBook.ConfirmDeleteMsg" xml:space="preserve"><value>Delete the password entry "{0}"?</value></data>

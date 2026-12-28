@@ -326,7 +326,9 @@ public partial class SettingsWindow : Window
     {
         var entries = _session.PasswordBook.Load();
         PasswordBookSummaryText.Text = _session.PasswordBook.ProtectedLoadFailed
-            ? LocalizationService.T("Settings.PasswordBookUnreadable", "密码本无法解密（只读）")
+            ? (_session.PasswordBook.ProtectedReadFailed
+                ? LocalizationService.T("Settings.PasswordBookReadFailed", "密码本读取失败（只读）")
+                : LocalizationService.T("Settings.PasswordBookUnreadable", "密码本无法解密（只读）"))
             : LocalizationService.F("Settings.PasswordCountFmt", "已保存 {0} 条密码", entries.Count);
     }
 

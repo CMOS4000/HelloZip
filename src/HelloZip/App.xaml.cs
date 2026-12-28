@@ -252,20 +252,43 @@ public partial class Program : Application, IDisposable
         }
         if (!Options.SelfTest && Session.PasswordBook.ProtectedLoadFailed)
         {
-            // The stored protected book exists but cannot be decrypted (for example a profile
-            // copied from another user/machine, or damaged data). Saves are refused for this
-            // session so the unreadable ciphertext is never overwritten by an empty book.
-            MessageBox.Show(
-                LocalizationService.StartupText(
-                    "无法解密已保存的密码本（可能来自其他用户/计算机，或配置已损坏）。\n\n" +
-                    "本次运行只显示旧版明文条目（如有），并拒绝保存对密码本的修改，以免覆盖受保护的原数据。\n" +
-                    "如需重新使用密码本，请修复或删除配置中的 PasswordBook 项后重新启动。",
-                    "The saved password book could not be decrypted (it may come from another user/machine, or the profile is damaged).\n\n" +
-                    "This session only shows legacy plaintext entries (if any) and refuses to save password book changes so the protected data is never overwritten.\n" +
-                    "Repair or remove the PasswordBook entry in the profile, then restart HelloZip to use the password book again."),
-                "HelloZip",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
+            if (Session.PasswordBook.ProtectedReadFailed)
+            {
+                // The backend refused to read the book. Load() deliberately returns an empty
+                // read-only list instead of falling back to legacy plaintext (fail closed);
+                // the warning must say so instead of promising legacy entries.
+                var reason = string.IsNullOrWhiteSpace(Session.PasswordBook.ProtectedLoadError)
+                    ? LocalizationService.StartupText("未知原因", "Unknown error")
+                    : Session.PasswordBook.ProtectedLoadError!;
+                MessageBox.Show(
+                    LocalizationService.StartupText(
+                        "无法读取密码本配置。\n\n" +
+                        "失败原因：" + reason + "\n\n" +
+                        "本次运行以只读空列表运行，并拒绝保存对密码本的修改，以免覆盖原有数据。请修复配置访问权限后重新启动。",
+                        "Could not read the password book configuration.\n\n" +
+                        "Reason: " + reason + "\n\n" +
+                        "This session runs with a read-only empty list and refuses to save password book changes so the existing data is never overwritten. Restore configuration access and restart HelloZip."),
+                    "HelloZip",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
+            else
+            {
+                // The stored protected book exists but cannot be decrypted (for example a profile
+                // copied from another user/machine, or damaged data). Saves are refused for this
+                // session so the unreadable ciphertext is never overwritten by an empty book.
+                MessageBox.Show(
+                    LocalizationService.StartupText(
+                        "无法解密已保存的密码本（可能来自其他用户/计算机，或配置已损坏）。\n\n" +
+                        "本次运行只显示旧版明文条目（如有），并拒绝保存对密码本的修改，以免覆盖受保护的原数据。\n" +
+                        "如需重新使用密码本，请修复或删除配置中的 PasswordBook 项后重新启动。",
+                        "The saved password book could not be decrypted (it may come from another user/machine, or the profile is damaged).\n\n" +
+                        "This session only shows legacy plaintext entries (if any) and refuses to save password book changes so the protected data is never overwritten.\n" +
+                        "Repair or remove the PasswordBook entry in the profile, then restart HelloZip to use the password book again."),
+                    "HelloZip",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
         }
         Session.ApplyResources();
         var mainWindow = new MainWindow(Session, Options);

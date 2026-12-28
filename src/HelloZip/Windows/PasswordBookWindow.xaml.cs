@@ -26,10 +26,15 @@ public partial class PasswordBookWindow : Window
         if (_readOnly)
         {
             ReadOnlyBanner.Visibility = Visibility.Visible;
-            ReadOnlyBannerText.Text = LocalizationService.F(
-                "PwdBook.ReadOnlyBannerFmt",
-                "已保存的受保护密码本无法解密，本次为只读模式：{0}\n修改不会被保存，原密文不会被覆盖。",
-                session.PasswordBook.ProtectedLoadError ?? string.Empty);
+            ReadOnlyBannerText.Text = session.PasswordBook.ProtectedReadFailed
+                ? LocalizationService.F(
+                    "PwdBook.ReadOnlyBannerReadFailedFmt",
+                    "无法读取密码本配置，本次为只读模式：{0}\n修改不会被保存，原有数据不会被覆盖。",
+                    session.PasswordBook.ProtectedLoadError ?? string.Empty)
+                : LocalizationService.F(
+                    "PwdBook.ReadOnlyBannerFmt",
+                    "已保存的受保护密码本无法解密，本次为只读模式：{0}\n修改不会被保存，原密文不会被覆盖。",
+                    session.PasswordBook.ProtectedLoadError ?? string.Empty);
             AddButton.IsEnabled = false;
             EditButton.IsEnabled = false;
             DeleteButton.IsEnabled = false;

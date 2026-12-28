@@ -45,6 +45,13 @@ public sealed class PasswordBookStore
     /// </summary>
     public bool ProtectedLoadFailed { get; private set; }
 
+    /// <summary>
+    /// True when <see cref="ProtectedLoadFailed"/> was caused by a backend read failure rather
+    /// than an undecryptable protected value. In that state Load() returns an empty list and
+    /// callers must describe it as a read failure, not as legacy plaintext fallback.
+    /// </summary>
+    public bool ProtectedReadFailed { get; private set; }
+
     /// <summary>Human-readable reason for <see cref="ProtectedLoadFailed"/>, or null.</summary>
     public string? ProtectedLoadError { get; private set; }
 
@@ -57,6 +64,7 @@ public sealed class PasswordBookStore
         if (IsReadFailure(protectedResult))
         {
             ProtectedLoadFailed = true;
+            ProtectedReadFailed = true;
             ProtectedLoadError = DescribeReadFailure(protectedResult);
             return [];
         }
@@ -68,10 +76,12 @@ public sealed class PasswordBookStore
             if (TryUnprotect(protectedValue, out var serialized))
             {
                 ProtectedLoadFailed = false;
+                ProtectedReadFailed = false;
                 ProtectedLoadError = null;
                 return Deserialize(serialized);
             }
             ProtectedLoadFailed = true;
+            ProtectedReadFailed = false;
             ProtectedLoadError = CoreText.L(
                 "已保存的受保护密码本无法解密（可能来自其他用户/计算机，或数据已损坏）。",
                 "The saved protected password book could not be decrypted (it may come from another user/machine, or the data is damaged).");
@@ -79,6 +89,7 @@ public sealed class PasswordBookStore
         else
         {
             ProtectedLoadFailed = false;
+            ProtectedReadFailed = false;
             ProtectedLoadError = null;
         }
         // Legacy HelloZip profiles stored readable escaped text in "Entries". Keep reading them
@@ -87,6 +98,7 @@ public sealed class PasswordBookStore
         if (IsReadFailure(legacyResult))
         {
             ProtectedLoadFailed = true;
+            ProtectedReadFailed = true;
             ProtectedLoadError ??= DescribeReadFailure(legacyResult);
             return [];
         }
@@ -110,6 +122,7 @@ public sealed class PasswordBookStore
         if (IsReadFailure(protectedResult))
         {
             ProtectedLoadFailed = true;
+            ProtectedReadFailed = true;
             ProtectedLoadError = DescribeReadFailure(protectedResult);
             LastWriteResult = RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, ProtectedLoadError);
             return true;
@@ -122,6 +135,7 @@ public sealed class PasswordBookStore
             if (!TryUnprotect(protectedValue, out _))
             {
                 ProtectedLoadFailed = true;
+                ProtectedReadFailed = false;
                 ProtectedLoadError = CoreText.L(
                 "已保存的受保护密码本无法解密（可能来自其他用户/计算机，或数据已损坏）。",
                 "The saved protected password book could not be decrypted (it may come from another user/machine, or the data is damaged).");
@@ -129,11 +143,13 @@ public sealed class PasswordBookStore
                 return true;
             }
             ProtectedLoadFailed = false;
+            ProtectedReadFailed = false;
             ProtectedLoadError = null;
             var legacyResult = _backend.ReadString(_keyPath, ValueName);
             if (IsReadFailure(legacyResult))
             {
                 ProtectedLoadFailed = true;
+                ProtectedReadFailed = true;
                 ProtectedLoadError = DescribeReadFailure(legacyResult);
                 LastWriteResult = RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, ProtectedLoadError);
                 return true;
@@ -151,11 +167,13 @@ public sealed class PasswordBookStore
             return true;
         }
         ProtectedLoadFailed = false;
+        ProtectedReadFailed = false;
         ProtectedLoadError = null;
         var legacyRead = _backend.ReadString(_keyPath, ValueName);
         if (IsReadFailure(legacyRead))
         {
             ProtectedLoadFailed = true;
+            ProtectedReadFailed = true;
             ProtectedLoadError = DescribeReadFailure(legacyRead);
             LastWriteResult = RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, ProtectedLoadError);
             return true;
@@ -205,6 +223,7 @@ public sealed class PasswordBookStore
             return false;
         }
         ProtectedLoadFailed = false;
+        ProtectedReadFailed = false;
         ProtectedLoadError = null;
         // Remove the readable legacy copy only after the protected value is durable.
         var clearWrite = _backend.SetString(_keyPath, ValueName, string.Empty);
