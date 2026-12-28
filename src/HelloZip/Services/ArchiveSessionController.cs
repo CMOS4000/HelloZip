@@ -397,6 +397,18 @@ internal sealed class ArchiveSessionController
     }
 
     /// <summary>
+    /// Chooses the file name code page passed to the reopen after a create that may have
+    /// rewritten the currently open archive. A successful non-append overwrite produced a new
+    /// archive that uses automatic encoding, so the old custom-encoding lock must be cleared.
+    /// Failed, cancelled or append operations restore the original archive and keep its code page.
+    /// </summary>
+    public static uint SelectCodePageForReopenAfterRewrite(
+        bool rewriteSucceeded,
+        bool appendExisting,
+        uint previousCodePage)
+        => rewriteSucceeded && !appendExisting ? 0u : previousCodePage;
+
+    /// <summary>
     /// Opens an archive and reads its entry list on a background thread. Password retries and
     /// error callbacks run on the caller's synchronization context (the UI thread in the app);
     /// cancellation (including a stale request whose <paramref name="canCommit"/> returns false)

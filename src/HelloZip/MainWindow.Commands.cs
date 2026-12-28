@@ -309,6 +309,7 @@ public partial class MainWindow
         // only this known-good value (or a successful rewrite) may be reused.
         var previousArchivePassword = _sessionController.ArchivePassword;
         var previousArchiveNeedsPassword = _sessionController.NeedsPassword;
+        var previousArchiveCodePage = _sessionController.ArchiveCodePage;
         async Task RecoverArchiveAfterRewriteAsync(bool rewriteSucceeded, bool credentialFailure = false)
         {
             if (_sessionController.Mode != ViewMode.Archive || _sessionController.Archive is not null ||
@@ -316,7 +317,9 @@ public partial class MainWindow
                 return;
             var reopenPassword = ArchiveSessionController.SelectPasswordForReopenAfterMutation(
                 rewriteSucceeded, request.Password, previousArchivePassword, credentialFailure);
-            if (!await OpenArchiveWithPromptAsync(request.OutputArchivePath, reopenPassword, promptOnFailure: false, codePage: _sessionController.ArchiveCodePage).ConfigureAwait(true))
+            var reopenCodePage = ArchiveSessionController.SelectCodePageForReopenAfterRewrite(
+                rewriteSucceeded, request.AppendExisting, previousArchiveCodePage);
+            if (!await OpenArchiveWithPromptAsync(request.OutputArchivePath, reopenPassword, promptOnFailure: false, codePage: reopenCodePage).ConfigureAwait(true))
                 await LoadFileSystemAsync(Path.GetDirectoryName(request.OutputArchivePath) ?? _currentDirectory).ConfigureAwait(true);
         }
         var overwrite = false;
@@ -617,6 +620,7 @@ public partial class MainWindow
         // Password of the archive that is open before the rewrite; see RecoverArchiveAfterRewriteAsync
         // in ExecuteCreateAsync: only this known-good value may be reused if the rewrite fails.
         var previousArchivePassword = _sessionController.ArchivePassword;
+        var previousArchiveCodePage = _sessionController.ArchiveCodePage;
         if (rewritesOpenArchive)
             _sessionController.ReleaseLiveArchiveForRewrite();
         var dialog = CreateEngineProgressWindow(
@@ -708,7 +712,9 @@ public partial class MainWindow
                 string.Equals(pair.Output, _sessionController.ArchivePath, StringComparison.OrdinalIgnoreCase));
             var reopenPassword = ArchiveSessionController.SelectPasswordForReopenAfterMutation(
                 openArchiveRewriteSucceeded, request.Password, previousArchivePassword, credentialFailure: false);
-            if (!await OpenArchiveWithPromptAsync(_sessionController.ArchivePath, reopenPassword, promptOnFailure: false, codePage: _sessionController.ArchiveCodePage).ConfigureAwait(true))
+            var reopenCodePage = ArchiveSessionController.SelectCodePageForReopenAfterRewrite(
+                openArchiveRewriteSucceeded, appendExisting: false, previousArchiveCodePage);
+            if (!await OpenArchiveWithPromptAsync(_sessionController.ArchivePath, reopenPassword, promptOnFailure: false, codePage: reopenCodePage).ConfigureAwait(true))
                 await LoadFileSystemAsync(Path.GetDirectoryName(_sessionController.ArchivePath) ?? _currentDirectory).ConfigureAwait(true);
         }
         if (errors.Count == 0 && dialog.ErrorMessage is not null && !dialog.WasCancelled)

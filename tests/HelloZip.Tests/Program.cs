@@ -121,6 +121,7 @@ internal static class Program
         Run("User flow: open archive, extract conflicts, completion dialog deletes archive", UserFlowOpenExtractConflictsAndCompleteDialog);
         Run("User flow: startup --open A then forwarded --open B (including during a headless command)", UserFlowStartupOpenAndForwardedOpen);
         Run("User flow: overwriting the open archive reopens it (single and individual)", UserFlowOverwriteOpenArchiveReopens);
+        Run("Overwriting the open archive clears stale custom encoding only on success", RewriteOpenArchiveEncodingRecovery);
         Run("User flow: case-only rename of a file and a directory", UserFlowCaseOnlyRenameFileAndDirectory);
         Run("User flow: deleting the open archive after extraction exits archive mode", UserFlowDeleteOpenArchiveAfterExtractExitsArchiveMode);
         Run("User flow: compress with a reparse point in the source keeps every source", UserFlowCompressReparseSourceKeepsSources);
@@ -3334,6 +3335,191 @@ internal static class Program
         }
     }
 
+    private static void RewriteOpenArchiveEncodingRecovery()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        ProgressWindow.RunWorkHeadlessForTests = true;
+        var errors = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (_, _) => { };
+        MessageDialog.ConfirmSink = (_, _) => true;
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        session.Settings.SuppressCompressCompletePrompt = true;
+        var root = CreateTestRoot("rewrite-encoding");
+        var engine = new FakeArchiveEngine
+        {
+            OpenHandler = (path, _) => new FakeArchiveSession
+            {
+                FormatName = path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ? "zip" : "7z",
+                Entries = [new EntryInfo(0, "folder/中文.txt", false, false, 32, 1, true, 4, 4, 133000000000000000)],
+            },
+        };
+        var window = new MainWindow(session, AppOptions.Parse([]), engine)
+        {
+            TestUiMode = true,
+            CompletionDialogOverride = _ => false,
+        };
+        try
+        {
+            var controller = ControllerOf(window);
+            void OpenCustom(string archivePath)
+            {
+                File.WriteAllText(archivePath, "placeholder", new UTF8Encoding(false));
+                var open = window.OpenArchiveWithPromptAsync(archivePath, null, promptOnFailure: false,
+                    preservePrefix: false, suppressHistoryRecord: true, codePage: 936);
+                PumpUntil(open);
+                Check(open.GetAwaiter().GetResult(), "custom-encoding archive opens: " + archivePath);
+                Equal(936u, engine.CodePagesSeen.Last(), "first open forwards codePage=936");
+                Equal(936u, controller.ArchiveCodePage, "first open stores codePage=936");
+            }
+            void RunCreate(CreateArchiveRequest request)
+            {
+                var task = window.ExecuteCreateAsync(request);
+                PumpUntil(task);
+                task.GetAwaiter().GetResult();
+            }
+
+            // Pure policy matrix: only a successful non-append rewrite clears the old code page.
+            Equal(0u, ArchiveSessionController.SelectCodePageForReopenAfterRewrite(true, false, 936u),
+                "successful overwrite reopen uses automatic encoding");
+            Equal(936u, ArchiveSessionController.SelectCodePageForReopenAfterRewrite(false, false, 936u),
+                "failed or cancelled overwrite keeps the previous code page");
+            Equal(936u, ArchiveSessionController.SelectCodePageForReopenAfterRewrite(true, true, 936u),
+                "append keeps the previous code page");
+            Equal(0u, ArchiveSessionController.SelectCodePageForReopenAfterRewrite(false, false, 0u),
+                "failed rewrite on an automatic session keeps codePage=0");
+
+            var singleArchive = Path.Combine(root, "single.zip");
+            var singleSource = Path.Combine(root, "single-src.txt");
+            File.WriteAllText(singleSource, "single payload", new UTF8Encoding(false));
+            OpenCustom(singleArchive);
+
+            // Normal view refresh and the F5-style reopen keep the custom code page.
+            var refreshTask = window.RefreshArchiveViewAsync();
+            PumpUntil(refreshTask);
+            Check(refreshTask.GetAwaiter().GetResult(), "normal view refresh succeeds");
+            Equal(936u, controller.ArchiveCodePage, "view refresh keeps the session codePage=936");
+            var f5Reopen = window.OpenArchiveWithPromptAsync(controller.ArchivePath, controller.ArchivePassword,
+                preservePrefix: true, suppressHistoryRecord: true, codePage: controller.ArchiveCodePage);
+            PumpUntil(f5Reopen);
+            Check(f5Reopen.GetAwaiter().GetResult(), "F5-style reopen succeeds");
+            Equal(936u, engine.CodePagesSeen.Last(), "F5-style reopen forwards the session code page");
+            Equal(936u, controller.ArchiveCodePage, "F5-style reopen keeps codePage=936");
+
+            // Successful overwrite of the open archive clears the stale encoding lock.
+            engine.CreateHandler = (_, _, _) => { };
+            RunCreate(new CreateArchiveRequest([singleSource], singleArchive, "zip", ZipOptions(), null, false, false));
+            Equal(0u, engine.CodePagesSeen.Last(), "successful overwrite reopens with automatic codePage=0");
+            Equal(0u, controller.ArchiveCodePage, "successful overwrite clears the session encoding lock");
+            Equal(ArchiveViewMode.Archive, controller.Mode, "successful overwrite stays in archive mode");
+            Check(controller.Archive is not null, "successful overwrite reopens the archive");
+
+            // Failed overwrite restores the old archive and its code page; the attempted password is not cached.
+            OpenCustom(singleArchive);
+            var errorCountBeforeFailure = errors.Count;
+            engine.CreateHandler = (_, _, _) =>
+                throw new HelloZipException("simulated compression failure", unchecked((int)0x80070005));
+            RunCreate(new CreateArchiveRequest([singleSource], singleArchive, "zip", ZipOptions(), "attempted-secret", false, false));
+            Equal(errorCountBeforeFailure + 1, errors.Count, "failed overwrite reports one error dialog");
+            Equal(936u, engine.CodePagesSeen.Last(), "failed overwrite reopen keeps codePage=936");
+            Equal(936u, controller.ArchiveCodePage, "failed overwrite restores the custom-encoding session");
+            Check(engine.PasswordsSeen.Last() is null, "failed overwrite reopen does not reuse the attempted password");
+            Equal(string.Empty, controller.ArchivePassword, "failed overwrite does not cache the untrusted password");
+            Check(controller.Archive is not null, "failed overwrite restores the archive session");
+
+            // Cancelled overwrite restores the old archive and its code page.
+            OpenCustom(singleArchive);
+            var errorCountBeforeCancel = errors.Count;
+            engine.CreateHandler = (_, _, _) =>
+                throw new HelloZipException("cancelled", ErrorSemantics.HResultCancelled);
+            RunCreate(new CreateArchiveRequest([singleSource], singleArchive, "zip", ZipOptions(), null, false, false));
+            Equal(errorCountBeforeCancel, errors.Count, "cancelled overwrite shows no error dialog");
+            Equal(936u, engine.CodePagesSeen.Last(), "cancelled overwrite reopen keeps codePage=936");
+            Equal(936u, controller.ArchiveCodePage, "cancelled overwrite restores the custom-encoding session");
+
+            // Creating a new archive at another path leaves the open custom-encoding session untouched.
+            OpenCustom(singleArchive);
+            var otherSource = Path.Combine(root, "other-src.txt");
+            File.WriteAllText(otherSource, "other payload", new UTF8Encoding(false));
+            var otherArchive = Path.Combine(root, "other.zip");
+            var openCallsBeforeOther = engine.OpenCalls;
+            engine.CreateHandler = (_, output, _) => File.WriteAllText(output, "placeholder", new UTF8Encoding(false));
+            RunCreate(new CreateArchiveRequest([otherSource], otherArchive, "zip", ZipOptions(), null, false, false));
+            Equal(openCallsBeforeOther, engine.OpenCalls, "creating to another path does not reopen the current archive");
+            Equal(936u, controller.ArchiveCodePage, "creating to another path keeps the current session code page");
+            Check(PathSafety.IsSamePath(singleArchive, controller.ArchivePath), "creating to another path keeps the open archive path");
+
+            // Individual compression: successful overwrite of the open archive clears the encoding lock.
+            var eachArchive = Path.Combine(root, "each.zip");
+            var eachSource = Path.Combine(root, "each.txt");
+            File.WriteAllText(eachSource, "each payload", new UTF8Encoding(false));
+            OpenCustom(eachArchive);
+            engine.CreateHandler = (_, _, _) => { };
+            RunCreate(new CreateArchiveRequest(
+                [eachSource], Path.Combine(root, "unused-each-ok.zip"), "zip", ZipOptions(), null, false, false,
+                CompressIndividually: true, OutputDirectory: root));
+            Equal(0u, engine.CodePagesSeen.Last(), "successful individual overwrite reopens with automatic codePage=0");
+            Equal(0u, controller.ArchiveCodePage, "successful individual overwrite clears the session encoding lock");
+            Check(PathSafety.IsSamePath(eachArchive, controller.ArchivePath), "individual overwrite reopens the rewritten archive");
+
+            // Individual compression failure restores the old archive and its code page.
+            var eachFailArchive = Path.Combine(root, "each-fail.zip");
+            var eachFailSource = Path.Combine(root, "each-fail.txt");
+            File.WriteAllText(eachFailSource, "each failure payload", new UTF8Encoding(false));
+            OpenCustom(eachFailArchive);
+            engine.CreateHandler = (_, _, _) =>
+                throw new HelloZipException("simulated individual failure", unchecked((int)0x80070005));
+            RunCreate(new CreateArchiveRequest(
+                [eachFailSource], Path.Combine(root, "unused-each-fail.zip"), "zip", ZipOptions(), null, false, false,
+                CompressIndividually: true, OutputDirectory: root));
+            Equal(936u, engine.CodePagesSeen.Last(), "failed individual overwrite reopens with codePage=936");
+            Equal(936u, controller.ArchiveCodePage, "failed individual overwrite restores the custom-encoding session");
+            Check(controller.Archive is not null, "failed individual overwrite restores the archive session");
+
+            // Individual compression cancellation restores the old archive and its code page.
+            var eachCancelArchive = Path.Combine(root, "each-cancel.zip");
+            var eachCancelSource = Path.Combine(root, "each-cancel.txt");
+            File.WriteAllText(eachCancelSource, "each cancel payload", new UTF8Encoding(false));
+            OpenCustom(eachCancelArchive);
+            var errorCountBeforeIndividualCancel = errors.Count;
+            engine.CreateHandler = (_, _, options) =>
+            {
+                options?.Control?.Cancel();
+                throw new HelloZipException("cancelled", ErrorSemantics.HResultCancelled);
+            };
+            RunCreate(new CreateArchiveRequest(
+                [eachCancelSource], Path.Combine(root, "unused-each-cancel.zip"), "zip", ZipOptions(), null, false, false,
+                CompressIndividually: true, OutputDirectory: root));
+            Equal(936u, engine.CodePagesSeen.Last(), "cancelled individual overwrite reopens with codePage=936");
+            Equal(936u, controller.ArchiveCodePage, "cancelled individual overwrite restores the custom-encoding session");
+            Equal(errorCountBeforeIndividualCancel, errors.Count, "cancelled individual overwrite shows no error dialog");
+
+            // Individual compression to another folder leaves the open session untouched.
+            var otherEachDir = Path.Combine(root, "each-other");
+            Directory.CreateDirectory(otherEachDir);
+            var otherEachSource = Path.Combine(root, "each-other-src.txt");
+            File.WriteAllText(otherEachSource, "other each payload", new UTF8Encoding(false));
+            OpenCustom(eachArchive);
+            var openCallsBeforeOtherEach = engine.OpenCalls;
+            engine.CreateHandler = (_, output, _) => File.WriteAllText(output, "placeholder", new UTF8Encoding(false));
+            RunCreate(new CreateArchiveRequest(
+                [otherEachSource], Path.Combine(root, "unused-each-other.zip"), "zip", ZipOptions(), null, false, false,
+                CompressIndividually: true, OutputDirectory: otherEachDir));
+            Equal(openCallsBeforeOtherEach, engine.OpenCalls, "individual compression to another folder does not reopen the current archive");
+            Equal(936u, controller.ArchiveCodePage, "individual compression to another folder keeps the session code page");
+            Check(PathSafety.IsSamePath(eachArchive, controller.ArchivePath), "individual compression to another folder keeps the open archive path");
+        }
+        finally
+        {
+            window.Close();
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
     private static void UserFlowOverwriteOpenArchiveReopens()
     {
         EnsureWpfApplication();
@@ -4628,8 +4814,10 @@ internal static class Program
             Check(edgeSource.Contains("engine.OpenArchive(archivePath, pwdProvider, codePage)", StringComparison.Ordinal) &&
                   edgeSource.Contains("engine.OpenArchive(archivePath, passwordProvider, codePage)", StringComparison.Ordinal),
                 "G8 drag-out and tool materialization inherit the session code page");
-            Check(commands.Contains("OpenArchiveWithPromptAsync(request.OutputArchivePath, reopenPassword, promptOnFailure: false, codePage: _sessionController.ArchiveCodePage)", StringComparison.Ordinal),
-                "G8 rewrite reopen preserves the session code page when allowed");
+            Check(commands.Split("SelectCodePageForReopenAfterRewrite(").Length - 1 == 2 &&
+                  commands.Contains("OpenArchiveWithPromptAsync(request.OutputArchivePath, reopenPassword, promptOnFailure: false, codePage: reopenCodePage)", StringComparison.Ordinal) &&
+                  commands.Contains("OpenArchiveWithPromptAsync(_sessionController.ArchivePath, reopenPassword, promptOnFailure: false, codePage: reopenCodePage)", StringComparison.Ordinal),
+                "G8 rewrite reopen uses automatic encoding only after a successful overwrite (single and individual)");
             var menuTheme = File.ReadAllText(Path.Combine(repo, "src", "HelloZip", "Themes", "Theme.xaml"));
             Check(menuTheme.Contains("x:Name=\"PART_Popup\"", StringComparison.Ordinal) &&
                   menuTheme.Contains("IsSubmenuOpen", StringComparison.Ordinal) &&
