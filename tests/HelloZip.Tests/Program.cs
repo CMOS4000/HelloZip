@@ -120,6 +120,7 @@ internal static class Program
         Run("Zone: FileCommitted propagation failures abort temp open/tool flows after Extract", ZonePropagationFailuresAbortTempOpenAndToolMaterialize);
         Run("Diagnostics report from session redacts and pins backends", DiagnosticsReportFromSession);
         Run("User flow: open archive, extract conflicts, completion dialog deletes archive", UserFlowOpenExtractConflictsAndCompleteDialog);
+        Run("MainWindow ExecuteSafeAsync create/extract errors, cancel and retry restore controls and release temp sessions", MainWindowExecuteSafeCreateExtractErrorCancelRetry);
         Run("User flow: startup --open A then forwarded --open B (including during a headless command)", UserFlowStartupOpenAndForwardedOpen);
         Run("User flow: overwriting the open archive reopens it (single and individual)", UserFlowOverwriteOpenArchiveReopens);
         Run("Overwriting the open archive clears stale custom encoding only on success", RewriteOpenArchiveEncodingRecovery);
@@ -3336,6 +3337,224 @@ internal static class Program
         var task = window.ExecuteExtractAsync(new ExtractRequest(archivePath, null, destination, false, mode, null, OpenFolderAfter: false));
         PumpUntil(task);
         return task.GetAwaiter().GetResult();
+    }
+
+    private static void MainWindowExecuteSafeCreateExtractErrorCancelRetry()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        ProgressWindow.RunWorkHeadlessForTests = true;
+        var errors = new List<(string Message, string Title)>();
+        var infos = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (message, title) => infos.Add((message, title));
+        MessageDialog.ConfirmSink = (_, _) => false;
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        session.Settings.SuppressCompressCompletePrompt = false;
+        session.Settings.SuppressExtractCompletePrompt = false;
+        var root = CreateTestRoot("execute-safe-create-extract");
+        var sourceFile = Path.Combine(root, "input.txt");
+        File.WriteAllText(sourceFile, "source payload", new UTF8Encoding(false));
+        var outputArchive = Path.Combine(root, "created.zip");
+        var extractSource = Path.Combine(root, "source.zip");
+        File.WriteAllText(extractSource, "placeholder archive", new UTF8Encoding(false));
+
+        var allSessions = new List<FakeArchiveSession>();
+        Action<string, ExtractOptions?>? currentExtractHandler = null;
+        using var engine = new FakeArchiveEngine
+        {
+            OpenHandler = (_, _) =>
+            {
+                var created = new FakeArchiveSession
+                {
+                    FormatName = "zip",
+                    Entries = [TestEntry(0, "inside.txt", size: 7)],
+                };
+                created.ExtractHandler = (destination, options) => currentExtractHandler?.Invoke(destination, options);
+                allSessions.Add(created);
+                return created;
+            },
+        };
+        var window = new MainWindow(session, AppOptions.Parse([]), engine)
+        {
+            TestUiMode = true,
+        };
+        try
+        {
+            var busyNotices = 0;
+            var reentryRan = 0;
+            var completions = 0;
+            window.BusyNoticeSink = () => busyNotices++;
+            window.CompletionDialogOverride = _ =>
+            {
+                completions++;
+                return false;
+            };
+
+            void AttemptReentry(string label)
+            {
+                Check(!window.RootLayout.IsEnabled, label + ": root layout is disabled while the flow owns the gate");
+                var noticesBefore = busyNotices;
+                window.ExecuteSafeAsync(() => { reentryRan++; return Task.CompletedTask; }, "Reentry")
+                    .GetAwaiter().GetResult();
+                Equal(noticesBefore + 1, busyNotices, label + ": reentrant entry reports busy once");
+                Equal(0, reentryRan, label + ": reentrant action must not run");
+            }
+
+            void AssertRestored(string label)
+            {
+                Check(window.RootLayout.IsEnabled, label + ": root layout is enabled after completion");
+                Equal(0, reentryRan, label + ": no reentrant action ran");
+            }
+
+            // Open a live archive first so extraction runs in archive mode (no filesystem refresh side effect).
+            var open = window.OpenArchiveWithPromptAsync(extractSource);
+            PumpUntilWithTimeout(open, 15000, "open extraction source");
+            Check(open.GetAwaiter().GetResult(), "the source archive opens");
+            var liveSession = allSessions[0];
+            Check(!liveSession.Disposed, "live archive session remains active before operations");
+            var createRequest = new CreateArchiveRequest(
+                [sourceFile], outputArchive, "zip", ZipOptions(), null, false, false);
+
+            // ---- Create flow: ordinary error through ExecuteSafeAsync.
+            engine.CreateHandler = (_, _, _) =>
+            {
+                AttemptReentry("create error");
+                throw new HelloZipException("simulated create failure", unchecked((int)0x80070005));
+            };
+            var createErrorTask = window.ExecuteSafeAsync(() => window.ExecuteCreateAsync(createRequest), "Create");
+            PumpUntilWithTimeout(createErrorTask, 15000, "create error");
+            AssertRestored("create error");
+            Equal(1, errors.Count, "create error reports exactly one error dialog");
+            Equal(LocalizationService.T("Cmd.CompressFailedTitle", "压缩失败"), errors[0].Title, "create error title");
+            Check(errors[0].Message.Contains("simulated create failure", StringComparison.Ordinal), "create error message");
+            Equal(0, completions, "create error shows no success dialog");
+            Equal(0, infos.Count, "create error shows no extra information dialog");
+            Check(!File.Exists(outputArchive), "create error leaves no output archive");
+
+            // ---- Create flow: user cancellation through ExecuteSafeAsync.
+            engine.CreateHandler = (_, _, options) =>
+            {
+                AttemptReentry("create cancel");
+                options?.Control?.Cancel();
+                throw new HelloZipException("cancelled", ErrorSemantics.HResultCancelled);
+            };
+            var createCancelTask = window.ExecuteSafeAsync(() => window.ExecuteCreateAsync(createRequest), "Create");
+            PumpUntilWithTimeout(createCancelTask, 15000, "create cancel");
+            AssertRestored("create cancel");
+            Equal(1, errors.Count, "create cancel reports no error dialog");
+            Equal(0, completions, "create cancel reports no success dialog");
+            Equal(0, infos.Count, "create cancel reports no information dialog");
+            Check(!File.Exists(outputArchive), "create cancel leaves no output archive");
+
+            // ---- Create retry succeeds through ExecuteSafeAsync.
+            engine.CreateHandler = (_, output, _) =>
+            {
+                AttemptReentry("create retry");
+                File.WriteAllText(output, "fake archive", new UTF8Encoding(false));
+            };
+            var createSuccessTask = window.ExecuteSafeAsync(() => window.ExecuteCreateAsync(createRequest), "Create");
+            PumpUntilWithTimeout(createSuccessTask, 15000, "create retry");
+            AssertRestored("create retry");
+            Equal(1, errors.Count, "create retry adds no error dialog");
+            Equal(1, completions, "create retry reports success once");
+            Check(File.Exists(outputArchive), "create retry produces the archive");
+            Equal(3, engine.CreateCalls, "create flow invoked the engine three times");
+            Check(!liveSession.Disposed, "live archive session remains active after create flow");
+
+            // ---- Extract flow: ordinary error through ExecuteSafeAsync, temporary session disposed.
+            var sessionsBeforeExtract = allSessions.Count;
+            currentExtractHandler = (_, _) =>
+            {
+                AttemptReentry("extract error");
+                throw new HelloZipException("simulated extract failure", unchecked((int)0x80070005));
+            };
+            bool? extractResult = null;
+            var extractErrorTask = window.ExecuteSafeAsync(async () =>
+            {
+                extractResult = await window.ExecuteExtractAsync(new ExtractRequest(
+                    extractSource, null, Path.Combine(root, "out-error"), false,
+                    ExtractOverwriteMode.Overwrite, null, OpenFolderAfter: false));
+            }, "Extract");
+            PumpUntilWithTimeout(extractErrorTask, 15000, "extract error");
+            AssertRestored("extract error");
+            Equal(false, extractResult, "extract error returns false");
+            Equal(2, errors.Count, "extract error reports exactly one error dialog");
+            Equal(LocalizationService.T("Cmd.ExtractFailedTitle", "解压失败"), errors[1].Title, "extract error title");
+            Check(errors[1].Message.Contains("simulated extract failure", StringComparison.Ordinal), "extract error message");
+            Equal(1, completions, "extract error shows no success dialog");
+            Equal(0, infos.Count, "extract error shows no information dialog");
+            Equal(sessionsBeforeExtract + 1, allSessions.Count, "extract error opened one temporary session");
+            var extractErrorSession = allSessions[^1];
+            Check(!ReferenceEquals(extractErrorSession, liveSession), "extract error used a distinct temporary session");
+            Check(extractErrorSession.Disposed, "extract error releases the temporary session");
+            Check(!liveSession.Disposed, "extract error keeps the live archive session");
+
+            // ---- Extract flow: user cancellation through ExecuteSafeAsync, temporary session disposed.
+            var sessionsBeforeCancel = allSessions.Count;
+            currentExtractHandler = (_, options) =>
+            {
+                AttemptReentry("extract cancel");
+                options?.Control?.Cancel();
+                throw new HelloZipException("cancelled", ErrorSemantics.HResultCancelled);
+            };
+            extractResult = null;
+            var extractCancelTask = window.ExecuteSafeAsync(async () =>
+            {
+                extractResult = await window.ExecuteExtractAsync(new ExtractRequest(
+                    extractSource, null, Path.Combine(root, "out-cancel"), false,
+                    ExtractOverwriteMode.Overwrite, null, OpenFolderAfter: false));
+            }, "Extract");
+            PumpUntilWithTimeout(extractCancelTask, 15000, "extract cancel");
+            AssertRestored("extract cancel");
+            Equal(false, extractResult, "extract cancel returns false");
+            Equal(2, errors.Count, "extract cancel reports no error dialog");
+            Equal(1, completions, "extract cancel reports no success dialog");
+            Equal(0, infos.Count, "extract cancel reports no information dialog");
+            Equal(sessionsBeforeCancel + 1, allSessions.Count, "extract cancel opened one temporary session");
+            var extractCancelSession = allSessions[^1];
+            Check(extractCancelSession.Disposed, "extract cancel releases the temporary session");
+            Check(!liveSession.Disposed, "extract cancel keeps the live archive session");
+
+            // ---- Extract retry succeeds through ExecuteSafeAsync.
+            var sessionsBeforeSuccess = allSessions.Count;
+            currentExtractHandler = (destination, _) =>
+            {
+                AttemptReentry("extract retry");
+                Directory.CreateDirectory(destination);
+                File.WriteAllText(Path.Combine(destination, "inside.txt"), "extracted payload", new UTF8Encoding(false));
+            };
+            extractResult = null;
+            var successDestination = Path.Combine(root, "out-success");
+            var extractSuccessTask = window.ExecuteSafeAsync(async () =>
+            {
+                extractResult = await window.ExecuteExtractAsync(new ExtractRequest(
+                    extractSource, null, successDestination, false,
+                    ExtractOverwriteMode.Overwrite, null, OpenFolderAfter: false));
+            }, "Extract");
+            PumpUntilWithTimeout(extractSuccessTask, 15000, "extract retry");
+            AssertRestored("extract retry");
+            Equal(true, extractResult, "extract retry returns true");
+            Equal(2, errors.Count, "extract retry adds no error dialog");
+            Equal(2, completions, "extract retry reports success once");
+            Equal(0, infos.Count, "extract retry adds no information dialog");
+            Equal("extracted payload", File.ReadAllText(Path.Combine(successDestination, "inside.txt")),
+                "extract retry writes the expected output");
+            Equal(sessionsBeforeSuccess + 1, allSessions.Count, "extract retry opened one temporary session");
+            var extractSuccessSession = allSessions[^1];
+            Check(extractSuccessSession.Disposed, "extract retry releases the temporary session");
+            Check(!liveSession.Disposed, "extract retry keeps the live archive session");
+            Equal(6, busyNotices, "every operation rejected one reentrant entry with a busy notice");
+            Check(window.RootLayout.IsEnabled, "main window remains usable after all retries");
+        }
+        finally
+        {
+            window.Close();
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
     }
 
     private static void UserFlowOpenExtractConflictsAndCompleteDialog()
