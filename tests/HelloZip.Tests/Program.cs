@@ -119,6 +119,7 @@ internal static class Program
         Run("User flow: overwriting the open archive reopens it (single and individual)", UserFlowOverwriteOpenArchiveReopens);
         Run("User flow: case-only rename of a file and a directory", UserFlowCaseOnlyRenameFileAndDirectory);
         Run("User flow: deleting the open archive after extraction exits archive mode", UserFlowDeleteOpenArchiveAfterExtractExitsArchiveMode);
+        Run("User flow: compress with a reparse point in the source keeps every source", UserFlowCompressReparseSourceKeepsSources);
         Run("Progress window pause toggle updates label, taskbar state and status", ProgressWindowPauseToggleUpdatesLabelAndState);
         Run("Progress window background toggle routes priority to the supplied target", ProgressWindowBackgroundToggleRoutesToTarget);
         Run("MainWindow progress windows are created through the engine/local factories", ProgressWindowsUseEngineOrLocalFactories);
@@ -3512,6 +3513,121 @@ internal static class Program
             window.Close();
             ResetFlowTestHooks();
             SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static bool TryCreateJunction(string junctionPath, string targetPath)
+    {
+        try
+        {
+            var startInfo = new ProcessStartInfo("cmd.exe")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                Arguments = $"/d /c mklink /J \"{junctionPath}\" \"{targetPath}\"",
+            };
+            using var process = Process.Start(startInfo);
+            if (process is null)
+                return false;
+            if (!process.WaitForExit(15000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+            return process.ExitCode == 0 &&
+                   Directory.Exists(junctionPath) &&
+                   (File.GetAttributes(junctionPath) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void RemoveJunction(string junctionPath)
+    {
+        try
+        {
+            if (!Directory.Exists(junctionPath) ||
+                (File.GetAttributes(junctionPath) & FileAttributes.ReparsePoint) == 0)
+                return;
+            var startInfo = new ProcessStartInfo("cmd.exe")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                Arguments = $"/d /c rmdir \"{junctionPath}\"",
+            };
+            using var process = Process.Start(startInfo);
+            if (process is not null && !process.WaitForExit(15000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static void UserFlowCompressReparseSourceKeepsSources()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        ProgressWindow.RunWorkHeadlessForTests = true;
+        var errors = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (_, _) => { };
+        MessageDialog.ConfirmSink = (_, _) => false;
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        session.Settings.DeleteSourceToRecycleBin = false; // never touch the real Recycle Bin in tests
+        session.Settings.SuppressCompressCompletePrompt = true;
+        var root = CreateTestRoot("flow-reparse-compress");
+        var outside = Path.Combine(root, "outside-target");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "target.txt"), "outside sentinel", new UTF8Encoding(false));
+        var sourceDir = Path.Combine(root, "source");
+        Directory.CreateDirectory(sourceDir);
+        File.WriteAllText(Path.Combine(sourceDir, "keep.txt"), "source payload", new UTF8Encoding(false));
+        var junction = Path.Combine(sourceDir, "junction-link");
+        var junctionReady = TryCreateJunction(junction, outside);
+        using var engine = ArchiveEngineFactory.CreateDefault();
+        var window = new MainWindow(session, AppOptions.Parse([]), engine);
+        try
+        {
+            Check(junctionReady, "the junction fixture must be created");
+            window.TestUiMode = true;
+            window.CompletionDialogOverride = _ => false;
+            var output = Path.Combine(root, "archive.zip");
+            var create = window.ExecuteCreateAsync(new CreateArchiveRequest(
+                [sourceDir], output, "zip", ZipOptions(), null, false, false, DeleteAfterToRecycleBin: true));
+            PumpUntil(create);
+            Equal(1, errors.Count, "compression with a reparse point in the source tree must report an error");
+            Equal(LocalizationService.T("Cmd.CompressFailedTitle", "压缩失败"), errors[0].Title,
+                "compression failure title");
+            Check(errors[0].Message.Contains("重解析点", StringComparison.Ordinal) ||
+                  errors[0].Message.Contains("reparse point", StringComparison.OrdinalIgnoreCase),
+                "the error explains the reparse-point refusal: " + errors[0].Message);
+            Check(!File.Exists(output), "no archive may be created when a source entry cannot be archived");
+            Check(!Directory.EnumerateFiles(root, ".hz-tmp-*").Any(), "no staging temp may remain after the refused creation");
+            Check(File.Exists(Path.Combine(sourceDir, "keep.txt")),
+                "delete-after-compress must not run after the engine refused the source tree");
+            Check(Directory.Exists(junction) && (File.GetAttributes(junction) & FileAttributes.ReparsePoint) != 0,
+                "the junction must remain intact");
+            Check(File.Exists(Path.Combine(outside, "target.txt")), "the junction target content must remain intact");
+            Equal(2, Directory.GetFileSystemEntries(sourceDir).Length,
+                "the source directory itself must remain untouched");
+        }
+        finally
+        {
+            window.Close();
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            RemoveJunction(junction);
             DeleteTestRoot(root);
         }
     }

@@ -188,6 +188,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
 <data name="Cmd.DeleteArchiveFailed" xml:space="preserve"><value>有 {0} 个原压缩包文件未能移至回收站：
 {1}</value></data>
   <data name="Cmd.CompressFailedTitle" xml:space="preserve"><value>压缩失败</value></data>
+  <data name="Cmd.CompressFailedReparse" xml:space="preserve"><value>压缩已取消：源文件或文件夹中包含符号链接、联接点或云占位文件（重解析点）。这些内容无法安全写入压缩包，为避免丢失数据，所有源文件均已保留。</value></data>
 
   <data name="Cmd.EachTitle" xml:space="preserve"><value>分别压缩</value></data>
   <data name="Cmd.EachCalcFailed" xml:space="preserve"><value>无法计算分别压缩的输出路径：{0}</value></data>

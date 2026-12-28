@@ -6842,6 +6842,66 @@ internal static class EngineTests
         Assert.Equal(0, leftovers.Length, $"no staging/lock files may remain after long-leaf splits, got: {string.Join(",", leftovers)}");
     }
 
+    public static void CompressDirectoryWithReparseFailsClosed(TestContext ctx)
+    {
+        var outside = ctx.PathOf("reparse-compress-target");
+        TestContext.WriteText(Path.Combine(outside, "target.txt"), "outside sentinel");
+        var sourceDir = ctx.PathOf("reparse-compress-source");
+        TestContext.WriteText(Path.Combine(sourceDir, "keep.txt"), "source payload");
+        var junction = Path.Combine(sourceDir, "junction-link");
+        CreateJunction(junction, outside);
+        var outputDir = ctx.PathOf("reparse-compress-output");
+        TestContext.EnsureDirectory(outputDir);
+        var output = Path.Combine(outputDir, "out.zip");
+        try
+        {
+            var error = Assert.Throws<Hz.HelloZipException>(
+                () => ctx.Engine.CreateArchive(new[] { sourceDir }, output, "zip",
+                    new Hz.CreateArchiveOptions { Options = "level=0;threads=1" }),
+                "a directory input containing a junction must fail closed instead of silently skipping it");
+            Assert.True(error.HResultCode < 0, "reparse-point refusal must be a failure HRESULT");
+            Assert.True(error.Message.Contains("reparse point", StringComparison.OrdinalIgnoreCase),
+                "error should identify the reparse point: " + error.Message);
+            Assert.True(!TestContext.FileExists(output), "no archive may be published when the source tree contains a reparse point");
+            Assert.True(!Directory.EnumerateFiles(outputDir, ".hz-tmp-*").Any(), "no staging temp may remain after the refused creation");
+            Assert.True(TestContext.FileExists(Path.Combine(sourceDir, "keep.txt")), "regular source file must be untouched");
+            Assert.True(TestContext.FileExists(Path.Combine(outside, "target.txt")), "junction target content must be untouched");
+            Assert.True(TestContext.DirectoryExists(junction) && (File.GetAttributes(junction) & FileAttributes.ReparsePoint) != 0,
+                "the junction itself must remain intact");
+
+            // Directory symbolic link variant when the environment permits creating one.
+            var dirSymlink = Path.Combine(sourceDir, "dir-symlink");
+            var hasSymlink = false;
+            try
+            {
+                Directory.CreateSymbolicLink(dirSymlink, outside);
+                hasSymlink = true;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+            }
+            if (hasSymlink)
+            {
+                var symlinkError = Assert.Throws<Hz.HelloZipException>(
+                    () => ctx.Engine.CreateArchive(new[] { sourceDir }, output, "zip",
+                        new Hz.CreateArchiveOptions { Options = "level=0;threads=1" }),
+                    "a directory input containing a directory symbolic link must fail closed");
+                Assert.True(symlinkError.Message.Contains("reparse point", StringComparison.OrdinalIgnoreCase),
+                    "symlink refusal should identify the reparse point: " + symlinkError.Message);
+                Assert.True(!TestContext.FileExists(output), "no archive may be published for the directory symlink case");
+                Assert.True(TestContext.FileExists(Path.Combine(sourceDir, "keep.txt")) && TestContext.FileExists(Path.Combine(outside, "target.txt")),
+                    "symlink refusal must not touch source or target");
+            }
+        }
+        finally
+        {
+            RemoveJunction(junction);
+            var symlinkCheck = Path.Combine(sourceDir, "dir-symlink");
+            if (TestContext.DirectoryExists(symlinkCheck) && (File.GetAttributes(symlinkCheck) & FileAttributes.ReparsePoint) != 0)
+                RemoveJunction(symlinkCheck);
+        }
+    }
+
     public static void ParentSwapRejectedHandleRelative(TestContext ctx)
     {
         var input = ctx.PathOf("parent-swap-input.bin");

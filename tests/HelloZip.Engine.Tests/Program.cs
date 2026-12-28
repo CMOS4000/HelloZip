@@ -115,6 +115,7 @@ internal static class Program
             ("header-encrypted archive with zero-byte item allows encrypted append", EngineTests.HeaderEncryptedZeroByteItemAllowsAppend),
             ("metadata restoration (attributes + times + dir order)", EngineTests.MetadataRestoration),
             ("reparse point hardening (junction + TOCTOU)", EngineTests.ReparsePointHardening),
+            ("compression refuses input trees containing junctions or directory symlinks", EngineTests.CompressDirectoryWithReparseFailsClosed),
             ("rename directory rejects unsafe descendant paths", EngineTests.RenameDirectoryDescendantsRejectsUnsafePaths),
             ("all 12 writable formats roundtrip (incl. stream & compound tar.*)", EngineTests.AllWritableFormatsRoundtrip),
             ("all supported codecs & encryption modes (7z / zip / tar / wim)", EngineTests.AllSupportedCodecsRoundtrip),

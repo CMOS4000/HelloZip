@@ -125,10 +125,18 @@ HRESULT AppendDirectoryContents(
         const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         const bool isReparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
         // Never follow or archive reparse-point entries (junctions, directory or file
-        // symlinks): following a file symlink would silently pack the link target's
-        // content, and directory links would recurse outside the selected tree.
-        if (isReparse)
-            continue;
+        // symlinks, cloud placeholders): following a file symlink would silently pack
+        // the link target's content and directory links would recurse outside the
+        // selected tree. Fail closed instead of silently skipping: after a "successful"
+        // compression the caller may delete the whole source directory, which would
+        // destroy content that never entered the archive (H1-P0-1).
+        if (isReparse) {
+            const std::wstring itemPath = frame.directoryAbs + L"\\" + fd.cFileName;
+            return FailEngine(
+                engine, HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE),
+                L"Input tree contains a reparse point (junction/symlink/cloud placeholder) that cannot be archived safely: '%s'",
+                itemPath.c_str());
+        }
         InputItem child;
         child.archivePath = frame.archivePrefix + L"/" + fd.cFileName;
         child.fullPath = frame.directoryAbs + L"\\" + fd.cFileName;
@@ -145,9 +153,7 @@ HRESULT AppendDirectoryContents(
         const HRESULT addHr = AddUniqueItem(engine, items, seen, std::move(child));
         if (FAILED(addHr))
             return addHr;
-        // Do not follow directory reparse points/junctions during the scan. This
-        // prevents cycles and escaping the selected tree.
-        if (isDir && !isReparse) {
+        if (isDir) {
             PendingDirectory deeper;
             deeper.directoryAbs = frame.directoryAbs + L"\\" + fd.cFileName;
             deeper.archivePrefix = frame.archivePrefix + L"/" + fd.cFileName;

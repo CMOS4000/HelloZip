@@ -491,7 +491,7 @@ public partial class MainWindow
             if (IsUiActive && (request.AppendExisting || overwrite) && _sessionController.Mode == ViewMode.Archive &&
                 string.Equals(_sessionController.ArchivePath, request.OutputArchivePath, StringComparison.OrdinalIgnoreCase))
                 await RecoverArchiveAfterRewriteAsync(rewriteSucceeded: false, credentialFailure).ConfigureAwait(true);
-            MessageDialog.Error(DialogOwner, dialog.ErrorMessage, LocalizationService.T("Cmd.CompressFailedTitle", "压缩失败"));
+            MessageDialog.Error(DialogOwner, DescribeCompressError(dialog.ErrorHResult, dialog.ErrorMessage), LocalizationService.T("Cmd.CompressFailedTitle", "压缩失败"));
         }
         else if (IsUiActive && (request.AppendExisting || overwrite))
         {
@@ -676,7 +676,10 @@ public partial class MainWindow
                     {
                         if (ctx.Control.IsCancellationRequested)
                             throw;
-                        errors.Add($"{Path.GetFileName(src)}: {ex.Message}");
+                        var detail = ex is HelloZipException engineFailure
+                            ? DescribeCompressError(engineFailure.HResultCode, engineFailure.Message)
+                            : ex.Message;
+                        errors.Add($"{Path.GetFileName(src)}: {detail}");
                     }
                     finally
                     {
@@ -794,6 +797,19 @@ public partial class MainWindow
         }
         await Task.CompletedTask;
     }
+
+    /// <summary>
+    /// Localizes the engine's reparse-point refusal while scanning a source tree (H1-P0-1):
+    /// such items are never silently skipped, so compression fails closed and every source is
+    /// kept. Other failures keep the native engine diagnostic.
+    /// </summary>
+    private static string DescribeCompressError(int hresult, string message)
+        => hresult == ErrorSemantics.HResultCantAccessFile &&
+           message.Contains("reparse point", StringComparison.OrdinalIgnoreCase)
+            ? LocalizationService.T(
+                "Cmd.CompressFailedReparse",
+                "压缩已取消：源文件或文件夹中包含符号链接、联接点或云占位文件（重解析点）。这些内容无法安全写入压缩包，为避免丢失数据，所有源文件均已保留。")
+            : message;
 
     private static List<string> CollectArchiveOutputFiles(string baseOutputPath, bool createSfx, string options)
     {

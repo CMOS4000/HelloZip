@@ -188,6 +188,7 @@ Permanent deletion does not use the Recycle Bin and cannot be undone.</value></d
 <data name="Cmd.DeleteArchiveFailed" xml:space="preserve"><value>{0} archive file(s) could not be moved to the Recycle Bin:
 {1}</value></data>
   <data name="Cmd.CompressFailedTitle" xml:space="preserve"><value>Compression failed</value></data>
+  <data name="Cmd.CompressFailedReparse" xml:space="preserve"><value>Compression was cancelled: a source file or folder contains a symbolic link, junction, or cloud placeholder (reparse point). It cannot be safely added to the archive, so all source files were kept.</value></data>
 
   <data name="Cmd.EachTitle" xml:space="preserve"><value>Compress separately</value></data>
   <data name="Cmd.EachCalcFailed" xml:space="preserve"><value>Unable to determine output paths: {0}</value></data>
