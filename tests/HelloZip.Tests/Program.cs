@@ -101,6 +101,7 @@ internal static class Program
         Run("UI-04 inline rename is cancelled when the selection changes", InlineRenameIsCancelledWhenSelectionChanges);
         Run("UI-05/06 dialogs stay inside the work area and scroll long bodies", DialogWorkAreaAndScrollContracts);
         Run("UI-05/06 main window stays inside 1366x768@150% work area without clipping", MainWindowWorkAreaConstraintBoundary);
+        Run("main window placement restore/clamp and settings roundtrip", MainWindowPlacementRestoreAndClamp);
         Run("Portable read-only folder falls back to temp profile and saves settings", PortableReadOnlyFallbackTempProfileAndSave);
         Run("Portable read-only fallback degrades to memory read-only and shows localized notice", PortableReadOnlyFallbackMemoryAndNotice);
         Run("Password book unreadable state, rebuild confirmation and settings summary", PasswordBookReadOnlyUiAndRebuild);
@@ -5001,6 +5002,113 @@ internal static class Program
             allowedWidth1366 + 400, allowedHeight768 + 300, capHeight: true);
         Check(Math.Abs(restored.MinWidth - 760) < 0.001 && Math.Abs(restored.MinHeight - 500) < 0.001,
             "declared minimums are restored when the work area grows again");
+    }
+
+    private static void MainWindowPlacementRestoreAndClamp()
+    {
+        const double margin = WindowPlacementHelper.WorkAreaMargin;
+        var primary = new Rect(0, 0, 1920, 1040);
+        var secondary = new Rect(1920, 40, 1920, 1000);
+        var multi = new[] { primary, secondary };
+
+        // No saved placement (or invalid/missing legacy fields): default size centered on the
+        // primary work area, clamped inside the margin, never maximized.
+        var noSaved = WindowPlacementHelper.Resolve(0, 0, 0, 0, false, multi);
+        Equal(WindowPlacementHelper.DefaultWidth, noSaved.Width, "default width");
+        Equal(WindowPlacementHelper.DefaultHeight, noSaved.Height, "default height");
+        Check(!noSaved.IsMaximized, "no saved placement is never maximized");
+        Check(noSaved.Left >= primary.Left + margin - 0.001 &&
+              noSaved.Top >= primary.Top + margin - 0.001 &&
+              noSaved.Left + noSaved.Width <= primary.Right - margin + 0.001 &&
+              noSaved.Top + noSaved.Height <= primary.Bottom - margin + 0.001,
+            "default placement is fully inside the primary work area");
+
+        // Saved on a secondary monitor: preserved when that monitor is still present.
+        var onSecondary = WindowPlacementHelper.Resolve(2200, 120, 1000, 700, false, multi);
+        Equal(2200.0, onSecondary.Left, "secondary saved left preserved");
+        Equal(120.0, onSecondary.Top, "secondary saved top preserved");
+        Equal(1000.0, onSecondary.Width, "secondary saved width preserved");
+        Equal(700.0, onSecondary.Height, "secondary saved height preserved");
+        Check(!onSecondary.IsMaximized, "normal state preserved");
+        var maximized = WindowPlacementHelper.Resolve(2200, 120, 1000, 700, true, multi);
+        Check(maximized.IsMaximized, "maximized state preserved when placement is valid");
+        Equal(2200.0, maximized.Left, "maximized restore bounds stay on the saved monitor");
+
+        // Secondary unplugged: fall back to the nearest remaining work area and clamp the full
+        // window (including the title bar) inside it.
+        var unplugged = WindowPlacementHelper.Resolve(2200, 120, 1000, 700, false, new[] { primary });
+        Check(IsInside(unplugged, primary, margin), "unplugged secondary window is clamped into the primary work area");
+        Equal(1000.0, unplugged.Width, "unplugged secondary keeps a fitting size");
+        Equal(700.0, unplugged.Height, "unplugged secondary keeps a fitting size");
+
+        // Resolution/DPI change shrinks the work area: size and position are both clamped.
+        var small = new Rect(0, 0, 853, 440);
+        var shrunk = WindowPlacementHelper.Resolve(100, 100, 900, 570, false, new[] { small });
+        Equal(853 - 2 * margin, shrunk.Width, "shrunken work area caps the window width");
+        Equal(440 - 2 * margin, shrunk.Height, "shrunken work area caps the window height");
+        Check(IsInside(shrunk, small, margin), "DPI/resolution shrink keeps the full window visible");
+
+        // Partially off-screen: clamp right/bottom edges into the work area.
+        var edge = WindowPlacementHelper.Resolve(1800, 900, 900, 570, false, new[] { primary });
+        Check(IsInside(edge, primary, margin), "partially off-screen placement is clamped inside");
+        Check(edge.Left <= primary.Right - margin - edge.Width + 0.001,
+            "right edge is clamped to the work area margin");
+
+        // Invalid saved values fall back to the default centered placement (never maximized).
+        var invalidWidth = WindowPlacementHelper.Resolve(100, 100, 0, 570, true, multi);
+        Equal(WindowPlacementHelper.DefaultWidth, invalidWidth.Width, "zero saved width falls back to default");
+        Check(!invalidWidth.IsMaximized, "invalid saved placement does not restore maximized");
+        var nonFinite = WindowPlacementHelper.Resolve(double.NaN, 0, 900, 570, true, multi);
+        Check(!nonFinite.IsMaximized && IsInside(nonFinite, primary, margin),
+            "non-finite saved left falls back to a visible default placement");
+
+        // Below-minimum saved size grows to the declared minimum when it fits.
+        var tiny = WindowPlacementHelper.Resolve(100, 100, 100, 100, false, new[] { primary });
+        Equal(WindowPlacementHelper.MinimumWidth, tiny.Width, "tiny saved width respects minimum width");
+        Equal(WindowPlacementHelper.MinimumHeight, tiny.Height, "tiny saved height respects minimum height");
+
+        // No work areas: defaults stay finite and positive.
+        var empty = WindowPlacementHelper.Resolve(0, 0, 0, 0, false, Array.Empty<Rect>());
+        Equal(WindowPlacementHelper.DefaultWidth, empty.Width, "empty work area list keeps finite default width");
+        Equal(WindowPlacementHelper.DefaultHeight, empty.Height, "empty work area list keeps finite default height");
+
+        // Settings roundtrip, missing-config compatibility and normalize invalid values.
+        var backend = new InMemoryRegistryBackend();
+        var legacy = new SettingsStore(backend).Load();
+        Equal(0.0, legacy.MainWindowWidth, "missing config width defaults to no saved placement");
+        Equal(0.0, legacy.MainWindowHeight, "missing config height defaults to no saved placement");
+        Check(!legacy.MainWindowIsMaximized, "missing config maximized flag defaults to false");
+        var store = new SettingsStore(backend);
+        var loaded = store.Load();
+        loaded.MainWindowLeft = -1280.5;
+        loaded.MainWindowTop = 42.25;
+        loaded.MainWindowWidth = 1100.5;
+        loaded.MainWindowHeight = 720.25;
+        loaded.MainWindowIsMaximized = true;
+        Check(store.Save(loaded), "main window placement saves through SettingsStore");
+        var reloaded = new SettingsStore(backend).Load();
+        Equal(-1280.5, reloaded.MainWindowLeft, "negative left coordinate roundtrips");
+        Equal(42.25, reloaded.MainWindowTop, "top coordinate roundtrips");
+        Equal(1100.5, reloaded.MainWindowWidth, "width roundtrips");
+        Equal(720.25, reloaded.MainWindowHeight, "height roundtrips");
+        Check(reloaded.MainWindowIsMaximized, "maximized flag roundtrips");
+        var normalized = SettingsStore.Normalize(new HelloZipSettings
+        {
+            MainWindowLeft = double.NaN,
+            MainWindowWidth = 900,
+            MainWindowHeight = double.PositiveInfinity,
+            MainWindowIsMaximized = true,
+        });
+        Equal(0.0, normalized.MainWindowLeft, "normalize clears non-finite coordinates");
+        Equal(0.0, normalized.MainWindowWidth, "normalize clears invalid extents");
+        Equal(0.0, normalized.MainWindowHeight, "normalize clears invalid extents");
+        Check(!normalized.MainWindowIsMaximized, "normalize clears maximized for invalid placement");
+
+        static bool IsInside(WindowBounds bounds, Rect workArea, double margin)
+            => bounds.Left >= workArea.Left + margin - 0.001 &&
+               bounds.Top >= workArea.Top + margin - 0.001 &&
+               bounds.Left + bounds.Width <= workArea.Right - margin + 0.001 &&
+               bounds.Top + bounds.Height <= workArea.Bottom - margin + 0.001;
     }
 
     private static void PortableReadOnlyFallbackTempProfileAndSave()

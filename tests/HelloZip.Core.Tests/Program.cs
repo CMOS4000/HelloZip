@@ -4196,7 +4196,12 @@ internal static class Program
            x.ViewerPath == y.ViewerPath &&
            x.EditorPath == y.EditorPath &&
            x.DiffPath == y.DiffPath &&
-           x.Language == y.Language;
+           x.Language == y.Language &&
+           x.MainWindowLeft == y.MainWindowLeft &&
+           x.MainWindowTop == y.MainWindowTop &&
+           x.MainWindowWidth == y.MainWindowWidth &&
+           x.MainWindowHeight == y.MainWindowHeight &&
+           x.MainWindowIsMaximized == y.MainWindowIsMaximized;
 
     private static void SettingsColumnOrderRoundtrip()
     {
@@ -4359,10 +4364,15 @@ internal static class Program
             modified.EditorPath = @"C:\Tools\edit.exe";
             modified.DiffPath = @"C:\Tools\diff.exe";
             modified.Language = "en";
+            modified.MainWindowLeft = 120.5;
+            modified.MainWindowTop = 80.25;
+            modified.MainWindowWidth = 1000.5;
+            modified.MainWindowHeight = 640.25;
+            modified.MainWindowIsMaximized = true;
             Check(!SettingsEqual(modified, defaults), "the all-fields fixture differs from the defaults in every field");
             Check(allStore.SaveDetailed(modified).Succeeded, "all-fields save succeeds");
             using (var doc = JsonDocument.Parse(File.ReadAllText(allProfile)))
-                Equal(30, doc.RootElement.EnumerateObject().Count(), "all 30 persisted keys were written for an all-fields change");
+                Equal(35, doc.RootElement.EnumerateObject().Count(), "all 35 persisted keys were written for an all-fields change");
             var allLoaded = new SettingsStore(new FileRegistryBackend(allProfile)).Load();
             Check(SettingsEqual(modified, allLoaded), "all persisted fields roundtrip");
 

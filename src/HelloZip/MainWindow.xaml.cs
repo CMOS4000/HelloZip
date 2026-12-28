@@ -390,6 +390,7 @@ public partial class MainWindow : Window, IDisposable
         WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         _session = session;
         _options = options;
+        RestorePersistedWindowPlacement();
         // --hash reads files directly in-process; skip session.GetEngine()'s worker warm-up so
         // the hash command does not start HelloZip.Worker.exe and load both 7z DLLs needlessly.
         _engine = engineOverride ?? (options.Command == CliCommand.Hash
@@ -442,7 +443,72 @@ public partial class MainWindow : Window, IDisposable
             e.Cancel = true;
             return;
         }
+        if (!e.Cancel)
+            SavePersistedWindowPlacement();
         base.OnClosing(e);
+    }
+
+    private void RestorePersistedWindowPlacement()
+    {
+        var settings = _session.Settings;
+        if (!WindowPlacementHelper.HasSavedPlacement(
+                settings.MainWindowLeft, settings.MainWindowTop,
+                settings.MainWindowWidth, settings.MainWindowHeight))
+            return;
+        var bounds = WindowPlacementHelper.Resolve(
+            settings.MainWindowLeft,
+            settings.MainWindowTop,
+            settings.MainWindowWidth,
+            settings.MainWindowHeight,
+            settings.MainWindowIsMaximized,
+            WindowAppearanceHelper.GetWorkAreasInDips(),
+            Width,
+            Height,
+            MinWidth,
+            MinHeight);
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Left = bounds.Left;
+        Top = bounds.Top;
+        Width = bounds.Width;
+        Height = bounds.Height;
+        if (bounds.IsMaximized)
+            WindowState = WindowState.Maximized;
+    }
+
+    private void SavePersistedWindowPlacement()
+    {
+        // Hidden/headless/test windows and minimized windows have no meaningful restore bounds;
+        // keep the previous placement instead of overwriting it with transient coordinates.
+        if (TestUiMode || !IsVisible || WindowState == WindowState.Minimized)
+            return;
+        Rect bounds;
+        if (WindowState == WindowState.Maximized)
+        {
+            bounds = RestoreBounds;
+            if (bounds.IsEmpty || !WindowPlacementHelper.HasSavedPlacement(bounds.Left, bounds.Top, bounds.Width, bounds.Height))
+                return;
+        }
+        else
+        {
+            bounds = new Rect(Left, Top, Width, Height);
+            if (!WindowPlacementHelper.HasSavedPlacement(bounds.Left, bounds.Top, bounds.Width, bounds.Height))
+                return;
+        }
+        var maximized = WindowState == WindowState.Maximized;
+        var current = _session.Settings;
+        if (current.MainWindowLeft == bounds.Left &&
+            current.MainWindowTop == bounds.Top &&
+            current.MainWindowWidth == bounds.Width &&
+            current.MainWindowHeight == bounds.Height &&
+            current.MainWindowIsMaximized == maximized)
+            return;
+        var updated = current.Clone();
+        updated.MainWindowLeft = bounds.Left;
+        updated.MainWindowTop = bounds.Top;
+        updated.MainWindowWidth = bounds.Width;
+        updated.MainWindowHeight = bounds.Height;
+        updated.MainWindowIsMaximized = maximized;
+        _ = _session.PersistSettings(updated);
     }
 
     internal void PreloadStartupDirectory()

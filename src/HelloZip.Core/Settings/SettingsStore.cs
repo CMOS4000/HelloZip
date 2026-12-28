@@ -1,3 +1,4 @@
+using System.Globalization;
 using HelloZip.Core.Storage;
 
 namespace HelloZip.Core.Settings;
@@ -76,6 +77,11 @@ public sealed class SettingsStore
             DiffPath = ReadStringWithFallback(opt, "DiffPath", fm, "Diff") ?? string.Empty,
             Language = NormalizeLanguage(
                 ReadStringWithFallback(opt, "Language", _root, "Lang")),
+            MainWindowLeft = ParsePlacementNumber(_backend.GetString(fm, "MainWindowLeft")),
+            MainWindowTop = ParsePlacementNumber(_backend.GetString(fm, "MainWindowTop")),
+            MainWindowWidth = ParsePlacementNumber(_backend.GetString(fm, "MainWindowWidth")),
+            MainWindowHeight = ParsePlacementNumber(_backend.GetString(fm, "MainWindowHeight")),
+            MainWindowIsMaximized = (_backend.GetDWord(fm, "MainWindowIsMaximized") ?? 0) != 0,
         };
         _baseline = Normalize(loaded);
         return loaded;
@@ -140,6 +146,14 @@ public sealed class SettingsStore
                 else if (result.Succeeded) result = write;
             }
 
+            void ApplyDouble(bool changed, string subKey, string valueName, double value, Action<double> commit)
+            {
+                if (!changed) return;
+                var write = _backend.SetString(subKey, valueName, value.ToString("R", CultureInfo.InvariantCulture));
+                if (write.Succeeded) commit(value);
+                else if (result.Succeeded) result = write;
+            }
+
             ApplyString(!string.Equals(s.FontFamily, baseline.FontFamily, StringComparison.Ordinal),
                 font, "Family", s.FontFamily, v => next.FontFamily = v);
             ApplyDWord(s.FontSizeTenths != baseline.FontSizeTenths, font, "SizeTenths", s.FontSizeTenths, v => next.FontSizeTenths = v);
@@ -172,6 +186,12 @@ public sealed class SettingsStore
             ApplyString(!string.Equals(s.EditorPath, baseline.EditorPath, StringComparison.Ordinal), opt, "EditorPath", s.EditorPath, v => next.EditorPath = v);
             ApplyString(!string.Equals(s.DiffPath, baseline.DiffPath, StringComparison.Ordinal), opt, "DiffPath", s.DiffPath, v => next.DiffPath = v);
             ApplyString(!string.Equals(s.Language, baseline.Language, StringComparison.Ordinal), opt, "Language", s.Language, v => next.Language = v);
+
+            ApplyDouble(s.MainWindowLeft != baseline.MainWindowLeft, fm, "MainWindowLeft", s.MainWindowLeft, v => next.MainWindowLeft = v);
+            ApplyDouble(s.MainWindowTop != baseline.MainWindowTop, fm, "MainWindowTop", s.MainWindowTop, v => next.MainWindowTop = v);
+            ApplyDouble(s.MainWindowWidth != baseline.MainWindowWidth, fm, "MainWindowWidth", s.MainWindowWidth, v => next.MainWindowWidth = v);
+            ApplyDouble(s.MainWindowHeight != baseline.MainWindowHeight, fm, "MainWindowHeight", s.MainWindowHeight, v => next.MainWindowHeight = v);
+            ApplyDWord(s.MainWindowIsMaximized != baseline.MainWindowIsMaximized, fm, "MainWindowIsMaximized", s.MainWindowIsMaximized ? 1u : 0u, v => next.MainWindowIsMaximized = v != 0);
 
             _baseline = next;
             LastSaveResult = result;
@@ -234,6 +254,22 @@ public sealed class SettingsStore
         r.EditorPath ??= string.Empty;
         r.DiffPath ??= string.Empty;
         r.Language = NormalizeLanguage(r.Language);
+        r.MainWindowLeft = double.IsFinite(r.MainWindowLeft) ? r.MainWindowLeft : 0;
+        r.MainWindowTop = double.IsFinite(r.MainWindowTop) ? r.MainWindowTop : 0;
+        r.MainWindowWidth = double.IsFinite(r.MainWindowWidth) && r.MainWindowWidth > 0 && r.MainWindowWidth <= 1_000_000
+            ? r.MainWindowWidth
+            : 0;
+        r.MainWindowHeight = double.IsFinite(r.MainWindowHeight) && r.MainWindowHeight > 0 && r.MainWindowHeight <= 1_000_000
+            ? r.MainWindowHeight
+            : 0;
+        if (r.MainWindowWidth <= 0 || r.MainWindowHeight <= 0)
+        {
+            r.MainWindowLeft = 0;
+            r.MainWindowTop = 0;
+            r.MainWindowWidth = 0;
+            r.MainWindowHeight = 0;
+            r.MainWindowIsMaximized = false;
+        }
         return r;
     }
 
@@ -286,6 +322,15 @@ public sealed class SettingsStore
         if (value.Length == 0 || value.Length > 16 || value.Any(c => !char.IsLetterOrDigit(c) && c != '-'))
             return string.Empty;
         return value;
+    }
+
+    private static double ParsePlacementNumber(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return 0;
+        return double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value)
+            ? value
+            : 0;
     }
 
     private static string NormalizeColumnOrder(string? raw)

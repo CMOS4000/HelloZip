@@ -20,6 +20,8 @@ public static class WindowAppearanceHelper
     private const int DWMWCP_ROUND = 2;
     private const int WM_ERASEBKGND = 0x0014;
     private const uint MonitorDefaultToNearest = 2;
+    private const uint MonitorInfoPrimary = 1;
+    private const int MdtEffectiveDpi = 0;
 
     /// <summary>Minimum gap (DIPs) kept between a constrained dialog and the work area edges.</summary>
     public const double DialogWorkAreaMargin = 16;
@@ -79,6 +81,55 @@ public static class WindowAppearanceHelper
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(nint hwnd);
+
+    private delegate bool MonitorEnumProc(nint hMonitor, nint hdc, nint lprcMonitor, nint lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumDisplayMonitors(
+        nint hdc, nint lprcClip, MonitorEnumProc lpfnEnum, nint dwData);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(nint hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    /// <summary>
+    /// Current work areas of every connected monitor in WPF DIPs, primary display first.
+    /// Used for restoring the main window placement before any HWND exists.
+    /// </summary>
+    public static IReadOnlyList<Rect> GetWorkAreasInDips()
+    {
+        var primary = new List<Rect>();
+        var secondary = new List<Rect>();
+        MonitorEnumProc callback = (monitor, _, _, _) =>
+        {
+            var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+            if (GetMonitorInfoW(monitor, ref info))
+            {
+                var dpi = 96u;
+                if (GetDpiForMonitor(monitor, MdtEffectiveDpi, out var dpiX, out _) != 0 || dpiX == 0)
+                    dpi = 96;
+                else
+                    dpi = dpiX;
+                var scale = dpi / 96.0;
+                var area = new Rect(
+                    info.rcWork.Left / scale,
+                    info.rcWork.Top / scale,
+                    (info.rcWork.Right - info.rcWork.Left) / scale,
+                    (info.rcWork.Bottom - info.rcWork.Top) / scale);
+                if ((info.dwFlags & MonitorInfoPrimary) != 0)
+                    primary.Add(area);
+                else
+                    secondary.Add(area);
+            }
+            return true;
+        };
+        _ = EnumDisplayMonitors(0, 0, callback, 0);
+        GC.KeepAlive(callback);
+        var result = new List<Rect>(primary.Count + secondary.Count);
+        result.AddRange(primary);
+        result.AddRange(secondary);
+        return result;
+    }
 
     private static nint GetOrCreateBrush(uint bgrColor)
         => BackgroundBrushes.GetOrAdd(bgrColor, static color => CreateSolidBrush(color));
