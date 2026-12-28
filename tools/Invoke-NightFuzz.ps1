@@ -10,6 +10,158 @@ param(
 # Runs the three opt-in --fuzz runners sequentially on a single thread (low CPU / low
 # interference), with a wall-clock budget, isolated TEMP, seed replay output and zero-residue
 # verification. No third-party dependencies and no GUI windows are started.
+#
+# The summary parser below is also dot-sourced by tools/Test-NightSummary.ps1 so the offline
+# regression tests exercise the real aggregation logic instead of a copy.
+
+# Strict FUZZ_RESULT contract: every field is required, counts are non-negative decimal digits
+# (parsed as Int64 below), and trailing content is rejected.
+$script:FuzzResultLinePattern = '^FUZZ_RESULT phase=([A-Za-z0-9_.-]+) seed=(-?[0-9]+) cases=([0-9]+) anomalies=([0-9]+) elapsedMs=([0-9]+)$'
+
+function Measure-FuzzStageOutput {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [string[]]$Lines,
+        [Parameter(Mandatory)]
+        [string]$Stage,
+        [Parameter(Mandatory)]
+        [int]$ExitCode,
+        [string[]]$ExpectedPhases = @()
+    )
+
+    $failures = [System.Collections.Generic.List[string]]::new()
+    $seenPhases = [System.Collections.Generic.List[string]]::new()
+    $totalCases = [long]0
+    $totalAnomalies = [long]0
+    $resultLineCount = 0
+    $anomalyLineCount = 0
+
+    foreach ($rawLine in $Lines) {
+        $line = if ($null -eq $rawLine) { '' } else { $rawLine.ToString().TrimEnd() }
+        if ($line -match '^FUZZ_ANOMALY(\s|$)') {
+            $anomalyLineCount++
+            continue
+        }
+        if ($line -notmatch '^FUZZ_RESULT(\s|$)') {
+            continue
+        }
+        $resultLineCount++
+        if ($line -notmatch $script:FuzzResultLinePattern) {
+            $failures.Add("stage $Stage has a malformed FUZZ_RESULT line")
+            continue
+        }
+        $phase = $Matches[1]
+        $casesText = $Matches[3]
+        $anomaliesText = $Matches[4]
+        if ($ExpectedPhases.Count -gt 0 -and $ExpectedPhases -notcontains $phase) {
+            $failures.Add("stage $Stage reported unexpected phase=$phase")
+            continue
+        }
+        if ($seenPhases.Contains($phase)) {
+            $failures.Add("stage $Stage reported duplicate phase=$phase")
+            continue
+        }
+        $seenPhases.Add($phase)
+
+        $cases = [long]0
+        if (-not [long]::TryParse($casesText, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$cases)) {
+            $failures.Add("stage $Stage has an invalid cases value for phase=$phase")
+            continue
+        }
+        $anomalies = [long]0
+        if (-not [long]::TryParse($anomaliesText, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$anomalies)) {
+            $failures.Add("stage $Stage has an invalid anomalies value for phase=$phase")
+            continue
+        }
+        if ($cases -gt ([long]::MaxValue - $totalCases)) {
+            $failures.Add("stage $Stage cases total overflowed Int64")
+        }
+        else {
+            $totalCases += $cases
+        }
+        if ($anomalies -gt ([long]::MaxValue - $totalAnomalies)) {
+            $failures.Add("stage $Stage anomalies total overflowed Int64")
+        }
+        else {
+            $totalAnomalies += $anomalies
+        }
+    }
+
+    foreach ($expected in $ExpectedPhases) {
+        if (-not $seenPhases.Contains($expected)) {
+            $failures.Add("stage $Stage is missing FUZZ_RESULT phase=$expected")
+        }
+    }
+    if ($resultLineCount -eq 0 -and $ExpectedPhases.Count -eq 0) {
+        $failures.Add("stage $Stage produced no FUZZ_RESULT lines")
+    }
+    # Preserve the per-line anomaly contract: any FUZZ_ANOMALY line fails the stage even when
+    # the numeric anomalies field claims zero.
+    if ($anomalyLineCount -gt 0 -and $totalAnomalies -eq 0) {
+        $totalAnomalies = 1
+    }
+    if ($totalAnomalies -gt 0) {
+        $failures.Add("stage $Stage reported anomalies=$totalAnomalies (FUZZ_ANOMALY lines=$anomalyLineCount)")
+    }
+    if ($ExitCode -ne 0) {
+        $failures.Add("stage $Stage failed (exit=$ExitCode)")
+    }
+
+    [pscustomobject]@{
+        Stage = $Stage
+        ExitCode = $ExitCode
+        Cases = $totalCases
+        Anomalies = $totalAnomalies
+        Phases = @($seenPhases)
+        Failures = @($failures)
+    }
+}
+
+function Measure-FuzzRunSummary {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$StageResults
+    )
+
+    $failures = [System.Collections.Generic.List[string]]::new()
+    $totalCases = [long]0
+    $totalAnomalies = [long]0
+    foreach ($result in $StageResults) {
+        foreach ($failure in @($result.Failures)) {
+            if ($null -ne $failure) { $failures.Add([string]$failure) }
+        }
+        $stageCases = [long]$result.Cases
+        if ($stageCases -gt ([long]::MaxValue - $totalCases)) {
+            $failures.Add('total cases overflowed Int64')
+        }
+        else {
+            $totalCases += $stageCases
+        }
+        $stageAnomalies = [long]$result.Anomalies
+        if ($stageAnomalies -gt ([long]::MaxValue - $totalAnomalies)) {
+            $failures.Add('total anomalies overflowed Int64')
+        }
+        else {
+            $totalAnomalies += $stageAnomalies
+        }
+    }
+
+    [pscustomobject]@{
+        StageCount = @($StageResults).Count
+        Cases = $totalCases
+        Anomalies = $totalAnomalies
+        Failures = @($failures)
+    }
+}
+
+# Dot-sourced by Test-NightSummary.ps1: expose the functions without running the orchestrator.
+if ($MyInvocation.InvocationName -eq '.') { return }
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -55,16 +207,15 @@ $baselineWorkers = @(Get-Process -Name 'HelloZip.Worker' -ErrorAction SilentlyCo
 $oldTemp = $env:TEMP
 $oldTmp = $env:TMP
 $results = [System.Collections.Generic.List[object]]::new()
-$anomalies = 0
 $failures = [System.Collections.Generic.List[string]]::new()
 
 try {
     $env:TEMP = $childTemp
     $env:TMP = $childTemp
     $stages = @(
-        @{ Name = 'engine'; Exe = $engineExe; Seconds = $engineSeconds; Dir = (Join-Path $runDir 'engine') },
-        @{ Name = 'cli'; Exe = $cliExe; Seconds = $cliSeconds; Dir = (Join-Path $runDir 'cli') },
-        @{ Name = 'core'; Exe = $coreExe; Seconds = $coreSeconds; Dir = (Join-Path $runDir 'core') }
+        @{ Name = 'engine'; Exe = $engineExe; Seconds = $engineSeconds; Dir = (Join-Path $runDir 'engine'); Phases = @('native-path', 'native-options') },
+        @{ Name = 'cli'; Exe = $cliExe; Seconds = $cliSeconds; Dir = (Join-Path $runDir 'cli'); Phases = @('cli-args') },
+        @{ Name = 'core'; Exe = $coreExe; Seconds = $coreSeconds; Dir = (Join-Path $runDir 'core'); Phases = @('protocol', 'core-docs') }
     )
     foreach ($stage in $stages) {
         New-Item -ItemType Directory -Path $stage.Dir -Force | Out-Null
@@ -76,31 +227,22 @@ try {
         $code = $LASTEXITCODE
         $text = @($output | ForEach-Object { $_.ToString() })
         $text | ForEach-Object { Write-Host "  $_" }
-        $resultLines = @($text | Where-Object { $_ -match '^FUZZ_RESULT ' })
-        $stageAnomalies = 0
-        foreach ($line in $resultLines) {
-            if ($line -match 'anomalies=(\d+)') { $stageAnomalies += [int]$Matches[1] }
-        }
-        if (@($text | Where-Object { $_ -match '^FUZZ_ANOMALY ' }).Count -gt 0) { $stageAnomalies = [Math]::Max($stageAnomalies, 1) }
-        $anomalies += $stageAnomalies
-        $results.Add([pscustomobject]@{
-            Stage = $stage.Name
-            ExitCode = $code
-            Seconds = $stage.Seconds
-            Cases = if ($resultLines.Count -gt 0 -and $resultLines[0] -match 'cases=(\d+)') { [long]$Matches[1] } else { 0 }
-            Anomalies = $stageAnomalies
-            Replay = $replay
-        })
-        if ($code -ne 0 -or $stageAnomalies -gt 0) {
-            $failures.Add("stage $($stage.Name) failed (exit=$code anomalies=$stageAnomalies)")
-            if ($FailFast) { break }
-        }
+        $parsed = Measure-FuzzStageOutput -Lines $text -Stage $stage.Name -ExitCode $code -ExpectedPhases $stage.Phases
+        $parsed | Add-Member -NotePropertyName Seconds -NotePropertyValue $stage.Seconds
+        $parsed | Add-Member -NotePropertyName Replay -NotePropertyValue $replay
+        $results.Add($parsed)
+        if ($parsed.Failures.Count -gt 0 -and $FailFast) { break }
     }
 }
 finally {
     $env:TEMP = $oldTemp
     $env:TMP = $oldTmp
 }
+
+$summary = Measure-FuzzRunSummary -StageResults $results
+foreach ($summaryFailure in $summary.Failures) { $failures.Add($summaryFailure) }
+$totalCases = $summary.Cases
+$anomalies = $summary.Anomalies
 
 # Wait briefly for any new Worker process to exit, then count leftovers.
 $deadline = [DateTime]::UtcNow.AddSeconds(3)
@@ -129,8 +271,7 @@ if ($stagingResidue.Count -gt 0) {
     $failures.Add("staging residue files: $($stagingResidue.Count)")
 }
 
-$totalCases = ($results | Measure-Object -Property Cases -Sum).Sum
-if ($null -eq $totalCases) { $totalCases = 0 }
+if ($null -eq $totalCases) { $totalCases = [long]0 }
 Write-Host ''
 Write-Host "NightFuzz summary: seed=$Seed minutes=$Minutes stages=$($results.Count) cases=$totalCases anomalies=$anomalies"
 foreach ($result in $results) {
