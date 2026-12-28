@@ -1027,6 +1027,7 @@ internal static class CliApplication
         {
             var model = new
             {
+                schemaVersion = 1,
                 abi = Engine.SupportedAbiVersion,
                 formatCount = formats.Count,
                 methodCount = methods.Count,
@@ -1352,12 +1353,33 @@ internal static class CliApplication
                 throw new UsageException(L(
                     $"--files-from 路径指向目录：'{listPath}'。",
                     $"--files-from points to a directory: '{listPath}'."));
-            var info = new FileInfo(fullPath);
-            if (info.Length > MaxFilesFromBytes)
-                throw new UsageException(L(
-                    $"--files-from 路径清单大小超出允许范围（{listPath}）。",
-                    $"The --files-from path list size is out of range ({listPath})."));
-            text = File.ReadAllText(fullPath, StrictUtf8);
+            UsageException SizeOutOfRange() => new(L(
+                $"--files-from 路径清单大小超出允许范围（{listPath}）。",
+                $"The --files-from path list size is out of range ({listPath})."));
+            // Single handle, bounded read: the size limit and the decode share one stream, and
+            // FileShare.Read blocks writers while it is held. Strict UTF-8 decoding runs without
+            // BOM autodetection, so only an optional UTF-8 BOM is accepted (stripped below);
+            // UTF-16/32 BOMs and invalid byte sequences fail as usage errors.
+            using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length > MaxFilesFromBytes)
+                throw SizeOutOfRange();
+            var expectedLength = checked((int)stream.Length);
+            var bytes = new byte[expectedLength];
+            var readTotal = 0;
+            while (readTotal < expectedLength)
+            {
+                var read = stream.Read(bytes, readTotal, expectedLength - readTotal);
+                if (read == 0)
+                    break;
+                readTotal += read;
+            }
+            if (readTotal == expectedLength)
+            {
+                var probe = new byte[1];
+                if (stream.Read(probe, 0, 1) > 0)
+                    throw SizeOutOfRange();
+            }
+            text = StrictUtf8.GetString(bytes, 0, readTotal);
         }
         catch (UsageException)
         {
@@ -1532,7 +1554,7 @@ internal static class CliApplication
                                 bidirectional format characters in untrusted text such as file names as \xNN or \uNNNN.
                                 --json deliberately keeps raw string values; JSON consumers must handle them as untrusted data.
                   -h, --help    Show this help.
-                  Exit codes: 0 success; 1 operation/test failure; 2 usage error; 3 wrong password or cancelled.
+                  Exit codes: 0 success; 1 operation/test failure; 2 usage error; 3 missing or wrong password, or cancelled.
 
                 Examples:
                   hz a backup.7z "Project folder" -m LZMA2 -l 5
@@ -1594,7 +1616,7 @@ internal static class CliApplication
               文本输出      人类可读的 stdout/stderr（成功、错误、警告、诊断）会把文件名等不可信文本中的控制字符与
                             双向格式字符转义为 \xNN 或 \uNNNN；--json 有意保留原始字符串，JSON 消费方须按不可信数据处理。
               -h, --help    显示本帮助。
-              退出码: 0 成功；1 操作/校验失败；2 参数错误；3 密码错误或取消。
+              退出码: 0 成功；1 操作/校验失败；2 参数错误；3 缺少密码、密码错误或取消。
 
             示例:
               hz a backup.7z "项目 目录" -m LZMA2 -l 5

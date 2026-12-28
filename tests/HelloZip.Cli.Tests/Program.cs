@@ -593,6 +593,27 @@ internal static partial class Program
 
     private static string ReadText(string path) => File.ReadAllText(path, Encoding.UTF8);
 
+    // Writes a valid --files-from list of exactly totalBytes: one '#' comment line padded with
+    // 'a' bytes (comment lines bypass per-entry limits) followed by trailingLine.
+    private static void WritePaddedList(string path, long totalBytes, byte[] trailingLine)
+    {
+        var commentBytes = totalBytes - trailingLine.Length;
+        if (commentBytes < 2) throw new InvalidOperationException("padded list has no room for a comment line");
+        using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        stream.WriteByte((byte)'#');
+        var remaining = commentBytes - 2;
+        var filler = new byte[(int)Math.Min(1024 * 1024, Math.Max(1, remaining))];
+        Array.Fill(filler, (byte)'a');
+        while (remaining > 0)
+        {
+            var toWrite = (int)Math.Min(remaining, filler.Length);
+            stream.Write(filler, 0, toWrite);
+            remaining -= toWrite;
+        }
+        stream.WriteByte((byte)'\n');
+        stream.Write(trailingLine, 0, trailingLine.Length);
+    }
+
     private static string Sha256File(string path)
     {
         using var stream = File.OpenRead(path);
@@ -1118,16 +1139,35 @@ internal static partial class Program
         Check(text.StandardOutput.Contains("Cab", StringComparison.Ordinal), "official CAB handler exposed");
         using var json = Json(Expect(0, "formats --json", "formats", "--json"));
         var root = json.RootElement;
+        Equal(1, root.GetProperty("schemaVersion").GetInt32(), "formats --json must expose schemaVersion=1");
+        Equal(3, root.GetProperty("abi").GetInt32(), "formats --json must keep the abi field");
         Equal(65, root.GetProperty("formatCount").GetInt32(), "formatCount");
         Equal(36, root.GetProperty("methodCount").GetInt32(), "methodCount");
         Equal(65, root.GetProperty("formats").GetArrayLength(), "formats array length");
         Equal(36, root.GetProperty("methods").GetArrayLength(), "methods array length");
+        var formatItem = root.GetProperty("formats")[0];
+        Equal(JsonValueKind.Number, formatItem.GetProperty("index").ValueKind, "formats[].index must stay a number");
+        Equal(JsonValueKind.String, formatItem.GetProperty("name").ValueKind, "formats[].name must stay a string");
+        Equal(JsonValueKind.String, formatItem.GetProperty("extensions").ValueKind, "formats[].extensions must stay a string");
+        Equal(JsonValueKind.Number, formatItem.GetProperty("flags").ValueKind, "formats[].flags must stay a number");
+        Check(formatItem.GetProperty("canUpdate").ValueKind is JsonValueKind.True or JsonValueKind.False,
+            "formats[].canUpdate must stay a boolean");
+        var methodItem = root.GetProperty("methods")[0];
+        Equal(JsonValueKind.Number, methodItem.GetProperty("index").ValueKind, "methods[].index must stay a number");
+        Equal(JsonValueKind.String, methodItem.GetProperty("name").ValueKind, "methods[].name must stay a string");
+        Check(methodItem.GetProperty("hasEncoder").ValueKind is JsonValueKind.True or JsonValueKind.False,
+            "methods[].hasEncoder must stay a boolean");
         Check(root.GetProperty("formats").EnumerateArray().Any(e =>
             e.GetProperty("name").GetString() == "zstd" && e.GetProperty("canUpdate").GetBoolean()),
             "zstd must remain writable in the merged table");
         Check(root.GetProperty("methods").EnumerateArray().Any(e =>
             e.GetProperty("name").GetString() == "LIZARD" && e.GetProperty("hasEncoder").GetBoolean()),
             "LIZARD encoder exposed");
+        var formatsHelp = Expect(0, "formats --json --help", "formats", "--json", "--help");
+        Check(formatsHelp.StandardOutput.Contains("hz formats", StringComparison.Ordinal) &&
+              !formatsHelp.StandardOutput.TrimStart().StartsWith('{'),
+            "formats --json --help must print help instead of JSON");
+        ExpectJsonError(2, "formats --json with a positional must not emit partial JSON", "formats", "--json", "extra");
     }
 
     private static void UnicodeLifecycle()
@@ -2126,10 +2166,14 @@ internal static partial class Program
         var defaultHelp = Expect(0, "default help", "--help");
         Check(defaultHelp.StandardOutput.Contains("用法:", StringComparison.Ordinal), "default CLI language must stay Chinese");
         Check(!defaultHelp.StandardOutput.Contains("Usage:", StringComparison.Ordinal), "default help must not switch to English");
+        Check(defaultHelp.StandardOutput.Contains("缺少密码、密码错误或取消", StringComparison.Ordinal),
+            "Chinese help exit code 3 must mention missing password, wrong password or cancellation");
 
         var englishHelp = Expect(0, "english help", "--help", "--lang", "en");
         Check(englishHelp.StandardOutput.Contains("Usage:", StringComparison.Ordinal), "--lang en help must be English");
         Check(englishHelp.StandardOutput.Contains("Exit codes:", StringComparison.Ordinal), "--lang en help must document exit codes");
+        Check(englishHelp.StandardOutput.Contains("missing or wrong password, or cancelled", StringComparison.Ordinal),
+            "English help exit code 3 must mention missing password, wrong password or cancellation");
         var englishSubHelp = Expect(0, "english subcommand help", "l", "--help", "--lang", "en");
         Check(englishSubHelp.StandardOutput.Contains("Usage:", StringComparison.Ordinal), "subcommand help must honour --lang en");
         var equalsForm = Expect(0, "english help via --lang=en", "--lang=en", "--help");
@@ -2407,6 +2451,7 @@ internal static partial class Program
             ("a stream append", new[] { "a", Path.Combine(dir, "out.zst"), input, "--append", "--password-stdin" }),
             ("a volume with append", new[] { "a", Path.Combine(dir, "out2.zip"), input, "-v", "16k", "--append", "--password-stdin" }),
             ("a blank input path", new[] { "a", Path.Combine(dir, "out3.zip"), "", "--password-stdin" }),
+            ("a files-from directory", new[] { "a", Path.Combine(dir, "out4.zip"), "--files-from", dir, "--password-stdin" }),
         };
         foreach (var (description, args) in prePasswordCases)
         {
@@ -2429,7 +2474,24 @@ internal static partial class Program
             var root = doc.RootElement;
             Equal(1, root.GetProperty("schemaVersion").GetInt32(), "l --json must expose schemaVersion=1");
             Equal("zip", root.GetProperty("format").GetString(), "l --json keeps existing fields");
+            Equal(JsonValueKind.String, root.GetProperty("path").ValueKind, "l --json keeps path as a string");
+            Equal(JsonValueKind.String, root.GetProperty("format").ValueKind, "l --json keeps format as a string");
+            Equal(JsonValueKind.String, root.GetProperty("backend").ValueKind, "l --json keeps backend as a string");
+            Equal(JsonValueKind.False, root.GetProperty("headersEncrypted").ValueKind, "l --json keeps headersEncrypted as a boolean");
+            Equal(JsonValueKind.Number, root.GetProperty("count").ValueKind, "l --json keeps count as a number");
             var entry = root.GetProperty("entries").EnumerateArray().First(e => !e.GetProperty("isDirectory").GetBoolean());
+            Equal(JsonValueKind.Number, entry.GetProperty("index").ValueKind, "entries[].index stays a number");
+            Equal(JsonValueKind.String, entry.GetProperty("path").ValueKind, "entries[].path stays a string");
+            Equal(JsonValueKind.False, entry.GetProperty("isDirectory").ValueKind, "entries[].isDirectory stays a boolean");
+            Check(entry.GetProperty("isEncrypted").ValueKind is JsonValueKind.True or JsonValueKind.False,
+                "entries[].isEncrypted stays a boolean");
+            Equal(JsonValueKind.Number, entry.GetProperty("size").ValueKind, "entries[].size stays a number");
+            Equal(JsonValueKind.Number, entry.GetProperty("packedSize").ValueKind, "entries[].packedSize stays a number");
+            Equal(JsonValueKind.Number, entry.GetProperty("attributes").ValueKind, "entries[].attributes stays a number");
+            Equal(JsonValueKind.Number, entry.GetProperty("crc32").ValueKind, "entries[].crc32 stays a number");
+            Check(entry.GetProperty("crcDefined").ValueKind is JsonValueKind.True or JsonValueKind.False,
+                "entries[].crcDefined stays a boolean");
+            Equal(JsonValueKind.Number, entry.GetProperty("mtimeUtcFileTime").ValueKind, "entries[].mtimeUtcFileTime stays a number");
             var fileTime = entry.GetProperty("mtimeUtcFileTime").GetInt64();
             var iso = entry.GetProperty("mtimeUtc").GetString() ?? string.Empty;
             Check(iso.EndsWith('Z'), "mtimeUtc must be an ISO-8601 UTC string: " + iso);
@@ -2507,6 +2569,91 @@ internal static partial class Program
         Equal(2, RunCli("a", outputNever, "--files-from", Path.Combine(dir, "missing.lst")).ExitCode,
             "missing --files-from file exits 2");
         Equal(2, RunCli("a", outputNever, "--files-from", dir).ExitCode, "directory as --files-from exits 2");
+
+        // Strict UTF-8 only: UTF-16/32 files must not be auto-detected through their BOM.
+        var bomCases = new (string Label, byte[] Bytes)[]
+        {
+            ("utf16le", Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes(p1 + "\n")).ToArray()),
+            ("utf16be", Encoding.BigEndianUnicode.GetPreamble().Concat(Encoding.BigEndianUnicode.GetBytes(p1 + "\n")).ToArray()),
+            ("utf32le", new UTF32Encoding(false, true).GetPreamble().Concat(new UTF32Encoding(false, false).GetBytes(p1 + "\n")).ToArray()),
+            ("utf32be", new UTF32Encoding(true, true).GetPreamble().Concat(new UTF32Encoding(true, false).GetBytes(p1 + "\n")).ToArray()),
+        };
+        foreach (var (label, bytes) in bomCases)
+        {
+            var bomList = Path.Combine(dir, "bom-" + label + ".lst");
+            var bomArchive = Path.Combine(dir, "bom-" + label + ".zip");
+            File.WriteAllBytes(bomList, bytes);
+            var bomResult = RunCli("a", bomArchive, "--files-from", bomList);
+            Equal(2, bomResult.ExitCode, $"{label} BOM list must be rejected as non-UTF-8 (exit 2)\n" + bomResult.Both);
+            Check(bomResult.StandardError.Contains("UTF-8", StringComparison.Ordinal),
+                $"{label} BOM rejection should mention UTF-8: " + bomResult.StandardError);
+            Check(!File.Exists(bomArchive), $"{label} BOM list must not create an archive");
+        }
+
+        // BOM-less list whose path contains spaces is kept verbatim.
+        var spaceInput = Path.Combine(fromDir, "space name 文件.txt");
+        WriteText(spaceInput, "spaces payload");
+        var spaceList = Path.Combine(dir, "space-no-bom.lst");
+        File.WriteAllText(spaceList, spaceInput + "\r\n", new UTF8Encoding(false));
+        var spaceArchive = Path.Combine(dir, "space-list.zip");
+        var spaceCreate = RunCli("a", spaceArchive, "--files-from", spaceList);
+        Equal(0, spaceCreate.ExitCode, "BOM-less list with a spaced path must succeed\n" + spaceCreate.Both);
+        using (var doc = Json(Expect(0, "list spaced path archive", "l", spaceArchive, "--json")))
+        {
+            Equal(1, doc.RootElement.GetProperty("count").GetInt32(), "spaced path list archives its single input");
+            var listedPath = doc.RootElement.GetProperty("entries")[0].GetProperty("path").GetString() ?? string.Empty;
+            Check(listedPath.EndsWith("space name 文件.txt", StringComparison.Ordinal),
+                "spaced path from a BOM-less list must be preserved verbatim: " + listedPath);
+        }
+
+        // 32 MiB boundary: exact size accepted, one extra byte rejected. A single comment line
+        // isolates the size check from the per-entry length and entry-count limits.
+        const long maxListBytes = 32L * 1024 * 1024;
+        var limitDir = Path.Combine(dir, "size-limit");
+        Directory.CreateDirectory(limitDir);
+        var limitInput = Path.Combine(limitDir, "size input.txt");
+        WriteText(limitInput, "size limit payload");
+        var limitTrailing = Encoding.UTF8.GetBytes(limitInput + "\n");
+        var exactList = Path.Combine(limitDir, "exact-32mib.lst");
+        WritePaddedList(exactList, maxListBytes, limitTrailing);
+        var exactArchive = Path.Combine(limitDir, "exact.zip");
+        var exactResult = RunCli("a", exactArchive, "--files-from", exactList);
+        Equal(0, exactResult.ExitCode, "a --files-from list of exactly 32 MiB must succeed\n" + exactResult.Both);
+        Check(File.Exists(exactArchive), "exact 32 MiB list must create the archive");
+        using (var doc = Json(Expect(0, "list exact 32 MiB list archive", "l", exactArchive, "--json")))
+            Equal(1, doc.RootElement.GetProperty("count").GetInt32(), "exact 32 MiB list archives its single input");
+        var overList = Path.Combine(limitDir, "over-32mib.lst");
+        WritePaddedList(overList, maxListBytes + 1, limitTrailing);
+        var overArchive = Path.Combine(limitDir, "over.zip");
+        var overResult = RunCli("a", overArchive, "--files-from", overList);
+        Equal(2, overResult.ExitCode, "32 MiB + 1 byte list must be rejected (exit 2)\n" + overResult.Both);
+        Check(!File.Exists(overArchive), "oversized list must not create an archive");
+
+        // Combined entry limit: 100000 listed entries plus one positional input exceeds 100000.
+        var combinedLimitList = Path.Combine(dir, "combined-limit.lst");
+        File.WriteAllLines(combinedLimitList, Enumerable.Repeat("listed-entry", 100_000), new UTF8Encoding(false));
+        var combinedLimitArchive = Path.Combine(dir, "combined-limit.zip");
+        var combinedLimitResult = RunCli("a", combinedLimitArchive, input, "--files-from", combinedLimitList);
+        Equal(2, combinedLimitResult.ExitCode,
+            "100000 listed entries plus a positional input exceed the combined limit (exit 2)\n" + combinedLimitResult.Both);
+        Check(!File.Exists(combinedLimitArchive), "combined-limit rejection must not create an archive");
+
+        // Pure --files-from validation must run before --password-stdin waits for input.
+        var stdinBadList = Path.Combine(dir, "stdin-bad.lst");
+        File.WriteAllBytes(stdinBadList, new byte[] { 0xFF, 0xFE, 0x41, 0x00 });
+        var stdinBadArchive = Path.Combine(dir, "stdin-bad.zip");
+        var stdinResult = RunCliWithOpenStdin(TimeSpan.FromSeconds(15), null,
+            "a", stdinBadArchive, "--files-from", stdinBadList, "--password-stdin");
+        Equal(2, stdinResult.ExitCode,
+            "invalid --files-from with --password-stdin must exit 2 without waiting for stdin\n" + stdinResult.Both);
+        Check(!File.Exists(stdinBadArchive), "stdin pre-password --files-from failure must not create an archive");
+
+        // Usage errors must never echo a supplied password.
+        const string filesFromSecret = "FilesFromSecretValue42";
+        var secretError = RunCli("a", outputNever, "--files-from", invalidUtf8, "-p", filesFromSecret);
+        Equal(2, secretError.ExitCode, "invalid list with -p still exits 2\n" + secretError.Both);
+        Check(!secretError.Both.Contains(filesFromSecret, StringComparison.Ordinal),
+            "--files-from usage errors must not echo the password");
 
         var overlongList = Path.Combine(dir, "long-line.lst");
         File.WriteAllText(overlongList, new string('a', 33000) + "\n", new UTF8Encoding(false));
