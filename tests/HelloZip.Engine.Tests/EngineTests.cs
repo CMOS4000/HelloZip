@@ -1792,6 +1792,59 @@ internal static class EngineTests
             "the replacement X.bin has the archive's logical size");
     }
 
+    public static void ExtractActualWriteBudgetHardCap(TestContext ctx)
+    {
+        byte[] MakeGzip(byte[] payload, bool forgeZeroIsize)
+        {
+            using var buffer = new MemoryStream();
+            using (var gzip = new GZipStream(buffer, CompressionLevel.SmallestSize, leaveOpen: true))
+                gzip.Write(payload);
+            var bytes = buffer.ToArray();
+            if (forgeZeroIsize)
+                Array.Clear(bytes, bytes.Length - 4, 4); // forge ISIZE=0 (declared far below actual output)
+            return bytes;
+        }
+
+        var payload = new byte[256 * 1024];
+        Array.Fill(payload, (byte)0x41);
+        var validGzip = ctx.PathOf("budget-valid.gz");
+        TestContext.WriteFile(validGzip, MakeGzip(payload, forgeZeroIsize: false));
+
+        // Control: with enough budget the gzip extracts intact.
+        var controlOut = ctx.PathOf("budget-gzip-control-out");
+        var (controlHr, controlError) = NativeExtractWithTestHook(
+            validGzip, controlOut, "HELLOZIP_ENGINE_TEST_DISK_BUDGET_BYTES", (2 * payload.Length).ToString());
+        Assert.Equal(0, controlHr, "valid gzip under sufficient budget extracts: " + controlError);
+        var extracted = Directory.EnumerateFiles(controlOut, "*", SearchOption.AllDirectories).Single();
+        TestContext.SequenceEqual(payload, TestContext.ReadFile(extracted), "gzip content");
+
+        // Forged ISIZE=0: the archive declares zero bytes while the deflate stream yields
+        // 256 KiB. With a 64 KiB budget the actual-write hard cap must stop the item and
+        // leave no target or temporary file behind.
+        var forgedGzip = ctx.PathOf("budget-forged.gz");
+        TestContext.WriteFile(forgedGzip, MakeGzip(payload, forgeZeroIsize: true));
+        var forgedOut = ctx.PathOf("budget-gzip-forged-out");
+        var (forgedHr, forgedError) = NativeExtractWithTestHook(
+            forgedGzip, forgedOut, "HELLOZIP_ENGINE_TEST_DISK_BUDGET_BYTES", (64 * 1024).ToString());
+        Assert.True(forgedHr < 0, "forged gzip ISIZE must not bypass the actual-write budget: " + forgedError);
+        Assert.True(forgedError.Contains("disk space", StringComparison.OrdinalIgnoreCase),
+            "budget abort should report disk space exhaustion: " + forgedError);
+        Assert.True(!Directory.EnumerateFiles(forgedOut, "*", SearchOption.AllDirectories).Any(),
+            "a budget-aborted forged item must leave no target file");
+        Assert.True(!Directory.EnumerateFiles(forgedOut, "hz-ext-*.tmp", SearchOption.AllDirectories).Any(),
+            "no temporary hz-ext-* file may remain after the actual-write budget failure");
+
+        // Free-space query failure must fail closed instead of entering an unlimited budget.
+        var queryOut = ctx.PathOf("budget-query-fail-out");
+        var (queryHr, queryError) = NativeExtractWithTestHook(
+            validGzip, queryOut, "HELLOZIP_ENGINE_TEST_FAIL_FREE_SPACE_QUERY", "1");
+        Assert.True(queryHr < 0, "a failed free-space query must refuse extraction: " + queryError);
+        Assert.True(queryError.Contains("disk space", StringComparison.OrdinalIgnoreCase),
+            "fail-closed query error should mention disk space: " + queryError);
+        Assert.True(!Directory.EnumerateFiles(queryOut, "*", SearchOption.AllDirectories).Any(),
+            "no item may be extracted when the free-space query failed");
+    }
+
     public static void EncryptionTriStateAndLimits(TestContext ctx)
     {
         var fileA = ctx.PathOf("enc-content-a.txt");

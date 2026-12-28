@@ -453,6 +453,13 @@ bool HardLinkTempOpenFailureInjected()
     return length == 1 && value[0] == L'1';
 }
 
+// Simulates a volume whose free-space query fails (e.g. an unreachable UNC
+// redirector) so the fail-closed disk-budget path can be exercised.
+bool TestFailFreeSpaceQuery()
+{
+    return TestHooksEnabled() && EnvFlagIsOne(L"HELLOZIP_ENGINE_TEST_FAIL_FREE_SPACE_QUERY");
+}
+
 // Metadata read from the archive for one item (files and directories alike).
 struct ItemMetadata
 {
@@ -682,8 +689,96 @@ const wchar_t* OperationResultText(int32_t opRes) noexcept
     }
 }
 
+// Output stream adapter that charges the disk budget for bytes actually written,
+// so a forged or unknown declared size (kPidSize) cannot bypass the hard cap.
+class WriteBudgetSink
+{
+public:
+    virtual ~WriteBudgetSink() = default;
+    virtual HRESULT AllowWriteBytes(uint64_t bytes) = 0;
+    virtual void CommitWrittenBytes(uint64_t bytes) = 0;
+};
+
+class BudgetedOutStream final : public hz::IOutStream
+{
+public:
+    BudgetedOutStream(hz::IOutStream* inner, WriteBudgetSink* sink) noexcept
+        : inner_(inner), sink_(sink) {}
+    ~BudgetedOutStream()
+    {
+        if (inner_)
+            inner_->Release();
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override
+    {
+        if (!ppvObject)
+            return E_POINTER;
+        *ppvObject = nullptr;
+        if (hz::IsIid(riid, IID_IUnknown) ||
+            hz::IsIid(riid, hz::iid::ISequentialOutStream) ||
+            hz::IsIid(riid, hz::iid::IOutStream)) {
+            *ppvObject = static_cast<hz::IOutStream*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override
+    {
+        return refs_.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG remaining = refs_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (remaining == 0)
+            delete this;
+        return remaining;
+    }
+
+    HRESULT STDMETHODCALLTYPE Write(
+        const void* data, UInt32 size, UInt32* processedSize) override
+    {
+        if (processedSize)
+            *processedSize = 0;
+        if (!data && size != 0)
+            return E_POINTER;
+        if (size == 0)
+            return S_OK;
+        const HRESULT allowHr = sink_->AllowWriteBytes(size);
+        if (FAILED(allowHr))
+            return allowHr;
+        UInt32 written = 0;
+        const HRESULT hr = inner_->Write(data, size, &written);
+        if (SUCCEEDED(hr) && written > 0)
+            sink_->CommitWrittenBytes(written);
+        if (processedSize)
+            *processedSize = written;
+        return hr;
+    }
+
+    HRESULT STDMETHODCALLTYPE Seek(
+        Int64 offset, UInt32 seekOrigin, UInt64* newPosition) override
+    {
+        return inner_->Seek(offset, seekOrigin, newPosition);
+    }
+
+    HRESULT STDMETHODCALLTYPE SetSize(UInt64 newSize) override
+    {
+        return inner_->SetSize(newSize);
+    }
+
+private:
+    std::atomic<ULONG> refs_{1};
+    hz::IOutStream* inner_ = nullptr;
+    WriteBudgetSink* sink_ = nullptr;
+};
+
 class ExtractCallback final : public hz::IArchiveExtractCallback,
-                              public hz::ICryptoGetTextPassword
+                              public hz::ICryptoGetTextPassword,
+                              public WriteBudgetSink
 {
 public:
     ExtractCallback(
@@ -1176,16 +1271,22 @@ public:
             // Each item is written to a temp file before it replaces anything, so its full new
             // size must be free right now regardless of the overwrite policy. The live free-space
             // query is cached for a short interval (it is a per-file syscall otherwise); the
-            // cumulative projected budget below still accounts for every item exactly.
+            // cumulative projected budget below still accounts for every item exactly. A failed
+            // query fails closed: without a real free-space number no extraction may proceed.
             const uint64_t nowTick = ::GetTickCount64();
             if (lastFreeSpaceCheckTick_ == 0 ||
                 nowTick - lastFreeSpaceCheckTick_ >= kFreeSpaceCacheMs ||
                 newSize > lastLiveAvailableBytes_) {
                 ULARGE_INTEGER freeBytesAvailable{};
                 const std::wstring probeDir = destAbs_.empty() ? L"." : ToExtendedPath(destAbs_);
-                if (::GetDiskFreeSpaceExW(probeDir.c_str(), &freeBytesAvailable, nullptr, nullptr)) {
+                if (!TestFailFreeSpaceQuery() &&
+                    ::GetDiskFreeSpaceExW(probeDir.c_str(), &freeBytesAvailable, nullptr, nullptr)) {
                     lastLiveAvailableBytes_ = static_cast<uint64_t>(freeBytesAvailable.QuadPart);
                     lastFreeSpaceCheckTick_ = nowTick;
+                } else {
+                    return FailItem(
+                        HRESULT_FROM_WIN32(ERROR_DISK_FULL),
+                        L"Could not query available disk space to extract '%s'", rel.c_str());
                 }
             }
             if (newSize > lastLiveAvailableBytes_) {
@@ -1453,23 +1554,35 @@ public:
         // for later files.
         ScopedHandle replacedTargetPin;
         uint64_t replacedTargetCredited = 0;
-        if (initialAvailableBytes_ != UINT64_MAX && newSize > 0) {
-            if (newSize > projectedAvailableBytes_) {
-                return FailItem(
-                    HRESULT_FROM_WIN32(ERROR_DISK_FULL),
-                    L"Cumulative extracted size would exceed available disk space for '%s'",
-                    rel.c_str());
-            }
-            if (replaceAuthorized) {
-                ProbeReplaceableSoleFile(
-                    parentHandle, finalLeaf, &replacedTargetPin, &replacedTargetCredited);
-            }
-            projectedAvailableBytes_ -= newSize;
-            if (replacedTargetCredited <= UINT64_MAX - projectedAvailableBytes_)
-                projectedAvailableBytes_ += replacedTargetCredited;
+        currentActualWrittenBytes_ = 0;
+        currentBudgetFailureRecorded_ = false;
+        if (initialAvailableBytes_ != UINT64_MAX) {
+            // The declared size is only an initial reservation. The BudgetedOutStream
+            // wrapper below additionally hard-caps bytes actually written, so forged or
+            // unknown kPidSize values (e.g. gzip ISIZE=0) cannot bypass the budget.
             currentBudgetCharged_ = true;
-            currentBudgetChargedBytes_ = newSize;
-            currentBudgetCreditedBytes_ = replacedTargetCredited;
+            currentBudgetChargedBytes_ = 0;
+            currentBudgetCreditedBytes_ = 0;
+            if (newSize > 0) {
+                if (newSize > projectedAvailableBytes_) {
+                    return FailItem(
+                        HRESULT_FROM_WIN32(ERROR_DISK_FULL),
+                        L"Cumulative extracted size would exceed available disk space for '%s'",
+                        rel.c_str());
+                }
+                if (replaceAuthorized) {
+                    ProbeReplaceableSoleFile(
+                        parentHandle, finalLeaf, &replacedTargetPin, &replacedTargetCredited);
+                }
+                projectedAvailableBytes_ -= newSize;
+                if (replacedTargetCredited <= UINT64_MAX - projectedAvailableBytes_)
+                    projectedAvailableBytes_ += replacedTargetCredited;
+                currentBudgetChargedBytes_ = newSize;
+                currentBudgetCreditedBytes_ = replacedTargetCredited;
+            } else {
+                currentBudgetChargedBytes_ = 0;
+                currentBudgetCreditedBytes_ = 0;
+            }
         }
 
         // Write to a unique sibling temp file created relative to the guarded
@@ -1478,10 +1591,10 @@ public:
         // a 128-bit BCryptGenRandom component so an attacker cannot predict and
         // pre-create the 64 retry candidates. A corrupt item or mid-file
         // cancellation must never truncate or delete a pre-existing target.
-        hz::IOutStream* stream = nullptr;
+        hz::IOutStream* innerStream = nullptr;
         HANDLE fileHandle = INVALID_HANDLE_VALUE;
         hr = E_FAIL;
-        for (uint32_t attempt = 0; attempt < 64 && !stream; ++attempt) {
+        for (uint32_t attempt = 0; attempt < 64 && !innerStream; ++attempt) {
             std::wstring randomHex;
             if (!hz::GenerateRandomHex(&randomHex, 32)) {
                 RefundCurrentBudget();
@@ -1494,25 +1607,34 @@ public:
                 std::to_wstring(++nextTempId_) + L"-" + randomHex + L".tmp";
             fileHandle = INVALID_HANDLE_VALUE;
             hr = CreateTransactionalOutFileStreamRelative(
-                parentHandle, tempLeaf, &stream, &fileHandle);
-            if (SUCCEEDED(hr) && stream)
+                parentHandle, tempLeaf, &innerStream, &fileHandle);
+            if (SUCCEEDED(hr) && innerStream)
                 break;
             const bool tempAlreadyExists = hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) ||
                                            hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
             if (!tempAlreadyExists)
                 break;
-            stream = nullptr;
+            innerStream = nullptr;
         }
         if (FAILED(hr)) {
             RefundCurrentBudget();
             return FailItem(
                 hr, L"Could not create temporary output file for '%s'", chosenPath.c_str());
         }
-        if (!stream) {
+        if (!innerStream) {
             RefundCurrentBudget();
             return FailItem(
                 E_FAIL, L"Could not allocate temporary output for '%s'", chosenPath.c_str());
         }
+        auto* budgetedStream = new (std::nothrow) BudgetedOutStream(innerStream, this);
+        if (!budgetedStream) {
+            DeleteFileByHandle(fileHandle);
+            innerStream->Release();
+            RefundCurrentBudget();
+            return FailItem(
+                E_OUTOFMEMORY, L"Could not allocate temporary output for '%s'", chosenPath.c_str());
+        }
+        hz::IOutStream* stream = budgetedStream;
         // If anything between temp creation and the state commit throws, this guard
         // removes the just-created temporary leaf through its handle and releases the
         // stream instead of leaving an orphan hz-ext-*.tmp behind (ENG-05).
@@ -1742,18 +1864,21 @@ public:
         return PasswordFromCallback(pwdCb_, userData_, password);
     }
 
-    void CaptureInitialDiskBudget()
+    bool CaptureInitialDiskBudget()
     {
+        if (TestFailFreeSpaceQuery())
+            return false;
         ULARGE_INTEGER freeBytesAvailable{};
         const std::wstring probeDir = destAbs_.empty() ? L"." : ToExtendedPath(destAbs_);
-        if (::GetDiskFreeSpaceExW(probeDir.c_str(), &freeBytesAvailable, nullptr, nullptr)) {
-            initialAvailableBytes_ = static_cast<uint64_t>(freeBytesAvailable.QuadPart);
-            // Test-only cap (see ReadTestBudgetOverride); only ever lowers the budget.
-            uint64_t testCap = 0;
-            if (ReadTestBudgetOverride(&testCap) && testCap < initialAvailableBytes_)
-                initialAvailableBytes_ = testCap;
-            projectedAvailableBytes_ = initialAvailableBytes_;
-        }
+        if (!::GetDiskFreeSpaceExW(probeDir.c_str(), &freeBytesAvailable, nullptr, nullptr))
+            return false;
+        initialAvailableBytes_ = static_cast<uint64_t>(freeBytesAvailable.QuadPart);
+        // Test-only cap (see ReadTestBudgetOverride); only ever lowers the budget.
+        uint64_t testCap = 0;
+        if (ReadTestBudgetOverride(&testCap) && testCap < initialAvailableBytes_)
+            initialAvailableBytes_ = testCap;
+        projectedAvailableBytes_ = initialAvailableBytes_;
+        return true;
     }
 
     uint32_t GetErrorCount() const noexcept
@@ -2640,6 +2765,55 @@ private:
         ReapDeferredDirectoryHandles();
     }
 
+    // Called by BudgetedOutStream before each underlying write: the item's charge is
+    // max(declared size, actually written bytes), so writes beyond a forged/unknown
+    // declared size are charged against the projected remaining budget and rejected
+    // (fail-closed, before touching the disk) once the budget is exhausted.
+    HRESULT AllowWriteBytes(uint64_t bytes) override
+    {
+        if (!currentBudgetCharged_ || bytes == 0)
+            return S_OK;
+        if (bytes <= UINT64_MAX - currentActualWrittenBytes_) {
+            const uint64_t newActual = currentActualWrittenBytes_ + bytes;
+            if (newActual <= currentBudgetChargedBytes_)
+                return S_OK;
+            const uint64_t extra = newActual - currentBudgetChargedBytes_;
+            if (extra <= projectedAvailableBytes_)
+                return S_OK;
+        }
+        if (!currentBudgetFailureRecorded_) {
+            currentBudgetFailureRecorded_ = true;
+            std::wstring display;
+            {
+                std::lock_guard<std::mutex> lock(progressMutex_);
+                display = currentDisplayPath_;
+            }
+            RecordFailure(
+                HRESULT_FROM_WIN32(ERROR_DISK_FULL),
+                L"Extracted data exceeds available disk space for '" + display + L"'",
+                display);
+        }
+        return HRESULT_FROM_WIN32(ERROR_DISK_FULL);
+    }
+
+    // Called by BudgetedOutStream after the underlying write succeeded: commits the
+    // actually written bytes and deducts any amount beyond the declared reservation.
+    void CommitWrittenBytes(uint64_t bytes) override
+    {
+        if (!currentBudgetCharged_ || bytes == 0)
+            return;
+        currentActualWrittenBytes_ = bytes > UINT64_MAX - currentActualWrittenBytes_
+            ? UINT64_MAX
+            : currentActualWrittenBytes_ + bytes;
+        if (currentActualWrittenBytes_ > currentBudgetChargedBytes_) {
+            const uint64_t extra = currentActualWrittenBytes_ - currentBudgetChargedBytes_;
+            projectedAvailableBytes_ = extra >= projectedAvailableBytes_
+                ? 0
+                : projectedAvailableBytes_ - extra;
+            currentBudgetChargedBytes_ = currentActualWrittenBytes_;
+        }
+    }
+
     // Marks the current temporary file for deletion through the handle that owns
     // it (FileDispositionInfo) and releases the stream. Cleanup never re-resolves
     // a path, so a junction cannot redirect the delete.
@@ -2657,6 +2831,8 @@ private:
         currentBudgetCharged_ = false;
         currentBudgetChargedBytes_ = 0;
         currentBudgetCreditedBytes_ = 0;
+        currentActualWrittenBytes_ = 0;
+        currentBudgetFailureRecorded_ = false;
     }
 
     // Called just before the replacing rename, while the old-object pin is still open
@@ -2764,6 +2940,8 @@ private:
             currentBudgetCharged_ = false;
             currentBudgetChargedBytes_ = 0;
             currentBudgetCreditedBytes_ = 0;
+            currentActualWrittenBytes_ = 0;
+            currentBudgetFailureRecorded_ = false;
         }
         // A replaced-target pin is normally released explicitly at commit; this is the
         // safety net for an item abandoned between GetStream and SetOperationResult.
@@ -2821,6 +2999,8 @@ private:
     bool currentBudgetCharged_ = false;
     uint64_t currentBudgetChargedBytes_ = 0;
     uint64_t currentBudgetCreditedBytes_ = 0;
+    uint64_t currentActualWrittenBytes_ = 0;
+    bool currentBudgetFailureRecorded_ = false;
     uint64_t startedTick_ = 0;
     uint64_t lastTick_ = 0;
     mutable std::mutex progressMutex_;
@@ -2940,7 +3120,12 @@ HZ_EXPORT_TRY
                 L"Could not safely create destination directory '%s' (%s)",
                 destAbs.c_str(), FormatHResult(guardError).c_str());
         }
-        callback->CaptureInitialDiskBudget();
+        if (!callback->CaptureInitialDiskBudget()) {
+            return FailEngine(
+                archive->engine, HRESULT_FROM_WIN32(ERROR_DISK_FULL),
+                L"Could not query available disk space for destination directory '%s'",
+                destAbs.c_str());
+        }
     }
 
     // Some stream handlers (7-Zip ZS zstd/brotli/lz4/lz5/lizard) leave the shared

@@ -96,6 +96,7 @@ internal static class Program
             ("extended compression options (fb/tm/tc/ta/raw)", EngineTests.ExtendedOptions),
             ("errors and safety", EngineTests.ErrorsAndSafety),
             ("transactional extraction (corrupt/canceled overwrite)", EngineTests.TransactionalExtraction),
+            ("extraction actual-write disk budget hard cap and fail-closed query", EngineTests.ExtractActualWriteBudgetHardCap),
             ("encryption header tri-state and password bounds", EngineTests.EncryptionTriStateAndLimits),
             ("volume-set mutations rejected safely", EngineTests.VolumeSetMutationRejected),
             ("plain archive + encrypted append rejected", EngineTests.AppendEncryptionBoundary),
