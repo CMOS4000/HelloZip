@@ -810,6 +810,21 @@ internal static partial class Program
         var cp437 = Fixture("cp437.zip", LegacyZipFixture.Cp437Cafe);
         var cp1252 = Fixture("cp1252.zip", LegacyZipFixture.Cp1252Cafe);
         var utf8NoFlag = Fixture("utf8-noflag.zip", LegacyZipFixture.Utf8Chinese);
+        var utf8Flag = Path.Combine(dir, "utf8-flag.zip");
+        File.WriteAllBytes(utf8Flag,
+            LegacyZipFixture.BuildSingleEntry(LegacyZipFixture.Utf8Chinese, content, flags: 0x0800));
+        var unicodePathExtra = LegacyZipFixture.BuildUnicodePathExtra(
+            LegacyZipFixture.GbkChinese, LegacyZipFixture.Utf8Chinese);
+        var unicodePath = Path.Combine(dir, "unicode-path.zip");
+        File.WriteAllBytes(unicodePath,
+            LegacyZipFixture.BuildSingleEntry(LegacyZipFixture.GbkChinese, content,
+                localExtra: unicodePathExtra, centralExtra: unicodePathExtra));
+        var corruptUnicodePathExtra = LegacyZipFixture.BuildUnicodePathExtra(
+            LegacyZipFixture.GbkChinese, LegacyZipFixture.Utf8Chinese, corruptCrc: true);
+        var corruptUnicodePath = Path.Combine(dir, "unicode-path-bad-crc.zip");
+        File.WriteAllBytes(corruptUnicodePath,
+            LegacyZipFixture.BuildSingleEntry(LegacyZipFixture.GbkChinese, content,
+                localExtra: corruptUnicodePathExtra, centralExtra: corruptUnicodePathExtra));
 
         string EntryPath(string archive, params string[] extraArgs)
         {
@@ -830,13 +845,42 @@ internal static partial class Program
         Equal("café.txt", EntryPath(cp437, "--encoding", "cp437"), "L2 cp437 alias");
         Equal("café.txt", EntryPath(cp1252, "--encoding", "windows-1252"), "L2 windows-1252 alias");
         Equal("中文.txt", EntryPath(utf8NoFlag, "--encoding", "utf8"), "L2 utf8 alias");
+        Equal("中文.txt", EntryPath(utf8Flag, "--encoding", "shift-jis"), "L2 UTF-8 flag wins over explicit code page");
+        Equal("中文.txt", EntryPath(unicodePath, "--encoding", "shift-jis"), "L2 valid Unicode Path wins over explicit code page");
+        Equal("中文.txt", EntryPath(unicodePath, "--encoding", "gbk"), "L2 valid Unicode Path matches GBK alias");
+        Equal("中文.txt", EntryPath(corruptUnicodePath, "--encoding", "gbk"), "L2 corrupt Unicode Path CRC falls back to selected code page");
+        Check(EntryPath(corruptUnicodePath, "--encoding", "shift-jis") != "中文.txt",
+            "L2 corrupt Unicode Path CRC does not override a mis-matching code page");
         Check(Expect(0, "L2 human list sjis", "l", sjis, "--encoding", "shift-jis").StandardOutput.Contains("日本語.txt", StringComparison.Ordinal),
             "human-readable list contains decoded Shift-JIS name");
 
         Expect(0, "L3 test GBK zip with encoding", "t", gbk, "--encoding", "gbk", "--lang", "en");
+        string OnlyExtractedFile(string output, string label)
+        {
+            var files = Directory.GetFiles(output);
+            Equal(1, files.Length, label + ": exactly one extracted file");
+            return Path.GetFileName(files[0]);
+        }
         var extractOut = Path.Combine(dir, "extract-out");
         Expect(0, "L4 extract GBK zip with encoding", "x", gbk, "-o", extractOut, "--encoding", "gbk", "--lang", "en");
+        Equal("中文.txt", OnlyExtractedFile(extractOut, "L4 gbk"), "L4 GBK on-disk name");
         Equal("legacy-content", ReadText(Path.Combine(extractOut, "中文.txt")), "L4 extracted decoded name and content");
+        var sjisOut = Path.Combine(dir, "sjis-extract-out");
+        Expect(0, "L4 extract Shift-JIS zip with encoding", "x", sjis, "-o", sjisOut, "--encoding", "shift-jis", "--lang", "en");
+        Equal("日本語.txt", OnlyExtractedFile(sjisOut, "L4 sjis"), "L4 Shift-JIS on-disk name");
+        Equal("legacy-content", ReadText(Path.Combine(sjisOut, "日本語.txt")), "L4 Shift-JIS content");
+        var big5Out = Path.Combine(dir, "big5-extract-out");
+        Expect(0, "L4 extract Big5 zip with encoding", "x", big5, "-o", big5Out, "--encoding", "big5", "--lang", "en");
+        Equal("中文.txt", OnlyExtractedFile(big5Out, "L4 big5"), "L4 Big5 on-disk name");
+        Equal("legacy-content", ReadText(Path.Combine(big5Out, "中文.txt")), "L4 Big5 content");
+        var utf8FlagOut = Path.Combine(dir, "utf8-flag-extract-out");
+        Expect(0, "L4 extract UTF-8-flag zip with different code page", "x", utf8Flag, "-o", utf8FlagOut, "--encoding", "shift-jis", "--lang", "en");
+        Equal("中文.txt", OnlyExtractedFile(utf8FlagOut, "L4 utf8-flag"), "L4 UTF-8 flag on-disk name ignores code page");
+        Equal("legacy-content", ReadText(Path.Combine(utf8FlagOut, "中文.txt")), "L4 UTF-8 flag content");
+        var unicodePathOut = Path.Combine(dir, "unicode-path-extract-out");
+        Expect(0, "L4 extract Unicode-Path zip with different code page", "x", unicodePath, "-o", unicodePathOut, "--encoding", "shift-jis", "--lang", "en");
+        Equal("中文.txt", OnlyExtractedFile(unicodePathOut, "L4 unicode-path"), "L4 valid Unicode Path on-disk name ignores code page");
+        Equal("legacy-content", ReadText(Path.Combine(unicodePathOut, "中文.txt")), "L4 valid Unicode Path content");
 
         var defaultList = Expect(0, "L5 default list", "l", gbk);
         var autoList = Expect(0, "L5 auto list", "l", gbk, "--encoding", "auto");

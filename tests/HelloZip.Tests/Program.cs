@@ -122,6 +122,7 @@ internal static class Program
         Run("User flow: open archive, extract conflicts, completion dialog deletes archive", UserFlowOpenExtractConflictsAndCompleteDialog);
         Run("MainWindow ExecuteSafeAsync create/extract errors, cancel and retry restore controls and release temp sessions", MainWindowExecuteSafeCreateExtractErrorCancelRetry);
         Run("MainWindow individual compression partial success keeps actual outputs and session semantics (S08)", MainWindowIndividualPartialSuccessKeepsActualOutputsAndSessionSemantics);
+        Run("MainWindow legacy ZIP encoding reopen, selected extraction, temp encoding and refresh (S09)", MainWindowLegacyEncodingReopenSelectedExtractionTempAndRefresh);
         Run("User flow: startup --open A then forwarded --open B (including during a headless command)", UserFlowStartupOpenAndForwardedOpen);
         Run("User flow: overwriting the open archive reopens it (single and individual)", UserFlowOverwriteOpenArchiveReopens);
         Run("Overwriting the open archive clears stale custom encoding only on success", RewriteOpenArchiveEncodingRecovery);
@@ -4101,6 +4102,210 @@ internal static class Program
             Check(engine.PasswordsSeen.Last() is null, "case B: attempted password is not reused after failed current overwrite");
             Equal(string.Empty, controller.ArchivePassword, "case B: failed current overwrite does not cache attempted password");
             Equal(0, infos.Count, "no informational summary was shown in either partial-failure run");
+        }
+        finally
+        {
+            window.Close();
+            ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void MainWindowLegacyEncodingReopenSelectedExtractionTempAndRefresh()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        ProgressWindow.RunWorkHeadlessForTests = true;
+        var errors = new List<(string Message, string Title)>();
+        var infos = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.InfoSink = (message, title) => infos.Add((message, title));
+        MessageDialog.ConfirmSink = (_, _) => false;
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        session.Settings.SuppressExtractCompletePrompt = true;
+        var root = CreateTestRoot("legacy-encoding-mainwindow");
+        var zipPath = Path.Combine(root, "legacy.zip");
+        File.WriteAllText(zipPath, "placeholder legacy zip", new UTF8Encoding(false));
+        var extractCalls = new List<(uint CodePage, uint[] Indices)>();
+        var failBig5Reopen = false;
+        using var engine = new FakeArchiveEngine();
+        engine.OpenWithCodePageHandler = (_, _, codePage) =>
+        {
+            if (failBig5Reopen && codePage == 950u)
+                throw new HelloZipException("simulated Big5 reopen failure", unchecked((int)0x80070005));
+            IReadOnlyList<EntryInfo> entries = codePage switch
+            {
+                932u => [TestEntry(0, "日本語_sjis.txt", size: 8), TestEntry(1, "中文_sjis.txt", size: 8)],
+                950u => [TestEntry(0, "中文_big5.txt", size: 8), TestEntry(1, "日本語_big5.txt", size: 8)],
+                _ => [TestEntry(0, "中文.txt", size: 8), TestEntry(1, "日本語.txt", size: 8)],
+            };
+            var created = new FakeArchiveSession { FormatName = "zip", Entries = entries };
+            created.ExtractHandler = (destination, options) =>
+            {
+                var extractionCodePage = engine.CodePagesSeen[^1];
+                var indices = options?.Indices;
+                Check(indices is { Count: 1 } && indices[0] == 1u,
+                    "selected-item extraction must request only the selected archive index");
+                Directory.CreateDirectory(destination);
+                var fileName = (extractionCodePage, indices![0]) switch
+                {
+                    (950u, 1u) => "日本語_big5.txt",
+                    (936u, 1u) => "日本語.txt",
+                    _ => throw new InvalidOperationException(
+                        $"unexpected extraction codePage={extractionCodePage} index={indices[0]}"),
+                };
+                File.WriteAllText(Path.Combine(destination, fileName),
+                    $"content-{extractionCodePage}-{indices[0]}", new UTF8Encoding(false));
+                extractCalls.Add((extractionCodePage, indices.ToArray()));
+            };
+            return created;
+        };
+        var window = new MainWindow(session, AppOptions.Parse([]), engine)
+        {
+            TestUiMode = true,
+            CompletionDialogOverride = _ => false,
+        };
+        try
+        {
+            var controller = ControllerOf(window);
+            void AssertViewNames(params string[] expected)
+            {
+                var expectedSorted = expected.OrderBy(name => name, StringComparer.Ordinal).ToArray();
+                var actualSorted = ViewNamesOf(window).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+                Check(actualSorted.SequenceEqual(expectedSorted),
+                    "view names mismatch: " + string.Join(", ", actualSorted));
+            }
+
+            // Browse the archive with GBK 936.
+            var open = window.OpenArchiveWithPromptAsync(
+                zipPath, null, promptOnFailure: false, preservePrefix: false,
+                suppressHistoryRecord: true, codePage: 936u);
+            PumpUntilWithTimeout(open, 15000, "open GBK archive");
+            Check(open.GetAwaiter().GetResult(), "legacy ZIP opens with GBK 936");
+            Equal(936u, controller.ArchiveCodePage, "browsing code page is 936");
+            AssertViewNames("中文.txt", "日本語.txt");
+            var address936 = window.AddressTextBox.Text;
+            Equal("zip", controller.Archive!.FormatName, "session format stays zip");
+
+            // Select only index 1 in the main-window list.
+            window.FileList.SelectedItems.Clear();
+            object? selectedRow = null;
+            foreach (var item in window.FileList.Items)
+            {
+                if ((string)item.GetType().GetProperty("Name")!.GetValue(item)! == "日本語.txt")
+                {
+                    selectedRow = item;
+                    break;
+                }
+            }
+            Check(selectedRow is not null, "the selected row exists in the archive list");
+            window.FileList.SelectedItems.Add(selectedRow!);
+            Equal(1, window.FileList.SelectedItems.Count, "exactly one archive row is selected");
+            var selectedIndices = (IReadOnlyList<uint>?)typeof(MainWindow)
+                .GetMethod("SelectedArchiveIndices", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(window, null);
+            Check(selectedIndices is not null && selectedIndices.Count == 1 && selectedIndices[0] == 1u,
+                "selected row resolves to index 1 only");
+
+            // Extract window starts from browsing codePage 936; temporarily switch to Big5 950 for this extraction.
+            var tempOut = Path.Combine(root, "temp-encoding-out");
+            ExtractRequest? tempRequest = null;
+            var extractWindow = new ExtractWindow(null, session, zipPath, selectedIndices, false, null, 936u, true);
+            try
+            {
+                Equal("936", ((Choice)extractWindow.EncodingCombo.SelectedItem).Value,
+                    "extract window starts from the browsing code page");
+                extractWindow.EncodingCombo.SelectedIndex = 4; // Big5 950
+                extractWindow.DestinationBox.Text = tempOut;
+                try
+                {
+                    typeof(ExtractWindow).GetMethod("Extract_Click", BindingFlags.NonPublic | BindingFlags.Instance)!
+                        .Invoke(extractWindow, [null!, new RoutedEventArgs()]);
+                }
+                catch (TargetInvocationException exception) when (exception.InnerException is InvalidOperationException)
+                {
+                    // Request is assigned before DialogResult; a non-shown window rejects DialogResult.
+                }
+                tempRequest = extractWindow.Request;
+            }
+            finally
+            {
+                try { extractWindow.Close(); } catch { }
+            }
+            Check(tempRequest is not null, "extract window produced a request");
+            Equal(950u, tempRequest!.CodePage, "temporary extraction request uses Big5 950");
+            Check(tempRequest.Indices is { Count: 1 } && tempRequest.Indices[0] == 1u,
+                "extract window request keeps only the selected index");
+            var tempExtract = window.ExecuteExtractAsync(tempRequest);
+            PumpUntilWithTimeout(tempExtract, 15000, "temporary-encoding extraction");
+            Check(tempExtract.GetAwaiter().GetResult(), "temporary-encoding extraction succeeds");
+            Equal(950u, engine.CodePagesSeen.Last(), "temporary extraction opens with Big5 950");
+            Check(extractCalls.Count == 1 && extractCalls[0].CodePage == 950u &&
+                  extractCalls[0].Indices.SequenceEqual([1u]),
+                "temporary extraction requests only index 1 with Big5");
+            var tempFiles = Directory.GetFiles(tempOut);
+            Equal(1, tempFiles.Length, "only one selected entry is written to disk");
+            Equal("日本語_big5.txt", Path.GetFileName(tempFiles[0]), "temp extraction writes Big5-decoded name");
+            Equal("content-950-1", File.ReadAllText(tempFiles[0]), "temp extraction writes selected content");
+            Check(!File.Exists(Path.Combine(tempOut, "中文_big5.txt")), "unselected item was not extracted");
+            Check(!File.Exists(Path.Combine(tempOut, "日本語.txt")), "temporary code page did not use browsing name");
+            Equal(936u, controller.ArchiveCodePage, "temporary extraction code page does not change browsing session");
+            AssertViewNames("中文.txt", "日本語.txt");
+
+            // Refresh still uses the browsing encoding (936), not the temporary extract-dialog encoding.
+            var refresh = window.RefreshArchiveViewAsync();
+            PumpUntilWithTimeout(refresh, 15000, "refresh after temp encoding");
+            Check(refresh.GetAwaiter().GetResult(), "refresh succeeds after temporary encoding extraction");
+            Equal(936u, controller.ArchiveCodePage, "refresh preserves browsing code page 936");
+            AssertViewNames("中文.txt", "日本語.txt");
+            Equal(address936, window.AddressTextBox.Text, "refresh preserves browsing address");
+
+            // Next main-window extraction command still uses browsing codePage 936 and the selected index only.
+            var extractHere = (Task)typeof(MainWindow)
+                .GetMethod("ExtractHereAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(window, null)!;
+            PumpUntilWithTimeout(extractHere, 15000, "extract here after refresh");
+            Equal(936u, engine.CodePagesSeen.Last(), "next extraction uses browsing code page 936");
+            Check(extractCalls.Count == 2 && extractCalls[1].CodePage == 936u &&
+                  extractCalls[1].Indices.SequenceEqual([1u]),
+                "next extraction requests only index 1 with GBK");
+            Check(File.Exists(Path.Combine(root, "日本語.txt")), "next extraction writes GBK-decoded selected name");
+            Equal("content-936-1", File.ReadAllText(Path.Combine(root, "日本語.txt")), "next extraction content");
+            Check(!File.Exists(Path.Combine(root, "中文.txt")), "next extraction does not extract unselected item");
+            Check(!File.Exists(Path.Combine(root, "日本語_big5.txt")), "next extraction does not reuse temporary Big5 code page");
+
+            // Reopen with Shift-JIS 932 succeeds and updates the view.
+            var reopenSuccess = (Task)typeof(MainWindow)
+                .GetMethod("ReopenCurrentArchiveWithEncodingAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(window, [932u])!;
+            PumpUntilWithTimeout(reopenSuccess, 15000, "reopen Shift-JIS");
+            Equal(932u, engine.CodePagesSeen.Last(), "encoding reopen forwards Shift-JIS 932");
+            Equal(932u, controller.ArchiveCodePage, "reopen commits Shift-JIS 932");
+            AssertViewNames("日本語_sjis.txt", "中文_sjis.txt");
+
+            // Reopen failure (Big5 950) must not damage the original view, address, encoding or live session.
+            var namesBeforeFailure = ViewNamesOf(window).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+            var addressBeforeFailure = window.AddressTextBox.Text;
+            var infosBeforeFailure = infos.Count;
+            failBig5Reopen = true;
+            var reopenFailure = (Task)typeof(MainWindow)
+                .GetMethod("ReopenCurrentArchiveWithEncodingAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(window, [950u])!;
+            PumpUntilWithTimeout(reopenFailure, 15000, "reopen Big5 failure");
+            var expectedReopenFailure = LocalizationService.T(
+                "Cmd.LegacyEncodingReopenFailed",
+                "无法以所选编码重新打开当前压缩包。带 UTF-8 标记或 Info-ZIP Unicode 路径的 ZIP 条目不受所选编码影响；非 ZIP 压缩包不支持指定编码。");
+            Check(infos.Skip(infosBeforeFailure).Any(info => info.Message == expectedReopenFailure),
+                "failed reopen reports the localized encoding notice once");
+            Equal(932u, controller.ArchiveCodePage, "failed reopen preserves the original code page 932");
+            Check(PathSafety.IsSamePath(zipPath, controller.ArchivePath), "failed reopen preserves the archive path");
+            Check(controller.Archive is FakeArchiveSession { Disposed: false }, "failed reopen preserves the live archive session");
+            var namesAfterFailure = ViewNamesOf(window).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+            Check(namesAfterFailure.SequenceEqual(namesBeforeFailure), "failed reopen preserves the original view entries");
+            Equal(addressBeforeFailure, window.AddressTextBox.Text, "failed reopen preserves the original address");
+            Check(!IsArchiveViewLoading(window), "failed reopen ends the loading state");
         }
         finally
         {
