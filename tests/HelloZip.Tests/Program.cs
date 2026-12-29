@@ -7,6 +7,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32.SafeHandles;
@@ -109,6 +110,7 @@ internal static class Program
         Run("MainWindow toolbar structure contract", MainWindowToolbarStructureContract);
         Run("Theme and XAML accessibility contracts", AccessibilityStyleContracts);
         Run("Accessibility actual localized names, label objects and focus templates (S12)", AccessibilityActualNamesLabelsFocusAndLocalization);
+        Run("Accessibility labeled forms, list row names and keyboard focus states (D1)", AccessibilityLabeledFormsListNamesAndFocusStatesD1);
         Run("Localization keys used by code and XAML exist in both resw files", LocalizationKeysConsistent);
         Run("Code fallbacks match zh-Hans resources and retired keys stay removed", CodeFallbackTextsMatchZhHans);
         Run("UI-01 rejected mutation passwords are never cached", MutationPasswordFailuresAreNotCached);
@@ -9142,6 +9144,335 @@ internal static class Program
                 "Choose work folder", "Choose viewer app", "Choose editor app", "Choose diff tool",
                 "Choose destination folder", "Choose destination folder", "Choose a saved password from the password vault",
                 "Work folder", "Extract to:");
+        }
+        finally
+        {
+            localization.Apply(previousLocale);
+            localization.ApplyToResources(resources);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void AccessibilityLabeledFormsListNamesAndFocusStatesD1()
+    {
+        EnsureWpfApplication();
+        var resources = Application.Current!.Resources;
+        var localization = new LocalizationService();
+        var previousLocale = localization.ActiveLocale;
+        var root = CreateTestRoot("a11y-d1-sta");
+        var splitSource = Path.Combine(root, "sample.bin");
+        var inputA = Path.Combine(root, "alpha-report.txt");
+        var inputB = Path.Combine(root, "beta-notes.txt");
+        File.WriteAllBytes(splitSource, [1, 2, 3, 4]);
+        File.WriteAllText(inputA, "payload-a");
+        File.WriteAllText(inputB, "payload-b");
+        const string fictionalPassword = "FICTIONAL-PASSWORD-NEVER-SPOKEN";
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        try
+        {
+            static T Named<T>(FrameworkElement rootElement, string name) where T : class
+                => rootElement.FindName(name) as T
+                   ?? throw new InvalidOperationException("Missing named element: " + name);
+
+            static bool IsLogicalDescendant(DependencyObject element, DependencyObject ancestor)
+            {
+                for (var current = element; current is not null; current = LogicalTreeHelper.GetParent(current))
+                {
+                    if (ReferenceEquals(current, ancestor))
+                        return true;
+                }
+                return false;
+            }
+
+            static void AssertLabeledBy(
+                Window window, FrameworkElement control, TextBlock expected, string expectedText, string locale, string label)
+            {
+                var actual = AutomationProperties.GetLabeledBy(control);
+                Check(ReferenceEquals(actual, expected),
+                    locale + " " + label + ": LabeledBy must reference the real label element");
+                Check(IsLogicalDescendant(expected, window),
+                    locale + " " + label + ": the label element must be part of the window element tree");
+                Check(!string.IsNullOrWhiteSpace(expected.Text), locale + " " + label + ": label text must be localized and non-empty");
+                Equal(expectedText, expected.Text, locale + " " + label + ": label text");
+            }
+
+            void VerifyLocale(string locale)
+            {
+                localization.Apply(locale);
+                localization.ApplyToResources(resources);
+                var split = new SplitWindow(null!, splitSource, false);
+                var advanced = new AdvancedOptionsWindow(null!, "7z", true, new AdvancedCompressOptions());
+                var hash = new HashWindow(null);
+                try
+                {
+                    AssertLabeledBy(split, Named<TextBox>(split, "DestBox"), Named<TextBlock>(split, "DestLabelText"),
+                        LocalizationService.T("Split.DestSplit", ""), locale, "split destination");
+                    AssertLabeledBy(split, Named<TextBox>(split, "VolumeBox"), Named<TextBlock>(split, "VolumeLabelText"),
+                        LocalizationService.T("Split.VolumeLabel", ""), locale, "split volume size");
+                    AssertLabeledBy(split, Named<ComboBox>(split, "VolumePresetCombo"), Named<TextBlock>(split, "VolumeLabelText"),
+                        LocalizationService.T("Split.VolumeLabel", ""), locale, "split volume preset");
+                    AssertLabeledBy(advanced, Named<ComboBox>(advanced, "UpdateModeCombo"), Named<TextBlock>(advanced, "UpdateModeLabelText"),
+                        LocalizationService.T("Adv.UpdateMode", ""), locale, "advanced update mode");
+                    AssertLabeledBy(advanced, Named<ComboBox>(advanced, "EncryptionMethodCombo"), Named<TextBlock>(advanced, "EncryptionLabelText"),
+                        LocalizationService.T("Adv.Encryption", ""), locale, "advanced encryption");
+                    AssertLabeledBy(advanced, Named<TextBox>(advanced, "SfxModuleBox"), Named<TextBlock>(advanced, "SfxModuleLabelText"),
+                        LocalizationService.T("Adv.SfxModule", ""), locale, "advanced SFX module");
+                    AssertLabeledBy(advanced, Named<ComboBox>(advanced, "WordSizeCombo"), Named<TextBlock>(advanced, "WordSizeLabelText"),
+                        LocalizationService.T("Adv.WordSize", ""), locale, "advanced word size");
+                    AssertLabeledBy(advanced, Named<TextBox>(advanced, "ParametersBox"), Named<TextBlock>(advanced, "CustomParamsLabelText"),
+                        LocalizationService.T("Adv.CustomParams", ""), locale, "advanced custom parameters");
+                    AssertLabeledBy(hash, Named<TextBox>(hash, "FilePathBox"), Named<TextBlock>(hash, "FilePathLabelText"),
+                        LocalizationService.T("Hash.FilePathLabel", ""), locale, "hash file path");
+                }
+                finally
+                {
+                    split.Close();
+                    advanced.Close();
+                    hash.Close();
+                }
+            }
+
+            VerifyLocale("zh-Hans");
+            VerifyLocale("en");
+            localization.Apply(previousLocale);
+            localization.ApplyToResources(resources);
+
+            Check(session.PasswordBook.Save([
+                    new PasswordEntry("Fictional Account", fictionalPassword),
+                    new PasswordEntry("Fictional Backup", fictionalPassword + "-2")]),
+                "fictional password entries are saved for the accessible-row regression");
+
+            var passwordBook = new PasswordBookWindow(null!, session);
+            var hashWindow = new HashWindow(null);
+            hashWindow.ResultsList.ItemsSource = new[]
+            {
+                new HashRow("SHA-256", "DEADBEEF0123456789"),
+                new HashRow("BLAKE3", "CAFEBABE9876543210"),
+            };
+            var create = new CreateArchiveWindow(null, session, [inputA, inputB]);
+            var settings = new SettingsWindow(null!, session);
+            try
+            {
+                static void Realize(ItemsControl list)
+                {
+                    list.ApplyTemplate();
+                    list.Measure(new Size(700, 520));
+                    list.Arrange(new Rect(0, 0, 700, 520));
+                    list.UpdateLayout();
+                }
+
+                static FrameworkElement RealizeContainer(ItemsControl list, int index)
+                {
+                    Realize(list);
+                    var container = list.ItemContainerGenerator.ContainerFromIndex(index) as FrameworkElement;
+                    if (container is null)
+                    {
+                        list.UpdateLayout();
+                        container = list.ItemContainerGenerator.ContainerFromIndex(index) as FrameworkElement;
+                    }
+                    Check(container is not null,
+                        list.Name + ": the real item container for row " + index + " must be generated");
+                    container!.ApplyTemplate();
+                    return container;
+                }
+
+                static IEnumerable<DependencyObject> VisualDescendants(DependencyObject rootElement)
+                {
+                    var count = VisualTreeHelper.GetChildrenCount(rootElement);
+                    for (var i = 0; i < count; i++)
+                    {
+                        var child = VisualTreeHelper.GetChild(rootElement, i);
+                        yield return child;
+                        foreach (var descendant in VisualDescendants(child))
+                            yield return descendant;
+                    }
+                }
+
+                static void AssertAccessibleRow(
+                    ItemsControl list, int index, string expectedName, string label, params string[] forbidden)
+                {
+                    var container = RealizeContainer(list, index);
+                    var containerName = AutomationProperties.GetName(container);
+                    Equal(expectedName, containerName,
+                        label + ": item container accessible name must be the display name");
+                    var item = list.Items[index];
+                    Check(!string.Equals(containerName, item?.ToString(), StringComparison.Ordinal),
+                        label + ": container name must not be an object dump");
+                    var elements = new List<FrameworkElement> { container };
+                    elements.AddRange(VisualDescendants(container).OfType<FrameworkElement>());
+                    var namedRows = elements.Where(element =>
+                        string.Equals(AutomationProperties.GetName(element), expectedName, StringComparison.Ordinal)).ToList();
+                    Check(namedRows.Any(element => !ReferenceEquals(element, container)),
+                        label + ": the row element inside the container must also carry the accessible name");
+                    foreach (var element in elements)
+                    {
+                        var name = AutomationProperties.GetName(element);
+                        if (name.Length == 0)
+                            continue;
+                        foreach (var bad in forbidden)
+                        {
+                            Check(!name.Contains(bad, StringComparison.OrdinalIgnoreCase),
+                                label + ": accessible name must not expose password/object dump (" + bad + "): " + name);
+                        }
+                    }
+                }
+
+                AssertAccessibleRow(passwordBook.EntriesList, 0, "Fictional Account", "password book row",
+                    fictionalPassword, "••••", "PasswordEntryRow", "Masked");
+                AssertAccessibleRow(passwordBook.EntriesList, 1, "Fictional Backup", "password book row",
+                    fictionalPassword, "••••", "PasswordEntryRow", "Masked");
+                AssertAccessibleRow(hashWindow.ResultsList, 0, "SHA-256", "hash results row",
+                    "DEADBEEF0123456789", "HashRow", "Hex =");
+                AssertAccessibleRow(create.PreviewList, 0, "alpha-report.txt", "create preview row",
+                    inputA, "PreviewItem", "FullPath");
+                AssertAccessibleRow(create.PreviewList, 1, "beta-notes.txt", "create preview row",
+                    inputB, "PreviewItem", "FullPath");
+
+                static Trigger RequireTrigger(ControlTemplate template, DependencyProperty property, string label)
+                {
+                    var trigger = template.Triggers.OfType<Trigger>()
+                        .FirstOrDefault(candidate => candidate.Property == property);
+                    Check(trigger is not null, label + ": missing template trigger for " + property.Name);
+                    return trigger!;
+                }
+
+                static bool IsLayoutProperty(DependencyProperty property)
+                    => property == FrameworkElement.WidthProperty ||
+                       property == FrameworkElement.HeightProperty ||
+                       property == FrameworkElement.MinWidthProperty ||
+                       property == FrameworkElement.MinHeightProperty ||
+                       property == FrameworkElement.MaxWidthProperty ||
+                       property == FrameworkElement.MaxHeightProperty ||
+                       property == FrameworkElement.MarginProperty ||
+                       property == Control.PaddingProperty ||
+                       property == Border.BorderThicknessProperty ||
+                       property == FrameworkElement.LayoutTransformProperty;
+
+                static void AssertFocusTriggerDoesNotShiftLayout(Trigger trigger, string label)
+                {
+                    var setters = trigger.Setters.OfType<Setter>().ToList();
+                    Check(setters.Count > 0, label + ": keyboard focus trigger must set a visible visual property");
+                    foreach (var setter in setters)
+                    {
+                        Check(!IsLayoutProperty(setter.Property),
+                            label + ": keyboard focus trigger must not change layout metric " + setter.Property.Name);
+                    }
+                }
+
+                var accentBrush = Application.Current.TryFindResource("AccentBrush") as SolidColorBrush;
+                var disabledBrush = Application.Current.TryFindResource("TextDisabledBrush") as SolidColorBrush;
+                Check(accentBrush is not null && accentBrush.Color.A > 0, "accent brush must be a visible resource");
+                Check(disabledBrush is not null && disabledBrush.Color.A > 0, "disabled text brush must exist");
+
+                // Slider: real control template, visible focus ring, distinct hover/disabled states, no layout shift.
+                var slider = Named<Slider>(settings, "FontSizeSlider");
+                slider.ApplyTemplate();
+                var sliderTemplate = slider.Template;
+                Check(sliderTemplate is not null, "slider template must be applied");
+                var sliderFocus = RequireTrigger(sliderTemplate!, UIElement.IsKeyboardFocusedProperty, "slider");
+                AssertFocusTriggerDoesNotShiftLayout(sliderFocus, "slider");
+                var sliderFocusSetter = sliderFocus.Setters.OfType<Setter>().FirstOrDefault(setter =>
+                    setter.Property == Border.BorderBrushProperty &&
+                    string.Equals(setter.TargetName, "FocusRing", StringComparison.Ordinal));
+                Check(sliderFocusSetter is not null, "slider focus trigger must paint the FocusRing border");
+                Check(sliderFocusSetter!.Value is SolidColorBrush sliderFocusBrush &&
+                      sliderFocusBrush.Color.A > 0 && sliderFocusBrush.Color == accentBrush!.Color,
+                    "slider keyboard focus ring must use the visible accent brush");
+                var sliderRing = sliderTemplate!.FindName("FocusRing", slider) as Border;
+                Check(sliderRing is not null, "slider template must contain the real FocusRing element");
+                Equal(new Thickness(1), sliderRing!.BorderThickness,
+                    "slider focus ring thickness stays constant to avoid layout shift");
+                Check(sliderRing.BorderBrush is SolidColorBrush sliderRestBrush && sliderRestBrush.Color.A == 0,
+                    "slider focus ring is invisible at rest");
+                var sliderDisabled = RequireTrigger(sliderTemplate!, UIElement.IsEnabledProperty, "slider");
+                var sliderDisabledSetters = sliderDisabled.Setters.OfType<Setter>().ToList();
+                Check(sliderDisabledSetters.Any(setter => setter.Property == UIElement.OpacityProperty &&
+                                                         setter.Value is double opacity && opacity < 1.0),
+                    "slider disabled state must be visibly distinct via reduced opacity");
+                Check(sliderDisabledSetters.Any(setter => setter.Property == Border.BackgroundProperty &&
+                                                         setter.Value is SolidColorBrush disabledTrack &&
+                                                         disabledTrack.Color == disabledBrush!.Color),
+                    "slider disabled state must recolor the track with the disabled brush");
+                var track = sliderTemplate!.FindName("PART_Track", slider) as Track;
+                Check(track is not null, "slider template must expose PART_Track");
+                var thumb = track!.Thumb;
+                thumb.ApplyTemplate();
+                var thumbTemplate = thumb.Template;
+                Check(thumbTemplate is not null, "slider thumb template must be applied");
+                var thumbHover = RequireTrigger(thumbTemplate!, UIElement.IsMouseOverProperty, "slider thumb");
+                Check(thumbHover.Setters.OfType<Setter>().Any(setter => setter.Value is double width && Math.Abs(width - 12) < 0.01),
+                    "slider hover state must remain visible via the larger thumb dot");
+                Check(slider.Height == 24.0, "slider outer height must stay unchanged");
+
+                // SettingsNavItemStyle: selected, hover, disabled and keyboard focus must be distinguishable.
+                var nav = Named<ListBox>(settings, "NavList");
+                var navItem = RealizeContainer(nav, 0) as ListBoxItem;
+                Check(navItem is not null, "settings nav container must be a ListBoxItem");
+                Equal(38.0, navItem!.Height, "settings nav item height is unchanged");
+                Equal(new Thickness(0, 1, 0, 1), navItem.Margin, "settings nav item margin is unchanged");
+                navItem.ApplyTemplate();
+                var navTemplate = navItem.Template;
+                Check(navTemplate is not null, "settings nav item template must be applied");
+                var navSelected = RequireTrigger(navTemplate!, ListBoxItem.IsSelectedProperty, "settings nav item selected");
+                var navHover = RequireTrigger(navTemplate!, UIElement.IsMouseOverProperty, "settings nav item hover");
+                var navFocus = RequireTrigger(navTemplate!, UIElement.IsKeyboardFocusedProperty, "settings nav item focus");
+                var navDisabled = RequireTrigger(navTemplate!, UIElement.IsEnabledProperty, "settings nav item disabled");
+                AssertFocusTriggerDoesNotShiftLayout(navFocus, "settings nav item");
+                var navSelectedBackground = navSelected.Setters.OfType<Setter>().FirstOrDefault(setter =>
+                    setter.Property == Border.BackgroundProperty &&
+                    string.Equals(setter.TargetName, "Bd", StringComparison.Ordinal));
+                Check(navSelectedBackground?.Value is SolidColorBrush selectedBrush &&
+                      selectedBrush.Color == Color.FromRgb(0xE8, 0xE8, 0xE8),
+                    "settings nav selected state must use the distinct selected background");
+                var navIndicator = navSelected.Setters.OfType<Setter>().FirstOrDefault(setter =>
+                    setter.TargetName == "Indicator" && setter.Property == UIElement.VisibilityProperty);
+                Check(navIndicator is not null && Equals(navIndicator.Value, Visibility.Visible),
+                    "settings nav selected state must show the selection indicator");
+                var navHoverBackground = navHover.Setters.OfType<Setter>().FirstOrDefault(setter =>
+                    setter.Property == Border.BackgroundProperty &&
+                    string.Equals(setter.TargetName, "Bd", StringComparison.Ordinal));
+                Check(navHoverBackground?.Value is SolidColorBrush hoverBrush &&
+                      navSelectedBackground?.Value is SolidColorBrush selectedBrush2 &&
+                      hoverBrush.Color != selectedBrush2.Color,
+                    "settings nav hover state must be distinguishable from selected");
+                var navFocusSetter = navFocus.Setters.OfType<Setter>().FirstOrDefault(setter =>
+                    setter.Property == Border.BorderBrushProperty &&
+                    string.Equals(setter.TargetName, "FocusRing", StringComparison.Ordinal));
+                Check(navFocusSetter?.Value is SolidColorBrush navFocusBrush &&
+                      navFocusBrush.Color == accentBrush!.Color,
+                    "settings nav keyboard focus must paint a visible accent ring");
+                var navRing = navTemplate!.FindName("FocusRing", navItem) as Border;
+                Check(navRing is not null, "settings nav template must contain the real FocusRing overlay");
+                Equal(new Thickness(2), navRing!.BorderThickness,
+                    "settings nav focus ring thickness stays constant to avoid layout shift");
+                Check(navRing.BorderBrush is SolidColorBrush navRestBrush && navRestBrush.Color.A == 0,
+                    "settings nav focus ring is invisible at rest");
+                var navDisabledSetters = navDisabled.Setters.OfType<Setter>().ToList();
+                Check(navDisabledSetters.Any(setter => setter.Property == Control.ForegroundProperty &&
+                                                      setter.Value is SolidColorBrush navDisabledForeground &&
+                                                      navDisabledForeground.Color == disabledBrush!.Color),
+                    "settings nav disabled state must use the disabled foreground");
+                Check(navDisabledSetters.Any(setter => setter.Property == UIElement.OpacityProperty &&
+                                                      setter.Value is double navOpacity && navOpacity < 1.0),
+                    "settings nav disabled state must be visibly distinct via reduced opacity");
+                foreach (var trigger in new[] { navSelected, navHover, navFocus, navDisabled })
+                {
+                    foreach (var setter in trigger.Setters.OfType<Setter>())
+                    {
+                        Check(!IsLayoutProperty(setter.Property),
+                            "settings nav state trigger must not change layout metric " + setter.Property.Name);
+                    }
+                }
+                Check(navItem.FocusVisualStyle is null,
+                    "settings nav item renders keyboard focus through its template ring");
+            }
+            finally
+            {
+                passwordBook.Close();
+                hashWindow.Close();
+                create.Close();
+                settings.Close();
+            }
         }
         finally
         {
