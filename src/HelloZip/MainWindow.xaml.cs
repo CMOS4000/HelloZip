@@ -330,6 +330,7 @@ public partial class MainWindow : Window, IDisposable
             return;
         _interactiveUiInitialized = true;
         _detailsView = FileList.View as GridView;
+        ApplyUnwritableTempColumnHeaderFallback();
         // GridViewColumnHeader 的类处理器会把 Thumb.DragDelta/DragCompleted 标记为 Handled，
         // 普通 XAML 事件订阅收不到；必须注册 handledEventsToo 才能执行列宽最小值与持久化。
         FileList.AddHandler(
@@ -349,6 +350,28 @@ public partial class MainWindow : Window, IDisposable
         AttachSystemBackHook();
         AttachColumnOrderPersistence();
         BuildContextMenu();
+    }
+
+    private void ApplyUnwritableTempColumnHeaderFallback()
+    {
+        if (DetailsGridView is null)
+            return;
+        // WPF's GridViewColumnHeader forces PART_HeaderGripper.Cursor through the built-in
+        // split cursor, whose Cursor.LoadFromStream creates a temp file and throws when
+        // %TEMP% is unwritable (read-only portable fallback). Use gripper-less header
+        // templates for every column and disable header dragging in that degraded state.
+        if (PortableStorageResolver.ProbeWritableDirectory(Path.GetTempPath()).Succeeded)
+            return;
+        var headerStyle = (Style)FindResource("NoResizeGridViewColumnHeaderStyle");
+        var rightAlignedStyle = (Style)FindResource("RightAlignedNoResizeGridViewColumnHeaderStyle");
+        DetailsGridView.ColumnHeaderContainerStyle = headerStyle;
+        DetailsGridView.AllowsColumnReorder = false;
+        foreach (var column in DetailsGridView.Columns)
+        {
+            column.HeaderContainerStyle = ReferenceEquals(column, SizeColumn)
+                ? rightAlignedStyle
+                : headerStyle;
+        }
     }
 
     private void EnsureShownForInteractive()

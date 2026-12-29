@@ -58,6 +58,7 @@ internal static class Program
         Run("Font fallback chain covers CJK for Segoe UI", FontFallbackChain);
         Run("DPI resize cursor is created", DpiCursor);
         Run("DPI resize cursor falls back when TEMP is unwritable and portable read-only window starts (R8-D2)", DpiResizeCursorFallsBackWhenTempUnwritableR8D2);
+        Run("MainWindow.Show succeeds when TEMP is unwritable and keeps the portable read-only banner (R9-D1)", MainWindowShowSucceedsWhenTempUnwritableR9D1);
         Run("Single-instance scope isolates data directories", SingleInstanceScopes);
         Run("Selection size summary skips folders", SelectionSizeSummaryPolicy);
         Run("Localized resources cover zh-Hans and en", LocalizedResourceCoverage);
@@ -528,6 +529,109 @@ internal static class Program
         finally
         {
             DeleteTestRoot(root);
+        }
+    }
+
+    private static void MainWindowShowSucceedsWhenTempUnwritableR9D1()
+    {
+        EnsureWpfApplication();
+        var root = CreateTestRoot("r9d1-show-temp");
+        var originalTemp = Environment.GetEnvironmentVariable("TEMP");
+        var originalTmp = Environment.GetEnvironmentVariable("TMP");
+        try
+        {
+            var appBase = Path.Combine(root, "portable-app");
+            var dataDir = Path.Combine(appBase, "data");
+            Directory.CreateDirectory(dataDir);
+            File.WriteAllText(Path.Combine(appBase, "portable.mode"), "1");
+            var profile = Path.Combine(dataDir, "profile.json");
+            Check(new SettingsStore(new FileRegistryBackend(profile)).Save(new HelloZipSettings { Language = "zh-Hans" }),
+                "seed portable profile for the read-only Show regression");
+            var tempRoot = Path.Combine(root, "temp-root");
+            var resolution = PortableStorageResolver.Resolve(
+                appBase, tempRoot, _ => RegistryWriteResult.Fail(RegistryOperationStatus.PermissionDenied, "simulated read-only filesystem"));
+            Check(resolution.Mode == PortableStorageMode.ReadOnlyMemory,
+                "both portable and temp storage unwritable must select the read-only memory fallback");
+
+            var blockedTemp = Path.Combine(root, "temp-is-a-file");
+            File.WriteAllText(blockedTemp, "not a directory");
+            try
+            {
+                Environment.SetEnvironmentVariable("TEMP", blockedTemp);
+                Environment.SetEnvironmentVariable("TMP", blockedTemp);
+                Check(string.Equals(
+                        Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                        blockedTemp, StringComparison.OrdinalIgnoreCase),
+                    "process TEMP override must point at the unwritable path for the Show probe");
+
+                using var session = new AppSession(resolution.Backend);
+                session.ApplyResources();
+                var window = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
+                try
+                {
+                    window.TestUiMode = true;
+                    window.ShowInTaskbar = false;
+                    window.ShowActivated = false;
+                    window.WindowStartupLocation = WindowStartupLocation.Manual;
+                    window.Left = -20000;
+                    window.Top = -20000;
+                    window.ShowPortableFallbackNotice(resolution);
+
+                    // Real WPF Show() realizes the column headers. With the old template this
+                    // reaches GridViewColumnHeader.get_SplitCursor() -> Cursor.LoadFromStream()
+                    // and throws when %TEMP% is unwritable; the gripper-less template must keep
+                    // Show() and the fallback banner working.
+                    window.Show();
+                    window.UpdateLayout();
+                    var frame = new DispatcherFrame();
+                    var timer = new DispatcherTimer(DispatcherPriority.ApplicationIdle)
+                    {
+                        Interval = TimeSpan.FromMilliseconds(150),
+                    };
+                    timer.Tick += (_, _) =>
+                    {
+                        timer.Stop();
+                        frame.Continue = false;
+                    };
+                    timer.Start();
+                    Dispatcher.PushFrame(frame);
+
+                    Check(window.IsVisible, "MainWindow.Show() must succeed when TEMP is unwritable");
+                    Check(window.PortableFallbackBanner.Visibility == Visibility.Visible,
+                        "the portable read-only fallback banner stays visible after Show()");
+                    Check(window.PortableFallbackNoticeText.Text.Contains("simulated read-only filesystem", StringComparison.Ordinal),
+                        "the banner keeps the read-only fallback reason: " + window.PortableFallbackNoticeText.Text);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("TEMP", originalTemp);
+                Environment.SetEnvironmentVariable("TMP", originalTmp);
+            }
+        }
+        finally
+        {
+            DeleteTestRoot(root);
+        }
+
+        // Normal writable TEMP keeps the original resizable column-header path untouched.
+        using var normalSession = new AppSession(new InMemoryRegistryBackend());
+        normalSession.ApplyResources();
+        var normalWindow = new MainWindow(normalSession, AppOptions.Parse([]), new FakeArchiveEngine());
+        try
+        {
+            Check(normalWindow.DetailsGridView.AllowsColumnReorder,
+                "normal TEMP mode keeps column reorder/resize enabled");
+            Check(normalWindow.DetailsGridView.ColumnHeaderContainerStyle is null,
+                "normal TEMP mode leaves the default resizable column-header style in place");
+        }
+        finally
+        {
+            normalWindow.Close();
         }
     }
 
