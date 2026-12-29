@@ -2,7 +2,7 @@
 
 ## 0.2.2 (2026-12-30)
 
-> **版本**：`Directory.Build.props` 与发布身份升为 `0.2.2` / `0.2.2.0`。本版聚焦窗口对齐与最大化、下拉框/菜单定位、焦点体验、密码本与新建压缩包界面一致性，并新增设置页每用户「默认文件关联」管理。**发布状态**：本地已通过 Clean Verify 无头门禁（五套件 **407 passed / 0 failed**，0 警告 0 错误，`%TEMP%` 新增残留 0；按 `-SkipWpfSmoke` 跳过可见 WPF 自检）、提交并创建附注标签 `v0.2.2`，且已打包全部 5 种产物与校验文件；**未执行 `git push` 或远端 Release 上传**。
+> **版本**：`Directory.Build.props` 与发布身份升为 `0.2.2` / `0.2.2.0`。本版聚焦窗口对齐与最大化、下拉框/菜单定位、焦点体验、密码本与新建压缩包界面一致性，并新增设置页每用户「默认文件关联」管理。**发布状态**：本地已通过 Clean Verify 无头门禁（五套件 **407 passed / 0 failed**，0 警告 0 错误，`%TEMP%` 新增残留 0；按 `-SkipWpfSmoke` 跳过可见 WPF 自检）、提交并创建附注标签 `v0.2.2`，且已打包全部 5 种产物与校验文件；**未执行 `git push` 或远端 Release 上传**。详见 [docs/RELEASE_RECORD_0.2.2.md](docs/RELEASE_RECORD_0.2.2.md)。
 
 **中文**
 - **新增 · 设置页默认文件关联**：新增 `FileAssociationCatalog`（71 种支持格式单一真源，与 `ArchiveTypes`、`installer/Registry.wxi` 1:1 校验）与 `FileAssociationService`（每用户 `HKCU\Software\Classes` / `Capabilities` / `RegisteredApplications` 直连注册，无需管理员权限、无需额外确认按钮，写后发送 `SHChangeNotify`）；「设置 → 常规 → 默认文件关联」新增「一键关联」「取消全部」与全部 71 种格式复选框实时切换，只读检测 Windows 10/11 `UserChoice` 保护并诚实提示，点击「打开系统设置」直达 `ms-settings:defaultapps?registeredAppUser=HelloZip`（不支持时回退 `ms-settings:defaultapps`）。便携模式仍隐藏该卡片且不触碰宿主机注册表。
