@@ -56,8 +56,10 @@ function Assert-FailureContains {
 }
 
 $enginePhases = @('native-path', 'native-options')
+$archivePhases = @('archive-bytes')
 $cliPhases = @('cli-args')
 $corePhases = @('protocol', 'core-docs')
+$e2ePhases = @('cli-e2e')
 
 # 1. Historical Round 5 fixture: Engine 3861+919, CLI 5822949, Core 925082+17055.
 $engine = Measure-FuzzStageOutput -Lines @(
@@ -262,6 +264,74 @@ $prefixCaseMismatch = Measure-FuzzStageOutput -Lines @(
 ) -Stage 'cli' -ExitCode 0 -ExpectedPhases $cliPhases
 Assert-Equal 0 $prefixCaseMismatch.Cases 'wrong-case result prefix is not counted'
 Assert-FailureContains $prefixCaseMismatch 'missing FUZZ_RESULT phase=cli-args' 'wrong-case result prefix does not satisfy the expected phase'
+
+# 10. FZ-03 archive-bytes and FZ-07 cli-e2e stages: whitelist, duplicate and missing checks stay
+# case-sensitive; the historical fixture total 6,769,866 remains unchanged.
+$archive = Measure-FuzzStageOutput -Lines @(
+    'FUZZ_RESULT phase=archive-bytes seed=20261228 cases=123 anomalies=0 elapsedMs=90000'
+) -Stage 'archive' -ExitCode 0 -ExpectedPhases $archivePhases
+$e2e = Measure-FuzzStageOutput -Lines @(
+    'FUZZ_RESULT phase=cli-e2e seed=20261228 cases=456 anomalies=0 elapsedMs=70000'
+) -Stage 'e2e' -ExitCode 0 -ExpectedPhases $e2ePhases
+Assert-Equal 123 $archive.Cases 'archive-bytes stage counts its canonical phase'
+Assert-Equal 0 $archive.Failures.Count 'archive-bytes fixture is green'
+Assert-Equal 456 $e2e.Cases 'cli-e2e stage counts its canonical phase'
+Assert-Equal 0 $e2e.Failures.Count 'cli-e2e fixture is green'
+$fiveStage = Measure-FuzzRunSummary -StageResults @($engine, $archive, $cli, $core, $e2e)
+Assert-Equal 6770445 $fiveStage.Cases 'five-stage total adds archive and e2e to the historical 6769866'
+Assert-Equal 0 $fiveStage.Anomalies 'five-stage fixture has zero anomalies'
+Assert-Equal 0 $fiveStage.Failures.Count 'five-stage summary is green'
+Assert-Equal 5 $fiveStage.StageCount 'five-stage summary counts all stages'
+Assert-Equal 6769866 $historical.Cases 'historical canonical total remains 6769866'
+
+$archiveVariantFirst = Measure-FuzzStageOutput -Lines @(
+    'FUZZ_RESULT phase=ARCHIVE-BYTES seed=1 cases=50 anomalies=0 elapsedMs=1',
+    'FUZZ_RESULT phase=archive-bytes seed=1 cases=123 anomalies=0 elapsedMs=2'
+) -Stage 'archive' -ExitCode 0 -ExpectedPhases $archivePhases
+Assert-Equal 123 $archiveVariantFirst.Cases 'archive-bytes uppercase variant is not counted'
+Assert-FailureContains $archiveVariantFirst 'unexpected phase=ARCHIVE-BYTES' 'archive-bytes uppercase variant fails the whitelist'
+Assert-Equal 1 @($archiveVariantFirst.Phases).Count 'archive-bytes uppercase variant records only the canonical phase'
+
+$archiveUppercaseOnly = Measure-FuzzStageOutput -Lines @(
+    'FUZZ_RESULT phase=ARCHIVE-BYTES seed=1 cases=77 anomalies=0 elapsedMs=1'
+) -Stage 'archive' -ExitCode 0 -ExpectedPhases $archivePhases
+Assert-Equal 0 $archiveUppercaseOnly.Cases 'archive-bytes uppercase-only phase is not counted'
+Assert-FailureContains $archiveUppercaseOnly 'unexpected phase=ARCHIVE-BYTES' 'archive-bytes uppercase-only fails the whitelist'
+Assert-FailureContains $archiveUppercaseOnly 'missing FUZZ_RESULT phase=archive-bytes' 'archive-bytes uppercase-only does not satisfy the expected phase'
+
+$archiveDuplicate = Measure-FuzzStageOutput -Lines @(
+    'FUZZ_RESULT phase=archive-bytes seed=1 cases=100 anomalies=0 elapsedMs=1',
+    'FUZZ_RESULT phase=archive-bytes seed=1 cases=100 anomalies=0 elapsedMs=2'
+) -Stage 'archive' -ExitCode 0 -ExpectedPhases $archivePhases
+Assert-Equal 100 $archiveDuplicate.Cases 'duplicate archive-bytes phase is not counted twice'
+Assert-FailureContains $archiveDuplicate 'duplicate phase=archive-bytes' 'duplicate archive-bytes phase fails stage'
+
+$e2eVariantFirst = Measure-FuzzStageOutput -Lines @(
+    'FUZZ_RESULT phase=CLI-E2E seed=1 cases=99 anomalies=0 elapsedMs=1',
+    'FUZZ_RESULT phase=cli-e2e seed=1 cases=456 anomalies=0 elapsedMs=2'
+) -Stage 'e2e' -ExitCode 0 -ExpectedPhases $e2ePhases
+Assert-Equal 456 $e2eVariantFirst.Cases 'cli-e2e uppercase variant is not counted'
+Assert-FailureContains $e2eVariantFirst 'unexpected phase=CLI-E2E' 'cli-e2e uppercase variant fails the whitelist'
+Assert-Equal 1 @($e2eVariantFirst.Phases).Count 'cli-e2e uppercase variant records only the canonical phase'
+
+$e2eUppercaseOnly = Measure-FuzzStageOutput -Lines @(
+    'FUZZ_RESULT phase=CLI-E2E seed=1 cases=88 anomalies=0 elapsedMs=1'
+) -Stage 'e2e' -ExitCode 0 -ExpectedPhases $e2ePhases
+Assert-Equal 0 $e2eUppercaseOnly.Cases 'cli-e2e uppercase-only phase is not counted'
+Assert-FailureContains $e2eUppercaseOnly 'unexpected phase=CLI-E2E' 'cli-e2e uppercase-only fails the whitelist'
+Assert-FailureContains $e2eUppercaseOnly 'missing FUZZ_RESULT phase=cli-e2e' 'cli-e2e uppercase-only does not satisfy the expected phase'
+
+$archiveMissing = Measure-FuzzStageOutput -Lines @(
+    'FUZZ_RESULT phase=native-path seed=1 cases=10 anomalies=0 elapsedMs=1'
+) -Stage 'archive' -ExitCode 0 -ExpectedPhases $archivePhases
+Assert-FailureContains $archiveMissing 'unexpected phase=native-path' 'archive stage rejects the native-path phase'
+Assert-FailureContains $archiveMissing 'missing FUZZ_RESULT phase=archive-bytes' 'archive stage reports the missing archive-bytes phase'
+$e2eAnomaly = Measure-FuzzStageOutput -Lines @(
+    'FUZZ_RESULT phase=cli-e2e seed=1 cases=456 anomalies=1 elapsedMs=2',
+    'FUZZ_ANOMALY phase=cli-e2e seed=1 case=7 type=escape-write message=x'
+) -Stage 'e2e' -ExitCode 1 -ExpectedPhases $e2ePhases
+Assert-Equal 1 $e2eAnomaly.Anomalies 'cli-e2e anomaly count is preserved'
+Assert-True ($e2eAnomaly.Failures.Count -ge 2) 'cli-e2e anomaly and non-zero exit both fail the stage'
 
 Write-Host ''
 Write-Host ("Night summary tests: {0} passed, {1} failed" -f $script:Passed, $script:Failed)

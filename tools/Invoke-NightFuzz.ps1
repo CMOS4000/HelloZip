@@ -6,10 +6,11 @@ param(
     [switch]$KeepArtifacts
 )
 
-# Lightweight, headless night fuzz orchestrator (FZ-01/02/04/05/06).
-# Runs the three opt-in --fuzz runners sequentially on a single thread (low CPU / low
-# interference), with a wall-clock budget, isolated TEMP, seed replay output and zero-residue
-# verification. No third-party dependencies and no GUI windows are started.
+# Lightweight, headless night fuzz orchestrator (FZ-01/02/03/04/05/06/07).
+# Runs the opt-in --fuzz runners and the enhanced fuzz_archives.py CLI e2e stage sequentially
+# on a single thread (low CPU / low interference), with a wall-clock budget, isolated TEMP,
+# seed replay output and zero-residue verification. No third-party dependencies and no GUI
+# windows are started. A failing run retains its isolated artifacts as evidence.
 #
 # The summary parser below is also dot-sourced by tools/Test-NightSummary.ps1 so the offline
 # regression tests exercise the real aggregation logic instead of a copy.
@@ -168,9 +169,18 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $configuration = 'Release'
 $totalSeconds = [Math]::Max(1, $Minutes * 60)
-$engineSeconds = [Math]::Max(1, [int]($totalSeconds * 0.40))
-$cliSeconds = [Math]::Max(1, [int]($totalSeconds * 0.35))
-$coreSeconds = [Math]::Max(1, $totalSeconds - $engineSeconds - $cliSeconds)
+$engineSeconds = [Math]::Max(1, [int]($totalSeconds / 6.0))
+$archiveSeconds = [Math]::Max(1, [int]($totalSeconds * 0.30))
+$cliSeconds = [Math]::Max(1, [int]($totalSeconds * 0.10))
+$coreSeconds = [Math]::Max(1, [int]($totalSeconds * 0.20))
+$e2eSeconds = [Math]::Max(1, $totalSeconds - $engineSeconds - $archiveSeconds - $cliSeconds - $coreSeconds)
+$pythonExe = (Get-Command python -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+if (-not $pythonExe) {
+    $pythonExe = (Get-Command python3 -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+}
+if (-not $pythonExe) {
+    throw 'Python 3 is required for the FZ-07 CLI e2e fuzz stage.'
+}
 
 $engineProject = Join-Path $repoRoot 'tests\HelloZip.Engine.Tests\HelloZip.Engine.Tests.csproj'
 $cliProject = Join-Path $repoRoot 'tests\HelloZip.Cli.Tests\HelloZip.Cli.Tests.csproj'
@@ -178,6 +188,7 @@ $coreProject = Join-Path $repoRoot 'tests\HelloZip.Core.Tests\HelloZip.Core.Test
 $engineExe = Join-Path $repoRoot "tests\HelloZip.Engine.Tests\bin\$configuration\net10.0-windows\HelloZip.Engine.Tests.exe"
 $cliExe = Join-Path $repoRoot "tests\HelloZip.Cli.Tests\bin\$configuration\net10.0-windows\HelloZip.Cli.Tests.exe"
 $coreExe = Join-Path $repoRoot "tests\HelloZip.Core.Tests\bin\$configuration\net10.0-windows\HelloZip.Core.Tests.exe"
+$fuzzScript = Join-Path $PSScriptRoot 'fuzz_archives.py'
 
 if (-not $NoBuild) {
     foreach ($project in @($engineProject, $cliProject, $coreProject)) {
@@ -214,17 +225,39 @@ try {
     $env:TEMP = $childTemp
     $env:TMP = $childTemp
     $stages = @(
-        @{ Name = 'engine'; Exe = $engineExe; Seconds = $engineSeconds; Dir = (Join-Path $runDir 'engine'); Phases = @('native-path', 'native-options') },
-        @{ Name = 'cli'; Exe = $cliExe; Seconds = $cliSeconds; Dir = (Join-Path $runDir 'cli'); Phases = @('cli-args') },
-        @{ Name = 'core'; Exe = $coreExe; Seconds = $coreSeconds; Dir = (Join-Path $runDir 'core'); Phases = @('protocol', 'core-docs') }
+        @{
+            Name = 'engine'; File = $engineExe; Seconds = $engineSeconds; Dir = (Join-Path $runDir 'engine')
+            Phases = @('native-path', 'native-options')
+            Arguments = @('--fuzz', '--seconds', [string]$engineSeconds, '--seed', [string]$Seed, '--work-dir', (Join-Path $runDir 'engine'))
+        },
+        @{
+            Name = 'archive'; File = $engineExe; Seconds = $archiveSeconds; Dir = (Join-Path $runDir 'archive')
+            Phases = @('archive-bytes')
+            Arguments = @('--mode', 'worker', '--fuzz', 'archive-bytes', '--seconds', [string]$archiveSeconds, '--seed', [string]$Seed, '--work-dir', (Join-Path $runDir 'archive'))
+        },
+        @{
+            Name = 'cli'; File = $cliExe; Seconds = $cliSeconds; Dir = (Join-Path $runDir 'cli')
+            Phases = @('cli-args')
+            Arguments = @('--fuzz', '--seconds', [string]$cliSeconds, '--seed', [string]$Seed, '--work-dir', (Join-Path $runDir 'cli'))
+        },
+        @{
+            Name = 'core'; File = $coreExe; Seconds = $coreSeconds; Dir = (Join-Path $runDir 'core')
+            Phases = @('protocol', 'core-docs')
+            Arguments = @('--fuzz', '--seconds', [string]$coreSeconds, '--seed', [string]$Seed, '--work-dir', (Join-Path $runDir 'core'))
+        },
+        @{
+            Name = 'e2e'; File = $pythonExe; Seconds = $e2eSeconds; Dir = (Join-Path $runDir 'e2e')
+            Phases = @('cli-e2e')
+            Arguments = @($fuzzScript, '--mode', 'x', '--seconds', [string]$e2eSeconds, '--structured-seeds', '--seed', [string]$Seed, '--findings-dir', (Join-Path $runDir 'e2e\findings'))
+        }
     )
     foreach ($stage in $stages) {
         New-Item -ItemType Directory -Path $stage.Dir -Force | Out-Null
-        $stageArgs = @('--fuzz', '--seconds', [string]$stage.Seconds, '--seed', [string]$Seed, '--work-dir', $stage.Dir)
-        $replay = '"{0}" {1}' -f $stage.Exe, ($stageArgs -join ' ')
+        $quotedArgs = @($stage.Arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } })
+        $replay = '"{0}" {1}' -f $stage.File, ($quotedArgs -join ' ')
         Write-Host "NightFuzz: stage=$($stage.Name) seconds=$($stage.Seconds) seed=$Seed"
         Write-Host "  cmd: $replay"
-        $output = & $stage.Exe @stageArgs 2>&1
+        $output = & $stage.File @($stage.Arguments) 2>&1
         $code = $LASTEXITCODE
         $text = @($output | ForEach-Object { $_.ToString() })
         $text | ForEach-Object { Write-Host "  $_" }
@@ -285,7 +318,8 @@ Write-Host ("RESIDUE workers={0} staging={1}" -f $newWorkers.Count, $stagingResi
 # Cleanup the isolated run directory unless the caller asked to keep artifacts.
 $cleanupOk = $true
 $nightRoot = [System.IO.Path]::GetFullPath((Join-Path $tempRoot 'HelloZip.NightFuzz'))
-if ($KeepArtifacts) {
+$failedRun = $failures.Count -gt 0
+if ($KeepArtifacts -or $failedRun) {
     Write-Host "kept fuzz artifacts: $runDir"
 }
 elseif (Test-Path -LiteralPath $runDir) {
@@ -306,7 +340,7 @@ elseif (Test-Path -LiteralPath $runDir) {
         $failures.Add("refused to remove unexpected fuzz directory: $resolvedRun")
     }
 }
-if (-not $KeepArtifacts) {
+if (-not $KeepArtifacts -and -not $failedRun) {
     # Remove the empty nightly parent folder too so a run leaves zero TEMP entries.
     if (Test-Path -LiteralPath $nightRoot) {
         try {
