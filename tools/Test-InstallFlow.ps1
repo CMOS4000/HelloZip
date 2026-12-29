@@ -345,6 +345,12 @@ function Invoke-CleanupIfNeeded {
     }
 }
 
+# Exit-code contract: Invoke-InstallFlow returns only the numeric $exitCode (0/1).
+# Progress and assertion messages are written with Write-Host (host stream only), and
+# native/helper output must stay captured or discarded. Keep it that way: any stray
+# command output reaching the pipeline would make the caller receive an array/mixed
+# objects instead of the intended numeric exit code, so `exit (Invoke-InstallFlow)`
+# at the bottom of this script depends on this function producing no other output.
 function Invoke-InstallFlow {
 $exitCode = 0
 try {
@@ -491,4 +497,5 @@ return $exitCode
 }
 
 if ($MyInvocation.InvocationName -eq '.') { return }
+# exit receives only the numeric 0/1 code returned by Invoke-InstallFlow (see contract above).
 exit (Invoke-InstallFlow)

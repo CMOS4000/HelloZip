@@ -13,7 +13,7 @@ public partial class SplitWindow : Window
     private readonly string _sourcePath;
     private bool _syncing;
 
-    public SplitWindow(Window owner, string sourcePath, bool combineMode)
+    public SplitWindow(Window? owner, string sourcePath, bool combineMode)
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);

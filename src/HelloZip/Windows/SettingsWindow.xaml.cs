@@ -86,7 +86,7 @@ public partial class SettingsWindow : Window
     private bool _diagnosticsBusy;
     private bool _closed;
 
-    public SettingsWindow(Window owner, AppSession session)
+    public SettingsWindow(Window? owner, AppSession session)
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);

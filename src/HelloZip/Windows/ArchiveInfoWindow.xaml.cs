@@ -8,7 +8,7 @@ namespace HelloZip.Windows;
 public partial class ArchiveInfoWindow : Window
 {
     public ArchiveInfoWindow(
-        Window owner, string path, string formatName, int itemCount, int fileCount, int directoryCount,
+        Window? owner, string path, string formatName, int itemCount, int fileCount, int directoryCount,
         ulong unpackedSize, ulong packedSize, bool singleTopFolder, bool hasEncryptedEntries, uint sizeUnit)
     {
         InitializeComponent();
