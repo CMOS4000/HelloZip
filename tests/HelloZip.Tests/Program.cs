@@ -57,6 +57,7 @@ internal static class Program
         Run("Font weight labels are concise and unique", FontWeightLabels);
         Run("Font fallback chain covers CJK for Segoe UI", FontFallbackChain);
         Run("DPI resize cursor is created", DpiCursor);
+        Run("DPI resize cursor falls back when TEMP is unwritable and portable read-only window starts (R8-D2)", DpiResizeCursorFallsBackWhenTempUnwritableR8D2);
         Run("Single-instance scope isolates data directories", SingleInstanceScopes);
         Run("Selection size summary skips folders", SelectionSizeSummaryPolicy);
         Run("Localized resources cover zh-Hans and en", LocalizedResourceCoverage);
@@ -459,6 +460,73 @@ internal static class Program
         }
         var invalid = DpiResizeCursor.Create(double.NaN);
         Check(invalid is not null, "non-finite DPI falls back to 1.0");
+    }
+
+    private static void DpiResizeCursorFallsBackWhenTempUnwritableR8D2()
+    {
+        EnsureWpfApplication();
+        var root = CreateTestRoot("d2-cursor-temp");
+        var originalTemp = Environment.GetEnvironmentVariable("TEMP");
+        var originalTmp = Environment.GetEnvironmentVariable("TMP");
+        try
+        {
+            var appBase = Path.Combine(root, "portable-app");
+            var dataDir = Path.Combine(appBase, "data");
+            Directory.CreateDirectory(dataDir);
+            File.WriteAllText(Path.Combine(appBase, "portable.mode"), "1");
+            var profile = Path.Combine(dataDir, "profile.json");
+            Check(new SettingsStore(new FileRegistryBackend(profile)).Save(new HelloZipSettings { Language = "zh-Hans" }),
+                "seed portable profile for the read-only fallback startup");
+            var tempRoot = Path.Combine(root, "temp-root");
+            var resolution = PortableStorageResolver.Resolve(
+                appBase, tempRoot, _ => RegistryWriteResult.Fail(RegistryOperationStatus.PermissionDenied, "simulated read-only filesystem"));
+            Check(resolution.Mode == PortableStorageMode.ReadOnlyMemory,
+                "both portable and temp storage unwritable must select the read-only memory fallback");
+
+            var blockedTemp = Path.Combine(root, "temp-is-a-file");
+            File.WriteAllText(blockedTemp, "not a directory");
+            try
+            {
+                Environment.SetEnvironmentVariable("TEMP", blockedTemp);
+                Environment.SetEnvironmentVariable("TMP", blockedTemp);
+                Check(string.Equals(
+                        Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                        blockedTemp, StringComparison.OrdinalIgnoreCase),
+                    "process TEMP override must point at the unwritable path for the cursor probe");
+
+                var cursor = DpiResizeCursor.Create(1.0);
+                Check(cursor is not null,
+                    "cursor creation must fall back instead of throwing when the temp directory is unwritable");
+
+                using var session = new AppSession(resolution.Backend);
+                session.ApplyResources();
+                var window = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
+                try
+                {
+                    window.TestUiMode = true;
+                    Check(window.TryFindResource(DpiResizeCursor.ResourceKey) is System.Windows.Input.Cursor,
+                        "the main window applies a cursor resource even when the custom cursor cannot be created");
+                    window.ShowPortableFallbackNotice(resolution);
+                    Check(window.PortableFallbackBanner.Visibility == Visibility.Visible,
+                        "the portable read-only fallback banner stays visible after startup");
+                    Check(window.PortableFallbackNoticeText.Text.Contains("simulated read-only filesystem", StringComparison.Ordinal),
+                        "the banner keeps the read-only fallback reason: " + window.PortableFallbackNoticeText.Text);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("TEMP", originalTemp);
+                Environment.SetEnvironmentVariable("TMP", originalTmp);
+            }
+        }
+        finally
+        {
+            DeleteTestRoot(root);
+        }
     }
 
     private static void FontFallbackChain()

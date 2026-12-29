@@ -17,15 +17,26 @@ public static class DpiResizeCursor
 
     public static Cursor Create(double dpiScale)
     {
-        var scale = double.IsFinite(dpiScale) ? Math.Clamp(dpiScale, 1.0, 4.0) : 1.0;
-        // 24 DIP is deliberately a little larger than the system's 16 DIP stock cursor.
-        var pixelSize = Math.Clamp((int)Math.Round(24.0 * scale), 24, 128);
-        if ((pixelSize & 1) != 0)
-            pixelSize++;
-        var pixels = RenderArgb(pixelSize);
-        var cursorBytes = BuildCursorFile(pixels, pixelSize, pixelSize, pixelSize / 2, pixelSize / 2);
-        using var stream = new MemoryStream(cursorBytes, writable: false);
-        return new Cursor(stream);
+        try
+        {
+            var scale = double.IsFinite(dpiScale) ? Math.Clamp(dpiScale, 1.0, 4.0) : 1.0;
+            // 24 DIP is deliberately a little larger than the system's 16 DIP stock cursor.
+            var pixelSize = Math.Clamp((int)Math.Round(24.0 * scale), 24, 128);
+            if ((pixelSize & 1) != 0)
+                pixelSize++;
+            var pixels = RenderArgb(pixelSize);
+            var cursorBytes = BuildCursorFile(pixels, pixelSize, pixelSize, pixelSize / 2, pixelSize / 2);
+            using var stream = new MemoryStream(cursorBytes, writable: false);
+            return new Cursor(stream);
+        }
+        catch (Exception)
+        {
+            // The custom cursor is cosmetic. WPF's Cursor(Stream) constructor creates a
+            // temporary file, which fails when %TEMP% itself is unwritable (for example
+            // the read-only portable fallback). Use the stock horizontal-resize cursor so
+            // window startup and its portable fallback notice are never blocked.
+            return Cursors.SizeWE;
+        }
     }
 
     public static void ApplyToWindow(Window window)
