@@ -53,6 +53,8 @@ jobs:
 
       # Validate: three-part version tag, annotated tag, version matches Directory.Build.props,
       # clean working tree, HEAD equals the tag commit, and CHANGELOG.md has the version section.
+      # The annotated-tag check reads origin directly: actions/checkout may replace the local
+      # refs/tags/<tag> ref with the peeled commit even when the remote tag is annotated.
       - name: Validate tag, version, clean tree and changelog
         shell: pwsh
         env:
@@ -65,9 +67,25 @@ jobs:
           }
           $version = $Matches[1]
 
-          $tagType = (git cat-file -t "refs/tags/$tag" 2>$null | Out-String).Trim()
-          if ($LASTEXITCODE -ne 0 -or $tagType -ne 'tag') {
-            throw "Release tag '$tag' must be an annotated tag (git tag -a); current object type is '$tagType'."
+          $remoteLines = @(& git ls-remote --tags origin 2>$null)
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not list remote tags from origin (git ls-remote exit code $LASTEXITCODE)."
+          }
+          $tagRefPattern = '^([0-9a-fA-F]{40})\s+refs/tags/' + [regex]::Escape($tag) + '$'
+          $peeledRefPattern = '^([0-9a-fA-F]{40})\s+refs/tags/' + [regex]::Escape($tag) + '\^\{\}$'
+          $remoteTagMatches = @($remoteLines | Where-Object { $_ -match $tagRefPattern })
+          $remotePeeledMatches = @($remoteLines | Where-Object { $_ -match $peeledRefPattern })
+          if ($remoteTagMatches.Count -ne 1) {
+            throw "Remote tag '$tag' was not found exactly once on origin (refs/tags/$tag matches: $($remoteTagMatches.Count))."
+          }
+          $remoteTagSha = ([regex]::Match($remoteTagMatches[0], $tagRefPattern).Groups[1].Value).ToLowerInvariant()
+          $tagType = if ($remotePeeledMatches.Count -eq 1) { 'tag' } else { 'commit' }
+          if ($tagType -ne 'tag') {
+            throw "Release tag '$tag' must be an annotated tag (git tag -a); remote refs/tags/$tag is a lightweight tag (object type '$tagType' at $remoteTagSha)."
+          }
+          $tagCommit = ([regex]::Match($remotePeeledMatches[0], $peeledRefPattern).Groups[1].Value).ToLowerInvariant()
+          if ($tagCommit -eq $remoteTagSha) {
+            throw "Release tag '$tag' is not an annotated tag object; remote tag object and peeled commit are both '$tagCommit'."
           }
 
           [xml]$props = Get-Content -LiteralPath 'Directory.Build.props' -Raw -Encoding UTF8
@@ -79,7 +97,6 @@ jobs:
             throw 'Checkout working tree is not clean; refusing to build release artifacts.'
           }
           $head = (git rev-parse HEAD | Out-String).Trim().ToLowerInvariant()
-          $tagCommit = (git rev-parse "$tag^{commit}" | Out-String).Trim().ToLowerInvariant()
           if ($head -ne $tagCommit) {
             throw "HEAD ($head) does not match the commit pointed to by tag $tag ($tagCommit)."
           }
@@ -92,7 +109,7 @@ jobs:
 
           "HZ_RELEASE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "HZ_RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Release tag: $tag; version: $version; commit: $head"
+          Write-Host "Release tag: $tag; version: $version; commit: $head; remote annotated tag object: $remoteTagSha"
 
       - name: Set up .NET SDK (global.json)
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
