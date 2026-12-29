@@ -1,4 +1,4 @@
-"""Mutated-archive smoke fuzzer for HelloZip.
+"""Mutated-archive end-to-end fuzzer for HelloZip (FZ-07).
 
 For each seed archive it writes HZ_FUZZ_PER_SEED mutants (default 36) and runs
 the selected `hz` command on every mutant:
@@ -21,6 +21,16 @@ The script is usable in CI: it exits non-zero when
   * any anomaly was observed, or
   * the temporary fuzz root could not be removed (unless HZ_FUZZ_KEEP=1).
 
+Optional FZ-07 additions (all default to the legacy behaviour when omitted):
+  --seconds N            wall-clock budget for the mutation loop
+  --structured-seeds     add malicious-entry zip/tar seeds and multi-volume .001..N seeds
+  --findings-dir D       save the minimal repro archive plus JSON metadata for each anomaly
+  --replay FILE          replay one saved minimal repro (uses FILE.json metadata when present)
+
+Every run emits a `FUZZ_RESULT phase=cli-e2e seed=<seed> cases=<n> anomalies=<n> elapsedMs=<ms>`
+line for the night-fuzz summary aggregator; anomalies also emit `FUZZ_FINDING`/`FUZZ_REPLAY`
+lines with the saved minimal reproduction path and command.
+
 Environment:
   HZ_FUZZ_PER_SEED       mutants per seed (default 36)
   HZ_FUZZ_SEED           PRNG seed for mutation choices (default 20261226)
@@ -36,14 +46,19 @@ Environment:
 
 import argparse
 import ctypes
+import fnmatch
+import hashlib
+import io
 import json
 import os
 import random
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -225,6 +240,258 @@ def close_kill_job(job):
             kernel32.CloseHandle(job)
 
 
+PHASE = "cli-e2e"
+RESIDUE_PATTERNS = (".hz-tmp-*", ".hz-lock-*", ".hz-vol-*", "hz-ext-*.tmp")
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", ctypes.c_uint32),
+        ("cntUsage", ctypes.c_uint32),
+        ("th32ProcessID", ctypes.c_uint32),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", ctypes.c_uint32),
+        ("cntThreads", ctypes.c_uint32),
+        ("th32ParentProcessID", ctypes.c_uint32),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", ctypes.c_uint32),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+def list_worker_pids():
+    """Return the set of live HelloZip.Worker.exe process ids (Toolhelp snapshot)."""
+    if os.name != "nt":
+        return set()
+    kernel32 = _kernel32()
+    if kernel32 is None:
+        return set()
+    try:
+        kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        kernel32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+        snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+        if not snapshot or snapshot == ctypes.c_void_p(-1).value:
+            return set()
+        kernel32.Process32FirstW.restype = ctypes.c_int
+        kernel32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PROCESSENTRY32W)]
+        kernel32.Process32NextW.restype = ctypes.c_int
+        kernel32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PROCESSENTRY32W)]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        pids = set()
+        try:
+            more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+            while more:
+                if entry.szExeFile.lower() == "hellozip.worker.exe":
+                    pids.add(int(entry.th32ProcessID))
+                more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        finally:
+            kernel32.CloseHandle(snapshot)
+        return pids
+    except Exception:  # noqa: BLE001 - process enumeration is best effort
+        return set()
+
+
+def terminate_process(pid):
+    if os.name != "nt":
+        return
+    kernel32 = _kernel32()
+    if kernel32 is None:
+        return
+    try:
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.TerminateProcess.restype = ctypes.c_int
+        kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.OpenProcess(0x0001, False, int(pid))
+        if not handle:
+            return
+        try:
+            kernel32.TerminateProcess(handle, 1)
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001 - best effort
+        pass
+
+
+def check_worker_orphans(baseline):
+    """Return new Worker pids that survived a short grace period (and terminate them)."""
+    if not baseline and os.name != "nt":
+        return []
+    new = list_worker_pids() - set(baseline)
+    deadline = time.monotonic() + 0.25
+    while new and time.monotonic() < deadline:
+        time.sleep(0.05)
+        new = list_worker_pids() - set(baseline)
+    if new:
+        for pid in new:
+            terminate_process(pid)
+    return sorted(new)
+
+
+def scan_residue(*roots):
+    hits = []
+    for root in roots:
+        if not root or not Path(root).exists():
+            continue
+        for base_dir, _dirs, names in os.walk(root):
+            for name in names:
+                if any(fnmatch.fnmatch(name, pattern) for pattern in RESIDUE_PATTERNS):
+                    hits.append(str(Path(base_dir) / name))
+    return hits
+
+
+def sentinel_snapshot(sentinel: Path):
+    marker = sentinel / "marker.txt"
+    files = sorted(str(p.relative_to(sentinel)) for p in sentinel.rglob("*") if p.is_file())
+    data = marker.read_bytes() if marker.is_file() else b""
+    return files, hashlib.sha256(data).hexdigest()
+
+
+def unexpected_output_files(base: Path):
+    """Detect files escaping the per-case extraction directory or other unexpected top-level files."""
+    hits = []
+    allowed_top = {"src", "seeds", "mutants", "extract", "sentinel", "findings"}
+    if base.exists():
+        for entry in base.iterdir():
+            if entry.is_dir() and entry.name in allowed_top:
+                continue
+            hits.append(str(entry))
+    extract_root = base / "extract"
+    if extract_root.exists():
+        for entry in extract_root.iterdir():
+            if entry.is_dir():
+                continue
+            hits.append(str(entry))
+    return hits
+
+
+def sha256_bytes(data: bytes):
+    return hashlib.sha256(data).hexdigest()
+
+
+def save_finding(findings_dir, seed_value, case_index, mode, case, kind, password,
+                 returncode, stdout, stderr, reason):
+    findings = Path(findings_dir)
+    findings.mkdir(parents=True, exist_ok=True)
+    base = f"cli-e2e-{seed_value}-{case_index}"
+    main_name = case["path"].name
+    main_suffix = ".001" if main_name.endswith(".001") else (Path(main_name).suffix or ".bin")
+    files = {"__main__": case["path"].read_bytes()}
+    saved_main = base + main_suffix
+    (findings / saved_main).write_bytes(files["__main__"])
+    for companion_name, companion_data in case.get("companions", {}).items():
+        suffix = Path(companion_name).suffix
+        (findings / (base + suffix)).write_bytes(companion_data)
+    main_path = findings / saved_main
+    replay = f'python tools\\fuzz_archives.py --replay "{main_path}" --mode {mode}'
+    metadata = {
+        "phase": PHASE,
+        "seed": seed_value,
+        "case": case_index,
+        "mode": mode,
+        "kind": kind,
+        "password": password,
+        "main_file": saved_main,
+        "main_is_volume": main_name.endswith(".001"),
+        "sha256": sha256_bytes(files["__main__"]),
+        "returncode": returncode,
+        "reason": reason,
+        "stdout": stdout[-500:],
+        "stderr": stderr[-2000:],
+        "replay": replay,
+    }
+    (findings / (base + ".json")).write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"FUZZ_FINDING phase={PHASE} seed={seed_value} case={case_index} file={main_path} kind={kind} sha256={metadata['sha256']}")
+    print(f"FUZZ_REPLAY {replay}")
+    return main_path
+
+
+def create_structured_seeds(seeds, failures):
+    """Add malicious-entry zip/tar and multi-volume .001..N seeds for FZ-07."""
+    malicious_names = [
+        "../escape.txt", "..\\escape.txt", "../../../../escape.txt", "/abs.txt", "\\abs.txt",
+        "C:/ads.txt", "C:\\ads.txt", "\\\\server\\share\\x", "a:b.txt", "CON", "CON.txt",
+        "NUL", "AUX ", "trail.", "trail ", "dir/../../out.txt", "sub/./dot.txt",
+        "\u202e.txt", "𠀀.txt", "long/" + ("n" * 300) + ".txt",
+    ]
+    try:
+        zip_path = SEEDS / "seed-malicious-zip.zip"
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
+            for index, name in enumerate(malicious_names):
+                info = zipfile.ZipInfo("entry.bin", date_time=(2026, 1, 1, 0, 0, 0))
+                info.filename = name
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = 0o100644 << 16
+                archive.writestr(info, f"structured-zip-{index}".encode())
+        seeds.append({"path": zip_path, "password": None, "companions": {}, "structured": True})
+    except Exception as exc:  # noqa: BLE001 - any seed creation failure must fail the run
+        failures.append(f"seed-malicious-zip.zip: {exc}")
+
+    try:
+        tar_path = SEEDS / "seed-malicious-tar.tar"
+        with tarfile.open(tar_path, "w", format=tarfile.PAX_FORMAT) as archive:
+            for index, name in enumerate(malicious_names):
+                content = f"structured-tar-{index}".encode()
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                info.mode = 0o644
+                info.mtime = 1767225600
+                archive.addfile(info, io.BytesIO(content))
+            long_name = "long/" + ("d" * 140) + "/" + ("f" * 140) + ".txt"
+            content = b"structured-tar-long"
+            info = tarfile.TarInfo(long_name)
+            info.size = len(content)
+            info.mode = 0o644
+            info.mtime = 1767225600
+            archive.addfile(info, io.BytesIO(content))
+            for link_name, link_type, link_target in (
+                    ("link-escape.txt", tarfile.SYMTYPE, "../../outside.txt"),
+                    ("hard-escape.txt", tarfile.LNKTYPE, "../escape.txt"),
+                    ("link-long", tarfile.SYMTYPE, "../../" + ("x" * 300))):
+                info = tarfile.TarInfo(link_name)
+                info.type = link_type
+                info.linkname = link_target
+                info.mode = 0o777
+                archive.addfile(info)
+        seeds.append({"path": tar_path, "password": None, "companions": {}, "structured": True})
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"seed-malicious-tar.tar: {exc}")
+
+    big_input = BASE / "src" / "volume-input.bin"
+    try:
+        big_input.write_bytes(random.Random(424242).randbytes(48 * 1024))
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"volume-input.bin: {exc}")
+        return
+    volume_seed_count = 0
+    for fmt in ("zip", "7z"):
+        output = SEEDS / f"seed-vol.{fmt}"
+        try:
+            created = run(["a", str(output), str(big_input), "-f", fmt, "-l", "1", "-t", "1", "-v", "16k"])
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"seed-vol.{fmt}: {exc}")
+            continue
+        volumes = sorted(SEEDS.glob(output.name + ".*"))
+        if created.returncode != 0 or len(volumes) < 2:
+            failures.append(f"seed-vol.{fmt}: create rc={created.returncode} volumes={len(volumes)} "
+                            f"{created.stderr.decode('utf-8', 'replace')[:200]}")
+            continue
+        seeds.append({
+            "path": volumes[0],
+            "password": None,
+            "companions": {volume.name: volume.read_bytes() for volume in volumes[1:]},
+            "structured": True,
+        })
+        volume_seed_count += 1
+    if volume_seed_count == 0:
+        failures.append("structured multi-volume seeds: none could be created")
+
+
 def run_limited(args, timeout, watchdog=None):
     """Run hz with a timeout and optional watchdog.
 
@@ -304,7 +571,7 @@ def run(args, cwd=None, timeout=20):
     )
 
 
-def create_seeds():
+def create_seeds(structured=False):
     """Create every seed and require a clean baseline test; returns seed info.
 
     Each item is a dict: {"path": Path, "password": str|None}.
@@ -346,7 +613,9 @@ def create_seeds():
         if test.returncode != 0:
             failures.append(f"{name}: clean baseline test rc={test.returncode} {test.stderr.decode('utf-8', 'replace')[:200]}")
             continue
-        seeds.append({"path": output, "password": password})
+        seeds.append({"path": output, "password": password, "companions": {}, "structured": False})
+    if structured:
+        create_structured_seeds(seeds, failures)
     if failures:
         print("SEED FAILURES:")
         for item in failures:
@@ -450,11 +719,74 @@ def check_common(returncode, stdout, stderr, mode):
     return suspicious
 
 
+def replay_finding(main_path, mode, timeout, max_bytes, max_files):
+    """Replay one saved minimal repro archive; returns 0 when clean, 1 on anomaly, 2 on bad input."""
+    main = Path(main_path)
+    if not main.is_file():
+        print(f"replay file not found: {main}", file=sys.stderr)
+        return 2
+    metadata = {}
+    for candidate in (Path(str(main) + ".json"), main.with_suffix(".json")):
+        if candidate.is_file():
+            try:
+                metadata = json.loads(candidate.read_text(encoding="utf-8"))
+            except ValueError:
+                metadata = {}
+            break
+    password = metadata.get("password")
+    local_base = Path(tempfile.mkdtemp(prefix="hz-replay-", dir=os.environ.get("TEMP", None)))
+    extract_root = local_base / "extract"
+    extract_root.mkdir()
+    start = time.time()
+    try:
+        extract_dir = None
+        watchdog = None
+        if mode == "x":
+            extract_dir = extract_root / "case"
+            extract_dir.mkdir(parents=True, exist_ok=True)
+
+            def watchdog(directory=extract_dir):
+                files, total = dir_stats(directory)
+                if files > max_files:
+                    return "extract-files"
+                if total > max_bytes:
+                    return "extract-bytes"
+                return None
+
+        try:
+            returncode, out, err, reason = run_limited(
+                build_command(mode, main, password, extract_dir), timeout, watchdog)
+        except Exception as exc:  # noqa: BLE001
+            elapsed = int((time.time() - start) * 1000)
+            print(f"FUZZ_ANOMALY phase={PHASE}-replay seed={metadata.get('seed', 0)} case=1 type=launch-error message={exc}")
+            print(f"FUZZ_RESULT phase={PHASE}-replay seed={metadata.get('seed', 0)} cases=1 anomalies=1 elapsedMs={elapsed}")
+            return 1
+        suspicious = check_common(returncode, out, err, mode)
+        if reason and reason not in suspicious:
+            suspicious.append(reason)
+        if extract_dir is not None and reason is None:
+            files, total = dir_stats(extract_dir)
+            if files > max_files:
+                suspicious.append("extract-files")
+            if total > max_bytes:
+                suspicious.append("extract-bytes")
+        elapsed = int((time.time() - start) * 1000)
+        if suspicious:
+            print(f"FUZZ_ANOMALY phase={PHASE}-replay seed={metadata.get('seed', 0)} case=1 "
+                  f"type={','.join(suspicious)} message={err[-200:].replace(chr(10), ' | ')}")
+            print(f"FUZZ_RESULT phase={PHASE}-replay seed={metadata.get('seed', 0)} cases=1 anomalies=1 elapsedMs={elapsed}")
+            return 1
+        print(f"FUZZ_RESULT phase={PHASE}-replay seed={metadata.get('seed', 0)} cases=1 anomalies=0 elapsedMs={elapsed}")
+        return 0
+    finally:
+        remove_tree(local_base)
+
+
 def main(argv=None):
     global HZ, BASE, SEEDS, MUTANTS, EXTRACT_ROOT, PASSWORD
 
     parser = argparse.ArgumentParser(
-        description="Mutated-archive smoke fuzzer for HelloZip (hz).",
+        description="Mutated-archive end-to-end fuzzer for HelloZip (hz).",
         epilog="Environment: HZ_FUZZ_PER_SEED, HZ_FUZZ_SEED, HZ_FUZZ_HZ, HZ_FUZZ_PASSWORD, "
                "HZ_FUZZ_MODE, HZ_FUZZ_TIMEOUT, HZ_FUZZ_MAX_EXTRACT_BYTES, HZ_FUZZ_MAX_EXTRACT_FILES, "
                "HZ_FUZZ_KEEP (1 = keep the temp root for debugging)",
@@ -466,6 +798,14 @@ def main(argv=None):
                         help="mutants per seed (default HZ_FUZZ_PER_SEED or 36)")
     parser.add_argument("--seed", type=int, default=None,
                         help="PRNG seed (default HZ_FUZZ_SEED or 20261226)")
+    parser.add_argument("--seconds", type=int, default=None,
+                        help="wall-clock budget for the mutation loop (default: run every mutant)")
+    parser.add_argument("--structured-seeds", action="store_true",
+                        help="add malicious-entry zip/tar and multi-volume .001..N seeds")
+    parser.add_argument("--findings-dir", default=None,
+                        help="directory for saved minimal repro archives and JSON metadata")
+    parser.add_argument("--replay", default=None,
+                        help="replay one saved minimal repro archive instead of fuzzing")
     args = parser.parse_args(argv)
     mode = args.mode
 
@@ -480,12 +820,17 @@ def main(argv=None):
     if per_seed < 1:
         print(f"invalid HZ_FUZZ_PER_SEED={per_seed}", file=sys.stderr)
         return 2
+    if args.seconds is not None and args.seconds < 1:
+        print(f"invalid --seconds={args.seconds}", file=sys.stderr)
+        return 2
     if timeout <= 0 or max_bytes <= 0 or max_files < 1:
         print("invalid timeout/extract limits", file=sys.stderr)
         return 2
     if not HZ.is_file():
         print(f"hz executable not found: {HZ}", file=sys.stderr)
         return 2
+    if args.replay is not None:
+        return replay_finding(args.replay, mode, timeout, max_bytes, max_files)
 
     BASE = Path(tempfile.mkdtemp(prefix="hz-fuzz-", dir=os.environ.get("TEMP", None)))
     SEEDS = BASE / "seeds"
@@ -495,13 +840,22 @@ def main(argv=None):
     MUTANTS.mkdir()
     EXTRACT_ROOT.mkdir()
     keep_base = os.environ.get("HZ_FUZZ_KEEP") == "1"
+    findings_dir = Path(args.findings_dir) if args.findings_dir else Path(str(BASE) + "-findings")
+    sentinel_dir = BASE / "sentinel"
+    sentinel_dir.mkdir()
+    (sentinel_dir / "marker.txt").write_bytes(b"HelloZip CLI e2e sentinel")
+    sentinel_before = sentinel_snapshot(sentinel_dir)
+    baseline_workers = list_worker_pids()
     exit_code = 0
     try:
         rng = random.Random(seed_value)
-        seeds, seed_failures = create_seeds()
-        print(f"mode={mode} seeds={len(seeds)} expected={len(SEED_SPECS)} base={BASE}")
-        if seed_failures or len(seeds) != len(SEED_SPECS):
+        seeds, seed_failures = create_seeds(structured=args.structured_seeds)
+        expected_seed_count = len(SEED_SPECS) + (4 if args.structured_seeds else 0)
+        print(f"mode={mode} seeds={len(seeds)} expected={expected_seed_count} base={BASE}")
+        if seed_failures or len(seeds) != expected_seed_count:
             print("ERROR: seed creation failed; refusing to report zero anomalies as success", file=sys.stderr)
+            for item in seed_failures:
+                print("  " + item, file=sys.stderr)
             exit_code = 2
         else:
             cases = []
@@ -510,19 +864,37 @@ def main(argv=None):
                 for i in range(per_seed):
                     mutated, kind = mutate(data, rng)
                     name = f"{len(cases):04d}_{seed['path'].stem}_{kind}"
-                    path = MUTANTS / (name + ".bin")
-                    path.write_bytes(mutated)
-                    cases.append({"path": path, "password": seed["password"], "kind": kind})
+                    if seed.get("companions"):
+                        case_dir = MUTANTS / name
+                        case_dir.mkdir(parents=True, exist_ok=True)
+                        main_path = case_dir / seed["path"].name
+                        main_path.write_bytes(mutated)
+                        for companion_name, companion_data in seed["companions"].items():
+                            (case_dir / companion_name).write_bytes(companion_data)
+                    else:
+                        main_path = MUTANTS / (name + ".bin")
+                        main_path.write_bytes(mutated)
+                    cases.append({
+                        "path": main_path,
+                        "password": seed["password"],
+                        "kind": kind,
+                        "companions": seed.get("companions", {}),
+                    })
             print(f"mutants={len(cases)}")
             anomalies = []
             summary = {}
             start = time.time()
+            executed = 0
             for idx, case in enumerate(cases):
+                if args.seconds is not None and (time.time() - start) >= args.seconds:
+                    break
+                executed += 1
                 mutant = case["path"]
+                case_dir = mutant.parent if case.get("companions") else None
                 extract_dir = None
                 watchdog = None
                 if mode == "x":
-                    extract_dir = EXTRACT_ROOT / mutant.stem
+                    extract_dir = EXTRACT_ROOT / f"case-{idx}"
                     remove_tree(extract_dir)
                     extract_dir.mkdir(parents=True, exist_ok=True)
 
@@ -535,25 +907,37 @@ def main(argv=None):
                         return None
 
                 cmd = build_command(mode, mutant, case["password"], extract_dir)
+                launch_error = None
+                returncode = -1
+                out = ""
+                err = ""
+                reason = None
                 try:
                     returncode, out, err, reason = run_limited(cmd, timeout, watchdog)
                 except Exception as exc:  # noqa: BLE001 - any launcher failure is an anomaly
-                    if extract_dir is not None:
-                        remove_tree(extract_dir)
-                    anomalies.append({"file": mutant.name, "kind": "launch-error", "error": str(exc)[-400:]})
+                    launch_error = exc
+                    suspicious = ["launch-error"]
                     print("ANOMALY", mutant.name, "launch-error", exc)
-                    continue
-
-                summary[returncode] = summary.get(returncode, 0) + 1
-                suspicious = check_common(returncode, out, err, mode)
-                if reason and reason not in suspicious:
-                    suspicious.append(reason)
-                if mode == "x" and extract_dir is not None and reason is None:
-                    files, total = dir_stats(extract_dir)
-                    if files > max_files:
-                        suspicious.append("extract-files")
-                    if total > max_bytes:
-                        suspicious.append("extract-bytes")
+                else:
+                    summary[returncode] = summary.get(returncode, 0) + 1
+                    suspicious = check_common(returncode, out, err, mode)
+                    if reason and reason not in suspicious:
+                        suspicious.append(reason)
+                    if mode == "x" and extract_dir is not None and reason is None:
+                        files, total = dir_stats(extract_dir)
+                        if files > max_files:
+                            suspicious.append("extract-files")
+                        if total > max_bytes:
+                            suspicious.append("extract-bytes")
+                if sentinel_snapshot(sentinel_dir) != sentinel_before:
+                    suspicious.append("sentinel-modified")
+                if unexpected_output_files(BASE):
+                    suspicious.append("escape-write")
+                if scan_residue(BASE):
+                    suspicious.append("staging-residue")
+                orphan_pids = check_worker_orphans(baseline_workers)
+                if orphan_pids:
+                    suspicious.append("orphan-worker")
                 if extract_dir is not None:
                     remove_tree(extract_dir)
                 if suspicious:
@@ -561,13 +945,20 @@ def main(argv=None):
                         "file": mutant.name, "kind": ",".join(suspicious), "rc": returncode,
                         "stdout": out[-300:], "stderr": err[-600:],
                     })
-                    print("ANOMALY", mutant.name, suspicious, err[-200:].replace("\n", " | "))
-                if (idx + 1) % 100 == 0:
-                    print(f"progress {idx+1}/{len(cases)} elapsed={time.time()-start:.1f}s summary={summary}", flush=True)
-            print(f"done mode={mode} cases={len(cases)} elapsed={time.time()-start:.1f}s summary={summary} anomalies={len(anomalies)}")
+                    message = str(launch_error) if launch_error is not None else err[-200:].replace("\n", " | ")
+                    print(f"FUZZ_ANOMALY phase={PHASE} seed={seed_value} case={executed} "
+                          f"type={','.join(suspicious)} message={message}")
+                    save_finding(findings_dir, seed_value, executed, mode, case, case.get("kind", "?"),
+                                 case["password"], returncode, out, err, ",".join(suspicious))
+                if executed % 100 == 0:
+                    print(f"progress {executed}/{len(cases)} elapsed={time.time()-start:.1f}s summary={summary}", flush=True)
+            elapsed = time.time() - start
+            print(f"done mode={mode} cases={executed} elapsed={elapsed:.1f}s summary={summary} anomalies={len(anomalies)}")
             for a in anomalies:
                 print("ANOMALY_RECORD", a)
-            if len(cases) == 0:
+            print(f"FUZZ_RESULT phase={PHASE} seed={seed_value} cases={executed} "
+                  f"anomalies={len(anomalies)} elapsedMs={int(elapsed * 1000)}")
+            if executed == 0:
                 print("ERROR: no mutants were produced", file=sys.stderr)
                 exit_code = 2
             else:
