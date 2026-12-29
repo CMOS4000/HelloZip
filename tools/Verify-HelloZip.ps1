@@ -642,6 +642,21 @@ if (-not $SkipWpfSmoke) {
     New-Item -ItemType Directory -Path $profileDir -Force | Out-Null
     $screenshot = Join-Path $reportDir "wpf-main-$Configuration.png"
     if (Test-Path -LiteralPath $screenshot) { Remove-Item -LiteralPath $screenshot -Force }
+    # Track only the WPF self-test's own temp residue. A pre-existing HelloZip.SelfTest
+    # directory (or anything inside it) is never deleted; only entries created by this
+    # self-test run are removed after a fully successful self-test.
+    $selfTestTempRoot = Join-Path ([IO.Path]::GetTempPath()) 'HelloZip.SelfTest'
+    $selfTestTempRootExisted = Test-Path -LiteralPath $selfTestTempRoot
+    $selfTestTempBaseline = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    if ($selfTestTempRootExisted) {
+        try {
+            foreach ($item in [IO.Directory]::EnumerateFileSystemEntries($selfTestTempRoot, '*', [IO.SearchOption]::AllDirectories)) {
+                [void]$selfTestTempBaseline.Add($item)
+            }
+        }
+        catch { }
+    }
+    try {
     $process = Start-Process -FilePath $appExe -ArgumentList @('--self-test', ('"' + $report + '"'), '--data-dir', ('"' + $profileDir + '"'), '--screenshot', ('"' + $screenshot + '"')) -PassThru
     if (-not $process.WaitForExit(45000)) {
         [void]$process.CloseMainWindow()
@@ -702,7 +717,32 @@ if (-not $SkipWpfSmoke) {
             throw "WPF report is missing required codec '$name'."
         }
     }
+    if (Test-Path -LiteralPath $selfTestTempRoot) {
+        $createdSelfTestEntries = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($item in [IO.Directory]::EnumerateFileSystemEntries($selfTestTempRoot, '*', [IO.SearchOption]::AllDirectories)) {
+            if (-not $selfTestTempBaseline.Contains($item)) { $createdSelfTestEntries.Add($item) }
+        }
+        foreach ($item in ($createdSelfTestEntries | Sort-Object { $_.Length } -Descending)) {
+            if (Test-Path -LiteralPath $item) {
+                Remove-Item -LiteralPath $item -Recurse -Force -ErrorAction Stop
+            }
+        }
+        if (-not $selfTestTempRootExisted) {
+            $selfTestTempLeft = @(Get-ChildItem -LiteralPath $selfTestTempRoot -Force -ErrorAction Stop)
+            if ($selfTestTempLeft.Count -eq 0) {
+                Remove-Item -LiteralPath $selfTestTempRoot -Force -ErrorAction Stop
+            }
+            else {
+                throw "WPF self-test left temp residue: $selfTestTempRoot"
+            }
+        }
+    }
     Write-Pass "WPF window visible, graceful exit 0, $($formatNames.Count) formats / $($methodNames.Count) codecs; report: $report"
+    }
+    catch {
+        Write-Host ("WPF self-test temp evidence (preserved): " + $selfTestTempRoot)
+        throw
+    }
 }
 
 Write-Step 'Auditing %TEMP% for HelloZip*/hz-* residue created by this run'

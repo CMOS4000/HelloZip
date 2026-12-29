@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Windows;
@@ -13,6 +14,64 @@ namespace HelloZip;
 
 public partial class MainWindow
 {
+    private readonly List<string> _selfTestTempDirectories = new();
+
+    private static string SelfTestTempRoot => Path.Combine(Path.GetTempPath(), "HelloZip.SelfTest");
+
+    private string CreateSelfTestTempDirectory(string prefix)
+    {
+        var root = SelfTestTempRoot;
+        Directory.CreateDirectory(root);
+        var path = Path.Combine(root, prefix + "-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        _selfTestTempDirectories.Add(path);
+        return path;
+    }
+
+    private bool TryCleanupSelfTestTempArtifacts(out string? error)
+    {
+        error = null;
+        string? cleanupFailure = null;
+        foreach (var directory in _selfTestTempDirectories)
+        {
+            try
+            {
+                if (Directory.Exists(directory))
+                    Directory.Delete(directory, recursive: true);
+            }
+            catch (Exception exception)
+            {
+                cleanupFailure ??= $"{directory}: {exception.Message}";
+            }
+        }
+        _selfTestTempDirectories.Clear();
+        try
+        {
+            // Standalone --self-test runs also own an AppSession temp data directory.
+            _session.Dispose();
+            var root = SelfTestTempRoot;
+            if (Directory.Exists(root))
+            {
+                // Only remove the parent when this process created it and it is empty.
+                // A pre-existing HelloZip.SelfTest directory is user/legacy data and must stay.
+                var createdByThisProcess = Directory.GetCreationTimeUtc(root) >=
+                    Process.GetCurrentProcess().StartTime.ToUniversalTime();
+                if (createdByThisProcess && !Directory.EnumerateFileSystemEntries(root).Any())
+                    Directory.Delete(root, recursive: false);
+            }
+        }
+        catch (Exception exception)
+        {
+            cleanupFailure ??= $"{SelfTestTempRoot}: {exception.Message}";
+        }
+        if (cleanupFailure is not null)
+        {
+            error = cleanupFailure;
+            return false;
+        }
+        return true;
+    }
+
     private void OnContentRendered(object? sender, EventArgs e)
     {
         if (!_options.SelfTest || _selfTestRunning)
@@ -78,6 +137,15 @@ public partial class MainWindow
                 passed = false;
             }
         }
+        var langSwitchOk = CheckLanguageSwitchRoundtrip(out var langSwitchError);
+        passed &= langSwitchOk;
+        if (passed && !TryCleanupSelfTestTempArtifacts(out var tempCleanupError))
+        {
+            passed = false;
+            dialogError = string.IsNullOrEmpty(dialogError)
+                ? "Self-test temp cleanup failed: " + tempCleanupError
+                : dialogError + " | Self-test temp cleanup failed: " + tempCleanupError;
+        }
         var report = new StringBuilder();
         report.AppendLine("HelloZip self-test");
         report.AppendLine($"status={(passed ? "OK" : "FAIL")}");
@@ -107,11 +175,9 @@ public partial class MainWindow
         report.AppendLine($"ui_fixes_ok={uiFixesOk}");
         report.AppendLine($"cancel_workflow_ok={cancelWorkflowOk}");
         report.AppendLine($"startup_command_ok={startupCommandOk}");
-        var langSwitchOk = CheckLanguageSwitchRoundtrip(out var langSwitchError);
         report.AppendLine($"language_switch_ok={langSwitchOk}");
         if (langSwitchError is not null)
             report.AppendLine("language_switch_error=" + langSwitchError.Replace("\r", " ").Replace("\n", " "));
-        passed &= langSwitchOk;
         report.AppendLine($"locale_active={_session.Localization.ActiveLocale}");
         report.AppendLine($"screenshot_ok={screenshotOk}");
         if (dialogError is not null)
@@ -132,6 +198,8 @@ public partial class MainWindow
         {
             passed = false;
         }
+        if (!passed)
+            Console.Error.WriteLine("HelloZip self-test temp evidence preserved at: " + SelfTestTempRoot);
         Application.Current.Shutdown(passed ? 0 : 1);
     }
 
@@ -338,7 +406,7 @@ public partial class MainWindow
 
     private bool CheckProgressWorkflow(out string? error)
     {
-        var temp = Path.Combine(Path.GetTempPath(), "HelloZip.SelfTest", "workflow-" + Guid.NewGuid().ToString("N"));
+        var temp = CreateSelfTestTempDirectory("workflow");
         try
         {
             if (_engine is null)
@@ -346,7 +414,6 @@ public partial class MainWindow
                 error = "Engine is not available for workflow self-test.";
                 return false;
             }
-            Directory.CreateDirectory(temp);
             var input = Path.Combine(temp, "sample.txt");
             var content = "HelloZip WPF progress workflow self-test\n中文内容与 ZSTD\n" + string.Concat(Enumerable.Repeat("progress-data-0123456789\n", 2000));
             File.WriteAllText(input, content, new UTF8Encoding(false));
@@ -389,18 +456,6 @@ public partial class MainWindow
         {
             error = exception.ToString();
             return false;
-        }
-        finally
-        {
-            try
-            {
-                if (Directory.Exists(temp))
-                    Directory.Delete(temp, recursive: true);
-            }
-            catch
-            {
-                // self-test temp cleanup best effort
-            }
         }
     }
 
@@ -478,7 +533,7 @@ public partial class MainWindow
 
             // 5. One back gesture (raw XButton + synthesized mouse APPCOMMAND) moves exactly one level.
             var original = _currentDirectory;
-            var root = Path.Combine(Path.GetTempPath(), "HelloZip.SelfTest", "nav-" + Guid.NewGuid().ToString("N"));
+            var root = CreateSelfTestTempDirectory("nav");
             try
             {
                 var levelA = Path.Combine(root, "a");
@@ -502,7 +557,6 @@ public partial class MainWindow
                 _navigation.ClearBackForward();
                 if (!string.IsNullOrEmpty(original) && Directory.Exists(original))
                     WaitForUiTask(LoadFileSystemAsync(original));
-                try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); } catch { }
             }
             error = null;
             return true;
