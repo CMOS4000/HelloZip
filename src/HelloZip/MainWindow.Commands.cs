@@ -434,7 +434,33 @@ public partial class MainWindow
             sizeUnit: _session.Settings.FileSizeUnit);
         if (dialog.Run())
         {
-            if (request.DeleteAfterToRecycleBin && !request.AppendExisting)
+            if (_session.Settings.TestArchiveAfterCompress)
+            {
+                var verifyTarget = CollectArchiveOutputFiles(request.OutputArchivePath, request.CreateSfx, request.Options).FirstOrDefault();
+                if (verifyTarget is null)
+                {
+                    deleteAfterBlockedMessage = LocalizationService.T(
+                        "Cmd.CompressTestMissingWarning",
+                        "未找到刚生成的输出压缩包，无法执行自动校验；已保留所有源文件。");
+                }
+                else
+                {
+                    var (verified, verifyError) = VerifyArchiveIntegrityWithProgress(verifyTarget, request.Password);
+                    if (!verified)
+                    {
+                        deleteAfterBlockedMessage = request.DeleteAfterToRecycleBin && !request.AppendExisting
+                            ? LocalizationService.F(
+                                "Cmd.CompressTestFailedSkippedDeleteFmt",
+                                "压缩包校验失败：{0}。已跳过“压缩后删除源文件”并将所有源文件保留。",
+                                verifyError ?? string.Empty)
+                            : LocalizationService.F(
+                                "Cmd.CompressTestFailedWarningFmt",
+                                "压缩包校验失败：{0}",
+                                verifyError ?? string.Empty);
+                    }
+                }
+            }
+            if (request.DeleteAfterToRecycleBin && !request.AppendExisting && deleteAfterBlockedMessage is null)
             {
                 if (DeleteSourcePolicy.ArchiveOutputExists(request.OutputArchivePath, request.CreateSfx, request.Options))
                 {
@@ -706,6 +732,35 @@ public partial class MainWindow
                 return Task.CompletedTask;
             });
         dialog.Run();
+        if (_session.Settings.TestArchiveAfterCompress && !dialog.WasCancelled && succeeded.Count > 0)
+        {
+            var verifiedSucceeded = new List<(string Input, string Output)>(succeeded.Count);
+            foreach (var pair in succeeded)
+            {
+                var verifyTarget = CollectArchiveOutputFiles(pair.Output, request.CreateSfx, request.Options).FirstOrDefault();
+                if (verifyTarget is null)
+                {
+                    errors.Add(LocalizationService.F(
+                        "Cmd.EachTestFailedItem",
+                        "{0}（校验失败：{1}）",
+                        Path.GetFileName(pair.Input),
+                        LocalizationService.T("Cmd.CompressTestMissingWarning", "未找到刚生成的输出压缩包，无法执行自动校验；已保留所有源文件。")));
+                    continue;
+                }
+                var (verified, verifyError) = VerifyArchiveIntegrityWithProgress(verifyTarget, request.Password);
+                if (!verified)
+                {
+                    errors.Add(LocalizationService.F(
+                        "Cmd.EachTestFailedItem",
+                        "{0}（校验失败：{1}）",
+                        Path.GetFileName(pair.Input),
+                        verifyError ?? string.Empty));
+                    continue;
+                }
+                verifiedSucceeded.Add(pair);
+            }
+            succeeded = verifiedSucceeded;
+        }
         if (rewritesOpenArchive && _sessionController.Mode == ViewMode.Archive && _sessionController.Archive is null)
         {
             var openArchiveRewriteSucceeded = succeeded.Any(pair =>
@@ -1202,20 +1257,7 @@ public partial class MainWindow
             if (IsUiActive && _sessionController.Mode == ViewMode.FileSystem)
                 _ = LoadFileSystemAsync(_currentDirectory);
             if (request.OpenFolderAfter)
-            {
-                try
-                {
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = request.DestinationDirectory,
-                        UseShellExecute = true,
-                    });
-                }
-                catch
-                {
-                    // Opening Explorer is optional; extraction already succeeded.
-                }
-            }
+                TryOpenFolderInExplorer(request.DestinationDirectory);
             if (!quiet && (!_session.Settings.SuppressExtractCompletePrompt || zoneFailures > 0))
             {
                 var archiveFiles = CollectArchiveFilesForDelete(request.ArchivePath);
@@ -1300,6 +1342,7 @@ public partial class MainWindow
         var totalExtractedFolders = 0;
         var totalExtractedFiles = 0;
         var succeededArchives = new List<string>();
+        string? lastDestination = null;
         foreach (var archivePath in existing)
         {
             if (!await OpenArchiveWithPromptAsync(archivePath).ConfigureAwait(true) || _sessionController.Archive is null)
@@ -1342,10 +1385,16 @@ public partial class MainWindow
                 totalExtractedFolders += _lastExtractFolderCount;
                 totalExtractedFiles += _lastExtractFileCount;
                 succeededArchives.Add(archivePath);
+                lastDestination = destination;
             }
         }
         if (IsUiActive && startedInFileSystem && _sessionController.Mode == ViewMode.Archive)
             _ = LoadFileSystemAsync(_currentDirectory);
+        if (IsUiActive && success > 0 && _session.Settings.OpenFolderAfterExtract)
+        {
+            var folderToOpen = groupRoot ?? (existing.Count == 1 && !string.IsNullOrEmpty(lastDestination) ? lastDestination : baseOut);
+            TryOpenFolderInExplorer(folderToOpen);
+        }
         if (!_session.Settings.SuppressExtractCompletePrompt || success < existing.Count)
         {
             var archiveFiles = succeededArchives
@@ -1402,6 +1451,55 @@ public partial class MainWindow
 
     private Task HandleTestCommandAsync()
         => ExecuteSafeAsync(HandleTestCommandCoreAsync, LocalizationService.T("Cmd.TestArchiveTitle", "测试压缩包"));
+
+    private static void TryOpenFolderInExplorer(string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath))
+            return;
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = folderPath,
+                UseShellExecute = true,
+            });
+        }
+        catch
+        {
+            // Opening Explorer is optional; extraction already succeeded.
+        }
+    }
+
+    private (bool Verified, string? ErrorMessage) VerifyArchiveIntegrityWithProgress(string archivePath, string? password)
+    {
+        if (_engine is null)
+            return (false, LocalizationService.T("Common.EngineNotReady", "7z.dll 引擎尚未就绪。"));
+        var engine = _engine;
+        var passwordProvider = string.IsNullOrEmpty(password) ? null : new Func<string?>(() => password);
+        var dialog = CreateEngineProgressWindow(
+            DialogOwner,
+            LocalizationService.T("Cmd.TestingTitle", "正在测试"),
+            LocalizationService.F("Cmd.TestingDesc", "正在校验压缩包完整性与密码：{0}", archivePath),
+            ctx =>
+            {
+                using var archive = engine.OpenArchive(archivePath, passwordProvider, codePage: 0);
+                archive.Test(new ExtractOptions
+                {
+                    Control = ctx.Control,
+                    Callbacks = new ArchiveCallbacks
+                    {
+                        Progress = progress => ctx.Report(progress),
+                        PasswordProvider = passwordProvider,
+                    },
+                });
+                ctx.SetStatus(LocalizationService.T("Cmd.TestDoneStatus", "测试完成"));
+                return Task.CompletedTask;
+            },
+            sizeUnit: _session.Settings.FileSizeUnit);
+        return dialog.Run()
+            ? (true, null)
+            : (false, dialog.ErrorMessage ?? (dialog.WasCancelled ? LocalizationService.T("Common.Cancel", "取消") : null));
+    }
 
     private async Task HandleTestCommandCoreAsync()
     {

@@ -70,6 +70,7 @@ public partial class ExtractWindow : Window
 
         StripFolderCheck.IsEnabled = singleTopFolder;
         StripFolderCheck.IsChecked = singleTopFolder;
+        OpenAfterCheck.IsChecked = _session.Settings.OpenFolderAfterExtract;
         OverwriteCombo.ItemsSource = new[]
         {
             new Choice(LocalizationService.T("Extract.ModeAsk", "询问覆盖（弹出对比确认窗口）"), "ask"),

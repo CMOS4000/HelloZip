@@ -105,6 +105,11 @@ public sealed class HelloZipSettings
     public bool HideExplorerMenuIcons { get; set; }
     public bool SuppressCompressCompletePrompt { get; set; } = true;
     public bool SuppressExtractCompletePrompt { get; set; } = true;
+    public bool OpenFolderAfterExtract { get; set; }
+    public bool TestArchiveAfterCompress { get; set; }
+    public bool AutoEnterSingleRootFolder { get; set; }
+    public bool ExitOnEsc { get; set; }
+    public bool ShowFullPathInTitle { get; set; }
     public bool ExtractOnOpen { get; set; }
     public uint PropagateZoneId { get; set; } = 1; // 0=No, 1=Yes, 2=OnlyOffice
     public uint WorkFolderMode { get; set; }       // 0=SystemTemp, 1=Current, 2=Specified

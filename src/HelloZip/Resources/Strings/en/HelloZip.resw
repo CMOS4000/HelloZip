@@ -717,4 +717,18 @@ This session is read-only: changes will not be saved and the existing data will 
   <data name="Cmd.MutateLegacyEncodingUnsupported" xml:space="preserve"><value>This archive is open with a custom file name encoding and cannot be modified directly. Reopen it with automatic encoding or extract it first.</value></data>
   <data name="Cmd.LegacyEncodingAlready" xml:space="preserve"><value>This archive is already open with that file name encoding.</value></data>
   <data name="Cmd.LegacyEncodingReopenFailed" xml:space="preserve"><value>Could not reopen the current archive with the selected encoding. ZIP entries with a UTF-8 flag or Info-ZIP Unicode Path are unaffected; non-ZIP archives do not support a code page override.</value></data>
+
+  <!-- Phase 1 enhancements -->
+  <data name="Settings.AssocCommonButton" xml:space="preserve"><value>Essential formats</value></data>
+  <data name="Settings.AssocCommonDoneFmt" xml:space="preserve"><value>Associated {0} essential formats.</value></data>
+  <data name="Settings.WindowBehaviorTitle" xml:space="preserve"><value>Browsing &amp; window</value></data>
+  <data name="Settings.ExitOnEsc" xml:space="preserve"><value>Press Esc to exit the main window</value></data>
+  <data name="Settings.ShowFullPathInTitle" xml:space="preserve"><value>Show full path in the title bar</value></data>
+  <data name="Settings.AutoEnterSingleRoot" xml:space="preserve"><value>Auto-enter a single root folder when opening an archive</value></data>
+  <data name="Settings.OpenFolderAfterExtract" xml:space="preserve"><value>Open the destination folder after extracting</value></data>
+  <data name="Settings.TestAfterCompress" xml:space="preserve"><value>Test archive integrity automatically after compressing</value></data>
+  <data name="Cmd.CompressTestFailedWarningFmt" xml:space="preserve"><value>Archive verification failed: {0}</value></data>
+  <data name="Cmd.CompressTestFailedSkippedDeleteFmt" xml:space="preserve"><value>Archive verification failed: {0}. Source deletion was skipped and all source files were kept.</value></data>
+  <data name="Cmd.CompressTestMissingWarning" xml:space="preserve"><value>The newly created archive could not be found for verification. All source files were kept.</value></data>
+  <data name="Cmd.EachTestFailedItem" xml:space="preserve"><value>{0} (verification failed: {1})</value></data>
 </root>

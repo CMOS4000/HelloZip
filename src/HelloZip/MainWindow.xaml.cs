@@ -162,6 +162,7 @@ public partial class MainWindow : Window, IDisposable
     private int _externalActionDepth;
     private bool? _appliedShowRealIcons;
     private uint? _appliedFileSizeUnit;
+    private bool? _appliedShowFullPathInTitle;
     private string? _appliedLocale;
     private PortableStorageResolution? _portableFallback;
     private bool _portableFallbackDismissed;
@@ -632,8 +633,8 @@ public partial class MainWindow : Window, IDisposable
                             DispatcherPriority.ApplicationIdle);
                         return;
                     }
-                    Title = Path.GetFileName(target) + " - HelloZip";
-                    if (await OpenArchiveWithPromptAsync(target))
+                    Title = FormatWindowTitle(_session.Settings.ShowFullPathInTitle, isArchiveMode: true, target, string.Empty, string.Empty);
+                    if (await OpenArchiveWithPromptAsync(target, allowAutoEnterSingleRoot: true))
                         return;
                     var parentDir = Path.GetDirectoryName(target);
                     await LoadFileSystemAsync(!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) ? parentDir : startDir);
@@ -689,10 +690,12 @@ public partial class MainWindow : Window, IDisposable
     {
         var iconsChanged = _appliedShowRealIcons != _session.Settings.ShowRealFileIcons;
         var unitChanged = _appliedFileSizeUnit != _session.Settings.FileSizeUnit;
+        var titleFormatChanged = _appliedShowFullPathInTitle != _session.Settings.ShowFullPathInTitle;
         var localeChanged = !string.Equals(_appliedLocale, _session.Localization.ActiveLocale, StringComparison.OrdinalIgnoreCase);
         _showRealIcons = _session.Settings.ShowRealFileIcons;
         _showTypeColumn = _session.Settings.ShowTypeColumn;
         _appliedShowRealIcons = _showRealIcons;
+        _appliedShowFullPathInTitle = _session.Settings.ShowFullPathInTitle;
         _appliedFileSizeUnit = _session.Settings.FileSizeUnit;
         _appliedLocale = _session.Localization.ActiveLocale;
         _savedNameWidth = _session.Settings.ColumnNameWidth;
@@ -703,6 +706,8 @@ public partial class MainWindow : Window, IDisposable
         ApplyMenuMask();
         FitColumnsToViewport();
         UpdateCommandAvailability();
+        if (titleFormatChanged)
+            UpdateWindowTitle();
         if ((iconsChanged || unitChanged || localeChanged) &&
             _engine is not null &&
             (_sessionController.Mode == ViewMode.Archive ? _sessionController.Archive is not null : Directory.Exists(_currentDirectory)))
@@ -824,19 +829,56 @@ public partial class MainWindow : Window, IDisposable
         SetAddressText(displayPath);
     }
 
+    internal static string FormatWindowTitle(
+        bool showFullPath,
+        bool isArchiveMode,
+        string archivePath,
+        string archivePrefix,
+        string directoryPath)
+    {
+        if (isArchiveMode)
+        {
+            var baseName = showFullPath ? archivePath : Path.GetFileName(archivePath);
+            var suffix = archivePrefix.Length > 0 ? "/" + archivePrefix.TrimEnd('/') : string.Empty;
+            return baseName + suffix + " - HelloZip";
+        }
+        return string.IsNullOrEmpty(directoryPath) ? "HelloZip" : directoryPath;
+    }
+
+    private void UpdateWindowTitle()
+    {
+        var isArchive = _sessionController.Mode == ViewMode.Archive && _sessionController.Archive is not null;
+        Title = FormatWindowTitle(
+            _session.Settings.ShowFullPathInTitle,
+            isArchive,
+            _sessionController.ArchivePath,
+            _sessionController.ArchivePrefix,
+            isArchive ? string.Empty : _currentDirectory);
+    }
+
     private void SetAddressText(string text)
     {
         AddressTextBox.Text = text;
         if (_sessionController.Mode == ViewMode.Archive && _sessionController.Archive is not null)
         {
-            Title = Path.GetFileName(_sessionController.ArchivePath) + (_sessionController.ArchivePrefix.Length > 0 ? "/" + _sessionController.ArchivePrefix.TrimEnd('/') : string.Empty) + " - HelloZip";
+            Title = FormatWindowTitle(
+                _session.Settings.ShowFullPathInTitle,
+                isArchiveMode: true,
+                _sessionController.ArchivePath,
+                _sessionController.ArchivePrefix,
+                string.Empty);
             AddressIconImage.Source = _showRealIcons
                 ? ShellIconService.GetIconForPath(_sessionController.ArchivePath, isDirectory: false, isRealPath: false)
                 : null;
         }
         else
         {
-            Title = string.IsNullOrEmpty(text) ? "HelloZip" : text;
+            Title = FormatWindowTitle(
+                _session.Settings.ShowFullPathInTitle,
+                isArchiveMode: false,
+                string.Empty,
+                string.Empty,
+                text);
             AddressIconImage.Source = ShellIconService.GetFolderIcon();
         }
     }
@@ -1169,7 +1211,8 @@ public partial class MainWindow : Window, IDisposable
         bool promptOnFailure = true,
         bool preservePrefix = false,
         bool suppressHistoryRecord = false,
-        uint codePage = 0)
+        uint codePage = 0,
+        bool allowAutoEnterSingleRoot = false)
     {
         CancelInlineRename();
         var (version, token) = BeginViewRequest();
@@ -1228,6 +1271,14 @@ public partial class MainWindow : Window, IDisposable
             if (result.RestoreAddress)
                 RestoreAddressText();
             return false;
+        }
+        if (allowAutoEnterSingleRoot && !preservePrefix &&
+            _session.Settings.AutoEnterSingleRootFolder &&
+            _sessionController.ArchivePrefix.Length == 0)
+        {
+            var singleRootPrefix = ArchiveSessionController.DetectSingleRootFolderPrefix(_sessionController.ArchiveEntries);
+            if (singleRootPrefix.Length > 0)
+                _sessionController.ArchivePrefix = singleRootPrefix;
         }
         ModeBadgeText.Text = LocalizationService.F("Main.ModeArchiveFmt", "压缩包 · {0}", _sessionController.Archive!.FormatName);
         ArchiveModeBadge.Visibility = Visibility.Visible;
@@ -1974,7 +2025,7 @@ public partial class MainWindow : Window, IDisposable
                 var full = Path.GetFullPath(text);
                 if (ArchiveTypes.IsArchiveFileName(full))
                 {
-                    await OpenArchiveWithPromptAsync(full, suppressHistoryRecord: suppressHistoryRecord).ConfigureAwait(true);
+                    await OpenArchiveWithPromptAsync(full, suppressHistoryRecord: suppressHistoryRecord, allowAutoEnterSingleRoot: true).ConfigureAwait(true);
                     return;
                 }
                 var parent = Path.GetDirectoryName(full);
@@ -2054,7 +2105,7 @@ public partial class MainWindow : Window, IDisposable
             var shiftHeld = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
             if (!(_session.Settings.ExtractOnOpen && !shiftHeld))
             {
-                ExecuteNavigation(() => { _ = OpenArchiveWithPromptAsync(item.FullPath); });
+                ExecuteNavigation(() => { _ = OpenArchiveWithPromptAsync(item.FullPath, allowAutoEnterSingleRoot: true); });
                 return;
             }
         }
@@ -2107,7 +2158,7 @@ public partial class MainWindow : Window, IDisposable
             if (_session.Settings.ExtractOnOpen && !shiftHeld)
                 await ExecuteSmartExtractAsync([item.FullPath], promptFolder: false);
             else
-                await OpenArchiveWithPromptAsync(item.FullPath).ConfigureAwait(true);
+                await OpenArchiveWithPromptAsync(item.FullPath, allowAutoEnterSingleRoot: true).ConfigureAwait(true);
             return;
         }
         try
@@ -2172,6 +2223,13 @@ public partial class MainWindow : Window, IDisposable
         }
         if (IsEditingText())
             return;
+        if (e.Key == Key.Escape && !ctrl && !alt && _session.Settings.ExitOnEsc &&
+            !AddressTextBox.IsKeyboardFocusWithin && RenameBar.Visibility != Visibility.Visible)
+        {
+            Close();
+            e.Handled = true;
+            return;
+        }
         if (e.Key == Key.F5)
         {
             ExecuteNavigation(() =>

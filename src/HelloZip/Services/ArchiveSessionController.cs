@@ -569,6 +569,18 @@ internal sealed class ArchiveSessionController
         }
     }
 
+    /// <summary>
+    /// Returns the normalized prefix (e.g. <c>"pkg/"</c>) when the archive root contains exactly
+    /// one directory entry and no files; otherwise returns <see cref="string.Empty"/>.
+    /// </summary>
+    internal static string DetectSingleRootFolderPrefix(IReadOnlyList<EntryInfo> entries)
+    {
+        var rootItems = ProjectVisibleEntries(entries, string.Empty);
+        return rootItems.Count == 1 && rootItems[0].IsDirectory
+            ? rootItems[0].Name + "/"
+            : string.Empty;
+    }
+
     public static IReadOnlyList<ArchiveViewEntry> ProjectVisibleEntries(
         IReadOnlyList<EntryInfo> entries,
         string prefix)

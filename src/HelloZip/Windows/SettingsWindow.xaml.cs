@@ -284,10 +284,13 @@ public partial class SettingsWindow : Window
                 box.IsChecked = (_contextMenuMask & flags) != 0;
             }
 
-            // 0: 常规 — 界面语言
+            // 0: 常规 — 界面语言与浏览/窗口行为
             var wantedLang = NormalizeSelectableLanguage(_working.Language);
             LanguageCombo.SelectedItem = _languageChoices.FirstOrDefault(c => string.Equals(c.Value, wantedLang, StringComparison.OrdinalIgnoreCase))
                                          ?? _languageChoices[0];
+            ExitOnEscCheck.IsChecked = _working.ExitOnEsc;
+            ShowFullPathInTitleCheck.IsChecked = _working.ShowFullPathInTitle;
+            AutoEnterSingleRootCheck.IsChecked = _working.AutoEnterSingleRootFolder;
 
             // 1: 外观
             SizeUnitCombo.SelectedItem = SizeUnitCombo.ItemsSource.Cast<Choice>().FirstOrDefault(c => c.Value == _working.FileSizeUnit.ToString())
@@ -306,6 +309,8 @@ public partial class SettingsWindow : Window
             // 2: 压缩与解压
             SuppressCompressPromptCheck.IsChecked = _working.SuppressCompressCompletePrompt;
             SuppressExtractPromptCheck.IsChecked = _working.SuppressExtractCompletePrompt;
+            OpenFolderAfterExtractCheck.IsChecked = _working.OpenFolderAfterExtract;
+            TestAfterCompressCheck.IsChecked = _working.TestArchiveAfterCompress;
             DeleteSourceToRecycleBinCheck.IsChecked = _working.DeleteSourceToRecycleBin;
 
             // 5: 工具与高级
@@ -514,9 +519,32 @@ public partial class SettingsWindow : Window
         }
     }
 
+    private void AssociateCommon_Click(object sender, RoutedEventArgs e)
+    {
+        var result = FileAssociationService.RegisterCommon();
+        ReportAssociationBatchResult(
+            result,
+            FileAssociationCatalog.CommonExtensions.Count,
+            "Settings.AssocCommonDoneFmt",
+            "已关联 {0} 种常用格式。");
+    }
+
     private void AssociateAll_Click(object sender, RoutedEventArgs e)
     {
         var result = FileAssociationService.RegisterAll();
+        ReportAssociationBatchResult(
+            result,
+            FileAssociationCatalog.Entries.Count,
+            "Settings.AssocAllDoneFmt",
+            "已关联全部 {0} 种支持格式。");
+    }
+
+    private void ReportAssociationBatchResult(
+        FileAssociationBatchResult result,
+        int totalRequested,
+        string allDoneLocKey,
+        string allDoneFallback)
+    {
         RefreshFileAssociationStates();
         if (result.FailedExtensions.Count > 0 && result.AssociatedCount == 0 && result.ProtectedExtensions.Count == 0)
         {
@@ -534,15 +562,12 @@ public partial class SettingsWindow : Window
                 "Settings.AssocProtectedFmt",
                 "已关联 {0} / {1} 种格式；以下格式已被 Windows 默认应用锁定，请在“打开系统设置”中确认：{2}",
                 result.AssociatedCount,
-                FileAssociationCatalog.Entries.Count,
+                totalRequested,
                 preview));
         }
         else
         {
-            SetAssociationStatusMessage(LocalizationService.F(
-                "Settings.AssocAllDoneFmt",
-                "已关联全部 {0} 种支持格式。",
-                result.AssociatedCount));
+            SetAssociationStatusMessage(LocalizationService.F(allDoneLocKey, allDoneFallback, result.AssociatedCount));
         }
     }
 
@@ -938,6 +963,11 @@ public partial class SettingsWindow : Window
 
         updated.SuppressCompressCompletePrompt = SuppressCompressPromptCheck.IsChecked == true;
         updated.SuppressExtractCompletePrompt = SuppressExtractPromptCheck.IsChecked == true;
+        updated.OpenFolderAfterExtract = OpenFolderAfterExtractCheck.IsChecked == true;
+        updated.TestArchiveAfterCompress = TestAfterCompressCheck.IsChecked == true;
+        updated.AutoEnterSingleRootFolder = AutoEnterSingleRootCheck.IsChecked == true;
+        updated.ExitOnEsc = ExitOnEscCheck.IsChecked == true;
+        updated.ShowFullPathInTitle = ShowFullPathInTitleCheck.IsChecked == true;
         updated.DeleteSourceToRecycleBin = DeleteSourceToRecycleBinCheck.IsChecked == true;
 
         updated.WorkFolderMode = WorkCustomRadio.IsChecked == true ? 2u : WorkCurrentRadio.IsChecked == true ? 1u : 0u;

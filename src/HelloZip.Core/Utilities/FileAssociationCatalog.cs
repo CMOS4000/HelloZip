@@ -37,6 +37,13 @@ public static class FileAssociationCatalog
     /// <summary>All 71 supported archive extensions, ordered with common formats first then alphabetically.</summary>
     public static IReadOnlyList<FileAssociationEntry> Entries => AllEntries;
 
+    /// <summary>Essential common archive extensions marked <see cref="FileAssociationEntry.IsCommon"/>.</summary>
+    public static IReadOnlyList<string> CommonExtensions { get; } =
+        AllEntries
+            .Where(e => e.IsCommon)
+            .Select(e => e.Extension)
+            .ToArray();
+
     /// <summary>Distinct ProgID definitions required under <c>HKCU\Software\Classes</c>.</summary>
     public static IReadOnlyList<(string ProgId, string Description, string? IconFileName)> ProgIds { get; } =
         AllEntries

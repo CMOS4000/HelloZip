@@ -124,6 +124,7 @@ internal static class Program
         Run("Settings window rolls back and reports repeated save failures", SettingsWindowSaveFailuresRollbackAndReport);
         Run("Settings window exposes seven pages in order", SettingsWindowSevenPagesContract);
         Run("Default file association catalog matches ArchiveTypes and Registry.wxi", FileAssociationCatalogAndRegistryContract);
+        Run("Phase 1 Batch 1 settings, presets and helpers work without regressions", Phase1Batch1SettingsAndHelpersContract);
         Run("Settings removable-only option follows the work folder mode", SettingsWorkRemovableCheckFollowsWorkFolderMode);
         Run("zh-Hans UI terminology follows the unified glossary", TerminologyForbiddenWordsGuard);
         Run("Main window settings persistence failures are reported", MainWindowSettingsSaveFailuresAreReported);
@@ -11048,6 +11049,134 @@ internal static class Program
         finally
         {
             settings.Close();
+        }
+    }
+
+    private static void Phase1Batch1SettingsAndHelpersContract()
+    {
+        // 1. Essential-only file association preset matches IsCommon entries.
+        var common = FileAssociationCatalog.CommonExtensions;
+        var expectedCommon = FileAssociationCatalog.Entries.Where(e => e.IsCommon).Select(e => e.Extension).ToArray();
+        Check(common.Count > 0 && common.Count < FileAssociationCatalog.Entries.Count,
+            "CommonExtensions is a non-empty strict subset of all supported extensions");
+        Check(common.SequenceEqual(expectedCommon, StringComparer.OrdinalIgnoreCase),
+            "CommonExtensions matches FileAssociationCatalog.Entries marked IsCommon");
+        Check(common.Contains("7z", StringComparer.OrdinalIgnoreCase) &&
+              common.Contains("zip", StringComparer.OrdinalIgnoreCase) &&
+              common.Contains("rar", StringComparer.OrdinalIgnoreCase) &&
+              common.Contains("tar", StringComparer.OrdinalIgnoreCase) &&
+              !common.Contains("cb7", StringComparer.OrdinalIgnoreCase) &&
+              !common.Contains("vmdk", StringComparer.OrdinalIgnoreCase),
+            "CommonExtensions includes core archive formats and excludes niche image/comic formats");
+
+        // 2. SettingsStore defaults and round-trip persistence for all 5 new flags.
+        var backend = new InMemoryRegistryBackend();
+        var store = new SettingsStore(backend);
+        var initial = store.Load();
+        Check(!initial.ExitOnEsc && !initial.ShowFullPathInTitle && !initial.AutoEnterSingleRootFolder &&
+              !initial.OpenFolderAfterExtract && !initial.TestArchiveAfterCompress,
+            "All five new Phase 1 Batch 1 flags default to false to preserve existing v0.2.2 behavior");
+
+        var updated = initial.Clone();
+        updated.ExitOnEsc = true;
+        updated.ShowFullPathInTitle = true;
+        updated.AutoEnterSingleRootFolder = true;
+        updated.OpenFolderAfterExtract = true;
+        updated.TestArchiveAfterCompress = true;
+        Check(store.Save(updated), "SettingsStore saves all five new flags");
+
+        var reloaded = new SettingsStore(backend).Load();
+        Check(reloaded.ExitOnEsc && reloaded.ShowFullPathInTitle && reloaded.AutoEnterSingleRootFolder &&
+              reloaded.OpenFolderAfterExtract && reloaded.TestArchiveAfterCompress,
+            "All five new flags survive reload from a fresh SettingsStore");
+
+        // 3. Window title formatter respects ShowFullPathInTitle.
+        var archivePath = @"C:\Users\Demo\Downloads\release.zip";
+        Equal("release.zip - HelloZip",
+            MainWindow.FormatWindowTitle(false, true, archivePath, string.Empty, string.Empty),
+            "Short archive title uses filename");
+        Equal("release.zip/sub - HelloZip",
+            MainWindow.FormatWindowTitle(false, true, archivePath, "sub/", string.Empty),
+            "Short archive title preserves inner prefix without trailing slash");
+        Equal(archivePath + " - HelloZip",
+            MainWindow.FormatWindowTitle(true, true, archivePath, string.Empty, string.Empty),
+            "Full-path archive title displays the complete archive path");
+        Equal(archivePath + "/sub - HelloZip",
+            MainWindow.FormatWindowTitle(true, true, archivePath, "sub/", string.Empty),
+            "Full-path archive title appends inner prefix cleanly");
+        Equal(@"C:\Temp",
+            MainWindow.FormatWindowTitle(false, false, string.Empty, string.Empty, @"C:\Temp"),
+            "File-system title shows current folder");
+        Equal("HelloZip",
+            MainWindow.FormatWindowTitle(true, false, string.Empty, string.Empty, string.Empty),
+            "Empty file-system title falls back to HelloZip");
+
+        // 4. Single-root-folder detection pure helper.
+        static EntryInfo MakeEntry(uint index, string path, bool isDir)
+            => new(index, path, isDir, false, 0, 0, false, 0, 0, 0);
+
+        Equal(string.Empty, ArchiveSessionController.DetectSingleRootFolderPrefix([]),
+            "Empty archive has no single root folder");
+        Equal("pkg/", ArchiveSessionController.DetectSingleRootFolderPrefix([
+            MakeEntry(0, "pkg/bin/app.exe", false),
+            MakeEntry(1, "pkg/readme.txt", false),
+        ]), "Single implicit root folder is detected");
+        Equal("pkg/", ArchiveSessionController.DetectSingleRootFolderPrefix([
+            MakeEntry(0, "pkg", true),
+        ]), "Single explicit empty root folder is detected");
+        Equal(string.Empty, ArchiveSessionController.DetectSingleRootFolderPrefix([
+            MakeEntry(0, "readme.txt", false),
+        ]), "Single root file is not treated as a root folder");
+        Equal(string.Empty, ArchiveSessionController.DetectSingleRootFolderPrefix([
+            MakeEntry(0, "pkg/a.txt", false),
+            MakeEntry(1, "other.txt", false),
+        ]), "Root folder plus root file does not auto-enter");
+        Equal(string.Empty, ArchiveSessionController.DetectSingleRootFolderPrefix([
+            MakeEntry(0, "a/1.txt", false),
+            MakeEntry(1, "b/2.txt", false),
+        ]), "Multiple root folders do not auto-enter");
+
+        // 5. SettingsWindow wiring and ExtractWindow initial OpenAfterCheck state.
+        var settingsXaml = Read("src", "HelloZip", "Windows", "SettingsWindow.xaml");
+        var settingsCode = Read("src", "HelloZip", "Windows", "SettingsWindow.xaml.cs");
+        Check(settingsXaml.Contains("x:Name=\"AssociateCommonButton\"", StringComparison.Ordinal) &&
+              settingsCode.Contains("FileAssociationService.RegisterCommon()", StringComparison.Ordinal),
+            "SettingsWindow wires the essential-only association preset button");
+
+        EnsureWpfApplication();
+        var prevCtx = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        SettingsWindow? sw = null;
+        ExtractWindow? ew = null;
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            session.Settings.OpenFolderAfterExtract = true;
+            session.Settings.TestArchiveAfterCompress = true;
+            session.Settings.AutoEnterSingleRootFolder = true;
+            session.Settings.ExitOnEsc = true;
+            session.Settings.ShowFullPathInTitle = true;
+
+            sw = new SettingsWindow(null, session);
+            Check(sw.ExitOnEscCheck.IsChecked == true &&
+                  sw.ShowFullPathInTitleCheck.IsChecked == true &&
+                  sw.AutoEnterSingleRootCheck.IsChecked == true &&
+                  sw.OpenFolderAfterExtractCheck.IsChecked == true &&
+                  sw.TestAfterCompressCheck.IsChecked == true,
+                "SettingsWindow loads all five new checkboxes from session settings");
+
+            sw.ExitOnEscCheck.IsChecked = false;
+            Check(!session.Settings.ExitOnEsc, "Unchecking ExitOnEscCheck persists immediately");
+
+            ew = new ExtractWindow(null, session, @"C:\Temp\sample.zip", null, singleTopFolder: false);
+            Check(ew.OpenAfterCheck.IsChecked == true,
+                "ExtractWindow initializes OpenAfterCheck from OpenFolderAfterExtract setting");
+        }
+        finally
+        {
+            try { ew?.Close(); } catch { }
+            try { sw?.Close(); } catch { }
+            SynchronizationContext.SetSynchronizationContext(prevCtx);
         }
     }
 }

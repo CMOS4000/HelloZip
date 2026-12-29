@@ -253,6 +253,9 @@ public static class FileAssociationService
         return new FileAssociationBatchResult(0, unassociated, protectedList, failed, firstError);
     }
 
+    public static FileAssociationBatchResult RegisterCommon(string? exePath = null)
+        => RegisterExtensions(FileAssociationCatalog.CommonExtensions, exePath);
+
     public static FileAssociationBatchResult RegisterAll(string? exePath = null)
         => RegisterExtensions(FileAssociationCatalog.Entries.Select(e => e.Extension), exePath);
 

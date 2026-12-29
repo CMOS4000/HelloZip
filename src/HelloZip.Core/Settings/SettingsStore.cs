@@ -64,6 +64,11 @@ public sealed class SettingsStore
             HideExplorerMenuIcons = (_backend.GetDWord(opt, "HideExplorerMenuIcons") ?? 0) != 0,
             SuppressCompressCompletePrompt = (_backend.GetDWord(opt, "SuppressCompressCompletePrompt") ?? 1) != 0,
             SuppressExtractCompletePrompt = (_backend.GetDWord(opt, "SuppressExtractCompletePrompt") ?? 1) != 0,
+            OpenFolderAfterExtract = (_backend.GetDWord(opt, "OpenFolderAfterExtract") ?? 0) != 0,
+            TestArchiveAfterCompress = (_backend.GetDWord(opt, "TestArchiveAfterCompress") ?? 0) != 0,
+            AutoEnterSingleRootFolder = (_backend.GetDWord(opt, "AutoEnterSingleRootFolder") ?? 0) != 0,
+            ExitOnEsc = (_backend.GetDWord(opt, "ExitOnEsc") ?? 0) != 0,
+            ShowFullPathInTitle = (_backend.GetDWord(opt, "ShowFullPathInTitle") ?? 0) != 0,
             ExtractOnOpen = (_backend.GetDWord(opt, "ExtractOnOpen") ?? 0) != 0,
             PropagateZoneId = NormalizeZoneId(
                 ReadDWordWithFallback(opt, "PropagateZoneId", opt, "WriteZoneIdExtract")),
@@ -177,6 +182,11 @@ public sealed class SettingsStore
             ApplyDWord(s.HideExplorerMenuIcons != baseline.HideExplorerMenuIcons, opt, "HideExplorerMenuIcons", s.HideExplorerMenuIcons ? 1u : 0u, v => next.HideExplorerMenuIcons = v != 0);
             ApplyDWord(s.SuppressCompressCompletePrompt != baseline.SuppressCompressCompletePrompt, opt, "SuppressCompressCompletePrompt", s.SuppressCompressCompletePrompt ? 1u : 0u, v => next.SuppressCompressCompletePrompt = v != 0);
             ApplyDWord(s.SuppressExtractCompletePrompt != baseline.SuppressExtractCompletePrompt, opt, "SuppressExtractCompletePrompt", s.SuppressExtractCompletePrompt ? 1u : 0u, v => next.SuppressExtractCompletePrompt = v != 0);
+            ApplyDWord(s.OpenFolderAfterExtract != baseline.OpenFolderAfterExtract, opt, "OpenFolderAfterExtract", s.OpenFolderAfterExtract ? 1u : 0u, v => next.OpenFolderAfterExtract = v != 0);
+            ApplyDWord(s.TestArchiveAfterCompress != baseline.TestArchiveAfterCompress, opt, "TestArchiveAfterCompress", s.TestArchiveAfterCompress ? 1u : 0u, v => next.TestArchiveAfterCompress = v != 0);
+            ApplyDWord(s.AutoEnterSingleRootFolder != baseline.AutoEnterSingleRootFolder, opt, "AutoEnterSingleRootFolder", s.AutoEnterSingleRootFolder ? 1u : 0u, v => next.AutoEnterSingleRootFolder = v != 0);
+            ApplyDWord(s.ExitOnEsc != baseline.ExitOnEsc, opt, "ExitOnEsc", s.ExitOnEsc ? 1u : 0u, v => next.ExitOnEsc = v != 0);
+            ApplyDWord(s.ShowFullPathInTitle != baseline.ShowFullPathInTitle, opt, "ShowFullPathInTitle", s.ShowFullPathInTitle ? 1u : 0u, v => next.ShowFullPathInTitle = v != 0);
             ApplyDWord(s.ExtractOnOpen != baseline.ExtractOnOpen, opt, "ExtractOnOpen", s.ExtractOnOpen ? 1u : 0u, v => next.ExtractOnOpen = v != 0);
             ApplyDWord(s.PropagateZoneId != baseline.PropagateZoneId, opt, "PropagateZoneId", s.PropagateZoneId, v => next.PropagateZoneId = v);
             ApplyDWord(s.WorkFolderMode != baseline.WorkFolderMode, opt, "WorkFolderMode", s.WorkFolderMode, v => next.WorkFolderMode = v);
