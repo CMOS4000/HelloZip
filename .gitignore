@@ -1,3 +1,7 @@
+# Local workspace rule files (kept untracked; not part of product source)
+/AGENTS.md
+/HELLOZIP_PLANNER.KEEP.md
+
 artifacts/
 .wix/
 .trae/
