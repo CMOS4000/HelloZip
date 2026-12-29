@@ -390,9 +390,14 @@ try {
         $oldVersionOutput = (& (Join-Path $InstallDir 'hz.exe') --version 2>&1 | Out-String).Trim()
         Assert-True ($LASTEXITCODE -eq 0 -and $oldVersionOutput -match ('hz ' + [regex]::Escape($oldVersion))) "old $oldVersion`: hz.exe --version reports $oldVersion (got '$oldVersionOutput')"
         Assert-True (Test-Path -LiteralPath $oldShellDll -PathType Leaf) "old $oldVersion`: versioned Shell extension DLL installed"
-        $oldInproc = [string](Get-RegistryValue 'HKCU:\Software\Classes\CLSID\{6f2d8c10-3a41-4b9e-9c11-417209551001}\InprocServer32' '(default)')
-        Assert-True (-not [string]::IsNullOrWhiteSpace($oldInproc) -and
-            ([System.IO.Path]::GetFullPath($oldInproc).TrimEnd('\') -ieq $oldShellDll)) "old $oldVersion`: CLSID points to old versioned Shell extension DLL (got '$oldInproc')"
+        $oldHandlerClsid = [string](Get-RegistryValue 'HKCU:\Software\Classes\*\shellex\ContextMenuHandlers\HelloZip' '(default)')
+        $oldClsidKey = if (-not [string]::IsNullOrWhiteSpace($oldHandlerClsid)) {
+            "HKCU:\Software\Classes\CLSID\$oldHandlerClsid\InprocServer32"
+        } else { $null }
+        $oldInproc = if ($null -ne $oldClsidKey) { [string](Get-RegistryValue $oldClsidKey '(default)') } else { '' }
+        Assert-True (-not [string]::IsNullOrWhiteSpace($oldHandlerClsid) -and
+            -not [string]::IsNullOrWhiteSpace($oldInproc) -and
+            ([System.IO.Path]::GetFullPath($oldInproc).TrimEnd('\') -ieq $oldShellDll)) "old $oldVersion`: *\shellex\ContextMenuHandlers\HelloZip CLSID ($oldHandlerClsid) points to old versioned Shell extension DLL (got '$oldInproc')"
         $oldSavedDir = [string](Get-RegistryValue 'HKCU:\Software\HelloZip\InstallerState' 'InstallDir')
         Assert-True (-not [string]::IsNullOrWhiteSpace($oldSavedDir) -and
             ([System.IO.Path]::GetFullPath($oldSavedDir).TrimEnd('\') -ieq $InstallDir)) "old $oldVersion`: InstallerState\InstallDir = $InstallDir (got '$oldSavedDir')"
