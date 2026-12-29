@@ -41,6 +41,7 @@ public partial class CreateArchiveWindow : Window
     private bool _updatingPassword;
     private bool _closed;
     private bool _updatingPreviewHeightLimit;
+    private bool _isStackedLayout;
     private string _format = "7z";
     private List<PasswordEntry> _passwordEntries = [];
     private AdvancedCompressOptions _advanced = new();
@@ -96,9 +97,11 @@ public partial class CreateArchiveWindow : Window
         ApplyDeleteAfterModeText();
         ResetOptions();
         _initializing = false;
+        ApplyResponsiveLayout();
         UpdateOutputPreview();
         Loaded += (_, _) =>
         {
+            ApplyResponsiveLayout();
             NameBox.Focus();
             NameBox.SelectAll();
             UpdatePreviewListHeightLimit();
@@ -253,17 +256,78 @@ public partial class CreateArchiveWindow : Window
     private void MainScrollViewer_ScrollChanged(object sender, ScrollChangedEventArgs e)
     {
         if (Math.Abs(e.ViewportHeightChange) > 0.5 || Math.Abs(e.ViewportWidthChange) > 0.5)
+        {
+            ApplyResponsiveLayout();
             UpdatePreviewListHeightLimit();
+        }
+    }
+
+    private double CurrentFontDip =>
+        TryFindResource("AppFontSize") is double value && double.IsFinite(value) && value > 0
+            ? value
+            : 13.3333333333333;
+
+    /// <summary>
+    /// Reflows the two-pane body and the two-column lower options into a single vertical stack
+    /// when the UI font is large enough that labels and dropdowns would clip side by side at the
+    /// default window width (for example, 32pt). Normal sizes (6–13pt) keep the original 2-pane
+    /// layout unchanged. Tab order stays identical because the XAML element order does not change.
+    /// </summary>
+    private void ApplyResponsiveLayout()
+    {
+        var fontDip = CurrentFontDip;
+        var stacked = fontDip >= 22.0;
+        var minListHeight = Math.Max(80.0, Math.Round(fontDip * 3.0));
+        var minPreviewRow = Math.Max(140.0, minListHeight + fontDip * 1.7 + 20.0);
+        if (PreviewList is not null && Math.Abs(PreviewList.MinHeight - minListHeight) > 0.5)
+            PreviewList.MinHeight = minListHeight;
+        if (PreviewRow is not null && Math.Abs(PreviewRow.MinHeight - minPreviewRow) > 0.5)
+            PreviewRow.MinHeight = minPreviewRow;
+
+        if (stacked == _isStackedLayout)
+            return;
+        _isStackedLayout = stacked;
+
+        if (stacked)
+        {
+            MainPrimaryRow.Height = GridLength.Auto;
+            MainGapColumn.Width = new GridLength(0);
+            MainRightColumn.Width = new GridLength(0);
+            Grid.SetRow(RightPaneCard, 1);
+            Grid.SetColumn(RightPaneCard, 0);
+            RightPaneCard.Margin = new Thickness(0, 14, 0, 0);
+
+            LowerGapColumn.Width = new GridLength(0);
+            LowerRightColumn.Width = new GridLength(0);
+            Grid.SetRow(LowerRightPanel, 1);
+            Grid.SetColumn(LowerRightPanel, 0);
+            LowerRightPanel.Margin = new Thickness(0, 10, 0, 0);
+        }
+        else
+        {
+            MainPrimaryRow.Height = new GridLength(1, GridUnitType.Star);
+            MainGapColumn.Width = new GridLength(16);
+            MainRightColumn.Width = new GridLength(300);
+            Grid.SetRow(RightPaneCard, 0);
+            Grid.SetColumn(RightPaneCard, 2);
+            RightPaneCard.Margin = new Thickness(0);
+
+            LowerGapColumn.Width = new GridLength(18);
+            LowerRightColumn.Width = new GridLength(1.18, GridUnitType.Star);
+            Grid.SetRow(LowerRightPanel, 0);
+            Grid.SetColumn(LowerRightPanel, 2);
+            LowerRightPanel.Margin = new Thickness(0);
+        }
     }
 
     /// <summary>
     /// The main pane is inside a ScrollViewer, which measures its child with infinite height;
     /// without a cap the preview ListView would grow to the full item extent and push the options
     /// off the page instead of scrolling itself. Limit it to whatever vertical space is left at
-    /// the current viewport height (minimum 80 DIP so it stays usable); when even the minimum plus
-    /// the fixed rows exceeds the viewport, the inner Grid's MinHeight binding to ViewportHeight
-    /// lets the outer ScrollViewer show the remaining options and Advanced/OK/Cancel stay fixed in
-    /// the footer.
+    /// the current viewport height (minimum 80 DIP, scaled for large UI fonts so rows stay
+    /// readable); when even the minimum plus the fixed rows exceeds the viewport, the inner Grid's
+    /// MinHeight binding to ViewportHeight lets the outer ScrollViewer show the remaining options
+    /// and Advanced/OK/Cancel stay fixed in the footer.
     /// </summary>
     private void UpdatePreviewListHeightLimit()
     {
@@ -276,7 +340,8 @@ public partial class CreateArchiveWindow : Window
         var chrome = PreviewHeader.ActualHeight
                      + PreviewList.Margin.Top + PreviewList.Margin.Bottom
                      + PreviewCard.BorderThickness.Top + PreviewCard.BorderThickness.Bottom;
-        var limit = Math.Max(80.0, viewport - fixedRows - chrome);
+        var minListHeight = Math.Max(80.0, Math.Round(CurrentFontDip * 3.0));
+        var limit = Math.Max(minListHeight, viewport - fixedRows - chrome);
         if (Math.Abs(PreviewList.MaxHeight - limit) < 0.5)
             return;
         _updatingPreviewHeightLimit = true;
