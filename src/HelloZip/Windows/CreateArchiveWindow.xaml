@@ -236,6 +236,7 @@
                                     <Setter Property="OverridesDefaultStyle" Value="True" />
                                     <Setter Property="Focusable" Value="False" />
                                     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
                                     <Setter Property="Template">
                                         <Setter.Value>
                                             <ControlTemplate TargetType="ListViewItem">
@@ -254,7 +255,7 @@
                             </ListView.ItemContainerStyle>
                             <ListView.ItemTemplate>
                                 <DataTemplate>
-                                    <Grid>
+                                    <Grid AutomationProperties.Name="{Binding Name}">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="1.15*" />
                                             <ColumnDefinition Width="88" />

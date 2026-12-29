@@ -85,9 +85,14 @@
                     </Border>
                     <ListBox x:Name="ResultsList" Grid.Row="1" BorderThickness="0" Background="Transparent"
                              SelectionChanged="ResultsList_SelectionChanged">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="AutomationProperties.Name" Value="{Binding Algorithm}" />
+                            </Style>
+                        </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Grid>
+                                <Grid AutomationProperties.Name="{Binding Algorithm}">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="120" />
                                         <ColumnDefinition Width="*" />
