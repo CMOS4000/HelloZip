@@ -1,10 +1,10 @@
 # 更新日志 / Changelog
 
-## 0.2.1 (未发布 / Unreleased)
+## 0.2.1 (2026-12-29)
 
-> **版本未提升**：`Directory.Build.props` 与发布身份仍为 `0.2.0` / `0.2.0.0`；本区记录 `dev/v0.2.1` 开发线（当前 `work/r6-stability`）在 `main@7cf845c` 之后累积的未发布成果，**未合并 `main`、未打 Tag、未发布**。R7 收口后在提交文档的同一干净 HEAD 依次执行门禁：五套件 **403 passed / 0 failed**（Engine 176 / Core 66 / App 116 / CLI 36 / ShellExtension 9），Stress **8/8**，离线 NightSummary **110 passed / 0 failed**；按卡 `-SkipWpfSmoke` 跳过可见 WPF smoke，产物 SHA-256 与明细见 `night_reports/R7/`（R6 历史快照为 399/8/83，见 `night_reports/R6/`）。
+> **版本**：`Directory.Build.props` 与发布身份已由 R8-D7 升为 `0.2.1` / `0.2.1.0`；本区记录 `dev/v0.2.1` 开发线（`work/r6-stability`）在 `main@7cf845c` 之后累积、随 0.2.1 收口的全部成果（R6、R7、R8），**未合并 `main`、未打 Tag、未 push/发布**（发布准备与验收记录见 [docs/RELEASE_RECORD_0.2.1.md](docs/RELEASE_RECORD_0.2.1.md) 与 `night_reports/R8/`）。R7 收口后在提交文档的同一干净 HEAD 依次执行门禁：五套件 **403 passed / 0 failed**（Engine 176 / Core 66 / App 116 / CLI 36 / ShellExtension 9），Stress **8/8**，离线 NightSummary **110 passed / 0 failed**；按卡 `-SkipWpfSmoke` 跳过可见 WPF smoke（R6 历史快照为 399/8/83，见 `night_reports/R6/`）。
 
-### R8 收口（D1–D6，2026-12-29，未发布）
+### R8 收口（D1–D7，2026-12-29）
 
 **中文**
 - **已修 · 32pt 主窗启动崩溃（R8-D1）**：`MainWindow.FitColumnsToViewport` 的 3 处 `Math.Clamp` 上界改为 `Math.Max(内容最小宽, 原固定上限)`（420/420/320），保证 6–32pt 任意字号与任意窗口尺寸下 `min ≤ max`；保留列宽保存/恢复语义、Tab 顺序与布局，未新增资源键。新增 6/10/13/32pt × 760/1800 DIP（Type 列开/关共 16 组）真实控件回归；负向对照旧写法复现 `'423' cannot be greater than 420`，修复后 App 套件 117 passed。
@@ -13,7 +13,8 @@
 - **已修 · 32pt 布局（R8-D4）**：`HashWindow` 结果区不再塌陷（主体/标题可滚动、结果卡片保底高度、算法列共享尺寸）；`CreateArchiveWindow` 表头/行/下拉框在大字号下自适应增高并纵向重排，6/10/13pt 保持原双栏与 Tab 顺序；新增 zh-Hans/en × 6/10/13/32pt 布局回归，实机仅窗口截图自验 32pt 无截断无重叠（17 张，独立临时 `--data-dir` 与虚构数据）；App 套件 119 passed。
 - **已修 · 密码显隐切换焦点（R8-D5）**：`PasswordEntryDialog`、`CreateArchiveWindow`、`ExtractWindow` 在鼠标点击、UIA `TogglePattern` 与键盘 Space 激活下保留/恢复原密码编辑器焦点，隐藏仍清空 `PasswordPlain`；实机三窗各方式验证 33/33 通过（独立临时 `--data-dir` 与虚构数据）；App 套件 120 passed。
 - **文档与小风险项（R8-D6）**：`SettingsWindow`/`SplitWindow`/`ArchiveInfoWindow` 构造函数 `owner` 参数改为 `Window?`；确认 `LooksLikeKnownArchiveMagic` 的 tar `ustar` 魔数已在偏移 257 比较（既有提交 `b4395ab` 已修正，本次无需改代码）；`Test-InstallFlow.ps1` 增加退出码契约注释；`docs/CLI_REFERENCE.md` 补充 `HelloZip.exe --paths-file` 清单截断边界；CHANGELOG/ROADMAP 修正 R7-G1 失败结论与 32pt 状态。
-- **R7-G1 实机结论与 32pt 风险**：R7-G1 实机验收 **FAIL**，确认 D-1（`%TEMP%` 光标崩溃）、D-2（密码显隐焦点）、D-3（32pt 主窗崩溃）、D-4（32pt `HashWindow` 塌陷）、D-5（32pt `CreateArchiveWindow` 裁切重叠）5 项缺陷；R8-D1/D2/D4/D5 已修复，但 **R8-G1 整轮复验尚未执行**；**6–32pt 全窗口（含 `SettingsWindow`/`PasswordBookWindow`）无截断/无重叠仍未达成**，待 R8-G1 复验。版本未提升，未合并 `main`、未打 Tag、未发布。
+- **发布准备（R8-D7）**：版本升至 `0.2.1` / `0.2.1.0`；README/README.en 的版本、测试数字与已知限制对齐本 CHANGELOG；ROADMAP §1.1 标注 R8 已修项；完成完整 Clean Verify（含可见 WPF 自检）、默认 fuzz 三模式、`Package-HelloZip.ps1 -Clean` 打包、SHA-256 核对与可复现构建核验；发布记录与清单草稿见 [docs/RELEASE_RECORD_0.2.1.md](docs/RELEASE_RECORD_0.2.1.md) 与 [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)（未执行的实机/安装项保持未执行，不勾选 PASS）；不合并 `main`、不打 Tag、不 push、不发布。
+- **R7-G1 实机结论与 32pt 风险**：R7-G1 实机验收 **FAIL**，确认 D-1（`%TEMP%` 光标崩溃）、D-2（密码显隐焦点）、D-3（32pt 主窗崩溃）、D-4（32pt `HashWindow` 塌陷）、D-5（32pt `CreateArchiveWindow` 裁切重叠）5 项缺陷；R8-D1/D2/D4/D5 已修复，但 **R8-G1 整轮复验尚未执行**；**6–32pt 全窗口（含 `SettingsWindow`/`PasswordBookWindow`）无截断/无重叠仍未达成**，待 R8-G1 复验。R8-D7 将版本升至 0.2.1；未合并 `main`、未打 Tag、未 push/发布（发布记录草稿见 [docs/RELEASE_RECORD_0.2.1.md](docs/RELEASE_RECORD_0.2.1.md)）。
 
 **English**
 - **Fixed · 32pt main-window startup crash (R8-D1)**: the three `Math.Clamp` upper bounds in `MainWindow.FitColumnsToViewport` now use `Math.Max(content minimum, previous cap)` (420/420/320), guaranteeing `min ≤ max` at any 6–32pt font size and any window size while keeping saved-width semantics, tab order and layout unchanged. Added 16 real-control regression cases (6/10/13/32pt × 760/1800 DIP × Type column on/off); the old code reproduced `'423' cannot be greater than 420`, and the App suite is 117 passed after the fix.
@@ -22,9 +23,10 @@
 - **Fixed · 32pt layouts (R8-D4)**: `HashWindow` no longer collapses its results area (scrollable body/title, minimum height for the results card, shared-size algorithm column); `CreateArchiveWindow` headers/rows/drop-downs grow and reflow vertically at large fonts while 6/10/13pt keep the original two-column layout and tab order. Added zh-Hans/en × 6/10/13/32pt layout regressions and verified 32pt visually with 17 window-only screenshots (isolated temporary `--data-dir`, fictional data); the App suite is 119 passed.
 - **Fixed · password reveal focus transfer (R8-D5)**: `PasswordEntryDialog`, `CreateArchiveWindow`, and `ExtractWindow` retain/restore the original password editor focus for mouse clicks, UIA `TogglePattern`, and keyboard Space; hiding still clears `PasswordPlain`. Real-machine verification passed 33/33 across three windows and all input methods (isolated temporary `--data-dir`, fictional data); the App suite is 120 passed.
 - **Docs and small risks (R8-D6)**: `SettingsWindow`/`SplitWindow`/`ArchiveInfoWindow` constructors now take `Window? owner`; `LooksLikeKnownArchiveMagic` already compares the tar `ustar` magic at offset 257 (fixed by earlier commit `b4395ab`, no code change needed); `Test-InstallFlow.ps1` gained an exit-code contract comment; `docs/CLI_REFERENCE.md` documents the `HelloZip.exe --paths-file` truncation boundary; CHANGELOG/ROADMAP correct the R7-G1 failure conclusion and 32pt status.
-- **R7-G1 real-machine conclusion and 32pt risk**: R7-G1 **FAILED** on real-machine acceptance with five confirmed defects: D-1 (`%TEMP%` cursor crash), D-2 (password reveal focus), D-3 (32pt main-window crash), D-4 (32pt `HashWindow` collapse), and D-5 (32pt `CreateArchiveWindow` clipping/overlap). R8-D1/D2/D4/D5 fixed them, but **R8-G1 full re-verification has not run yet**; **6–32pt no-clipping/no-overlap across all windows (including `SettingsWindow`/`PasswordBookWindow`) is still NOT achieved** and remains pending R8-G1. Version, `main`, tags, and release status are unchanged.
+- **Release preparation (R8-D7)**: bumped the version to `0.2.1` / `0.2.1.0`; aligned README/README.en versions, test numbers, and known limitations with this CHANGELOG; marked R8 fixed items in ROADMAP §1.1; ran the full Clean Verify (including the visible WPF self-test), all three default fuzz modes, `Package-HelloZip.ps1 -Clean`, SHA-256 verification, and reproducible-build checks; release record and checklist drafts are in [docs/RELEASE_RECORD_0.2.1.md](docs/RELEASE_RECORD_0.2.1.md) and [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) (unexecuted real-machine/install items stay unexecuted and are not marked PASS); `main` is not merged, no tag or push is made, and nothing is published.
+- **R7-G1 real-machine conclusion and 32pt risk**: R7-G1 **FAILED** on real-machine acceptance with five confirmed defects: D-1 (`%TEMP%` cursor crash), D-2 (password reveal focus), D-3 (32pt main-window crash), D-4 (32pt `HashWindow` collapse), and D-5 (32pt `CreateArchiveWindow` clipping/overlap). R8-D1/D2/D4/D5 fixed them, but **R8-G1 full re-verification has not run yet**; **6–32pt no-clipping/no-overlap across all windows (including `SettingsWindow`/`PasswordBookWindow`) is still NOT achieved** and remains pending R8-G1. R8-D7 bumped the version to 0.2.1; `main` is still unmerged and no tag, push, or release has been performed (see [docs/RELEASE_RECORD_0.2.1.md](docs/RELEASE_RECORD_0.2.1.md)).
 
-### R7 收口（D0–D5，2026-12-29，未发布）
+### R7 收口（D0–D5，2026-12-29）
 
 **中文**
 - **已修 · 无障碍标签/名称/焦点（R7-D1）**：`SplitWindow` / `AdvancedOptionsWindow` / `HashWindow` 表单 9 个控件补 `AutomationProperties.LabeledBy` 并指向真实存在的标签元素；密码本、哈希结果与创建预览的列表行和行容器补可读名称，只使用显示名/算法/项目名，不朗读密码、掩码、Hex、路径或对象转储；`Slider` 与 `SettingsNavItemStyle` 补可见键盘焦点（含禁用态，选中/悬停/禁用/焦点四态可区分，固定厚度焦点环不挤动布局，Slider 高 24 与导航项 38 不变）。真实控件无头断言覆盖 zh-Hans/en。
@@ -33,7 +35,7 @@
 - **已修 · 进度窗读屏与克制通知（R7-D2）**：进度条补动态读屏名与 `LiveSetting=Polite`；新增 `ProgressAnnouncementPolicy`，只播阶段变化（过滤 `[i/n]`、路径、文件扩展名与近期进度文件名，重复去重）、25/50/75 里程碑（3 秒节流、最高跨界节点）、取消一次及完成/取消/失败终态一次，关闭后停止；无总量保持 indeterminate 且不显示假百分比，成功终态仅在已知总量时写 100%。
 - **已修 · CLI `formats --json` 补 `extensionList`（R7-D3）**：每个格式新增字符串数组（按 `extensions` 空格分词、保持顺序、空值为 `[]`），保留 `extensions` 原串、`schemaVersion=1`、`l --json` 与文本输出不变；`docs/CLI_REFERENCE.md` 同步字段表与示例。
 - **新增覆盖与质量工程（R7-D0、R7-D4、R7-D5）**：R7-D0 五个测试 runner 成功结束后回收自身临时根、失败保留证据并打印 `EVIDENCE_DIR`/`TEMP_CLEANUP_FAILED`，Verify/Stress 新增 `%TEMP%` 前后只读残留审计；R7-D4 新增 FZ-03 归档字节/元数据变异（`--fuzz archive-bytes`，Worker Job Object 隔离、4 秒连接超时、12 秒墙钟、解压看门狗、哨兵/残留/崩溃重启检测、最小复现与 `--replay`）与 FZ-07 CLI 端到端变异（`fuzz_archives.py` 的 `--seconds`/`--structured-seeds`/`--findings-dir`/`--replay`、18 个结构化/多卷种子、越界哨兵/残留/孤儿 Worker 检查、最小复现），夜间编排扩为 5 个顺序阶段并保留失败现场；Test-NightSummary 83→110、历史规范合计仍 6,769,866；实际 5 分钟档 seed 20261228 共 **14,874,581 cases、0 anomalies、0 残留 Worker/临时目录**。App 无头套件 112→116；Engine 默认 176、CLI 36 不变。
-- R7 未改 Worker/协议/存储/原生层，未升版（仍 0.2.0 未发布、未合并 `main`、未打 Tag）。
+- R7 未改 Worker/协议/存储/原生层；当时版本仍为 0.2.0，随后由 R8-D7 升至 0.2.1（未合并 `main`、未打 Tag）。
 
 **English**
 - **Fixed · accessibility labels/names/focus (R7-D1)**: nine form controls in `SplitWindow` / `AdvancedOptionsWindow` / `HashWindow` now use `AutomationProperties.LabeledBy` pointing at real label elements; password-book, hash-result and create-preview list rows and containers expose readable names using only display name/algorithm/item name (never passwords, masks, Hex, paths or object dumps); `Slider` and `SettingsNavItemStyle` gain visible keyboard focus (including disabled, with selected/hover/disabled/focus states distinguishable and fixed-thickness focus rings that never shift layout; Slider height 24 and nav item height 38 unchanged). Real-control headless assertions cover zh-Hans/en.
@@ -42,7 +44,7 @@
 - **Fixed · progress-window accessibility and restrained notifications (R7-D2)**: the progress bar has a dynamic accessible name and `LiveSetting=Polite`; the new `ProgressAnnouncementPolicy` announces only stage changes (filtering `[i/n]`, paths, file extensions and recent progress file names, deduplicated), 25/50/75 milestones (3-second throttle, highest crossed node), one cancel request and one completed/cancelled/failed terminal state, then stops after close. Unknown totals stay indeterminate with no fabricated percentage; the success terminal writes 100% only when a total is known.
 - **Fixed · CLI `formats --json` `extensionList` (R7-D3)**: every format gains a string array made by space-splitting `extensions` in order (empty string → `[]`), while the original `extensions` string, `schemaVersion=1`, `l --json` and text output stay unchanged; `docs/CLI_REFERENCE.md` field tables and example are synchronized.
 - **New coverage and quality engineering (R7-D0, R7-D4, R7-D5)**: R7-D0 makes all five test runners reclaim their own temp roots after success, retain evidence on failure and print `EVIDENCE_DIR`/`TEMP_CLEANUP_FAILED`, with read-only pre/post `%TEMP%` residue audits in Verify/Stress. R7-D4 adds FZ-03 archive-byte/metadata fuzzing (`--fuzz archive-bytes`, Worker Job Object isolation, 4-second connection timeout, 12-second wall clock, extraction watchdog, sentinel/residue/crash-restart checks, minimal repro and `--replay`) and FZ-07 CLI end-to-end fuzzing (`fuzz_archives.py` `--seconds`/`--structured-seeds`/`--findings-dir`/`--replay`, 18 structured/multi-volume seeds, out-of-bounds sentinel/residue/orphan-Worker checks, minimal repro); the nightly orchestrator now runs five sequential stages and keeps artifacts on failure. `Test-NightSummary` grew 83→110 while the historical canonical total stays 6,769,866; the real 5-minute run with seed 20261228 executed **14,874,581 cases with 0 anomalies and 0 Worker/temp residue**. The App headless suite grew 112→116; default Engine 176 and CLI 36 are unchanged.
-- R7 changed no Worker/protocol/storage/native layer and did not bump the version (still 0.2.0, unreleased, unmerged into `main`, no Tag).
+- R7 changed no Worker/protocol/storage/native layer and did not bump the version (still 0.2.0 at that point; R8-D7 later bumped it to 0.2.1, still unmerged into `main`, no Tag).
 
 ### 已修复（R6-D0–D5 与 S01–S14 实测缺陷）
 
@@ -66,7 +68,7 @@
 **English**
 - S02 rewrite failure/empty archive preservation, S03 CLI overwrite failure/cancel/retry target preservation, S05 multi-encoding/profile failure byte preservation, S06 archive open failure and late switch state, S07 `ExecuteSafeAsync` error/cancel/retry, S08 individual compression partial success/delete-source/encoding decisions, S09 legacy ZIP encoding list/extract/reopen: verified by existing or added headless regressions with no product code changes.
 
-### 未发布开发线前序实现（`main..dev/v0.2.1` 已包含）
+### 前序开发线实现（`main..dev/v0.2.1` 已包含，随 0.2.1 收口）
 
 - 传统非 UTF-8 ZIP 文件名编码（A1，ABI 3 保持）、`SetSize/Seek` 写预算计费（A5）、CLI 参数/退出码/取消统一与 JSON/路径清单（B1–B5）、窗口 DIP 位置/尺寸/最大化持久化与多屏弹窗归属基础（D1/D2）、英文文案润色（D4）、主要 P0 测试盲区（E1，Worker 强杀、真实分卷、profile 8 MiB 上限、NUL/特殊密码、协议解析）、零新依赖夜间 Fuzz（E2 的 FZ-01~07 与 5 阶段编排由 R7-D4 补齐，见上方 R7 节）及柱状菜单模板修复；完整提交见 `main..HEAD`。
 
@@ -324,13 +326,13 @@
 
 **中文**
 - 版本号由 `0.0.1` 升至 `0.1.0`：`Directory.Build.props` 的 `Version`/`VersionPrefix`/`AssemblyVersion`/`FileVersion`/`InformationalVersion` 统一更新，程序集、`hz --version`、WPF 自检报告、安装器与打包脚本版本保持一致；`installer\Payload.wxi` 在打包时重新生成 `shell\0.1.0\HelloZip.ShellExtension.dll`。
-- `CHANGELOG.md` 定版为 `0.1.0 (2026-12-26)`（移除“未发布”标题）；README/README.en 更新版本说明、产物文件名与已知限制状态；`docs/PERFORMANCE.md` 标注基线采样版本。
+- `CHANGELOG.md` 定版为 `0.1.0 (2026-12-26)`（定版为正式版本标题）；README/README.en 更新版本说明、产物文件名与已知限制状态；`docs/PERFORMANCE.md` 标注基线采样版本。
 - 发布前定向风险复核（仅 P0/P1/P2：数据丢失、路径/权限边界、并发/协议、安装/卸载）记录于 历史审计记录（已随 0.1.0 清理）；未发现未关闭的 P0/P1/P2。
 - 按 `docs/RELEASING.md` 执行：Clean Verify → fuzz（t/l/x）→ 重建 `artifacts\package` → 生成/核对 `SHA256SUMS.txt`、`SIGNING.txt`（未签名披露）、安装清单 → `tools\Test-InstallFlow.ps1` 本地安装/重装/卸载闭环；验收记录写入 `docs/RELEASE_RECORD_0.1.0.md`。
 
 **English**
 - Version bumped from `0.0.1` to `0.1.0` via `Directory.Build.props` (`Version`/`VersionPrefix`/`AssemblyVersion`/`FileVersion`/`InformationalVersion`), keeping assemblies, `hz --version`, the WPF self-test report, installers, and packaging scripts aligned; `installer\Payload.wxi` is regenerated during packaging with `shell\0.1.0\HelloZip.ShellExtension.dll`.
-- Finalized `CHANGELOG.md` as `0.1.0 (2026-12-26)` (removed "unreleased" headings); README/README.en updated for the version note, artifact names, and known-limitation status; `docs/PERFORMANCE.md` notes the baseline sampling version.
+- Finalized `CHANGELOG.md` as `0.1.0 (2026-12-26)` (finalized version headings); README/README.en updated for the version note, artifact names, and known-limitation status; `docs/PERFORMANCE.md` notes the baseline sampling version.
 - Pre-release targeted risk review (P0/P1/P2 only: data loss, path/permission boundaries, concurrency/protocol, install/uninstall) recorded at the end of 历史审计记录（已随 0.1.0 清理）; no open P0/P1/P2 found.
 - Followed `docs/RELEASING.md`: Clean Verify → fuzz (t/l/x) → rebuilt `artifacts\package` → verified `SHA256SUMS.txt`, `SIGNING.txt` (unsigned disclosure), installer manifest → `tools\Test-InstallFlow.ps1` local install/reinstall/uninstall loop; acceptance record written to `docs/RELEASE_RECORD_0.1.0.md`.
 
