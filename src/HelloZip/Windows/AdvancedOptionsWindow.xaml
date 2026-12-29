@@ -55,13 +55,15 @@
                         <!-- Stack labels above their dropdowns so long localized option text
                              (for example the English append mode) never gets clipped. -->
                         <StackPanel Grid.Column="0">
-                            <TextBlock Text="{DynamicResource Loc.Adv.UpdateMode}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6" />
+                            <TextBlock x:Name="UpdateModeLabelText" Text="{DynamicResource Loc.Adv.UpdateMode}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6" />
                             <ComboBox x:Name="UpdateModeCombo" DisplayMemberPath="Label"
+                                      AutomationProperties.LabeledBy="{Binding ElementName=UpdateModeLabelText}"
                                       SelectionChanged="UpdateModeCombo_SelectionChanged" />
                         </StackPanel>
                         <StackPanel Grid.Column="2">
-                            <TextBlock Text="{DynamicResource Loc.Adv.Encryption}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6" />
-                            <ComboBox x:Name="EncryptionMethodCombo" DisplayMemberPath="Label" />
+                            <TextBlock x:Name="EncryptionLabelText" Text="{DynamicResource Loc.Adv.Encryption}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6" />
+                            <ComboBox x:Name="EncryptionMethodCombo" DisplayMemberPath="Label"
+                                      AutomationProperties.LabeledBy="{Binding ElementName=EncryptionLabelText}" />
                         </StackPanel>
                     </Grid>
                     <CheckBox x:Name="CreateSfxCheck"
@@ -77,8 +79,9 @@
                             <ColumnDefinition Width="8" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Adv.SfxModule}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                        <TextBlock x:Name="SfxModuleLabelText" Grid.Column="0" Text="{DynamicResource Loc.Adv.SfxModule}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
                         <TextBox x:Name="SfxModuleBox" Grid.Column="1" Style="{StaticResource FlatTextBoxStyle}"
+                                 AutomationProperties.LabeledBy="{Binding ElementName=SfxModuleLabelText}"
                                  svc:InputAssist.Placeholder="{DynamicResource Loc.Adv.SfxPlaceholder}"
                                  svc:InputAssist.ShowClearButton="True" />
                         <Button Grid.Column="3" Content="..." MinWidth="44"
@@ -99,16 +102,18 @@
                             <ColumnDefinition Width="220" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Adv.WordSize}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                        <ComboBox x:Name="WordSizeCombo" Grid.Column="1" DisplayMemberPath="Label" />
+                        <TextBlock x:Name="WordSizeLabelText" Grid.Column="0" Text="{DynamicResource Loc.Adv.WordSize}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                        <ComboBox x:Name="WordSizeCombo" Grid.Column="1" DisplayMemberPath="Label"
+                                  AutomationProperties.LabeledBy="{Binding ElementName=WordSizeLabelText}" />
                     </Grid>
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" SharedSizeGroup="AdvLabel" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Adv.CustomParams}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                        <TextBlock x:Name="CustomParamsLabelText" Grid.Column="0" Text="{DynamicResource Loc.Adv.CustomParams}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
                         <TextBox x:Name="ParametersBox" Grid.Column="1" Style="{StaticResource FlatTextBoxStyle}"
+                                 AutomationProperties.LabeledBy="{Binding ElementName=CustomParamsLabelText}"
                                  svc:InputAssist.Placeholder="{DynamicResource Loc.Adv.CustomParamsPlaceholder}" svc:InputAssist.ShowClearButton="True" />
                     </Grid>
                 </StackPanel>

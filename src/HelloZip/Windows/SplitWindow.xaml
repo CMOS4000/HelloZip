@@ -45,14 +45,17 @@
                     <ColumnDefinition Width="8" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBox x:Name="DestBox" Style="{StaticResource FlatTextBoxStyle}" svc:InputAssist.ShowClearButton="True" />
+                <TextBox x:Name="DestBox" Style="{StaticResource FlatTextBoxStyle}" svc:InputAssist.ShowClearButton="True"
+                         AutomationProperties.LabeledBy="{Binding ElementName=DestLabelText}" />
                 <Button Grid.Column="2" Content="{DynamicResource Loc.Common.BrowseEllipsis}" MinWidth="72" Click="Browse_Click" />
             </Grid>
 
             <StackPanel x:Name="VolumeSizePanel">
-                <TextBlock Text="{DynamicResource Loc.Split.VolumeLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5" />
-                <TextBox x:Name="VolumeBox" Style="{StaticResource FlatTextBoxStyle}" Text="100m" Margin="0,0,0,8" TextChanged="VolumeBox_TextChanged" />
-                <ComboBox x:Name="VolumePresetCombo" DisplayMemberPath="Label" SelectionChanged="VolumePresetCombo_SelectionChanged" />
+                <TextBlock x:Name="VolumeLabelText" Text="{DynamicResource Loc.Split.VolumeLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5" />
+                <TextBox x:Name="VolumeBox" Style="{StaticResource FlatTextBoxStyle}" Text="100m" Margin="0,0,0,8" TextChanged="VolumeBox_TextChanged"
+                         AutomationProperties.LabeledBy="{Binding ElementName=VolumeLabelText}" />
+                <ComboBox x:Name="VolumePresetCombo" DisplayMemberPath="Label" SelectionChanged="VolumePresetCombo_SelectionChanged"
+                          AutomationProperties.LabeledBy="{Binding ElementName=VolumeLabelText}" />
             </StackPanel>
 
             <TextBlock x:Name="ErrorText" Foreground="{StaticResource DangerBrush}" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed" />
