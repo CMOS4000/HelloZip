@@ -656,10 +656,12 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="PwdBook.DuplicateName" xml:space="preserve"><value>名称“{0}”已存在。</value></data>
   <data name="PwdBook.SaveFailed" xml:space="preserve"><value>无法写入密码本配置。</value></data>
   <data name="PwdBook.SaveFailedFmt" xml:space="preserve"><value>无法写入密码本配置：{0}</value></data>
-  <data name="PwdBook.ReadOnlyBannerFmt" xml:space="preserve"><value>已保存的受保护密码本无法解密，本次为只读模式：{0}
-修改不会被保存，原密文不会被覆盖。</value></data>
-  <data name="PwdBook.ReadOnlyBannerReadFailedFmt" xml:space="preserve"><value>无法读取密码本配置，本次为只读模式：{0}
-修改不会被保存，原有数据不会被覆盖。</value></data>
+  <data name="PwdBook.ReadOnlyBannerFmt" xml:space="preserve"><value>{0}
+本次为只读模式：修改不会被保存，原密文不会被覆盖。</value></data>
+  <data name="PwdBook.ReadOnlyBannerReadFailedFmt" xml:space="preserve"><value>{0}
+本次为只读模式：修改不会被保存，原有数据不会被覆盖。</value></data>
+  <data name="PwdBook.ReadOnlyReasonDecryptFailed" xml:space="preserve"><value>已保存的受保护密码本无法解密。</value></data>
+  <data name="PwdBook.ReadOnlyReasonReadFailed" xml:space="preserve"><value>无法读取密码本配置。</value></data>
   <data name="PwdBook.Rebuild" xml:space="preserve"><value>重新建立密码本</value></data>
   <data name="PwdBook.RebuildConfirmMsg" xml:space="preserve"><value>重新建立密码本会清除当前无法解密的受保护数据（原密码本无法恢复），并保存当前列表。是否继续？</value></data>
   <data name="PwdBook.ConfirmDeleteMsg" xml:space="preserve"><value>确定删除密码条目“{0}”吗？</value></data>

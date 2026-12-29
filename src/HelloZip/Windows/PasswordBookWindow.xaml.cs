@@ -25,16 +25,26 @@ public partial class PasswordBookWindow : Window
         _readOnly = session.PasswordBook.ProtectedLoadFailed;
         if (_readOnly)
         {
+            var readFailed = session.PasswordBook.ProtectedReadFailed;
+            var reason = session.PasswordBook.ProtectedLoadError;
+            if (string.IsNullOrWhiteSpace(reason))
+            {
+                reason = readFailed
+                    ? LocalizationService.T("PwdBook.ReadOnlyReasonReadFailed", "无法读取密码本配置。")
+                    : LocalizationService.T("PwdBook.ReadOnlyReasonDecryptFailed", "已保存的受保护密码本无法解密。");
+            }
             ReadOnlyBanner.Visibility = Visibility.Visible;
-            ReadOnlyBannerText.Text = session.PasswordBook.ProtectedReadFailed
+            // The stored reason already names the cause (read failure vs. undecryptable data). Show it
+            // verbatim exactly once, then add the cause-specific read-only and retention notice.
+            ReadOnlyBannerText.Text = readFailed
                 ? LocalizationService.F(
                     "PwdBook.ReadOnlyBannerReadFailedFmt",
-                    "无法读取密码本配置，本次为只读模式：{0}\n修改不会被保存，原有数据不会被覆盖。",
-                    session.PasswordBook.ProtectedLoadError ?? string.Empty)
+                    "{0}\n本次为只读模式：修改不会被保存，原有数据不会被覆盖。",
+                    reason)
                 : LocalizationService.F(
                     "PwdBook.ReadOnlyBannerFmt",
-                    "已保存的受保护密码本无法解密，本次为只读模式：{0}\n修改不会被保存，原密文不会被覆盖。",
-                    session.PasswordBook.ProtectedLoadError ?? string.Empty);
+                    "{0}\n本次为只读模式：修改不会被保存，原密文不会被覆盖。",
+                    reason);
             AddButton.IsEnabled = false;
             EditButton.IsEnabled = false;
             DeleteButton.IsEnabled = false;
