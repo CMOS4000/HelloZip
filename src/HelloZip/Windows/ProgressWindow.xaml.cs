@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shell;
@@ -37,6 +39,10 @@ public partial class ProgressWindow : Window
     private readonly Func<bool, bool>? _backgroundPriority;
     private readonly Stopwatch _stopwatch = new();
     private readonly object _progressLock = new();
+    private readonly object _recentPathsLock = new();
+    private readonly LinkedList<string> _recentPaths = new();
+    private const int RecentPathLimit = 32;
+    private readonly ProgressAnnouncementPolicy _announcements;
     private ProgressWindowContext _context = null!;
     private ulong _lastCompleted;
     private ulong _lastTotal;
@@ -57,6 +63,7 @@ public partial class ProgressWindow : Window
         bool countItems = false, uint sizeUnit = 1, Func<bool, bool>? backgroundPriority = null)
     {
         InitializeComponent();
+        _announcements = new ProgressAnnouncementPolicy(() => AnnouncementClock());
         WindowAppearanceHelper.ApplyModernChrome(this);
         // Progress details scroll only when needed; the footer buttons stay fixed and reachable.
         WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
@@ -84,6 +91,7 @@ public partial class ProgressWindow : Window
             if (_context is null)
             {
                 _finished = true;
+                _announcements.Stop();
                 return; // closed before the work started
             }
             if (Volatile.Read(ref _workCompleted) != 0)
@@ -99,11 +107,13 @@ public partial class ProgressWindow : Window
             _context.Control.Cancel();
             CancelButton.IsEnabled = false;
             CurrentFileText.Text = LocalizationService.T("Progress.Cancelling", "正在取消…");
+            Announce(_announcements.OnCancelRequested());
         };
         Closed += (_, _) =>
         {
             _windowClosed = true;
             _finished = true;
+            _announcements.Stop();
             if (_backgroundMode)
             {
                 _backgroundMode = false;
@@ -125,6 +135,12 @@ public partial class ProgressWindow : Window
 
     /// <summary>Test seam: runs the work synchronously without showing a modal window.</summary>
     internal static bool RunWorkHeadlessForTests { get; set; }
+
+    /// <summary>Test seam: clock used by the milestone throttle.</summary>
+    internal Func<DateTime> AnnouncementClock { get; set; } = static () => DateTime.UtcNow;
+
+    /// <summary>Test seam: observes notifications raised for screen readers.</summary>
+    internal static Action<string>? AnnouncementSink { get; set; }
 
     public bool Run()
     {
@@ -211,6 +227,7 @@ public partial class ProgressWindow : Window
                 _finished = true;
                 if (!_windowClosed)
                 {
+                    PublishTerminal(ProgressTerminalState.Cancelled);
                     try { DialogResult = false; } catch (InvalidOperationException) { }
                 }
                 return;
@@ -219,8 +236,16 @@ public partial class ProgressWindow : Window
             _finished = true;
             if (!_windowClosed)
             {
-                Progress.Value = 100;
-                PercentText.Text = "100%";
+                bool hasTotal;
+                lock (_progressLock)
+                    hasTotal = _lastTotal > 0;
+                if (hasTotal)
+                {
+                    Progress.IsIndeterminate = false;
+                    Progress.Value = 100;
+                    PercentText.Text = "100%";
+                }
+                PublishTerminal(ProgressTerminalState.Completed);
                 try { DialogResult = true; } catch (InvalidOperationException) { }
             }
         }
@@ -238,6 +263,7 @@ public partial class ProgressWindow : Window
             _finished = true;
             if (!_windowClosed)
             {
+                PublishTerminal(WasCancelled ? ProgressTerminalState.Cancelled : ProgressTerminalState.Failed);
                 try { DialogResult = false; } catch (InvalidOperationException) { }
             }
         }
@@ -251,6 +277,7 @@ public partial class ProgressWindow : Window
             if (!_windowClosed)
             {
                 TaskbarProgress.ProgressState = WasCancelled ? TaskbarItemProgressState.None : TaskbarItemProgressState.Error;
+                PublishTerminal(WasCancelled ? ProgressTerminalState.Cancelled : ProgressTerminalState.Failed);
                 try { DialogResult = false; } catch (InvalidOperationException) { }
             }
         }
@@ -272,6 +299,15 @@ public partial class ProgressWindow : Window
             _lastTotal = total;
             _lastPacked = packedBytes;
             _lastPath = currentPath ?? string.Empty;
+            if (!string.IsNullOrEmpty(currentPath))
+            {
+                lock (_recentPathsLock)
+                {
+                    _recentPaths.AddLast(currentPath);
+                    while (_recentPaths.Count > RecentPathLimit)
+                        _recentPaths.RemoveFirst();
+                }
+            }
             if (DateTime.UtcNow - _lastUiUpdate < TimeSpan.FromMilliseconds(60))
                 return;
             _lastUiUpdate = DateTime.UtcNow;
@@ -289,6 +325,10 @@ public partial class ProgressWindow : Window
                 return;
             if (!string.IsNullOrEmpty(status) && !_context.Control.IsPaused)
                 CurrentFileText.Text = status;
+            string[] recentPaths;
+            lock (_recentPathsLock)
+                recentPaths = _recentPaths.ToArray();
+            Announce(_announcements.OnStage(status, recentPaths));
         });
     }
 
@@ -308,10 +348,24 @@ public partial class ProgressWindow : Window
             lastPath = _lastPath;
         }
         var completed = Math.Min(lastCompleted, total == 0 ? lastCompleted : total);
-        var percent = total > 0 ? Math.Clamp(completed * 100.0 / total, 0, 100) : 0;
-        Progress.Value = percent;
-        TaskbarProgress.ProgressValue = percent / 100.0;
-        PercentText.Text = $"{percent:0}%";
+        var hasTotal = total > 0;
+        var percent = hasTotal ? Math.Clamp(completed * 100.0 / total, 0, 100) : 0;
+        Progress.IsIndeterminate = !hasTotal;
+        if (hasTotal)
+        {
+            Progress.Value = percent;
+            TaskbarProgress.ProgressValue = percent / 100.0;
+            PercentText.Text = $"{percent:0}%";
+            if (TaskbarProgress.ProgressState == TaskbarItemProgressState.Indeterminate)
+                TaskbarProgress.ProgressState = TaskbarItemProgressState.Normal;
+        }
+        else
+        {
+            // No total was reported: show an indeterminate bar and never invent "0%" or a percentage.
+            PercentText.Text = string.Empty;
+            if (TaskbarProgress.ProgressState == TaskbarItemProgressState.Normal)
+                TaskbarProgress.ProgressState = TaskbarItemProgressState.Indeterminate;
+        }
         ElapsedText.Text = FormatDuration(_stopwatch.Elapsed);
         var elapsedSeconds = Math.Max(_stopwatch.Elapsed.TotalSeconds, 0.001);
         var speed = completed / elapsedSeconds;
@@ -343,6 +397,37 @@ public partial class ProgressWindow : Window
         }
         if ((_context is null || !_context.Control.IsPaused) && !string.IsNullOrEmpty(lastPath))
             CurrentFileText.Text = lastPath;
+        Announce(_announcements.OnProgress(completed, total));
+    }
+
+    internal void PublishTerminal(ProgressTerminalState state)
+    {
+        var text = _announcements.OnTerminal(state);
+        Announce(text, state == ProgressTerminalState.Completed
+            ? AutomationNotificationKind.ActionCompleted
+            : AutomationNotificationKind.ActionAborted);
+    }
+
+    private void Announce(string? text, AutomationNotificationKind kind = AutomationNotificationKind.Other)
+    {
+        if (string.IsNullOrWhiteSpace(text) || _windowClosed || Dispatcher.HasShutdownStarted)
+            return;
+        AnnouncementSink?.Invoke(text);
+        try
+        {
+            var peer = UIElementAutomationPeer.FromElement(Progress) ?? UIElementAutomationPeer.CreatePeerForElement(Progress);
+            peer?.RaiseNotificationEvent(
+                kind,
+                kind == AutomationNotificationKind.Other
+                    ? AutomationNotificationProcessing.MostRecent
+                    : AutomationNotificationProcessing.ImportantMostRecent,
+                text,
+                "HelloZip.Progress");
+        }
+        catch
+        {
+            // UI Automation is best-effort and must never break the operation.
+        }
     }
 
     private void Background_Click(object sender, RoutedEventArgs e)
@@ -438,5 +523,6 @@ public partial class ProgressWindow : Window
         _context.Control.Cancel();
         CancelButton.IsEnabled = false;
         CurrentFileText.Text = LocalizationService.T("Progress.Cancelling", "正在取消…");
+        Announce(_announcements.OnCancelRequested());
     }
 }

@@ -19,7 +19,7 @@
         TextOptions.TextRenderingMode="Auto"
         KeyDown="Window_KeyDown">
     <Window.TaskbarItemInfo>
-        <TaskbarItemInfo x:Name="TaskbarProgress" ProgressState="Normal" ProgressValue="0" />
+        <TaskbarItemInfo x:Name="TaskbarProgress" ProgressState="Indeterminate" ProgressValue="0" />
     </Window.TaskbarItemInfo>
     <Grid>
         <Grid.RowDefinitions>
@@ -42,8 +42,10 @@
             <TextBlock x:Name="CurrentFileText" TextTrimming="CharacterEllipsis" Margin="0,2,0,2" />
             <TextBlock x:Name="DescriptionText" Style="{StaticResource CaptionTextStyle}" TextTrimming="CharacterEllipsis" Margin="0,0,0,8" />
 
-            <ProgressBar x:Name="Progress" Height="5" Minimum="0" Maximum="100" Margin="0,0,0,6" />
-            <TextBlock x:Name="PercentText" HorizontalAlignment="Right" Style="{StaticResource CaptionTextStyle}" Typography.NumeralAlignment="Tabular" Text="0%" />
+            <ProgressBar x:Name="Progress" Height="5" Minimum="0" Maximum="100" Margin="0,0,0,6" IsIndeterminate="True"
+                         AutomationProperties.Name="{DynamicResource Loc.Progress.ProgressBarName}"
+                         AutomationProperties.LiveSetting="Polite" />
+            <TextBlock x:Name="PercentText" HorizontalAlignment="Right" Style="{StaticResource CaptionTextStyle}" Typography.NumeralAlignment="Tabular" Text="" />
 
             <Grid Margin="0,12,0,0">
                 <Grid.ColumnDefinitions>

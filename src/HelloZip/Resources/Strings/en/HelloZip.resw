@@ -634,6 +634,11 @@ Choose another location or uncheck "Delete sources".</value></data>
   <data name="Progress.Resume" xml:space="preserve"><value>Resume</value></data>
   <data name="Progress.Paused" xml:space="preserve"><value>Paused</value></data>
   <data name="Progress.Cancelling" xml:space="preserve"><value>Canceling...</value></data>
+  <data name="Progress.ProgressBarName" xml:space="preserve"><value>Operation progress</value></data>
+  <data name="Progress.AnnounceMilestoneFmt" xml:space="preserve"><value>{0}% complete</value></data>
+  <data name="Progress.AnnounceDone" xml:space="preserve"><value>Operation complete</value></data>
+  <data name="Progress.AnnounceCancelled" xml:space="preserve"><value>Operation cancelled</value></data>
+  <data name="Progress.AnnounceFailed" xml:space="preserve"><value>Operation failed</value></data>
 
   <!-- Overwrite window -->
   <data name="Overwrite.Title" xml:space="preserve"><value>Confirm file replacement</value></data>

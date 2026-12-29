@@ -634,6 +634,11 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Progress.Resume" xml:space="preserve"><value>继续</value></data>
   <data name="Progress.Paused" xml:space="preserve"><value>已暂停</value></data>
   <data name="Progress.Cancelling" xml:space="preserve"><value>正在取消…</value></data>
+  <data name="Progress.ProgressBarName" xml:space="preserve"><value>操作进度</value></data>
+  <data name="Progress.AnnounceMilestoneFmt" xml:space="preserve"><value>已完成 {0}%</value></data>
+  <data name="Progress.AnnounceDone" xml:space="preserve"><value>操作完成</value></data>
+  <data name="Progress.AnnounceCancelled" xml:space="preserve"><value>操作已取消</value></data>
+  <data name="Progress.AnnounceFailed" xml:space="preserve"><value>操作失败</value></data>
 
   <!-- Overwrite window -->
   <data name="Overwrite.Title" xml:space="preserve"><value>确认替换文件</value></data>
