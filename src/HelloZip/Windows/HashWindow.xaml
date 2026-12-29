@@ -120,7 +120,7 @@
                 <Button x:Name="ComputeButton" Grid.Column="0" Content="{DynamicResource Loc.Hash.ComputeBtn}" Style="{StaticResource PrimaryButtonStyle}" MinWidth="96" Click="Compute_Click" />
                 <Button x:Name="CopyButton" Grid.Column="1" Content="{DynamicResource Loc.Hash.CopyBtn}" MinWidth="92" Margin="8,0,0,0" Click="Copy_Click" IsEnabled="False" />
                 <ProgressBar x:Name="BusyBar" Grid.Column="2" Width="140" Height="6" Minimum="0" Maximum="100" IsIndeterminate="False" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="14,0,0,0" />
-                <TextBlock x:Name="ProgressText" Grid.Column="2" Margin="160,0,8,0" VerticalAlignment="Center" FontSize="12" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                <TextBlock x:Name="ProgressText" Grid.Column="2" Margin="160,0,8,0" VerticalAlignment="Center" FontSize="{DynamicResource AppCaptionFontSize}" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
                 <Button Grid.Column="3" Content="{DynamicResource Loc.Common.Close}" IsCancel="True" MinWidth="92" Click="Close_Click" />
             </Grid>
         </Border>

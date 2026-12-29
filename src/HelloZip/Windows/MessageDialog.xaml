@@ -33,7 +33,7 @@
                       HorizontalScrollBarVisibility="Disabled"
                       Focusable="False">
             <StackPanel>
-                <TextBlock x:Name="TitleText" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
+                <TextBlock x:Name="TitleText" FontSize="{DynamicResource AppHeadingFontSize}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
                 <TextBlock x:Name="MessageText" LineHeight="21" TextWrapping="Wrap" Foreground="{StaticResource TextPrimaryBrush}" />
             </StackPanel>
         </ScrollViewer>

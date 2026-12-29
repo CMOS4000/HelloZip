@@ -33,7 +33,7 @@
                       HorizontalScrollBarVisibility="Disabled"
                       Focusable="False">
         <StackPanel>
-            <TextBlock x:Name="TitleText" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,12" />
+            <TextBlock x:Name="TitleText" FontSize="{DynamicResource AppHeadingFontSize}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,12" />
             <TextBlock x:Name="LabelText" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6" />
             <TextBox x:Name="InputBox" Style="{StaticResource FlatTextBoxStyle}" svc:InputAssist.ShowClearButton="True"
                      AutomationProperties.LabeledBy="{Binding ElementName=LabelText}" />
