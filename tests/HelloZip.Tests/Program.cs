@@ -112,6 +112,7 @@ internal static class Program
         Run("Accessibility actual localized names, label objects and focus templates (S12)", AccessibilityActualNamesLabelsFocusAndLocalization);
         Run("Accessibility labeled forms, list row names and keyboard focus states (D1)", AccessibilityLabeledFormsListNamesAndFocusStatesD1);
         Run("Dynamic font resources follow 6/10/13/32pt without losing accessible names (D2)", DynamicFontResourcesPreserveAccessibleNamesD2);
+        Run("FitColumnsToViewport keeps column widths valid at 6/10/13/32pt and 760/1800 DIP (R8-D1)", FitColumnsToViewportKeepsColumnWidthsSafeAcrossFontSizesAndViewportsR8D1);
         Run("Password book read-only banner deduplicates causes and keeps safety notices (D2)", PasswordBookReadOnlyBannerDeduplicatesCauseD2);
         Run("Progress window accessible name and restrained notifications (D2)", ProgressWindowAnnouncementsD2);
         Run("Localization keys used by code and XAML exist in both resw files", LocalizationKeysConsistent);
@@ -9497,6 +9498,90 @@ internal static class Program
             localization.Apply(previousLocale);
             localization.ApplyToResources(resources);
             DeleteTestRoot(root);
+        }
+    }
+
+    private static void FitColumnsToViewportKeepsColumnWidthsSafeAcrossFontSizesAndViewportsR8D1()
+    {
+        EnsureWpfApplication();
+        var resources = Application.Current!.Resources;
+        var fit = typeof(MainWindow).GetMethod("FitColumnsToViewport", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("MainWindow.FitColumnsToViewport is missing");
+        var apply = typeof(MainWindow).GetMethod("ApplySettingsToUi", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("MainWindow.ApplySettingsToUi is missing");
+        var columns = new (string Name, Func<MainWindow, GridViewColumn> Column)[]
+        {
+            ("Name", w => w.NameColumn),
+            ("Size", w => w.SizeColumn),
+            ("Type", w => w.TypeColumn),
+            ("Modified", w => w.ModifiedColumn),
+        };
+        try
+        {
+            foreach (var points in new[] { 6u, 10u, 13u, 32u })
+            {
+                FontHelper.ApplyToResources(resources, HelloZipDefaults.DefaultFontFamily, points * 10);
+                foreach (var viewportWidth in new[] { 760.0, 1800.0 })
+                {
+                    foreach (var showTypeColumn in new[] { false, true })
+                    {
+                        var label = $"{points}pt/{viewportWidth:0} DIP/type={showTypeColumn}";
+                        var backend = new InMemoryRegistryBackend();
+                        var store = new SettingsStore(backend);
+                        var seed = store.Load();
+                        seed.ShowTypeColumn = showTypeColumn;
+                        Check(store.Save(seed), label + ": seed settings save");
+                        using var session = new AppSession(backend);
+                        var window = new MainWindow(session, AppOptions.Parse([]), new FakeArchiveEngine());
+                        try
+                        {
+                            window.TestUiMode = true;
+                            apply.Invoke(window, null);
+
+                            // Realize the actual MainWindow content tree at the requested viewport
+                            // width. This runs the same SizeChanged -> FitColumnsToViewport path as a
+                            // real 760/1800 DIP window without showing it on the desktop.
+                            var root = window.RootLayout;
+                            root.Measure(new Size(viewportWidth, 600));
+                            root.Arrange(new Rect(0, 0, viewportWidth, 600));
+                            root.UpdateLayout();
+                            Check(Math.Abs(window.FileList.ActualWidth - viewportWidth) < 0.5,
+                                $"{label}: FileList must be realized at the requested viewport width (actual {window.FileList.ActualWidth:0.##})");
+
+                            Exception? failure = null;
+                            try
+                            {
+                                fit.Invoke(window, null);
+                            }
+                            catch (TargetInvocationException exception)
+                            {
+                                failure = exception.InnerException ?? exception;
+                            }
+                            Check(failure is null,
+                                $"{label}: FitColumnsToViewport must not throw ({failure?.GetType().Name}: {failure?.Message})");
+
+                            Equal(showTypeColumn ? 4 : 3, window.DetailsGridView.Columns.Count,
+                                label + ": visible column count preserved");
+                            foreach (var (name, getColumn) in columns)
+                            {
+                                var column = getColumn(window);
+                                Check(double.IsFinite(column.Width),
+                                    $"{label}: {name} column width must be finite (was {column.Width})");
+                                Check(column.Width >= 0.0,
+                                    $"{label}: {name} column width must be >= 0 (was {column.Width})");
+                            }
+                        }
+                        finally
+                        {
+                            window.Close();
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            FontHelper.ApplyToResources(resources, HelloZipDefaults.DefaultFontFamily, HelloZipDefaults.DefaultFontSizeTenths);
         }
     }
 

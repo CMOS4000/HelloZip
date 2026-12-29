@@ -1301,9 +1301,12 @@ public partial class MainWindow : Window, IDisposable
         var sizeMin = MinWidthForColumn(SizeColumn);
         var modMin = MinWidthForColumn(ModifiedColumn);
         var typeMin = MinWidthForColumn(TypeColumn);
-        var sizeW = Math.Clamp(_savedSizeWidth, sizeMin, 420.0);
-        var modW = Math.Clamp(_savedModifiedWidth, modMin, 420.0);
-        var typeW = _showTypeColumn ? Math.Clamp(132.0, typeMin, 320.0) : 0.0;
+        // Content-derived minimums grow with the font (up to 32pt) and can exceed the preferred
+        // upper hints. Math.Clamp throws when min > max, so widen the upper bound to the content
+        // minimum whenever needed: the content minimum always wins over the old hard cap.
+        var sizeW = Math.Clamp(_savedSizeWidth, sizeMin, Math.Max(sizeMin, 420.0));
+        var modW = Math.Clamp(_savedModifiedWidth, modMin, Math.Max(modMin, 420.0));
+        var typeW = _showTypeColumn ? Math.Clamp(132.0, typeMin, Math.Max(typeMin, 320.0)) : 0.0;
         if (_showTypeColumn)
         {
             if (!DetailsGridView.Columns.Contains(TypeColumn))
