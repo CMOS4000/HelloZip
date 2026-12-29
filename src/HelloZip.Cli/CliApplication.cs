@@ -1013,6 +1013,15 @@ internal static class CliApplication
         return ExitOk;
     }
 
+    /// <summary>
+    /// Splits the engine's space-delimited extension string for the JSON extensionList field.
+    /// Keeps token order, drops empty entries, and maps an empty/whitespace string to an empty array.
+    /// </summary>
+    internal static string[] SplitExtensionList(string? extensions)
+        => string.IsNullOrWhiteSpace(extensions)
+            ? []
+            : extensions.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
     private static int ShowFormats(string[] tokens, RunCancellation cancellation)
     {
         var args = CliArguments.Parse(tokens, FormatsSpecs);
@@ -1036,6 +1045,7 @@ internal static class CliApplication
                     index = f.Index,
                     name = f.Name,
                     extensions = f.Extension,
+                    extensionList = SplitExtensionList(f.Extension),
                     canUpdate = f.CanUpdate,
                     flags = f.Flags,
                 }).ToArray(),

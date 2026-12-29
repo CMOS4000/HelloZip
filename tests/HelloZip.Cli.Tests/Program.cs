@@ -1252,6 +1252,10 @@ internal static partial class Program
         Check(text.StandardOutput.Contains("65 种格式 / 36 种编解码器", StringComparison.Ordinal), "merged capability totals");
         Check(text.StandardOutput.Contains("ZSTD", StringComparison.Ordinal), "ZS codec exposed");
         Check(text.StandardOutput.Contains("Cab", StringComparison.Ordinal), "official CAB handler exposed");
+        Check(text.StandardOutput.Contains("(zip z01 zipx jar xpi odt ods docx xlsx epub ipa apk appx)", StringComparison.Ordinal),
+            "human formats output keeps the original space-delimited extension string");
+        Check(!text.StandardOutput.Contains("extensionList", StringComparison.Ordinal),
+            "human formats output must stay free of the JSON-only extensionList field");
         using var json = Json(Expect(0, "formats --json", "formats", "--json"));
         var root = json.RootElement;
         Equal(1, root.GetProperty("schemaVersion").GetInt32(), "formats --json must expose schemaVersion=1");
@@ -1264,6 +1268,7 @@ internal static partial class Program
         Equal(JsonValueKind.Number, formatItem.GetProperty("index").ValueKind, "formats[].index must stay a number");
         Equal(JsonValueKind.String, formatItem.GetProperty("name").ValueKind, "formats[].name must stay a string");
         Equal(JsonValueKind.String, formatItem.GetProperty("extensions").ValueKind, "formats[].extensions must stay a string");
+        Equal(JsonValueKind.Array, formatItem.GetProperty("extensionList").ValueKind, "formats[].extensionList must be a JSON array");
         Equal(JsonValueKind.Number, formatItem.GetProperty("flags").ValueKind, "formats[].flags must stay a number");
         Check(formatItem.GetProperty("canUpdate").ValueKind is JsonValueKind.True or JsonValueKind.False,
             "formats[].canUpdate must stay a boolean");
@@ -1278,6 +1283,63 @@ internal static partial class Program
         Check(root.GetProperty("methods").EnumerateArray().Any(e =>
             e.GetProperty("name").GetString() == "LIZARD" && e.GetProperty("hasEncoder").GetBoolean()),
             "LIZARD encoder exposed");
+
+        // Every format must carry extensionList as the ordered space-split of the original string.
+        var knownExtensionLists = new Dictionary<string, string[]>(StringComparer.Ordinal)
+        {
+            ["7z"] = ["7z"],
+            ["zip"] = ["zip", "z01", "zipx", "jar", "xpi", "odt", "ods", "docx", "xlsx", "epub", "ipa", "apk", "appx"],
+            ["zstd"] = ["zst", "zstd", "tzst", "tzstd"],
+            ["gzip"] = ["gz", "gzip", "tgz", "tpz", "apk"],
+            ["wim"] = ["wim", "swm", "esd", "ppkg"],
+            ["tar"] = ["tar", "ova"],
+            ["brotli"] = ["br", "brotli", "tbr"],
+            ["Split"] = ["001"],
+        };
+        var seenKnown = new HashSet<string>(StringComparer.Ordinal);
+        var mappedFormatCount = 0;
+        foreach (var entry in root.GetProperty("formats").EnumerateArray())
+        {
+            mappedFormatCount++;
+            var name = entry.GetProperty("name").GetString() ?? string.Empty;
+            var extensions = entry.GetProperty("extensions").GetString() ?? string.Empty;
+            Equal(JsonValueKind.String, entry.GetProperty("extensions").ValueKind,
+                name + ": extensions must remain the original string");
+            var listElement = entry.GetProperty("extensionList");
+            Equal(JsonValueKind.Array, listElement.ValueKind, name + ": extensionList must be an array");
+            Check(listElement.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String),
+                name + ": every extensionList item must be a string");
+            var actual = listElement.EnumerateArray().Select(item => item.GetString() ?? string.Empty).ToArray();
+            var expected = string.IsNullOrWhiteSpace(extensions)
+                ? []
+                : extensions.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            Check(actual.SequenceEqual(expected, StringComparer.Ordinal),
+                name + ": extensionList must split extensions on spaces in order; extensions='" + extensions +
+                "', got=[" + string.Join(", ", actual) + "]");
+            if (knownExtensionLists.TryGetValue(name, out var known))
+            {
+                seenKnown.Add(name);
+                Check(actual.SequenceEqual(known, StringComparer.Ordinal),
+                    name + ": extensionList mapping must match the documented engine extensions");
+            }
+        }
+        Equal(65, mappedFormatCount, "every merged format must expose an extensionList entry");
+        Check(knownExtensionLists.Keys.All(seenKnown.Contains),
+            "representative formats for the extensionList mapping must all be present: missing " +
+            string.Join(", ", knownExtensionLists.Keys.Where(key => !seenKnown.Contains(key))));
+
+        // The CLI-level splitter must map empty/whitespace/null to [] and keep token order.
+        var hzAssembly = Assembly.LoadFrom(Path.Combine(Path.GetDirectoryName(_hzPath)!, "hz.dll"));
+        var splitExtensionList = hzAssembly.GetType("HelloZip.Cli.CliApplication", throwOnError: true)!
+            .GetMethod("SplitExtensionList", BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new InvalidOperationException("CliApplication.SplitExtensionList was not found");
+        string[] SplitExtensionList(string? value)
+            => (string[])splitExtensionList.Invoke(null, new object?[] { value })!;
+        Equal(0, SplitExtensionList(null).Length, "null extensions must map to an empty extensionList");
+        Equal(0, SplitExtensionList(string.Empty).Length, "empty extensions must map to an empty extensionList");
+        Equal(0, SplitExtensionList("   ").Length, "whitespace-only extensions must map to an empty extensionList");
+        Check(SplitExtensionList("zip  z01 zipx ").SequenceEqual(["zip", "z01", "zipx"], StringComparer.Ordinal),
+            "extensionList splitter must drop empty entries and preserve token order");
         var formatsHelp = Expect(0, "formats --json --help", "formats", "--json", "--help");
         Check(formatsHelp.StandardOutput.Contains("hz formats", StringComparison.Ordinal) &&
               !formatsHelp.StandardOutput.TrimStart().StartsWith('{'),
@@ -2819,10 +2881,17 @@ internal static partial class Program
         WriteText(input, "schema payload");
         var archive = Path.Combine(dir, "schema.zip");
         Expect(0, "create archive for json schema check", "a", archive, input);
-        using (var doc = Json(Expect(0, "list json schema", "l", archive, "--json")))
+        var listJson = Expect(0, "list json schema", "l", archive, "--json");
+        Check(!listJson.StandardOutput.Contains("extensionList", StringComparison.Ordinal),
+            "l --json must not gain the formats-only extensionList field");
+        using (var doc = Json(listJson))
         {
             var root = doc.RootElement;
             Equal(1, root.GetProperty("schemaVersion").GetInt32(), "l --json must expose schemaVersion=1");
+            Check(root.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).SequenceEqual(
+                    new[] { "schemaVersion", "path", "format", "backend", "headersEncrypted", "count", "entries" }
+                        .OrderBy(n => n, StringComparer.Ordinal), StringComparer.Ordinal),
+                "l --json top-level field set must stay unchanged");
             Equal("zip", root.GetProperty("format").GetString(), "l --json keeps existing fields");
             Equal(JsonValueKind.String, root.GetProperty("path").ValueKind, "l --json keeps path as a string");
             Equal(JsonValueKind.String, root.GetProperty("format").ValueKind, "l --json keeps format as a string");
@@ -2830,6 +2899,13 @@ internal static partial class Program
             Equal(JsonValueKind.False, root.GetProperty("headersEncrypted").ValueKind, "l --json keeps headersEncrypted as a boolean");
             Equal(JsonValueKind.Number, root.GetProperty("count").ValueKind, "l --json keeps count as a number");
             var entry = root.GetProperty("entries").EnumerateArray().First(e => !e.GetProperty("isDirectory").GetBoolean());
+            Check(entry.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).SequenceEqual(
+                    new[]
+                    {
+                        "index", "path", "isDirectory", "isEncrypted", "size", "packedSize", "attributes",
+                        "crc32", "crcDefined", "mtimeUtcFileTime", "mtimeUtc",
+                    }.OrderBy(n => n, StringComparer.Ordinal), StringComparer.Ordinal),
+                "l --json entry field set must stay unchanged");
             Equal(JsonValueKind.Number, entry.GetProperty("index").ValueKind, "entries[].index stays a number");
             Equal(JsonValueKind.String, entry.GetProperty("path").ValueKind, "entries[].path stays a string");
             Equal(JsonValueKind.False, entry.GetProperty("isDirectory").ValueKind, "entries[].isDirectory stays a boolean");

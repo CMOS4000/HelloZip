@@ -78,7 +78,7 @@ hz l archive.7z --lang=zh
 - **文本转义**：人类可读的 `stdout`/`stderr`（成功、错误、警告、诊断、列表中的文件名、哈希输出中的路径等）会把不可信文本中的 C0/C1 控制字符、Unicode 格式/双向控制字符以及 U+2028/U+2029 转义为 `\xNN` / `\uNNNN`。`--json` **有意保留原始字符串**，JSON 消费方必须把其中的路径/名称视为不可信数据。
 - **JSON 失败行为**：`l --json` 与 `formats --json` 仅在成功时向 `stdout` 输出完整 JSON；失败时只向 `stderr` 输出错误并返回非零退出码，不会输出半截 JSON。
 - **`--json` 与 `--help` 组合**：帮助检查先于 JSON 输出；`l --json --help` 与 `formats --json --help` 向 `stdout` 输出人类可读帮助并退出 `0`，不是 JSON。脚本应避免组合。
-- **`--json` 版本与数值精度**：`l --json` 顶层包含 `"schemaVersion": 1`；每个条目同时提供 `mtimeUtcFileTime`（Windows FILETIME 数值，现代时间约 `1.33e17`，超过 IEEE-754 安全整数上限 `2^53-1`，JavaScript/jq 等按 double 解析会静默舍入）与 `mtimeUtc`（ISO-8601 UTC 字符串，例如 `2026-12-28T03:15:45.1234567Z`；0 或无法表示的时间为 `null`）。需要精确跨语言比较时请使用 `mtimeUtc`。`formats[].extensions` 是**空格分隔字符串**（不是数组）。
+- **`--json` 版本与数值精度**：`l --json` 顶层包含 `"schemaVersion": 1`；每个条目同时提供 `mtimeUtcFileTime`（Windows FILETIME 数值，现代时间约 `1.33e17`，超过 IEEE-754 安全整数上限 `2^53-1`，JavaScript/jq 等按 double 解析会静默舍入）与 `mtimeUtc`（ISO-8601 UTC 字符串，例如 `2026-12-28T03:15:45.1234567Z`；0 或无法表示的时间为 `null`）。需要精确跨语言比较时请使用 `mtimeUtc`。`formats[].extensions` 保持既有的**空格分隔字符串**（不是数组）不变；新增的 `formats[].extensionList` 是按该字符串以空格分词得到的字符串数组（保持顺序、丢弃空项，原串为空/空白时为 `[]`）。
 - **无参数运行**：不带任何参数运行 `hz` 会把帮助写到 `stdout` 并退出 `2`（用法错误）。
 - **取消（Ctrl+C）**：首次按 Ctrl+C（或 Ctrl+Break）会触发优雅取消：长耗时操作（`t`/`x`/`a`/`d`/`rn`/`combine`/`h`）通过共享控制标志通知 Worker/引擎中止并清理临时文件；`l`/`formats`/`diag` 等只读命令以及 `--password-stdin` 等待输入阶段同样响应首次 Ctrl+C（打断阻塞读取）；`stderr` 输出 `hz: 操作已取消。`（英文为 `hz: Operation cancelled.`），随后以退出码 `3` 结束。取消期间再次按 Ctrl+C 会放弃优雅取消，由系统立即强制终止进程。`help`/`version` 通常瞬时完成，不单独注册取消处理。
 
@@ -341,8 +341,46 @@ hz formats [--json] [-h|--help]
 | `schemaVersion` | number | JSON 模式版本，当前恒为 `1` |
 | `abi` | number | 引擎 ABI 版本 |
 | `formatCount` / `methodCount` | number | 格式数 / 编解码器数 |
-| `formats[]` | array | 每项含 `index`、`name`、`extensions`、`canUpdate`、`flags` |
+| `formats[]` | array | 每项含 `index`、`name`、`extensions`、`extensionList`、`canUpdate`、`flags` |
+| `formats[].extensions` | string | 既有空格分隔扩展名原串，保持不变 |
+| `formats[].extensionList` | string[] | 按 `extensions` 以空格分词得到的扩展名数组；保持原顺序，空串/空白为 `[]` |
 | `methods[]` | array | 每项含 `index`、`name`、`hasEncoder` |
+
+`formats --json` 输出节选示例（仅列出部分格式与编解码器）：
+
+```json
+{
+  "schemaVersion": 1,
+  "abi": 3,
+  "formatCount": 65,
+  "methodCount": 36,
+  "formats": [
+    {
+      "index": 52,
+      "name": "zstd",
+      "extensions": "zst zstd tzst tzstd",
+      "extensionList": ["zst", "zstd", "tzst", "tzstd"],
+      "canUpdate": true,
+      "flags": 17
+    },
+    {
+      "index": 64,
+      "name": "zip",
+      "extensions": "zip z01 zipx jar xpi odt ods docx xlsx epub ipa apk appx",
+      "extensionList": ["zip", "z01", "zipx", "jar", "xpi", "odt", "ods", "docx", "xlsx", "epub", "ipa", "apk", "appx"],
+      "canUpdate": true,
+      "flags": 868408
+    }
+  ],
+  "methods": [
+    {
+      "index": 0,
+      "name": "BCJ2",
+      "hasEncoder": true
+    }
+  ]
+}
+```
 
 - **退出码**：`0` 成功；`1` 无法启动引擎/worker 等运行失败；`2` 用法错误；`3` 操作被 Ctrl+C 取消。
 
