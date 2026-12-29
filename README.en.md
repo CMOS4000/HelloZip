@@ -16,7 +16,7 @@ HelloZip is a desktop archive manager for Windows 10/11 (x64). It combines **7-Z
 </p>
 <p align="center"><sub>Main window · local files, archives, and common actions in one place</sub></p>
 
-> **Version note:** The current version is `0.2.0`. Prebuilt packages are published on [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest); the current release is **unsigned with `SHA256SUMS.txt` hash disclosure** (see [Verifying release artifacts (SHA-256)](#verifying-release-artifacts-sha-256)). Full changes are in [CHANGELOG.md](CHANGELOG.md); release steps and the roadmap are in [docs/RELEASING.md](docs/RELEASING.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Version note:** The current version is `0.2.1`. Prebuilt packages are published on [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest); the current release is **unsigned with `SHA256SUMS.txt` hash disclosure** (see [Verifying release artifacts (SHA-256)](#verifying-release-artifacts-sha-256)). Full changes are in [CHANGELOG.md](CHANGELOG.md); release steps and the roadmap are in [docs/RELEASING.md](docs/RELEASING.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ---
 
@@ -28,7 +28,7 @@ HelloZip is a desktop archive manager for Windows 10/11 (x64). It combines **7-Z
 - **Everyday tools**: Smart Extract policies, DPAPI-protected password book, SFX creation (official `7z.sfx` / `7zCon.sfx` stubs bundled), split volumes and merging, safe TAR symbolic/hard link extraction, multi-algorithm hashing (CRC32 / CRC64 / SHA-1 / SHA-256 / BLAKE3 / xxHash64; single-pass parallel computation with progress on large files), Zone.Identifier propagation, and virtual drag-out extraction.
 - **Portable and installed forms**: MSI / Setup EXE installs per-user (default `%LOCALAPPDATA%\Programs\HelloZip`, no administrator rights), plus a self-contained variant bundling the .NET 10 Desktop Runtime; the portable ZIP contains `portable.mode` and keeps settings/password book in `data\profile.json` without touching the registry.
 - **`hz.exe` command line**: zero WPF dependencies; list, test, extract, create/append, delete/rename archive entries by index, combine split volumes, hash, and query formats with consistent exit codes; supports `--quiet`, `--progress`, and `--lang zh|en`.
-- **Verifiable builds**: one `tools\Verify-HelloZip.ps1 -Clean` run performs the full build, script checks, 367 automated tests passing (Engine 168 / Core 62 / App 101 / CLI 27 / ShellExtension 9), and an isolated WPF self-test; 504 mutated archives per fuzz mode (`t`/`l`/`x`) report 0 anomalies.
+- **Verifiable builds**: one `tools\Verify-HelloZip.ps1 -Clean` run performs the full build, script checks, 405 automated tests passing (Engine 174 / Core 66 / App 120 / CLI 36 / ShellExtension 9; two Flaky Engine timing cases are intentionally skipped by the daily gate with an `--include-flaky` independent regression), and an isolated WPF self-test; 504 mutated archives per fuzz mode (`t`/`l`/`x`) report 0 anomalies.
 
 ---
 
@@ -86,7 +86,7 @@ See [Security notes](#security-notes), [CHANGELOG.md](CHANGELOG.md), and [docs/S
 
 ## Building from source
 
-Prebuilt packages are available on [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest) (currently `v0.2.0`, unsigned, with SHA-256 verification steps in the release notes); you can also build locally:
+Prebuilt packages are available on [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest) (currently `v0.2.1`, unsigned, with SHA-256 verification steps in the release notes); you can also build locally:
 
 - Windows 10/11 x64 (Windows PowerShell 5.1 or PowerShell 7)
 - .NET SDK `11.0.101` (pinned by `global.json`; the project targets `net10.0-windows` and needs the .NET 10 Desktop Runtime to run)
@@ -120,18 +120,18 @@ After packaging, `artifacts\package\` contains:
 
 | Artifact | Purpose |
 |---|---|
-| `HelloZip-0.2.0-x64-portable.zip` | Extract and run; settings/password book live in `data\profile.json` beside the app |
-| `HelloZip-0.2.0-x64.msi`, `HelloZip-0.2.0-x64-setup.exe` | Per-user installer (requires .NET 10 Desktop Runtime x64) and its Burn bootstrapper |
-| `HelloZip-0.2.0-x64-selfcontained.msi`, `HelloZip-0.2.0-x64-selfcontained-setup.exe` | Self-contained installer bundling .NET 10 and its Bootstrapper |
-| `HelloZip-0.2.0-x64-manifest.txt`, `HelloZip-0.2.0-x64-selfcontained-manifest.txt` | Payload manifests for both installer variants (SHA-256 per file) |
+| `HelloZip-0.2.1-x64-portable.zip` | Extract and run; settings/password book live in `data\profile.json` beside the app |
+| `HelloZip-0.2.1-x64.msi`, `HelloZip-0.2.1-x64-setup.exe` | Per-user installer (requires .NET 10 Desktop Runtime x64) and its Burn bootstrapper |
+| `HelloZip-0.2.1-x64-selfcontained.msi`, `HelloZip-0.2.1-x64-selfcontained-setup.exe` | Self-contained installer bundling .NET 10 and its Bootstrapper |
+| `HelloZip-0.2.1-x64-manifest.txt`, `HelloZip-0.2.1-x64-selfcontained-manifest.txt` | Payload manifests for both installer variants (SHA-256 per file) |
 | `SHA256SUMS.txt` / `SIGNING.txt` / `*.sha256` | Checksum summary, signing disclosure, and per-artifact checksums |
 
 The installer defaults to `%LOCALAPPDATA%\Programs\HelloZip` and needs no administrator rights; silent install example:
 
 ```powershell
-msiexec /i HelloZip-0.2.0-x64.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
+msiexec /i HelloZip-0.2.1-x64.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
 # On machines without the .NET 10 Desktop Runtime, use the self-contained installer instead:
-msiexec /i HelloZip-0.2.0-x64-selfcontained.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
+msiexec /i HelloZip-0.2.1-x64-selfcontained.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
 ```
 
 ### Verifying release artifacts (SHA-256)
@@ -140,10 +140,10 @@ Current releases are **unsigned builds** (`SIGNING.txt` states `UNSIGNED`), so W
 
 ```powershell
 # Print the SHA-256 of one downloaded file
-Get-FileHash .\HelloZip-0.2.0-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\HelloZip-0.2.1-x64-setup.exe -Algorithm SHA256
 
 # Or with certutil
-certutil -hashfile .\HelloZip-0.2.0-x64-setup.exe SHA256
+certutil -hashfile .\HelloZip-0.2.1-x64-setup.exe SHA256
 
 # Check all 7 entries of SHA256SUMS.txt at once (place it next to the downloads)
 Get-Content .\SHA256SUMS.txt | ForEach-Object {
@@ -186,8 +186,8 @@ Exit codes: `0` success, `1` operation/check failure, `2` invalid arguments, `3`
 
 ## Quality verification
 
-- **Automated tests**: `tools\Verify-HelloZip.ps1 -Clean` is green — Engine 168 (in-process + worker) / Core 62 / App 101 / CLI 27 / ShellExtension 9 = **367 passed / 0 failed**, 0 warnings / 0 errors, WPF self-test `status=OK` (65 formats / 36 codecs).
-- **Install flow**: `tools\Test-InstallFlow.ps1` on an uninstalled machine completes both variants' MSI/Burn install → same-version reinstall → uninstall with **460 checks PASS**.
+- **Automated tests**: `tools\Verify-HelloZip.ps1 -Clean` (including the visible WPF self-test) is green — Engine **174** (in-process + worker; two Flaky timing cases classified by R8-D3 are intentionally skipped by the daily gate with an `--include-flaky` independent regression) / Core **66** / App **120** / CLI **36** / ShellExtension **9** = **405 passed / 0 failed**, 0 warnings / 0 errors, WPF self-test `status=OK` (65 formats / 36 codecs).
+- **Install flow**: `tools\Test-InstallFlow.ps1` completed both variants' MSI/Burn install → same-version reinstall → uninstall with **460 checks PASS** during the 0.2.0 acceptance; the 0.2.1 real install/uninstall has not run yet and must be executed on a real user profile before release (see [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) and [docs/RELEASE_RECORD_0.2.1.md](docs/RELEASE_RECORD_0.2.1.md)).
 - **Fuzz testing**: `python tools\fuzz_archives.py --mode t|l|x` runs 504 mutated archives per mode with `anomalies=0`; knobs include `HZ_FUZZ_PER_SEED`, `HZ_FUZZ_SEED`, `HZ_FUZZ_PASSWORD`, `HZ_FUZZ_TIMEOUT`; the temp root is cleaned automatically (`HZ_FUZZ_KEEP=1` keeps it for debugging).
 - **Static analysis and reproducibility**: shipped projects enable .NET analyzers (`latest-recommended` + CA2000/CA2213/CA1001/CA5392) with 0 warnings; native Engine/ShellExtension MSVC `/analyze` reports 0 warnings — see [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md); performance baselines are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 - **CI**: `.github/workflows/verify.yml` runs `verify` (`Verify -Clean -SkipWpfSmoke`), `package` (real packaging plus `Payload.wxi` re-check), and daily `nightly` (WPF self-test plus extended fuzz) on `windows-latest`; Actions are pinned to commit SHAs and `.github/dependabot.yml` checks weekly. `verify` and `package` have passed on a hosted runner (2026-12-27, run `52082836048`).
@@ -232,6 +232,7 @@ HelloZip/
 ### Known limitations
 
 - **Unsigned builds**: release artifacts are not Authenticode-signed by default; `SIGNING.txt` and the release notes disclose this and publish `SHA256SUMS.txt`; no publisher identity is provided without a certificate.
+- **0.2.1 real-machine acceptance status**: R7-G1 **FAILED** on real-machine acceptance (D-1 `%TEMP%` cursor crash, D-2 password reveal focus, D-3 32pt main-window crash, D-4 32pt `HashWindow` collapse, D-5 32pt `CreateArchiveWindow` clipping/overlap); R8-D1/D2/D4/D5 fixed them, but **R8-G1 full re-verification has not run** and **6–32pt no-clipping/no-overlap across all windows (including `SettingsWindow`/`PasswordBookWindow`) is still NOT achieved**. Real screen-reader (Narrator/NVDA) announcements, mixed-DPI/real monitor unplugging, real install/uninstall, trusted-certificate signing, and several manual items in [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) remain unexecuted; see [docs/RELEASE_RECORD_0.2.1.md](docs/RELEASE_RECORD_0.2.1.md) — complete them before release.
 - **Hash consistency**: compares size and creation/modification times before/after (best effort, no forced exclusive open); it cannot detect a concurrent rewrite that preserves size and restores timestamps.
 - **TAR symbolic links**: creating symlinks depends on Windows Developer Mode or `SeCreateSymbolicLinkPrivilege`; archive creation does not record local links.
 - **`hz t` and 8.3 aliases**: `TestOnly` / `hz t` does not simulate destination-dependent 8.3 short-name aliases.

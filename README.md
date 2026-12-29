@@ -16,7 +16,7 @@ HelloZip 是一款面向 Windows 10/11（x64）的桌面压缩与解压工具。
 </p>
 <p align="center"><sub>主界面 · 本地文件、压缩包与常用操作一屏完成</sub></p>
 
-> **版本说明**：当前版本号为 `0.2.0`，预构建安装包发布在 [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest)，当前采用**未签名 + `SHA256SUMS.txt` 哈希披露**路线（见“[校验发布产物（SHA-256）](#校验发布产物sha-256)”）。完整变更见 [CHANGELOG.md](CHANGELOG.md)，发布流程与后续路线见 [docs/RELEASING.md](docs/RELEASING.md) 与 [docs/ROADMAP.md](docs/ROADMAP.md)。
+> **版本说明**：当前版本号为 `0.2.1`，预构建安装包发布在 [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest)，当前采用**未签名 + `SHA256SUMS.txt` 哈希披露**路线（见“[校验发布产物（SHA-256）](#校验发布产物sha-256)”）。完整变更见 [CHANGELOG.md](CHANGELOG.md)，发布流程与后续路线见 [docs/RELEASING.md](docs/RELEASING.md) 与 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ---
 
@@ -28,7 +28,7 @@ HelloZip 是一款面向 Windows 10/11（x64）的桌面压缩与解压工具。
 - **完整的日常工具**：智能解压策略、DPAPI 加密密码本、SFX 自解压包（随包提供官方 `7z.sfx` / `7zCon.sfx`）、分卷创建与合并、TAR 符号链接/硬链接安全还原、多算法文件哈希（CRC32 / CRC64 / SHA-1 / SHA-256 / BLAKE3 / xxHash64，大文件单遍读取并行计算并显示进度）、Zone.Identifier 标记传播、虚拟拖出解压。
 - **便携与安装形态**：安装版（MSI / Setup EXE）为每用户安装（默认 `%LOCALAPPDATA%\Programs\HelloZip`，无需管理员权限），另提供内含 .NET 10 运行时的自包含安装版；便携版（ZIP）含 `portable.mode`，设置与密码本保存在程序旁的 `data\profile.json`，不读写注册表。
 - **命令行 `hz.exe`**：零 WPF 依赖，支持列表/测试/解压/创建/追加/按索引删除与重命名/合并分卷/哈希/格式查询，统一退出码，支持 `--quiet`、`--progress`、`--lang zh|en`。
-- **可验证的构建与测试**：一条 `tools\Verify-HelloZip.ps1 -Clean` 完成全量构建、脚本检查、367 项自动化测试通过（Engine 168 / Core 62 / App 101 / CLI 27 / ShellExtension 9）与 WPF 自检；三模式（`t`/`l`/`x`）各 504 例模糊测试 0 异常。
+- **可验证的构建与测试**：一条 `tools\Verify-HelloZip.ps1 -Clean` 完成全量构建、脚本检查、405 项自动化测试通过（Engine 174 / Core 66 / App 120 / CLI 36 / ShellExtension 9；Engine 另 2 条 Flaky 定时用例按设计由日常门禁跳过，`--include-flaky` 保留独立回归）与 WPF 自检；三模式（`t`/`l`/`x`）各 504 例模糊测试 0 异常。
 
 ---
 
@@ -86,7 +86,7 @@ HelloZip 在处理不可信归档和本地并发操作时采用“默认安全�
 
 ## 从源码构建
 
-GitHub Releases 提供预构建安装包（当前 `v0.2.0`，未签名，发布说明附 SHA-256 校验方法）；也可以按以下步骤从源码构建。需要：
+GitHub Releases 提供预构建安装包（当前 `v0.2.1`，未签名，发布说明附 SHA-256 校验方法）；也可以按以下步骤从源码构建。需要：
 
 - Windows 10/11 x64（Windows PowerShell 5.1 或 PowerShell 7）
 - .NET SDK `11.0.101`（由 `global.json` 固定；项目目标框架为 `net10.0-windows`，运行需要 .NET 10 Desktop Runtime）
@@ -120,18 +120,18 @@ dotnet tool install --tool-path tools\.tools\wix wix --version 5.0.2
 
 | 产物 | 用途 |
 |---|---|
-| `HelloZip-0.2.0-x64-portable.zip` | 解压即用；设置与密码本在程序旁 `data\profile.json` |
-| `HelloZip-0.2.0-x64.msi`、`HelloZip-0.2.0-x64-setup.exe` | 每用户安装包（需 .NET 10 Desktop Runtime x64）及其 Burn 引导安装器 |
-| `HelloZip-0.2.0-x64-selfcontained.msi`、`HelloZip-0.2.0-x64-selfcontained-setup.exe` | 内含 .NET 10 运行时的自包含安装包及引导安装器 |
-| `HelloZip-0.2.0-x64-manifest.txt`、`HelloZip-0.2.0-x64-selfcontained-manifest.txt` | 两个安装器 payload 的文件清单（逐文件 SHA-256） |
+| `HelloZip-0.2.1-x64-portable.zip` | 解压即用；设置与密码本在程序旁 `data\profile.json` |
+| `HelloZip-0.2.1-x64.msi`、`HelloZip-0.2.1-x64-setup.exe` | 每用户安装包（需 .NET 10 Desktop Runtime x64）及其 Burn 引导安装器 |
+| `HelloZip-0.2.1-x64-selfcontained.msi`、`HelloZip-0.2.1-x64-selfcontained-setup.exe` | 内含 .NET 10 运行时的自包含安装包及引导安装器 |
+| `HelloZip-0.2.1-x64-manifest.txt`、`HelloZip-0.2.1-x64-selfcontained-manifest.txt` | 两个安装器 payload 的文件清单（逐文件 SHA-256） |
 | `SHA256SUMS.txt` / `SIGNING.txt` / `*.sha256` | 统一校验和汇总、签名状态披露与单文件校验值 |
 
 安装版默认安装到 `%LOCALAPPDATA%\Programs\HelloZip`，无需管理员权限；静默安装示例：
 
 ```powershell
-msiexec /i HelloZip-0.2.0-x64.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
+msiexec /i HelloZip-0.2.1-x64.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
 # 目标机器未安装 .NET 10 Desktop Runtime 时改用自包含安装版：
-msiexec /i HelloZip-0.2.0-x64-selfcontained.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
+msiexec /i HelloZip-0.2.1-x64-selfcontained.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
 ```
 
 ### 校验发布产物（SHA-256）
@@ -140,10 +140,10 @@ msiexec /i HelloZip-0.2.0-x64-selfcontained.msi /qn INSTALLFOLDER="D:\Apps\Hello
 
 ```powershell
 # 查看单个文件的 SHA-256
-Get-FileHash .\HelloZip-0.2.0-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\HelloZip-0.2.1-x64-setup.exe -Algorithm SHA256
 
 # 或使用 certutil
-certutil -hashfile .\HelloZip-0.2.0-x64-setup.exe SHA256
+certutil -hashfile .\HelloZip-0.2.1-x64-setup.exe SHA256
 
 # 批量核对 SHA256SUMS.txt 的全部 7 个条目（把它与下载的文件放在同一目录）
 Get-Content .\SHA256SUMS.txt | ForEach-Object {
@@ -186,8 +186,8 @@ hz formats --json                      # 格式/编解码器查询
 
 ## 质量验证
 
-- **自动化测试**：`tools\Verify-HelloZip.ps1 -Clean` 全绿——Engine 168（in-process + worker）/ Core 62 / App 101 / CLI 27 / ShellExtension 9 = **367 passed / 0 failed**，0 警告 0 错误，WPF 自检 `status=OK`（65 格式 / 36 编解码器）。
-- **安装流程**：`tools\Test-InstallFlow.ps1` 在自主卸载后的环境完成两变体 MSI/Burn 安装→同版本重装→卸载，**460 checks PASS**。
+- **自动化测试**：`tools\Verify-HelloZip.ps1 -Clean`（含可见 WPF 自检）全绿——Engine **174**（in-process + worker；另 2 条 R8-D3 标记的 Flaky 定时用例按设计由日常门禁跳过，`--include-flaky` 独立回归保留）/ Core **66** / App **120** / CLI **36** / ShellExtension **9** = **405 passed / 0 failed**，0 警告 0 错误，WPF 自检 `status=OK`（65 格式 / 36 编解码器）。
+- **安装流程**：0.2.0 验收时 `tools\Test-InstallFlow.ps1` 曾在自主卸载后的环境完成两变体 MSI/Burn 安装→同版本重装→卸载，**460 checks PASS**；0.2.1 的真实安装/卸载尚未执行，发布前需按 [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) 在真实用户配置实跑（见 [docs/RELEASE_RECORD_0.2.1.md](docs/RELEASE_RECORD_0.2.1.md)）。
 - **模糊测试**：`python tools\fuzz_archives.py --mode t|l|x` 各 504 个变异归档，`anomalies=0`；支持 `HZ_FUZZ_PER_SEED`、`HZ_FUZZ_SEED`、`HZ_FUZZ_PASSWORD`、`HZ_FUZZ_TIMEOUT` 等调节；默认自动清理临时根（`HZ_FUZZ_KEEP=1` 保留排障）。
 - **静态分析与可复现性**：交付项目启用 .NET 分析器（`latest-recommended` + CA2000/CA2213/CA1001/CA5392）0 警告，原生 Engine/ShellExtension MSVC `/analyze` 0 警告，详见 [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md)；性能基线见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)。
 - **持续集成**：`.github/workflows/verify.yml` 在 `windows-latest` 上运行 `verify`（`Verify -Clean -SkipWpfSmoke`）、`package`（真实打包并复核 `Payload.wxi`）与每日 `nightly`（含 WPF 自检与扩展 fuzz）；Actions 全部固定 commit SHA，`.github/dependabot.yml` 每周检查更新。`verify` 与 `package` 已在托管 runner 实跑通过（2026-12-27，run `52082836048`）。
@@ -232,6 +232,7 @@ HelloZip/
 ### 已知限制（Known limitations）
 
 - **未签名构建**：发布产物默认未做 Authenticode 签名，`SIGNING.txt`/Release 说明披露并公布 `SHA256SUMS.txt`；无证书时不提供发布者身份保证。
+- **0.2.1 实机验收状态**：R7-G1 实机验收 **FAIL**（D-1 `%TEMP%` 光标崩溃、D-2 密码显隐焦点、D-3 32pt 主窗崩溃、D-4 32pt `HashWindow` 塌陷、D-5 32pt `CreateArchiveWindow` 裁切重叠）；R8-D1/D2/D4/D5 已修复，但 **R8-G1 整轮复验尚未执行**，**6–32pt 全窗口（含 `SettingsWindow`/`PasswordBookWindow`）无截断/无重叠仍未达成**。真实读屏（Narrator/NVDA）、混合 DPI/真实拔屏、真实安装/卸载、受信任证书签名及 [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) 中的多项人工确认尚未执行，详见 [docs/RELEASE_RECORD_0.2.1.md](docs/RELEASE_RECORD_0.2.1.md)，发布前须补齐。
 - **哈希一致性**：前后比对大小与创建/修改时间（best-effort，不强制独占打开），无法检测保持大小且回写时间戳的并发改写。
 - **TAR 符号链接**：创建符号链接依赖 Windows Developer Mode 或 `SeCreateSymbolicLinkPrivilege`；创建归档不记录本机链接。
 - **`hz t` 与 8.3 别名**：`TestOnly`/`hz t` 不做目标目录相关的 8.3 短名别名模拟。
