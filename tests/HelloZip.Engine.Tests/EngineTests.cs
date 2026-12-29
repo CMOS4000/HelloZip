@@ -7107,24 +7107,25 @@ internal static class EngineTests
         var stop = 0;
         var ran = 0;
         Exception? error = null;
-        using var started = new ManualResetEventSlim(false);
+        using var ready = new ManualResetEventSlim(false);
+        var signaled = 0;
+        void MarkPolling()
+        {
+            if (Interlocked.Exchange(ref signaled, 1) == 0)
+                ready.Set();
+        }
         var task = Task.Run(() =>
         {
-            started.Set();
             var spinner = new SpinWait();
             try
             {
                 while (Volatile.Read(ref stop) == 0)
                 {
+                    var matched = false;
                     try
                     {
-                        if (Directory.EnumerateFiles(directory, pattern).Any() &&
-                            (readyCondition is null || readyCondition()))
-                        {
-                            action();
-                            Interlocked.Exchange(ref ran, 1);
-                            return;
-                        }
+                        matched = Directory.EnumerateFiles(directory, pattern).Any() &&
+                            (readyCondition is null || readyCondition());
                     }
                     catch (IOException)
                     {
@@ -7134,6 +7135,15 @@ internal static class EngineTests
                     {
                         // The target may be mid-replace while its content is inspected.
                     }
+                    // Signal only after at least one full enumeration pass, so the caller can
+                    // never start (and finish) a fast create before this loop actually polls.
+                    MarkPolling();
+                    if (matched)
+                    {
+                        action();
+                        Interlocked.Exchange(ref ran, 1);
+                        return;
+                    }
                     spinner.SpinOnce();
                 }
             }
@@ -7141,11 +7151,15 @@ internal static class EngineTests
             {
                 error = exception;
             }
+            finally
+            {
+                MarkPolling();
+            }
         });
         // Do not let the caller start the operation before the watcher is actually polling;
         // otherwise a fast create can finish before the thread-pool task begins and the
         // helper misses the short-lived staging file (timing flake on busy machines).
-        started.Wait();
+        ready.Wait();
         return (task, () => Volatile.Write(ref stop, 1), () => Volatile.Read(ref ran) == 1, () => error);
     }
 
