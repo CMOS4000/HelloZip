@@ -6,15 +6,133 @@ namespace HelloZip.Engine.Tests;
 
 internal sealed class TestContext : IDisposable
 {
+    private static readonly object Sync = new();
+    private static readonly HashSet<string> OwnedRoots = new(StringComparer.OrdinalIgnoreCase);
+    private static bool _parentExisted;
+    private static bool _cleanupFailed;
+    private bool _retainForFailure;
+
+    public static string TempParent => Path.Combine(Path.GetTempPath(), "HelloZip.Engine.Tests");
+
+    public static bool CleanupFailed => _cleanupFailed;
+
+    public static void BeginRun()
+    {
+        lock (Sync)
+        {
+            _parentExisted = Directory.Exists(TempParent);
+            _cleanupFailed = false;
+            OwnedRoots.Clear();
+        }
+    }
+
     public TestContext(Hz.IArchiveEngine engine)
     {
         Engine = engine;
-        Root = Path.Combine(Path.GetTempPath(), "HelloZip.Engine.Tests", Guid.NewGuid().ToString("N"));
+        Root = Path.Combine(TempParent, Guid.NewGuid().ToString("N"));
         EnsureDirectory(Root);
+        lock (Sync)
+        {
+            OwnedRoots.Add(Root);
+        }
     }
 
     public Hz.IArchiveEngine Engine { get; }
     public string Root { get; }
+
+    public void RetainForFailure()
+    {
+        _retainForFailure = true;
+    }
+
+    public static bool CompleteRun(int failed)
+    {
+        if (Environment.GetEnvironmentVariable("HZ_KEEP_TEST_OUTPUT") == "1")
+            return !_cleanupFailed;
+        if (failed == 0)
+        {
+            string[] pending;
+            lock (Sync)
+            {
+                pending = OwnedRoots.ToArray();
+            }
+            foreach (var root in pending)
+            {
+                if (TryDeleteTree(root))
+                {
+                    lock (Sync)
+                    {
+                        OwnedRoots.Remove(root);
+                    }
+                }
+                else
+                {
+                    RecordCleanupFailure(root);
+                }
+            }
+            if (!_parentExisted && Directory.Exists(TempParent))
+            {
+                try
+                {
+                    if (!Directory.EnumerateFileSystemEntries(TempParent).Any())
+                        Directory.Delete(TempParent);
+                }
+                catch
+                {
+                    RecordCleanupFailure(TempParent);
+                }
+            }
+        }
+        return !_cleanupFailed;
+    }
+
+    private static void RecordCleanupFailure(string path)
+    {
+        lock (Sync)
+        {
+            _cleanupFailed = true;
+        }
+        Console.WriteLine($"TEMP_CLEANUP_FAILED {path}");
+    }
+
+    public static bool TryDeleteTree(string path)
+    {
+        try
+        {
+            var extended = Extended(path);
+            if (!Directory.Exists(extended))
+                return true;
+            for (var attempt = 0; attempt < 10; attempt++)
+            {
+                try
+                {
+                    foreach (var file in Directory.EnumerateFiles(extended, "*", SearchOption.AllDirectories))
+                    {
+                        try { File.SetAttributes(file, FileAttributes.Normal); } catch { }
+                    }
+                    foreach (var dir in Directory.EnumerateDirectories(extended, "*", SearchOption.AllDirectories))
+                    {
+                        try { File.SetAttributes(dir, FileAttributes.Normal); } catch { }
+                    }
+                    Directory.Delete(extended, recursive: true);
+                    return true;
+                }
+                catch (Exception) when (attempt < 9)
+                {
+                    Thread.Sleep(100);
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     public string PathOf(params string[] parts)
     {
@@ -110,16 +228,20 @@ internal sealed class TestContext : IDisposable
             Console.WriteLine($"      kept test output: {Root}");
             return;
         }
-        try
+        if (_retainForFailure)
         {
-            var extended = Extended(Root);
-            if (Directory.Exists(extended))
-                Directory.Delete(extended, recursive: true);
+            Console.WriteLine($"EVIDENCE_DIR={Root}");
+            return;
         }
-        catch
+        if (TryDeleteTree(Root))
         {
-            // Test temp cleanup is best-effort; never mask a test result.
+            lock (Sync)
+            {
+                OwnedRoots.Remove(Root);
+            }
+            return;
         }
+        RecordCleanupFailure(Root);
     }
 }
 

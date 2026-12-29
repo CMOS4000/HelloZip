@@ -32,7 +32,52 @@ foreach ($required in @($testExe, $hzExe)) {
     }
 }
 
+function Get-TempResidueSnapshot {
+    param([string]$TempRoot)
+    $normalizedRoot = [IO.Path]::GetFullPath($TempRoot).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    $paths = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $topLevelDirs = 0
+    $files = 0
+    [long]$bytes = 0
+    $topEntries = @()
+    try {
+        $topEntries = @([IO.Directory]::GetFileSystemEntries($normalizedRoot, '*', [IO.SearchOption]::TopDirectoryOnly))
+    }
+    catch { }
+    foreach ($entry in $topEntries) {
+        $name = [IO.Path]::GetFileName($entry)
+        if ($name -notlike 'HelloZip*' -and $name -notlike 'hz-*') { continue }
+        [void]$paths.Add($entry.Substring($normalizedRoot.Length + 1))
+        if ([IO.Directory]::Exists($entry)) {
+            $topLevelDirs++
+            try {
+                foreach ($item in [IO.Directory]::EnumerateFileSystemEntries($entry, '*', [IO.SearchOption]::AllDirectories)) {
+                    [void]$paths.Add($item.Substring($normalizedRoot.Length + 1))
+                    if (-not [IO.Directory]::Exists($item)) {
+                        $files++
+                        $bytes += (New-Object IO.FileInfo $item).Length
+                    }
+                }
+            }
+            catch { }
+        }
+        else {
+            $files++
+            try { $bytes += (New-Object IO.FileInfo $entry).Length } catch { }
+        }
+    }
+    return [pscustomobject]@{
+        TempRoot = $normalizedRoot
+        Paths = $paths
+        TopLevelDirs = $topLevelDirs
+        Files = $files
+        Bytes = $bytes
+    }
+}
+
 $baselineWorkers = @(Get-Process -Name 'HelloZip.Worker' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+$outerTempRoot = [IO.Path]::GetTempPath()
+$outerTempBefore = Get-TempResidueSnapshot $outerTempRoot
 $isolatedTemp = Join-Path ([IO.Path]::GetTempPath()) ('HelloZip.StressRun.' + [guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($isolatedTemp) | Out-Null
 
@@ -106,7 +151,22 @@ else {
     }
 }
 
-if ($newWorkers.Count -gt 0 -or $relativeLeftovers.Count -gt 0) {
+$outerTempAfter = Get-TempResidueSnapshot $outerTempRoot
+$outerNewResidue = @($outerTempAfter.Paths | Where-Object { -not $outerTempBefore.Paths.Contains($_) } | Sort-Object)
+$outerRemovedResidue = @($outerTempBefore.Paths | Where-Object { -not $outerTempAfter.Paths.Contains($_) } | Sort-Object)
+$outerResidueText = "HelloZip*/hz-* under %TEMP%: top-level dirs=$($outerTempAfter.TopLevelDirs), files=$($outerTempAfter.Files), bytes=$($outerTempAfter.Bytes); new entries=$($outerNewResidue.Count), removed pre-existing entries=$($outerRemovedResidue.Count)"
+Write-Host ("Outer TEMP residue audit: " + $outerResidueText)
+if ($outerNewResidue.Count -gt 0) {
+    Write-Host 'New outer TEMP entries created by this stress run:'
+    $outerNewResidue | ForEach-Object { Write-Host ("  " + (Join-Path $outerTempAfter.TempRoot $_)) }
+}
+if ($outerRemovedResidue.Count -gt 0) {
+    Write-Host 'Pre-existing outer TEMP entries removed by this stress run:'
+    $outerRemovedResidue | ForEach-Object { Write-Host ("  " + (Join-Path $outerTempBefore.TempRoot $_)) }
+}
+
+if ($newWorkers.Count -gt 0 -or $relativeLeftovers.Count -gt 0 -or
+    $outerRemovedResidue.Count -gt 0 -or ($outerNewResidue.Count -gt 0 -and -not $KeepTemp)) {
     $exitCode = 1
 }
 exit $exitCode

@@ -20,6 +20,52 @@ internal static partial class Program
     private static string _root = string.Empty;
     private static int _passed;
     private static int _failed;
+    private static bool _currentTestFailed;
+
+    private static bool MarkFailed()
+    {
+        _currentTestFailed = true;
+        return true;
+    }
+
+    private static bool TryDeleteTree(string path)
+    {
+        try
+        {
+            var extended = @"\\?\" + Path.GetFullPath(path);
+            if (!Directory.Exists(extended))
+                return true;
+            for (var attempt = 0; attempt < 10; attempt++)
+            {
+                try
+                {
+                    foreach (var file in Directory.EnumerateFiles(extended, "*", SearchOption.AllDirectories))
+                    {
+                        try { File.SetAttributes(file, FileAttributes.Normal); } catch { }
+                    }
+                    foreach (var dir in Directory.EnumerateDirectories(extended, "*", SearchOption.AllDirectories))
+                    {
+                        try { File.SetAttributes(dir, FileAttributes.Normal); } catch { }
+                    }
+                    Directory.Delete(extended, recursive: true);
+                    return true;
+                }
+                catch (Exception) when (attempt < 9)
+                {
+                    Thread.Sleep(100);
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     [STAThread]
     private static int Main(string[] args)
@@ -37,6 +83,12 @@ internal static partial class Program
             return FuzzMode.Run(args, _hzPath);
 
         _root = Path.Combine(Path.GetTempPath(), "HelloZip.Cli.Tests", Guid.NewGuid().ToString("N"));
+        var cliRootParent = Path.GetDirectoryName(_root)!;
+        var cliRootParentExisted = Directory.Exists(cliRootParent);
+        var helloZipTemp = Path.Combine(Path.GetTempPath(), "HelloZip");
+        var helloZipTempExisted = Directory.Exists(helloZipTemp);
+        var helloZipCliTemp = Path.Combine(helloZipTemp, "Cli");
+        var helloZipCliTempExisted = Directory.Exists(helloZipCliTemp);
         Directory.CreateDirectory(_root);
 
         var normalTests = new (string Name, Action Body)[]
@@ -137,6 +189,7 @@ internal static partial class Program
         {
             foreach (var (name, body) in tests)
             {
+                _currentTestFailed = false;
                 var timer = Stopwatch.StartNew();
                 try
                 {
@@ -145,52 +198,68 @@ internal static partial class Program
                     _passed++;
                     Console.WriteLine($"PASS  {name} ({timer.ElapsedMilliseconds} ms)");
                 }
-                catch (Exception exception)
+                catch (Exception exception) when (MarkFailed())
                 {
                     timer.Stop();
                     _failed++;
                     Console.WriteLine($"FAIL  {name} ({timer.ElapsedMilliseconds} ms)");
                     Console.WriteLine("      " + exception.Message.Replace("\n", "\n      "));
+                    Console.WriteLine($"EVIDENCE_DIR={_root}");
                 }
             }
         }
         finally
         {
-            if (Environment.GetEnvironmentVariable("HZ_KEEP_TEST_OUTPUT") != "1")
-            {
-                try { Directory.Delete(_root, recursive: true); } catch { }
-                try
-                {
-                    var parent = Path.GetDirectoryName(_root);
-                    if (!string.IsNullOrEmpty(parent) && Directory.Exists(parent) &&
-                        !Directory.EnumerateFileSystemEntries(parent).Any())
-                        Directory.Delete(parent);
-                }
-                catch
-                {
-                    // best-effort empty parent cleanup
-                }
-            }
-            else
+            if (Environment.GetEnvironmentVariable("HZ_KEEP_TEST_OUTPUT") == "1")
             {
                 Console.WriteLine("kept test output: " + _root);
             }
-            if (Environment.GetEnvironmentVariable("HZ_KEEP_TEST_OUTPUT") != "1")
+            else if (_failed > 0)
             {
-                try
+                Console.WriteLine($"EVIDENCE_DIR={_root}");
+            }
+            else
+            {
+                var cleanupFailed = false;
+                if (!TryDeleteTree(_root))
                 {
-                    // The CLI leaves an empty %TEMP%\HelloZip\Cli directory behind for stream formats;
-                    // remove it (and its parent) only when empty so the run leaves zero temp residue.
-                    var cliTemp = Path.Combine(Path.GetTempPath(), "HelloZip", "Cli");
-                    if (Directory.Exists(cliTemp) && !Directory.EnumerateFileSystemEntries(cliTemp).Any())
-                        Directory.Delete(cliTemp);
-                    var helloZipTemp = Path.Combine(Path.GetTempPath(), "HelloZip");
-                    if (Directory.Exists(helloZipTemp) && !Directory.EnumerateFileSystemEntries(helloZipTemp).Any())
-                        Directory.Delete(helloZipTemp);
+                    cleanupFailed = true;
+                    Console.WriteLine($"TEMP_CLEANUP_FAILED {_root}");
                 }
-                catch
+                if (!cliRootParentExisted && Directory.Exists(cliRootParent) &&
+                    !Directory.EnumerateFileSystemEntries(cliRootParent).Any())
                 {
-                    // best-effort empty CLI temp directory cleanup
+                    try { Directory.Delete(cliRootParent); }
+                    catch
+                    {
+                        cleanupFailed = true;
+                        Console.WriteLine($"TEMP_CLEANUP_FAILED {cliRootParent}");
+                    }
+                }
+                if (!helloZipCliTempExisted && Directory.Exists(helloZipCliTemp) &&
+                    !Directory.EnumerateFileSystemEntries(helloZipCliTemp).Any())
+                {
+                    try { Directory.Delete(helloZipCliTemp); }
+                    catch
+                    {
+                        cleanupFailed = true;
+                        Console.WriteLine($"TEMP_CLEANUP_FAILED {helloZipCliTemp}");
+                    }
+                }
+                if (!helloZipTempExisted && Directory.Exists(helloZipTemp) &&
+                    !Directory.EnumerateFileSystemEntries(helloZipTemp).Any())
+                {
+                    try { Directory.Delete(helloZipTemp); }
+                    catch
+                    {
+                        cleanupFailed = true;
+                        Console.WriteLine($"TEMP_CLEANUP_FAILED {helloZipTemp}");
+                    }
+                }
+                if (cleanupFailed)
+                {
+                    _failed++;
+                    Console.WriteLine("FAIL  CLI test temp cleanup failed");
                 }
             }
         }

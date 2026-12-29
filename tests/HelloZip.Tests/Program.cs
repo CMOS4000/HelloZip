@@ -25,11 +25,32 @@ internal static class Program
 {
     private static int _passed;
     private static int _failed;
+    private static bool _currentTestFailed;
+    private static readonly object TempSync = new();
+    private static readonly List<string> _testRoots = new();
+    private static readonly List<string> _trackedTempEntries = new();
+    private static readonly List<string> _currentEvidence = new();
+    private static readonly List<string> _cleanupFailures = new();
+    private static bool _helloZipTestsParentExisted;
+    private static bool _helloZipRootExisted;
+    private static bool _helloZipOpenExisted;
+    private static bool _helloZipToolExisted;
+    private static bool _helloZipDragOutExisted;
+    private static bool _helloZipTarExisted;
+    private static bool _helloZipCliExisted;
 
     [STAThread]
     private static int Main()
     {
         Console.OutputEncoding = new UTF8Encoding(false);
+        var tempRoot = Path.GetTempPath();
+        _helloZipTestsParentExisted = Directory.Exists(Path.Combine(tempRoot, "HelloZip.Tests"));
+        _helloZipRootExisted = Directory.Exists(Path.Combine(tempRoot, "HelloZip"));
+        _helloZipOpenExisted = Directory.Exists(Path.Combine(tempRoot, "HelloZip", "Open"));
+        _helloZipToolExisted = Directory.Exists(Path.Combine(tempRoot, "HelloZip", "Tool"));
+        _helloZipDragOutExisted = Directory.Exists(Path.Combine(tempRoot, "HelloZip", "DragOut"));
+        _helloZipTarExisted = Directory.Exists(Path.Combine(tempRoot, "HelloZip", "Tar"));
+        _helloZipCliExisted = Directory.Exists(Path.Combine(tempRoot, "HelloZip", "Cli"));
         Run("AppOptions rejects missing or empty values", OptionsFailClosed);
         Run("AppOptions parses isolated profile and CLI", OptionsParsing);
         Run("Font weight labels are concise and unique", FontWeightLabels);
@@ -142,22 +163,205 @@ internal static class Program
         Run("Architecture: layer and worker-protocol boundaries stay enforced", ArchitectureLayersAndProtocolBoundaries);
         Run("Architecture: ABI version and backend SHA-256 pins stay in sync", AbiAndBackendPinsStayInSync);
         Run("Architecture: Core and Worker user-visible strings go through CoreText", CoreAndWorkerStringsUseCoreText);
+        CompleteRun();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed");
         return _failed == 0 ? 0 : 1;
     }
 
+    private static bool MarkFailed()
+    {
+        _currentTestFailed = true;
+        return true;
+    }
+
+    private static bool TryDeleteTree(string path)
+    {
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var extended = full.StartsWith(@"\\?\", StringComparison.Ordinal) ? full : @"\\?\" + full;
+            if (!Directory.Exists(extended) && !File.Exists(extended))
+                return true;
+            for (var attempt = 0; attempt < 10; attempt++)
+            {
+                try
+                {
+                    DeleteTreeCore(extended);
+                    return true;
+                }
+                catch (Exception) when (attempt < 9)
+                {
+                    Thread.Sleep(100);
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void DeleteTreeCore(string path)
+    {
+        if (File.Exists(path))
+        {
+            try { File.SetAttributes(path, FileAttributes.Normal); } catch { }
+            File.Delete(path);
+            return;
+        }
+        if (!Directory.Exists(path))
+            return;
+        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.TopDirectoryOnly))
+        {
+            try { File.SetAttributes(file, FileAttributes.Normal); } catch { }
+            File.Delete(file);
+        }
+        foreach (var dir in Directory.EnumerateDirectories(path, "*", SearchOption.TopDirectoryOnly))
+        {
+            if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+            {
+                Directory.Delete(dir, recursive: false);
+                continue;
+            }
+            DeleteTreeCore(dir);
+        }
+        try { File.SetAttributes(path, FileAttributes.Normal); } catch { }
+        Directory.Delete(path, recursive: false);
+    }
+
+    private static void RecordCleanupFailure(string path)
+    {
+        _cleanupFailures.Add(path);
+        Console.WriteLine($"TEMP_CLEANUP_FAILED {path}");
+    }
+
+    private static void CompleteRun()
+    {
+        if (_cleanupFailures.Count > 0 && _failed == 0)
+        {
+            foreach (var path in _cleanupFailures)
+            {
+                _failed++;
+                Console.WriteLine("FAIL  temp cleanup failed: " + path);
+            }
+        }
+        if (_failed > 0)
+            return;
+        var tempRoot = Path.GetTempPath();
+        var helloZipTestsParent = Path.Combine(tempRoot, "HelloZip.Tests");
+        if (!_helloZipTestsParentExisted && Directory.Exists(helloZipTestsParent) &&
+            !Directory.EnumerateFileSystemEntries(helloZipTestsParent).Any())
+        {
+            try { Directory.Delete(helloZipTestsParent); }
+            catch
+            {
+                _failed++;
+                Console.WriteLine("FAIL  temp cleanup failed: " + helloZipTestsParent);
+            }
+        }
+        var helloZipRoot = Path.Combine(tempRoot, "HelloZip");
+        foreach (var (existed, subPath) in new[]
+                 {
+                     (_helloZipOpenExisted, Path.Combine(helloZipRoot, "Open")),
+                     (_helloZipToolExisted, Path.Combine(helloZipRoot, "Tool")),
+                     (_helloZipDragOutExisted, Path.Combine(helloZipRoot, "DragOut")),
+                     (_helloZipTarExisted, Path.Combine(helloZipRoot, "Tar")),
+                     (_helloZipCliExisted, Path.Combine(helloZipRoot, "Cli")),
+                 })
+        {
+            if (existed || !Directory.Exists(subPath) || Directory.EnumerateFileSystemEntries(subPath).Any())
+                continue;
+            try { Directory.Delete(subPath); }
+            catch
+            {
+                _failed++;
+                Console.WriteLine("FAIL  temp cleanup failed: " + subPath);
+            }
+        }
+        if (!_helloZipRootExisted && Directory.Exists(helloZipRoot) &&
+            !Directory.EnumerateFileSystemEntries(helloZipRoot).Any())
+        {
+            try { Directory.Delete(helloZipRoot); }
+            catch
+            {
+                _failed++;
+                Console.WriteLine("FAIL  temp cleanup failed: " + helloZipRoot);
+            }
+        }
+    }
+
     private static void Run(string name, Action body)
     {
+        lock (TempSync)
+        {
+            _testRoots.Clear();
+            _trackedTempEntries.Clear();
+            _currentEvidence.Clear();
+        }
+        _currentTestFailed = false;
         try
         {
             body();
             _passed++;
             Console.WriteLine("PASS  " + name);
         }
-        catch (Exception exception)
+        catch (Exception exception) when (MarkFailed())
         {
             _failed++;
             Console.WriteLine("FAIL  " + name + ": " + exception.Message);
+            var printed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var path in _testRoots.Concat(_trackedTempEntries).Concat(_currentEvidence))
+            {
+                if (!printed.Add(path))
+                    continue;
+                if (Directory.Exists(path))
+                    Console.WriteLine($"EVIDENCE_DIR={path}");
+                else if (File.Exists(path))
+                    Console.WriteLine($"EVIDENCE_FILE={path}");
+            }
+        }
+        finally
+        {
+            if (!_currentTestFailed)
+            {
+                string[] roots;
+                string[] tracked;
+                lock (TempSync)
+                {
+                    roots = _testRoots.ToArray();
+                    tracked = _trackedTempEntries.ToArray();
+                }
+                foreach (var root in roots)
+                {
+                    if (!TryDeleteTree(root))
+                        RecordCleanupFailure(root);
+                }
+                foreach (var entry in tracked)
+                {
+                    if (!TryDeleteTree(entry))
+                        RecordCleanupFailure(entry);
+                }
+            }
+            lock (TempSync)
+            {
+                _testRoots.Clear();
+                _trackedTempEntries.Clear();
+                _currentEvidence.Clear();
+            }
+            _currentTestFailed = false;
+        }
+    }
+
+    private static void TrackTempEntry(string path)
+    {
+        lock (TempSync)
+        {
+            _trackedTempEntries.Add(path);
         }
     }
 
@@ -466,20 +670,22 @@ internal static class Program
     {
         var root = Path.Combine(Path.GetTempPath(), "HelloZip.Tests", tag + "-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
+        lock (TempSync)
+        {
+            _testRoots.Add(root);
+        }
         return root;
     }
 
     private static void DeleteTestRoot(string root)
     {
-        try
+        if (_currentTestFailed)
         {
-            if (Directory.Exists(root))
-                Directory.Delete(root, recursive: true);
+            _currentEvidence.Add(root);
+            return;
         }
-        catch
-        {
-            // best-effort cleanup for isolated test data
-        }
+        if (!TryDeleteTree(root))
+            RecordCleanupFailure(root);
     }
 
     private static void OptionsDoubleDashPaths()
@@ -1204,18 +1410,13 @@ internal static class Program
         Check(!SingleInstance.IsPipeServerOwnedBySid(client.SafePipeHandle, ""), "an empty expected SID is rejected");
 
         // A valid handle that is not a named pipe must be rejected (fail closed).
-        var tempFile = Path.Combine(Path.GetTempPath(), "HelloZip.Tests", "not-a-pipe-" + Guid.NewGuid().ToString("N") + ".txt");
-        Directory.CreateDirectory(Path.GetDirectoryName(tempFile)!);
+        var pipeFixtureRoot = CreateTestRoot("pipe-identity");
+        var tempFile = Path.Combine(pipeFixtureRoot, "not-a-pipe-" + Guid.NewGuid().ToString("N") + ".txt");
         File.WriteAllText(tempFile, "x");
-        try
+        using (var file = new FileStream(tempFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        using (var fakePipe = new SafePipeHandle(file.SafeFileHandle.DangerousGetHandle(), ownsHandle: false))
         {
-            using var file = new FileStream(tempFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            using var fakePipe = new SafePipeHandle(file.SafeFileHandle.DangerousGetHandle(), ownsHandle: false);
             Check(!SingleInstance.IsPipeServerOwnedBySid(fakePipe, sid), "a non-pipe handle is rejected");
-        }
-        finally
-        {
-            try { File.Delete(tempFile); } catch { }
         }
 
         // Process-level checks: current process matches, missing process and wrong SID are rejected.
@@ -3314,8 +3515,7 @@ internal static class Program
 
     private static void CreateRealArchive(IArchiveEngine engine, string archivePath, params (string Name, string Content)[] files)
     {
-        var source = Path.Combine(Path.GetTempPath(), "HelloZip.Tests", "flow-src-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(source);
+        var source = CreateTestRoot("flow-src");
         try
         {
             var inputs = new List<string>();
@@ -3333,7 +3533,7 @@ internal static class Program
         }
         finally
         {
-            try { Directory.Delete(source, recursive: true); } catch { }
+            DeleteTestRoot(source);
         }
     }
 
@@ -6872,12 +7072,11 @@ internal static class Program
     private static void LargeSelectionPathsFileHandoff()
     {
         var tempRoot = Path.GetTempPath();
-        var tracked = new List<string>();
         string CreateList(string content)
         {
             var path = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
             File.WriteAllText(path, content, new UTF8Encoding(false));
-            tracked.Add(path);
+            TrackTempEntry(path);
             return path;
         }
         var expected = new[]
@@ -6888,10 +7087,8 @@ internal static class Program
             "--leading-option.zip",
             @"relative\path.txt",
         };
-        try
-        {
-            // Parse defers reading so a secondary single-instance process can forward the raw
-            // arguments untouched; the primary resolves, merges and deletes the temp list.
+        // Parse defers reading so a secondary single-instance process can forward the raw
+        // arguments untouched; the primary resolves, merges and deletes the temp list.
             var listPath = CreateList(string.Join("\n", expected) + "\n");
             var parsed = AppOptions.Parse(["--compress", "--paths-file", listPath]);
             Check(parsed.Error is null, "valid --paths-file parses without inline paths: " + parsed.Error);
@@ -6932,7 +7129,7 @@ internal static class Program
 
             var badUtf8 = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
             File.WriteAllBytes(badUtf8, new byte[] { 0xC3, 0x28, 0x0A });
-            tracked.Add(badUtf8);
+            TrackTempEntry(badUtf8);
             var badParsed = AppOptions.Parse(["--compress", "--paths-file", badUtf8]);
             Check(badParsed.Error is null && badParsed.CommandPaths.Count == 0 && File.Exists(badUtf8),
                 "parse must not read or delete an invalid UTF-8 list; the primary instance resolves it");
@@ -6948,7 +7145,7 @@ internal static class Program
             // UTF-8 BOM is stripped; App path lists have no comment syntax ('#' lines stay literal)
             // and preserve spaces. Parsing still defers all file access to the primary instance.
             var bomList = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
-            tracked.Add(bomList);
+            TrackTempEntry(bomList);
             File.WriteAllBytes(bomList, new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding.UTF8.GetBytes(
                 "# literal hash path.txt\r\nC:\\folder with spaces\\bom.txt\n")).ToArray());
             var bomParsed = AppOptions.Parse(["--compress", "--paths-file", bomList]);
@@ -6972,7 +7169,7 @@ internal static class Program
             {
                 var badBomList = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
                 File.WriteAllBytes(badBomList, bytes);
-                tracked.Add(badBomList);
+                TrackTempEntry(badBomList);
                 var badBomParsed = AppOptions.Parse(["--compress", "--paths-file", badBomList]);
                 Check(badBomParsed.Error is null && File.Exists(badBomList),
                     $"{label}: parse must not touch the BOM list");
@@ -6985,7 +7182,7 @@ internal static class Program
 
             // 32 MiB exact size is accepted; 32 MiB + 1 is rejected and the owned list deleted.
             var exactSizeList = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
-            tracked.Add(exactSizeList);
+            TrackTempEntry(exactSizeList);
             var maxLineBytes = new byte[32768];
             Array.Fill(maxLineBytes, (byte)'a');
             maxLineBytes[^1] = (byte)'\n';
@@ -7002,7 +7199,7 @@ internal static class Program
             Check(!File.Exists(exactSizeList), "accepted 32 MiB handoff list is deleted after consumption");
 
             var overSizeList = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
-            tracked.Add(overSizeList);
+            TrackTempEntry(overSizeList);
             using (var stream = new FileStream(overSizeList, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 for (var i = 0; i < 1024; i++)
@@ -7017,14 +7214,14 @@ internal static class Program
 
             // App list count limit is independent of CLI combined input counting.
             var maxEntryList = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
-            tracked.Add(maxEntryList);
+            TrackTempEntry(maxEntryList);
             File.WriteAllLines(maxEntryList, Enumerable.Range(0, 100_000).Select(i => "C:\\entry" + i), new UTF8Encoding(false));
             var maxEntryResolved = AppOptions.Parse(["--compress", "--paths-file", maxEntryList]).ResolvePathsFile();
             Check(maxEntryResolved.Error is null && maxEntryResolved.CommandPaths.Count == 100_000,
                 "exactly 100000 listed paths are accepted: " + maxEntryResolved.Error);
             Check(!File.Exists(maxEntryList), "accepted 100000-entry handoff list is deleted");
             var tooManyEntries = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
-            tracked.Add(tooManyEntries);
+            TrackTempEntry(tooManyEntries);
             File.WriteAllLines(tooManyEntries, Enumerable.Range(0, 100_001).Select(i => "C:\\entry" + i), new UTF8Encoding(false));
             var tooManyResolved = AppOptions.Parse(["--compress", "--paths-file", tooManyEntries]).ResolvePathsFile();
             Check(tooManyResolved.Error is not null && tooManyResolved.CommandPaths.Count == 0,
@@ -7044,36 +7241,22 @@ internal static class Program
 
                 var wrongName = Path.Combine(tempRoot, "user-notes-" + Guid.NewGuid().ToString("N") + ".txt");
                 File.WriteAllText(wrongName, @"C:\x.txt");
-                tracked.Add(wrongName);
+                TrackTempEntry(wrongName);
                 var wrongNameResolved = AppOptions.Parse(["--compress", "--paths-file", wrongName]).ResolvePathsFile();
                 Check(wrongNameResolved.Error is not null, "file without the hz-paths-*.lst name is rejected");
                 Check(File.Exists(wrongName), "wrong-name file must not be deleted");
 
                 var dirNamedList = Path.Combine(tempRoot, "hz-paths-" + Guid.NewGuid().ToString("N") + ".lst");
                 Directory.CreateDirectory(dirNamedList);
-                try
-                {
-                    var dirResolved = AppOptions.Parse(["--compress", "--paths-file", dirNamedList]).ResolvePathsFile();
-                    Check(dirResolved.Error is not null, "directory named like a path list is rejected");
-                    Check(Directory.Exists(dirNamedList), "rejected directory must not be deleted");
-                }
-                finally
-                {
-                    try { Directory.Delete(dirNamedList); } catch { }
-                }
+                TrackTempEntry(dirNamedList);
+                var dirResolved = AppOptions.Parse(["--compress", "--paths-file", dirNamedList]).ResolvePathsFile();
+                Check(dirResolved.Error is not null, "directory named like a path list is rejected");
+                Check(Directory.Exists(dirNamedList), "rejected directory must not be deleted");
             }
             finally
             {
                 DeleteTestRoot(outsideRoot);
             }
-        }
-        finally
-        {
-            foreach (var path in tracked)
-            {
-                try { if (File.Exists(path)) File.Delete(path); } catch { }
-            }
-        }
     }
 
     private static void PasswordBookReadOnlyUiAndRebuild()

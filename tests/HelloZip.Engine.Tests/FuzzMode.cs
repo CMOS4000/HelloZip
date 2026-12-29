@@ -108,24 +108,7 @@ internal static class FuzzMode
         }
     }
 
-    private static bool TryRemoveDirectory(string path)
-    {
-        try
-        {
-            var extended = TestContext.Extended(path);
-            if (!Directory.Exists(extended)) return true;
-            foreach (var file in Directory.EnumerateFiles(extended, "*", SearchOption.AllDirectories))
-            {
-                try { File.SetAttributes(file, FileAttributes.Normal); } catch { }
-            }
-            Directory.Delete(extended, recursive: true);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+    private static bool TryRemoveDirectory(string path) => TestContext.TryDeleteTree(path);
 
     private static int RunPathFuzz(Hz.IArchiveEngine engine, string workDir, string findings, int seed, int seconds)
     {

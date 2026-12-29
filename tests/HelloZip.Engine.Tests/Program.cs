@@ -188,6 +188,7 @@ internal static class Program
         var passed = 0;
         var failed = 0;
         var skippedChecks = 0;
+        TestContext.BeginRun();
         var total = Stopwatch.StartNew();
         foreach (var mode in modes)
         {
@@ -221,6 +222,7 @@ internal static class Program
                 {
                     timer.Stop();
                     failed++;
+                    ctx.RetainForFailure();
                     EngineTests.TakeSkips();
                     Console.WriteLine($"FAIL  [{mode}] {name} ({timer.ElapsedMilliseconds} ms)");
                     Console.WriteLine("      " + exception.Message.Replace("\n", "\n      "));
@@ -230,8 +232,9 @@ internal static class Program
             }
         }
         total.Stop();
+        var cleanupOk = TestContext.CompleteRun(failed);
         Console.WriteLine($"Result: {passed} passed, {failed} failed, {skippedChecks} conditional check(s) skipped, {total.ElapsedMilliseconds} ms total");
-        return failed == 0 && passed > 0 ? 0 : 1;
+        return failed == 0 && passed > 0 && cleanupOk ? 0 : 1;
     }
 
     /// <summary>

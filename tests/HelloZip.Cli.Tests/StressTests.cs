@@ -43,20 +43,10 @@ internal static partial class Program
 
     private static void DeleteStressDir(string path)
     {
-        try
-        {
-            if (!Directory.Exists(ExtendedPath(path)))
-                return;
-            foreach (var file in Directory.EnumerateFiles(ExtendedPath(path), "*", SearchOption.AllDirectories))
-            {
-                try { File.SetAttributes(file, FileAttributes.Normal); } catch { }
-            }
-            Directory.Delete(ExtendedPath(path), recursive: true);
-        }
-        catch
-        {
-            // best-effort cleanup; the runner removes the whole test root at exit
-        }
+        if (_currentTestFailed)
+            return;
+        if (!TryDeleteTree(path))
+            Console.WriteLine($"TEMP_CLEANUP_FAILED {path}");
     }
 
     private static void AssertNoRawBidi(CliResult result, string context)

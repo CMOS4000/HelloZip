@@ -46,10 +46,59 @@ function Write-Pass {
     Write-Host "PASS  $Message" -ForegroundColor Green
 }
 
+function Get-HelloZipTempSnapshot {
+    $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    $paths = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $topLevelDirs = 0
+    $topLevelFiles = 0
+    $nestedDirs = 0
+    $files = 0
+    [long]$bytes = 0
+    $topEntries = @()
+    try {
+        $topEntries = @([IO.Directory]::GetFileSystemEntries($tempRoot, '*', [IO.SearchOption]::TopDirectoryOnly))
+    }
+    catch { }
+    foreach ($entry in $topEntries) {
+        $name = [IO.Path]::GetFileName($entry)
+        if ($name -notlike 'HelloZip*' -and $name -notlike 'hz-*') { continue }
+        [void]$paths.Add($entry.Substring($tempRoot.Length + 1))
+        if ([IO.Directory]::Exists($entry)) {
+            $topLevelDirs++
+            try {
+                foreach ($item in [IO.Directory]::EnumerateFileSystemEntries($entry, '*', [IO.SearchOption]::AllDirectories)) {
+                    [void]$paths.Add($item.Substring($tempRoot.Length + 1))
+                    if ([IO.Directory]::Exists($item)) { $nestedDirs++ }
+                    else {
+                        $files++
+                        $bytes += (New-Object IO.FileInfo $item).Length
+                    }
+                }
+            }
+            catch { }
+        }
+        else {
+            $topLevelFiles++
+            $files++
+            try { $bytes += (New-Object IO.FileInfo $entry).Length } catch { }
+        }
+    }
+    return [pscustomobject]@{
+        TempRoot = $tempRoot
+        Paths = $paths
+        TopLevelDirs = $topLevelDirs
+        TopLevelFiles = $topLevelFiles
+        NestedDirs = $nestedDirs
+        Files = $files
+        Bytes = $bytes
+    }
+}
+
 $script:VerifyLogDir = Join-Path $root 'artifacts\verify\logs'
 if (-not (Test-Path -LiteralPath $script:VerifyLogDir)) {
     New-Item -ItemType Directory -Path $script:VerifyLogDir -Force | Out-Null
 }
+$tempResidueBefore = Get-HelloZipTempSnapshot
 
 function Invoke-LoggedBuild {
     param(
@@ -655,6 +704,22 @@ if (-not $SkipWpfSmoke) {
     }
     Write-Pass "WPF window visible, graceful exit 0, $($formatNames.Count) formats / $($methodNames.Count) codecs; report: $report"
 }
+
+Write-Step 'Auditing %TEMP% for HelloZip*/hz-* residue created by this run'
+$tempResidueAfter = Get-HelloZipTempSnapshot
+$newResidue = @($tempResidueAfter.Paths | Where-Object { -not $tempResidueBefore.Paths.Contains($_) } | Sort-Object)
+$removedResidue = @($tempResidueBefore.Paths | Where-Object { -not $tempResidueAfter.Paths.Contains($_) } | Sort-Object)
+$tempResidueSummary = "HelloZip*/hz-* under %TEMP%: top-level dirs=$($tempResidueAfter.TopLevelDirs), files=$($tempResidueAfter.Files), bytes=$($tempResidueAfter.Bytes); new entries=$($newResidue.Count), removed pre-existing entries=$($removedResidue.Count)"
+if ($newResidue.Count -gt 0 -or $removedResidue.Count -gt 0) {
+    foreach ($item in $newResidue) {
+        Write-Host ("  NEW residue: " + (Join-Path $tempResidueAfter.TempRoot $item))
+    }
+    foreach ($item in $removedResidue) {
+        Write-Host ("  REMOVED pre-existing: " + (Join-Path $tempResidueBefore.TempRoot $item))
+    }
+    throw "Temp residue audit failed: $tempResidueSummary"
+}
+Write-Pass $tempResidueSummary
 
 Write-Host ''
 Write-Host "HelloZip verification: ALL PASS ($Configuration, $script:BuildModeShort)" -ForegroundColor Green

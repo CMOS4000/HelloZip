@@ -38,6 +38,69 @@ internal static class Program
     private static string _dllDirectory = string.Empty;
     private static int _passed;
     private static int _failed;
+    private static bool _currentTestFailed;
+    private static readonly List<string> _currentEvidence = new();
+    private static readonly List<string> _cleanupFailures = new();
+
+    private static bool MarkFailed()
+    {
+        _currentTestFailed = true;
+        return true;
+    }
+
+    private static bool TryDeleteTree(string path, int attempts = 100)
+    {
+        try
+        {
+            var full = Path.GetFullPath(path);
+            if (!Directory.Exists(full))
+                return true;
+            var extended = @"\\?\" + full;
+            for (var attempt = 0; attempt < attempts; attempt++)
+            {
+                try
+                {
+                    foreach (var file in Directory.EnumerateFiles(extended, "*", SearchOption.AllDirectories))
+                    {
+                        try { File.SetAttributes(file, FileAttributes.Normal); } catch { }
+                    }
+                    foreach (var dir in Directory.EnumerateDirectories(extended, "*", SearchOption.AllDirectories))
+                    {
+                        try { File.SetAttributes(dir, FileAttributes.Normal); } catch { }
+                    }
+                    Directory.Delete(extended, recursive: true);
+                    return true;
+                }
+                catch (Exception) when (attempt < attempts - 1)
+                {
+                    Thread.Sleep(50);
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void CleanupOwnedRoot(string root)
+    {
+        if (_currentTestFailed)
+        {
+            _currentEvidence.Add(root);
+            return;
+        }
+        if (!TryDeleteTree(root))
+        {
+            _cleanupFailures.Add(root);
+            Console.WriteLine($"TEMP_CLEANUP_FAILED {root}");
+        }
+    }
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int DllGetClassObjectProc(ref Guid rclsid, ref Guid riid, out IntPtr ppv);
@@ -211,6 +274,12 @@ internal static class Program
                 var detail = string.IsNullOrEmpty(registryIsolation.CleanupError) ? "temporary root still exists" : registryIsolation.CleanupError;
                 Console.WriteLine("FAIL  Registry cleanup: " + detail);
             }
+        }
+        if (_cleanupFailures.Count > 0)
+        {
+            _failed += _cleanupFailures.Count;
+            foreach (var path in _cleanupFailures)
+                Console.WriteLine("FAIL  temp cleanup failed: " + path);
         }
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed");
         return _failed == 0 ? 0 : 1;
@@ -490,7 +559,7 @@ internal static class Program
         }
         finally
         {
-            try { Directory.Delete(isolatedRoot, recursive: true); } catch { }
+            CleanupOwnedRoot(isolatedRoot);
         }
     }
 
@@ -612,14 +681,21 @@ internal static class Program
                 }
                 finally
                 {
-                    try { File.Delete(listFile!); } catch { }
+                    if (_currentTestFailed)
+                    {
+                        Console.WriteLine($"EVIDENCE_FILE={listFile}");
+                    }
+                    else
+                    {
+                        try { File.Delete(listFile!); } catch { }
+                    }
                 }
             }
         }
         finally
         {
             NativeLibrary.Free(module);
-            try { Directory.Delete(isolatedRoot, recursive: true); } catch { }
+            CleanupOwnedRoot(isolatedRoot);
         }
     }
 
@@ -835,16 +911,25 @@ internal static class Program
 
     private static void Run(string name, Action body)
     {
+        _currentTestFailed = false;
+        _currentEvidence.Clear();
         try
         {
             body();
             _passed++;
             Console.WriteLine("PASS  " + name);
         }
-        catch (Exception exception)
+        catch (Exception exception) when (MarkFailed())
         {
             _failed++;
             Console.WriteLine("FAIL  " + name + ": " + exception.Message);
+            foreach (var path in _currentEvidence)
+                Console.WriteLine($"EVIDENCE_DIR={path}");
+        }
+        finally
+        {
+            _currentEvidence.Clear();
+            _currentTestFailed = false;
         }
     }
 
@@ -955,15 +1040,7 @@ internal static class Program
 
         public void Dispose()
         {
-            try
-            {
-                if (Directory.Exists(_root))
-                    Directory.Delete(_root, recursive: true);
-            }
-            catch
-            {
-                // Best-effort cleanup of the temp fixture.
-            }
+            CleanupOwnedRoot(_root);
         }
     }
 

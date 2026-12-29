@@ -18,12 +18,19 @@ internal static class Program
 {
     private static int _passed;
     private static readonly List<string> Failures = [];
+    private static bool _currentTestFailed;
+    private static readonly List<string> _currentEvidence = new();
+    private static readonly List<string> _cleanupFailures = new();
+    private static HashSet<string> _preexistingTempEntries = new(StringComparer.OrdinalIgnoreCase);
+    private static bool _helloZipExisted;
+    private static bool _helloZipTarExisted;
 
     private static int Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
         if (FuzzMode.IsRequested(args))
             return FuzzMode.Run(args);
+        BeginRun();
         Run(nameof(ZipEncodingCatalogContracts), ZipEncodingCatalogContracts);
         Run(nameof(SettingsDefaultsAndRoundtrip), SettingsDefaultsAndRoundtrip);
         Run(nameof(SettingsPreviousValues), SettingsPreviousValues);
@@ -90,6 +97,7 @@ internal static class Program
         Run(nameof(ErrorSemanticsAndRegistryResults), ErrorSemanticsAndRegistryResults);
         Run(nameof(DiagnosticsReportRedactsAndPins), DiagnosticsReportRedactsAndPins);
         Run(nameof(CoreTextLanguageSwitch), CoreTextLanguageSwitch);
+        CompleteRun();
         Console.WriteLine($"Result: {_passed} passed, {Failures.Count} failed");
         if (Failures.Count == 0)
             return 0;
@@ -98,18 +106,188 @@ internal static class Program
         return 1;
     }
 
+    private static void BeginRun()
+    {
+        var tempRoot = Path.GetTempPath();
+        _preexistingTempEntries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var entry in Directory.EnumerateFileSystemEntries(tempRoot))
+            {
+                var name = Path.GetFileName(entry);
+                if (name.StartsWith("HelloZip", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("hz-", StringComparison.OrdinalIgnoreCase))
+                    _preexistingTempEntries.Add(Path.GetFullPath(entry).TrimEnd(Path.DirectorySeparatorChar));
+            }
+        }
+        catch
+        {
+            // Best-effort pre-existing temp snapshot.
+        }
+        _helloZipExisted = Directory.Exists(Path.Combine(tempRoot, "HelloZip"));
+        _helloZipTarExisted = Directory.Exists(Path.Combine(tempRoot, "HelloZip", "Tar"));
+    }
+
+    private static void CompleteRun()
+    {
+        if (_cleanupFailures.Count > 0 || Failures.Count > 0)
+        {
+            foreach (var path in _cleanupFailures)
+                Failures.Add("temp cleanup failed: " + path);
+            return;
+        }
+        var tempRoot = Path.GetTempPath();
+        var safeTarRoot = Path.Combine(tempRoot, "HelloZip", "Tar");
+        var helloZipRoot = Path.Combine(tempRoot, "HelloZip");
+        if (!_helloZipTarExisted && Directory.Exists(safeTarRoot) && !Directory.EnumerateFileSystemEntries(safeTarRoot).Any())
+        {
+            try { Directory.Delete(safeTarRoot); }
+            catch { Failures.Add("temp cleanup failed: " + safeTarRoot); }
+        }
+        if (!_helloZipExisted && Directory.Exists(helloZipRoot) && !Directory.EnumerateFileSystemEntries(helloZipRoot).Any())
+        {
+            try { Directory.Delete(helloZipRoot); }
+            catch { Failures.Add("temp cleanup failed: " + helloZipRoot); }
+        }
+        foreach (var path in _cleanupFailures)
+            Failures.Add("temp cleanup failed: " + path);
+    }
+
+    private static bool MarkFailed()
+    {
+        _currentTestFailed = true;
+        return true;
+    }
+
     private static void Run(string name, Action body)
     {
+        _currentTestFailed = false;
+        _currentEvidence.Clear();
         try
         {
             body();
             _passed++;
             Console.WriteLine($"PASS  {name}");
         }
-        catch (Exception exception)
+        catch (Exception exception) when (MarkFailed())
         {
             Failures.Add($"{name}: {exception.Message}");
             Console.WriteLine($"FAIL  {name}: {exception.Message}");
+            foreach (var path in _currentEvidence)
+                Console.WriteLine($"EVIDENCE_DIR={path}");
+        }
+        finally
+        {
+            _currentEvidence.Clear();
+            _currentTestFailed = false;
+        }
+    }
+
+    private static void RecordCleanupFailure(string path)
+    {
+        _cleanupFailures.Add(path);
+        Console.WriteLine($"TEMP_CLEANUP_FAILED {path}");
+    }
+
+    private static string AsExtended(string path)
+    {
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal))
+            return path;
+        return @"\\?\" + path;
+    }
+
+    private static void DeleteTreeCore(string path)
+    {
+        if (File.Exists(path))
+        {
+            try { File.SetAttributes(path, FileAttributes.Normal); } catch { }
+            File.Delete(path);
+            return;
+        }
+        if (!Directory.Exists(path))
+            return;
+        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.TopDirectoryOnly))
+        {
+            try { File.SetAttributes(file, FileAttributes.Normal); } catch { }
+            File.Delete(file);
+        }
+        foreach (var dir in Directory.EnumerateDirectories(path, "*", SearchOption.TopDirectoryOnly))
+        {
+            if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+            {
+                Directory.Delete(dir, recursive: false);
+                continue;
+            }
+            DeleteTreeCore(dir);
+        }
+        try { File.SetAttributes(path, FileAttributes.Normal); } catch { }
+        Directory.Delete(path, recursive: false);
+    }
+
+    private static bool TryDeleteTree(string path)
+    {
+        try
+        {
+            var extended = AsExtended(Path.GetFullPath(path));
+            if (!Directory.Exists(extended) && !File.Exists(extended))
+                return true;
+            for (var attempt = 0; attempt < 10; attempt++)
+            {
+                try
+                {
+                    DeleteTreeCore(extended);
+                    return true;
+                }
+                catch (Exception) when (attempt < 9)
+                {
+                    Thread.Sleep(100);
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void CleanupRoot(string path)
+    {
+        if (_currentTestFailed)
+        {
+            _currentEvidence.Add(path);
+            return;
+        }
+        if (!TryDeleteTree(path))
+        {
+            RecordCleanupFailure(path);
+            return;
+        }
+        var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
+        var parent = Path.GetDirectoryName(full);
+        if (string.IsNullOrEmpty(parent))
+            return;
+        var normalizedParent = Path.GetFullPath(parent).TrimEnd(Path.DirectorySeparatorChar);
+        var parentName = Path.GetFileName(normalizedParent);
+        var tempRoot = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar);
+        if (!string.Equals(Path.GetDirectoryName(normalizedParent), tempRoot, StringComparison.OrdinalIgnoreCase))
+            return;
+        if (!parentName.StartsWith("HelloZip.Core.Tests", StringComparison.OrdinalIgnoreCase))
+            return;
+        if (_preexistingTempEntries.Contains(normalizedParent))
+            return;
+        try
+        {
+            if (Directory.Exists(normalizedParent) && !Directory.EnumerateFileSystemEntries(normalizedParent).Any())
+                Directory.Delete(normalizedParent);
+        }
+        catch
+        {
+            RecordCleanupFailure(normalizedParent);
         }
     }
 
@@ -261,7 +439,7 @@ internal static class Program
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            CleanupRoot(root);
         }
     }
 
@@ -315,7 +493,7 @@ internal static class Program
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            CleanupRoot(root);
         }
     }
 
@@ -410,7 +588,7 @@ internal static class Program
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            CleanupRoot(root);
         }
     }
 
@@ -600,14 +778,7 @@ internal static class Program
         }
         finally
         {
-            try
-            {
-                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
-                var parent = Path.GetDirectoryName(root);
-                if (!string.IsNullOrEmpty(parent) && Directory.Exists(parent) && !Directory.EnumerateFileSystemEntries(parent).Any())
-                    Directory.Delete(parent);
-            }
-            catch { }
+            CleanupRoot(root);
         }
     }
 
@@ -1023,7 +1194,7 @@ internal static class Program
         }
         finally
         {
-            try { if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); } catch { }
+            CleanupRoot(temp);
         }
     }
 
@@ -1073,7 +1244,7 @@ internal static class Program
         }
         finally
         {
-            try { if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); } catch { }
+            CleanupRoot(temp);
         }
     }
 
@@ -1179,7 +1350,7 @@ internal static class Program
         }
         finally
         {
-            try { if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); } catch { }
+            CleanupRoot(temp);
         }
     }
 
@@ -1469,7 +1640,7 @@ internal static class Program
         }
         finally
         {
-            try { if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); } catch { }
+            CleanupRoot(temp);
         }
     }
 
@@ -1591,7 +1762,7 @@ internal static class Program
         }
         finally
         {
-            try { if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); } catch { }
+            CleanupRoot(temp);
         }
     }
 
@@ -1641,21 +1812,7 @@ internal static class Program
         }
         finally
         {
-            try
-            {
-                if (Directory.Exists(temp))
-                {
-                    foreach (var file in Directory.EnumerateFiles(temp, "*", SearchOption.AllDirectories))
-                    {
-                        try { File.SetAttributes(file, FileAttributes.Normal); } catch { }
-                    }
-                    Directory.Delete(temp, recursive: true);
-                }
-            }
-            catch
-            {
-                // best effort cleanup
-            }
+            CleanupRoot(temp);
         }
     }
 
@@ -1806,7 +1963,7 @@ internal static class Program
         }
         finally
         {
-            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); } catch { }
+            CleanupRoot(root);
         }
     }
 
@@ -1888,7 +2045,7 @@ internal static class Program
         }
         finally
         {
-            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); } catch { }
+            CleanupRoot(root);
         }
     }
 
@@ -2004,7 +2161,7 @@ internal static class Program
         }
         finally
         {
-            try { if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); } catch { }
+            CleanupRoot(temp);
         }
     }
 
@@ -2189,7 +2346,7 @@ internal static class Program
         }
         finally
         {
-            try { if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); } catch { }
+            CleanupRoot(temp);
         }
     }
 
@@ -2271,7 +2428,7 @@ internal static class Program
         }
         finally
         {
-            try { if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); } catch { }
+            CleanupRoot(temp);
         }
     }
 
@@ -2301,7 +2458,7 @@ internal static class Program
         }
         finally
         {
-            try { Directory.Delete(hardRoot, recursive: true); } catch { }
+            CleanupRoot(hardRoot);
         }
         Check(PathSafety.IsSameOrDescendant(@"C:\foo\bar", @"C:\foo"), "direct child is descendant");
         Check(PathSafety.IsSameOrDescendant(@"C:\foo\bar\baz.txt", @"C:\foo\"), "deep child with trailing root separator");
@@ -2446,7 +2603,7 @@ internal static class Program
         }
         finally
         {
-            try { if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); } catch { }
+            CleanupRoot(temp);
         }
     }
 
@@ -2524,7 +2681,7 @@ internal static class Program
         }
         finally
         {
-            try { if (Directory.Exists(@"\\?\" + temp)) Directory.Delete(@"\\?\" + temp, recursive: true); } catch { }
+            CleanupRoot(temp);
         }
     }
 
@@ -2649,7 +2806,7 @@ internal static class Program
         }
         finally
         {
-            try { if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); } catch { }
+            CleanupRoot(temp);
         }
     }
 
@@ -2901,7 +3058,7 @@ internal static class Program
         {
             FileTreeCopier.BeforeDestinationCreateForTesting = null;
             FileTreeCopier.AfterDestinationCreateForTesting = null;
-            ClearReadOnlyAndDelete(temp);
+            CleanupRoot(temp);
         }
     }
 
@@ -2993,7 +3150,7 @@ internal static class Program
         {
             FileTreeCopier.BeforeDestinationCreateForTesting = null;
             FileTreeCopier.AfterDestinationCreateForTesting = null;
-            ClearReadOnlyAndDelete(temp);
+            CleanupRoot(temp);
         }
     }
 
@@ -3212,7 +3369,7 @@ internal static class Program
         }
         finally
         {
-            ClearReadOnlyAndDelete(temp);
+            CleanupRoot(temp);
         }
     }
 
@@ -3330,7 +3487,7 @@ internal static class Program
         }
         finally
         {
-            ClearReadOnlyAndDelete(temp);
+            CleanupRoot(temp);
         }
     }
 
@@ -3493,7 +3650,7 @@ internal static class Program
         {
             if (substDrive.Length > 0)
                 TryRunSubst(substDrive, "/D", out _);
-            ClearReadOnlyAndDelete(temp);
+            CleanupRoot(temp);
         }
     }
 
@@ -3705,7 +3862,7 @@ internal static class Program
         }
         finally
         {
-            ClearReadOnlyAndDelete(temp);
+            CleanupRoot(temp);
         }
     }
 
@@ -3787,7 +3944,7 @@ internal static class Program
         }
         finally
         {
-            ClearReadOnlyAndDelete(temp);
+            CleanupRoot(temp);
         }
     }
 
@@ -3861,7 +4018,7 @@ internal static class Program
         }
         finally
         {
-            ClearReadOnlyAndDelete(temp);
+            CleanupRoot(temp);
         }
     }
 
@@ -4011,7 +4168,7 @@ internal static class Program
         }
         finally
         {
-            try { Directory.Delete(root, recursive: true); } catch { }
+            CleanupRoot(root);
         }
     }
 
@@ -4122,7 +4279,7 @@ internal static class Program
         }
         finally
         {
-            try { Directory.Delete(root, recursive: true); } catch { }
+            CleanupRoot(root);
         }
     }
 
@@ -4220,7 +4377,7 @@ internal static class Program
         }
         finally
         {
-            try { Directory.Delete(temp, recursive: true); } catch { }
+            CleanupRoot(temp);
         }
     }
 
@@ -4277,7 +4434,7 @@ internal static class Program
         }
         finally
         {
-            try { Directory.Delete(temp, recursive: true); } catch { }
+            CleanupRoot(temp);
         }
     }
 
@@ -4347,7 +4504,7 @@ internal static class Program
         finally
         {
             FileTreeCopier.ForceTagInfoErrorForTesting = original;
-            ClearReadOnlyAndDelete(temp);
+            CleanupRoot(temp);
         }
     }
 
@@ -4464,7 +4621,7 @@ internal static class Program
         finally
         {
             FileRegistryBackend.ProfileWriteLockTimeout = originalTimeout;
-            try { Directory.Delete(temp, recursive: true); } catch { }
+            CleanupRoot(temp);
         }
     }
 
@@ -4790,7 +4947,7 @@ internal static class Program
         }
         finally
         {
-            try { Directory.Delete(temp, recursive: true); } catch { }
+            CleanupRoot(temp);
         }
     }
 
@@ -5019,7 +5176,7 @@ internal static class Program
         {
             FileTreeCopier.ForceDispositionExErrorForTesting = original;
             FileTreeCopier.AfterDestinationCreateForTesting = null;
-            ClearReadOnlyAndDelete(temp);
+            CleanupRoot(temp);
         }
     }
 
