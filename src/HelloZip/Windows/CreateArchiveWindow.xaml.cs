@@ -39,6 +39,7 @@ public partial class CreateArchiveWindow : Window
     private readonly IReadOnlyList<string> _inputPaths;
     private bool _initializing = true;
     private bool _updatingPassword;
+    private readonly PasswordRevealFocusTracker _revealFocus;
     private bool _closed;
     private bool _updatingPreviewHeightLimit;
     private bool _isStackedLayout;
@@ -49,6 +50,7 @@ public partial class CreateArchiveWindow : Window
     public CreateArchiveWindow(Window? owner, AppSession session, IReadOnlyList<string> inputPaths)
     {
         InitializeComponent();
+        _revealFocus = new PasswordRevealFocusTracker(this, ShowPasswordCheck, PasswordInput, PasswordPlain);
         WindowAppearanceHelper.ApplyModernChrome(this);
         WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
         WindowAppearanceHelper.ApplyDialogOwner(this, owner);
@@ -802,8 +804,10 @@ public partial class CreateArchiveWindow : Window
         if (PasswordPlain is null || PasswordInput is null)
             return;
         var show = ShowPasswordCheck.IsChecked == true;
-        var transferFocus = PasswordRevealFocus.ShouldTransfer(
-            show, PasswordInput.IsKeyboardFocusWithin, PasswordPlain.IsKeyboardFocusWithin);
+        var (maskedHadFocus, plainHadFocus, restoreTarget) = _revealFocus is not null
+            ? _revealFocus.Consume(PasswordInput.IsKeyboardFocusWithin, PasswordPlain.IsKeyboardFocusWithin)
+            : (PasswordInput.IsKeyboardFocusWithin, PasswordPlain.IsKeyboardFocusWithin, null);
+        var transferFocus = PasswordRevealFocus.ShouldTransfer(show, maskedHadFocus, plainHadFocus);
         _updatingPassword = true;
         if (show)
         {
@@ -825,6 +829,10 @@ public partial class CreateArchiveWindow : Window
                 PasswordPlain.Focus();
             else
                 PasswordInput.Focus();
+        }
+        else if (restoreTarget is { } target)
+        {
+            PasswordRevealFocusTracker.RestoreFocus(target);
         }
         if (!_initializing)
             UpdateOptionsUi();

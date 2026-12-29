@@ -33,6 +33,7 @@ public partial class ExtractWindow : Window
     private readonly AppSession _session;
     private readonly string _archivePath;
     private bool _updatingPassword;
+    private readonly PasswordRevealFocusTracker _revealFocus;
     private List<PasswordEntry> _passwordEntries = [];
 
     public ExtractWindow(
@@ -46,6 +47,7 @@ public partial class ExtractWindow : Window
         bool encodingSupported = false)
     {
         InitializeComponent();
+        _revealFocus = new PasswordRevealFocusTracker(this, ShowPasswordCheck, PasswordInput, PasswordPlain);
         WindowAppearanceHelper.ApplyModernChrome(this);
         // BodyScrollViewer keeps OK/Cancel in the footer reachable; the window grows back to its
         // content height when moved to a larger work area (declared Width/Height are untouched).
@@ -193,8 +195,10 @@ public partial class ExtractWindow : Window
         if (PasswordPlain is null || PasswordInput is null)
             return;
         var show = ShowPasswordCheck.IsChecked == true;
-        var transferFocus = PasswordRevealFocus.ShouldTransfer(
-            show, PasswordInput.IsKeyboardFocusWithin, PasswordPlain.IsKeyboardFocusWithin);
+        var (maskedHadFocus, plainHadFocus, restoreTarget) = _revealFocus is not null
+            ? _revealFocus.Consume(PasswordInput.IsKeyboardFocusWithin, PasswordPlain.IsKeyboardFocusWithin)
+            : (PasswordInput.IsKeyboardFocusWithin, PasswordPlain.IsKeyboardFocusWithin, null);
+        var transferFocus = PasswordRevealFocus.ShouldTransfer(show, maskedHadFocus, plainHadFocus);
         _updatingPassword = true;
         if (show)
         {
@@ -216,6 +220,10 @@ public partial class ExtractWindow : Window
                 PasswordPlain.Focus();
             else
                 PasswordInput.Focus();
+        }
+        else if (restoreTarget is { } target)
+        {
+            PasswordRevealFocusTracker.RestoreFocus(target);
         }
     }
 

@@ -142,6 +142,7 @@ internal static class Program
         Run("Portable read-only fallback degrades to memory read-only and shows localized notice", PortableReadOnlyFallbackMemoryAndNotice);
         Run("Password book unreadable state, rebuild confirmation and settings summary", PasswordBookReadOnlyUiAndRebuild);
         Run("Password dialogs clear inputs on close and do not mirror hidden plaintext", PasswordDialogsClearInputsOnClose);
+        Run("Password reveal focus handles mouse click, UIA Toggle, and keyboard Space (R8-D5)", PasswordRevealFocusTransfersAcrossClickToggleAndSpaceR8D5);
         Run("Credential lifecycle static contracts (HZ_PASSWORD, protocol frame zeroing)", CredentialLifecycleStaticContracts);
         Run("Large selection --paths-file handoff validation, merge and immediate delete (SHELL-01)", LargeSelectionPathsFileHandoff);
         Run("UI-07 virtual archive folders fail fast before an inline rename", VirtualFolderRenameFailsFastAndArchiveAddressValidation);
@@ -7649,6 +7650,228 @@ internal static class Program
         finally
         {
             ResetFlowTestHooks();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            DeleteTestRoot(root);
+        }
+    }
+
+    private static void PasswordRevealFocusTransfersAcrossClickToggleAndSpaceR8D5()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var root = CreateTestRoot("r8-d5-pwd-focus");
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            var archivePath = Path.Combine(root, "sample.zip");
+            var input = Path.Combine(root, "input.txt");
+            File.WriteAllText(archivePath, "placeholder");
+            File.WriteAllText(input, "payload");
+            const string fictional = "fictional-r8d5-pass";
+
+            static void RaiseGotFocus(Window window, IInputElement? oldFocus, IInputElement newFocus)
+            {
+                var args = new System.Windows.Input.KeyboardFocusChangedEventArgs(
+                    System.Windows.Input.Keyboard.PrimaryDevice,
+                    Environment.TickCount,
+                    oldFocus,
+                    newFocus)
+                {
+                    RoutedEvent = System.Windows.Input.Keyboard.GotKeyboardFocusEvent,
+                    Source = newFocus,
+                };
+                window.RaiseEvent(args);
+            }
+
+            static void RaiseKey(UIElement target, System.Windows.Input.Key key)
+            {
+                var source = PresentationSource.FromVisual(target)
+                    ?? new System.Windows.Interop.HwndSource(0, 0, 0, 0, 0, 0, 0, "probe", IntPtr.Zero);
+                try
+                {
+                    var args = new System.Windows.Input.KeyEventArgs(
+                        System.Windows.Input.Keyboard.PrimaryDevice,
+                        source,
+                        Environment.TickCount,
+                        key)
+                    {
+                        RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent,
+                        Source = target,
+                    };
+                    target.RaiseEvent(args);
+                }
+                finally
+                {
+                    if (PresentationSource.FromVisual(target) is null && source is IDisposable d)
+                        d.Dispose();
+                }
+            }
+
+            static void RaiseMouseLeftDown(UIElement target)
+            {
+                var args = new System.Windows.Input.MouseButtonEventArgs(
+                    System.Windows.Input.Mouse.PrimaryDevice,
+                    Environment.TickCount,
+                    System.Windows.Input.MouseButton.Left)
+                {
+                    RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent,
+                    Source = target,
+                };
+                target.RaiseEvent(args);
+            }
+
+            static void VerifyTracker(
+                string label,
+                Window window,
+                CheckBox toggle,
+                PasswordBox masked,
+                TextBox plain,
+                UIElement other)
+            {
+                var field = window.GetType().GetField("_revealFocus", BindingFlags.NonPublic | BindingFlags.Instance)
+                    ?? throw new InvalidOperationException(label + ": _revealFocus field missing");
+                var tracker = (PasswordRevealFocusTracker)(field.GetValue(window)
+                    ?? throw new InvalidOperationException(label + ": _revealFocus is null"));
+
+                // 1a. Mouse click on toggle while masked editor held focus -> transfer to plaintext editor
+                RaiseGotFocus(window, other, masked);
+                RaiseMouseLeftDown(toggle);
+                RaiseGotFocus(window, masked, toggle);
+                var (m1, p1, r1) = tracker.Consume(false, false);
+                Check(PasswordRevealFocus.ShouldTransfer(true, m1, p1) && r1 is null,
+                    label + " mouse click (masked -> show) must transfer to PasswordPlain");
+
+                // 1b. Mouse click on toggle while plaintext editor held focus -> transfer to masked editor
+                RaiseGotFocus(window, toggle, plain);
+                RaiseMouseLeftDown(toggle);
+                RaiseGotFocus(window, plain, toggle);
+                var (m2, p2, r2) = tracker.Consume(false, false);
+                Check(PasswordRevealFocus.ShouldTransfer(false, m2, p2) && r2 is null,
+                    label + " mouse click (plain -> hide) must transfer to PasswordInput");
+
+                // 1c. Mouse click on toggle while another control held focus -> restore that control
+                RaiseGotFocus(window, masked, other);
+                RaiseMouseLeftDown(toggle);
+                RaiseGotFocus(window, other, toggle);
+                var (m3, p3, r3) = tracker.Consume(false, false);
+                Check(!PasswordRevealFocus.ShouldTransfer(true, m3, p3) && ReferenceEquals(r3, other),
+                    label + " mouse click (other control -> show) must restore original control");
+
+                // 2a. UIA TogglePattern when focus jumped to toggle (no Tab/Space/Pointer) from masked editor
+                RaiseGotFocus(window, other, masked);
+                RaiseGotFocus(window, masked, toggle);
+                var peer = new System.Windows.Automation.Peers.CheckBoxAutomationPeer(toggle);
+                var toggleProvider = (System.Windows.Automation.Provider.IToggleProvider)peer.GetPattern(
+                    System.Windows.Automation.Peers.PatternInterface.Toggle);
+                // Direct Consume check for UIA jump from masked
+                var (m4, p4, r4) = tracker.Consume(false, false);
+                Check(PasswordRevealFocus.ShouldTransfer(true, m4, p4) && r4 is null,
+                    label + " UIA focus jump (masked -> show) must transfer to PasswordPlain");
+
+                // 2b. Real UIA TogglePattern toggles checkbox and clears plaintext on hide
+                masked.Password = fictional;
+                toggleProvider.Toggle();
+                Equal(true, toggle.IsChecked == true, label + " UIA Toggle must check ShowPasswordCheck");
+                Equal(fictional, plain.Text, label + " UIA Toggle show must mirror password");
+                toggleProvider.Toggle();
+                Equal(false, toggle.IsChecked == true, label + " UIA Toggle must uncheck ShowPasswordCheck");
+                Equal(string.Empty, plain.Text, label + " UIA Toggle hide must clear PasswordPlain");
+                Equal(fictional, masked.Password, label + " UIA Toggle hide must keep masked password");
+
+                // 2c. UIA focus jump from another control (even shortly after an earlier Tab that landed on other)
+                RaiseKey(window, System.Windows.Input.Key.Tab);
+                RaiseGotFocus(window, masked, other);
+                RaiseGotFocus(window, other, toggle);
+                var (m5, p5, r5) = tracker.Consume(false, false);
+                Check(!PasswordRevealFocus.ShouldTransfer(true, m5, p5) && ReferenceEquals(r5, other),
+                    label + " UIA focus jump (other control) must restore original control even after earlier Tab");
+
+                // 2d. UIA Toggle without moving focus away from live masked editor
+                var (m6, p6, r6) = tracker.Consume(liveMaskedHasFocus: true, livePlainHasFocus: false);
+                Check(PasswordRevealFocus.ShouldTransfer(true, m6, p6) && r6 is null,
+                    label + " UIA Toggle with live masked focus must transfer to PasswordPlain");
+
+                // 3. Keyboard Tab to toggle + Space -> stay on checkbox
+                RaiseGotFocus(window, other, masked);
+                RaiseKey(window, System.Windows.Input.Key.Tab);
+                RaiseGotFocus(window, masked, toggle);
+                RaiseKey(toggle, System.Windows.Input.Key.Space);
+                var (m7, p7, r7) = tracker.Consume(false, false);
+                Check(!PasswordRevealFocus.ShouldTransfer(true, m7, p7) && r7 is null,
+                    label + " keyboard Space activation must keep focus on ShowPasswordCheck");
+
+                // 4. Space directly after toggle already focused -> stay on checkbox
+                RaiseKey(toggle, System.Windows.Input.Key.Space);
+                var (m8, p8, r8) = tracker.Consume(false, false);
+                Check(!PasswordRevealFocus.ShouldTransfer(false, m8, p8) && r8 is null,
+                    label + " repeated Space activation must keep focus on ShowPasswordCheck");
+
+                // 5. Cancelled pointer click does not leak pending restore target
+                RaiseGotFocus(window, toggle, other);
+                RaiseMouseLeftDown(toggle);
+                var up = new System.Windows.Input.MouseButtonEventArgs(
+                    System.Windows.Input.Mouse.PrimaryDevice,
+                    Environment.TickCount,
+                    System.Windows.Input.MouseButton.Left)
+                {
+                    RoutedEvent = UIElement.PreviewMouseLeftButtonUpEvent,
+                    Source = toggle,
+                };
+                toggle.RaiseEvent(up);
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+                var (m9, p9, r9) = tracker.Consume(false, false);
+                Check(!m9 && !p9 && r9 is null,
+                    label + " cancelled pointer click must clear pending capture state");
+            }
+
+            // Exercise PasswordEntryDialog
+            var entry = new PasswordEntryDialog(null!, "title", "name", "");
+            try
+            {
+                VerifyTracker("PasswordEntryDialog", entry, entry.ShowPasswordCheck, entry.PasswordInput, entry.PasswordPlain, entry.NameBox);
+            }
+            finally
+            {
+                entry.Close();
+            }
+
+            // Exercise ExtractWindow
+            var extract = new ExtractWindow(null, session, archivePath, null, false, "");
+            try
+            {
+                VerifyTracker("ExtractWindow", extract, extract.ShowPasswordCheck, extract.PasswordInput, extract.PasswordPlain, extract.DestinationBox);
+            }
+            finally
+            {
+                extract.Close();
+            }
+
+            // Exercise CreateArchiveWindow
+            var create = new CreateArchiveWindow(null, session, [input]);
+            try
+            {
+                VerifyTracker("CreateArchiveWindow", create, create.ShowPasswordCheck, create.PasswordInput, create.PasswordPlain, create.TargetFolderBox);
+            }
+            finally
+            {
+                create.Close();
+            }
+
+            // Static contract: all three dialogs wire PasswordRevealFocusTracker and RestoreFocus
+            var repoRoot = FindRepoRoot();
+            foreach (var fileName in new[] { "PasswordEntryDialog.xaml.cs", "CreateArchiveWindow.xaml.cs", "ExtractWindow.xaml.cs" })
+            {
+                var code = File.ReadAllText(Path.Combine(repoRoot, "src", "HelloZip", "Windows", fileName));
+                Check(code.Contains("new PasswordRevealFocusTracker(this, ShowPasswordCheck, PasswordInput, PasswordPlain)", StringComparison.Ordinal),
+                    fileName + " must wire PasswordRevealFocusTracker");
+                Check(code.Contains("_revealFocus.Consume(", StringComparison.Ordinal) &&
+                      code.Contains("PasswordRevealFocusTracker.RestoreFocus(", StringComparison.Ordinal),
+                    fileName + " must consume captured focus and restore non-editor targets");
+            }
+        }
+        finally
+        {
             SynchronizationContext.SetSynchronizationContext(previousContext);
             DeleteTestRoot(root);
         }
