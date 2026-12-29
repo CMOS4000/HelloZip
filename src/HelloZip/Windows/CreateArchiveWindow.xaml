@@ -52,10 +52,14 @@
                                 <Setter TargetName="Bd" Property="Background" Value="#DCDCDC" />
                                 <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
                             </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsKeyboardFocused" Value="True" />
+                                    <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
+                                </MultiTrigger.Conditions>
                                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentSoftBrush}" />
                                 <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
-                            </Trigger>
+                            </MultiTrigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource HelloZipInputBackgroundDisabled}" />
                                 <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderDisabled}" />
@@ -136,10 +140,14 @@
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleFillTertiaryBrush}" />
                             </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsKeyboardFocused" Value="True" />
+                                    <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
+                                </MultiTrigger.Conditions>
                                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentSoftBrush}" />
                                 <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
-                            </Trigger>
+                            </MultiTrigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Bd" Property="Opacity" Value="0.35" />
                             </Trigger>
@@ -423,8 +431,11 @@
                                                  Grid.Column="0"
                                                  Style="{StaticResource FlatTextBoxStyle}"
                                                  AutomationProperties.LabeledBy="{Binding ElementName=PasswordLabel}"
+                                                 MinHeight="0"
+                                                 Padding="10,5,2,5"
                                                  BorderThickness="0"
                                                  Background="Transparent"
+                                                 svc:InputAssist.CornerRadius="3,0,0,3"
                                                  MaxLength="4096"
                                                  Visibility="Collapsed"
                                                  TextChanged="PasswordPlain_TextChanged" />
@@ -446,25 +457,25 @@
 
                     <!-- WrapPanel keeps all four checkboxes fully readable in English, including
                          the longer permanent-deletion label and larger UI font sizes. -->
-                    <WrapPanel Margin="0,12,0,0">
+                    <WrapPanel Margin="0,14,0,0" HorizontalAlignment="Center">
                         <CheckBox x:Name="CompressEachCheck"
-                                  Margin="0,0,20,4"
+                                  Margin="10,2,10,2"
                                   VerticalAlignment="Center"
                                   Content="{DynamicResource Loc.Create.CompressEach}"
                                   ToolTip="{DynamicResource Loc.Create.CompressEachTooltip}"
                                   Checked="CompressEachCheck_Changed" Unchecked="CompressEachCheck_Changed" />
                         <CheckBox x:Name="DeleteAfterCheck"
-                                  Margin="0,0,20,4"
+                                  Margin="10,2,10,2"
                                   VerticalAlignment="Center"
                                   Content="{DynamicResource Loc.Create.DeleteAfter}"
                                   Checked="DeleteAfterCheck_Changed" Unchecked="DeleteAfterCheck_Changed" />
                         <CheckBox x:Name="ShowPasswordCheck"
-                                  Margin="0,0,20,4"
+                                  Margin="10,2,10,2"
                                   VerticalAlignment="Center"
                                   Content="{DynamicResource Loc.Common.ShowPassword}"
                                   Checked="ShowPassword_Changed" Unchecked="ShowPassword_Changed" />
                         <CheckBox x:Name="EncryptHeadersCheck"
-                                  Margin="0,0,20,4"
+                                  Margin="10,2,10,2"
                                   VerticalAlignment="Center"
                                   Content="{DynamicResource Loc.Create.EncryptHeaders}" />
                     </WrapPanel>

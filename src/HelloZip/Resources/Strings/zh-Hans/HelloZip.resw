@@ -368,8 +368,19 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Portable.FallbackTempMessage" xml:space="preserve"><value>当前便携程序目录不可写，已自动改用临时配置保存设置：&#10;{0}&#10;应用可继续正常使用；如需便携保存，请将程序移动到可写目录。&#10;原始便携目录未被写入（原因：{1}）。</value></data>
   <data name="Portable.FallbackReadOnlyMessage" xml:space="preserve"><value>当前便携程序目录不可写，且无法创建临时配置，已以只读模式启动：设置修改不会被保存，应用其余功能仍可正常使用。&#10;原始便携目录未被写入（原因：{0}）。</value></data>
   <data name="Settings.DefaultAssocTitle" xml:space="preserve"><value>默认文件关联</value></data>
-  <data name="Settings.DefaultAssocDesc" xml:space="preserve"><value>在系统设置中关联 .7z、.zip 等压缩格式。</value></data>
+  <data name="Settings.DefaultAssocDesc" xml:space="preserve"><value>选择由 HelloZip 默认打开的压缩格式；勾选后立即生效。</value></data>
   <data name="Settings.OpenSystemSettings" xml:space="preserve"><value>打开系统设置</value></data>
+  <data name="Settings.AssocAllButton" xml:space="preserve"><value>一键关联</value></data>
+  <data name="Settings.AssocClearAllButton" xml:space="preserve"><value>取消全部</value></data>
+  <data name="Settings.AssocSummaryFmt" xml:space="preserve"><value>已关联 {0} / {1} 种格式</value></data>
+  <data name="Settings.AssocAllDoneFmt" xml:space="preserve"><value>已关联全部 {0} 种支持格式。</value></data>
+  <data name="Settings.AssocClearDone" xml:space="preserve"><value>已取消 HelloZip 的默认文件关联。</value></data>
+  <data name="Settings.AssocProtectedFmt" xml:space="preserve"><value>已关联 {0} / {1} 种格式；以下格式已被 Windows 默认应用锁定，请在“打开系统设置”中确认：{2}</value></data>
+  <data name="Settings.AssocProtectedSingleFmt" xml:space="preserve"><value>.{0} 已被 Windows 默认应用锁定，请在“打开系统设置”中确认。</value></data>
+  <data name="Settings.AssocProtectedTooltip" xml:space="preserve"><value>已被 Windows 默认应用锁定，请在“打开系统设置”中确认</value></data>
+  <data name="Settings.AssocFailedFmt" xml:space="preserve"><value>更新文件关联失败：{0}</value></data>
+  <data name="Settings.AssocExeMissing" xml:space="preserve"><value>无法定位 HelloZip.exe 路径。</value></data>
+  <data name="Settings.AssocNote" xml:space="preserve"><value>提示：.zip、.cab 等若已被 Windows 默认应用锁定，点击“打开系统设置”即可一键切换。</value></data>
   <data name="Settings.OpenWinSettingsFailed" xml:space="preserve"><value>无法打开 Windows 设置：{0}</value></data>
   <data name="Settings.ExplorerMenuTitle" xml:space="preserve"><value>资源管理器右键菜单</value></data>
   <data name="Settings.ExpOpen" xml:space="preserve"><value>打开压缩包</value></data>

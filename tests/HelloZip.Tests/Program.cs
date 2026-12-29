@@ -123,6 +123,7 @@ internal static class Program
         Run("UI-01 rejected mutation passwords are never cached", MutationPasswordFailuresAreNotCached);
         Run("Settings window rolls back and reports repeated save failures", SettingsWindowSaveFailuresRollbackAndReport);
         Run("Settings window exposes seven pages in order", SettingsWindowSevenPagesContract);
+        Run("Default file association catalog matches ArchiveTypes and Registry.wxi", FileAssociationCatalogAndRegistryContract);
         Run("Settings removable-only option follows the work folder mode", SettingsWorkRemovableCheckFollowsWorkFolderMode);
         Run("zh-Hans UI terminology follows the unified glossary", TerminologyForbiddenWordsGuard);
         Run("Main window settings persistence failures are reported", MainWindowSettingsSaveFailuresAreReported);
@@ -6095,6 +6096,40 @@ internal static class Program
             "MenuItem style must react to keyboard focus, not only mouse highlight");
         Check(StyleBlock("ComboBoxItem").Contains("IsKeyboardFocused", StringComparison.Ordinal),
             "ComboBoxItem style must react to keyboard focus");
+        // ContextMenu MinWidth must be a style setter (never hardcoded inside the ControlTemplate
+        // Border), otherwise callers overriding MinWidth/MaxWidth get right-edge clipping.
+        var contextMenuStyle = StyleBlock("ContextMenu");
+        var contextMenuTemplate = contextMenuStyle.IndexOf("<ControlTemplate", StringComparison.Ordinal);
+        Check(contextMenuTemplate > 0 &&
+              contextMenuStyle[..contextMenuTemplate].Contains("Property=\"MinWidth\"", StringComparison.Ordinal) &&
+              !contextMenuStyle[contextMenuTemplate..].Contains("MinWidth=", StringComparison.Ordinal),
+            "ContextMenu MinWidth must live on the Style, never hardcoded inside the template Border");
+        Check(contextMenuStyle.Contains("Margin=\"14,10,14,18\"", StringComparison.Ordinal),
+            "ContextMenu inner Border reserves unclipped space for PopupShadowEffect");
+        Check(contextMenuStyle.Contains("Property=\"HorizontalOffset\" Value=\"-14\"", StringComparison.Ordinal) &&
+              contextMenuStyle.Contains("Property=\"VerticalOffset\" Value=\"-10\"", StringComparison.Ordinal),
+            "ContextMenu style offsets compensate for its inner shadow margin");
+        // Direct Popup children (ComboBox Popup / MenuItem PART_Popup) automatically compensate for
+        // their Border.Margin in WPF; never double-subtract the shadow margin on those Popups.
+        Check(theme.Contains("x:Name=\"Popup\"\r\n                               Placement=\"Bottom\"\r\n                               HorizontalOffset=\"0\"\r\n                               VerticalOffset=\"3\"", StringComparison.Ordinal) ||
+              theme.Contains("x:Name=\"Popup\"\n                               Placement=\"Bottom\"\n                               HorizontalOffset=\"0\"\n                               VerticalOffset=\"3\"", StringComparison.Ordinal),
+            "ComboBox popup uses HorizontalOffset=0, VerticalOffset=3 because WPF Popup already compensates for Border.Margin");
+        Check(theme.Contains("<Border Margin=\"14,10,14,18\"", StringComparison.Ordinal),
+            "ComboBox popup reserves unclipped shadow margin");
+        Check(theme.Contains("x:Name=\"PART_Popup\"\r\n                               AllowsTransparency=\"True\"\r\n                               Focusable=\"False\"\r\n                               Placement=\"Right\"\r\n                               HorizontalOffset=\"2\"\r\n                               VerticalOffset=\"-5\"", StringComparison.Ordinal) ||
+              theme.Contains("x:Name=\"PART_Popup\"\n                               AllowsTransparency=\"True\"\n                               Focusable=\"False\"\n                               Placement=\"Right\"\n                               HorizontalOffset=\"2\"\n                               VerticalOffset=\"-5\"", StringComparison.Ordinal),
+            "MenuItem submenu popup does not double-subtract shadow margin");
+        var createDropdownCode = Read("src", "HelloZip", "Windows", "CreateArchiveWindow.xaml.cs");
+        Check(createDropdownCode.Contains("menu.HorizontalOffset = -14;", StringComparison.Ordinal) &&
+              createDropdownCode.Contains("menu.VerticalOffset = -7;", StringComparison.Ordinal) &&
+              createDropdownCode.Contains("var outerWidth = PasswordComboBorder.ActualWidth + 28;", StringComparison.Ordinal),
+            "CreateArchiveWindow password dropdown matches ContextMenu margin/offset and avoids right-edge clipping");
+        var extractDropdownCode = Read("src", "HelloZip", "Windows", "ExtractWindow.xaml.cs");
+        Check(extractDropdownCode.Contains("menu.PlacementTarget = PasswordInputContainer;", StringComparison.Ordinal) &&
+              extractDropdownCode.Contains("menu.HorizontalOffset = -14;", StringComparison.Ordinal) &&
+              extractDropdownCode.Contains("menu.VerticalOffset = -7;", StringComparison.Ordinal) &&
+              extractDropdownCode.Contains("var outerWidth = PasswordInputContainer.ActualWidth + 28;", StringComparison.Ordinal),
+            "ExtractWindow password dropdown anchors to PasswordInputContainer and aligns consistently");
 
         var main = Read("src", "HelloZip", "MainWindow.xaml");
         var more = System.Text.RegularExpressions.Regex.Match(
@@ -6638,12 +6673,12 @@ internal static class Program
         Check(ctorStart >= 0, "MainWindow constructor must exist");
         var ctorInit = mainCode.IndexOf("InitializeComponent();", ctorStart, StringComparison.Ordinal);
         var ctorConstrain = mainCode.IndexOf(
-            "WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);", ctorInit, StringComparison.Ordinal);
+            "WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true, enforceMaxLimits: false);", ctorInit, StringComparison.Ordinal);
         var ctorSession = ctorInit >= 0
             ? mainCode.IndexOf("_session = session;", ctorInit, StringComparison.Ordinal)
             : -1;
         Check(ctorInit > ctorStart && ctorConstrain > ctorInit && ctorSession > ctorConstrain,
-            "MainWindow must call ConstrainToWorkArea(capHeight: true) after InitializeComponent and before session field setup");
+            "MainWindow must call ConstrainToWorkArea(capHeight: true, enforceMaxLimits: false) after InitializeComponent and before session field setup so Windows Snap is not blocked");
 
         const double margin = WindowAppearanceHelper.DialogWorkAreaMargin;
         Check(Math.Abs(margin - 16.0) < 0.001, "work-area safety margin stays 16 DIP");
@@ -6884,7 +6919,75 @@ internal static class Program
             "ApplyDialogOwner checks owner visibility and minimized state");
         Check(helper.Contains("window.Left = clampedLeft;", StringComparison.Ordinal) &&
               helper.Contains("window.Top = clampedTop;", StringComparison.Ordinal),
-            "ApplyWorkAreaConstraint clamps Left/Top as well as Min/Max limits");
+            "ApplyWorkAreaConstraint clamps Left/Top on initial open / display-settings change");
+        Check(helper.Contains("ApplyWorkAreaConstraint(window, state, clampPosition: false);", StringComparison.Ordinal),
+            "LocationChanged/DpiChanged recomputation must not clamp Left/Top so dragging and Windows Snap never bounce back");
+        Check(helper.Contains("clampPosition: state.EnforceMaxLimits", StringComparison.Ordinal) &&
+              helper.Contains("if (state.EnforceMaxLimits)", StringComparison.Ordinal) &&
+              helper.Contains("ShouldEnforceMaxWorkAreaLimits(", StringComparison.Ordinal) &&
+              helper.Contains("FitInitialBoundsToWorkArea(", StringComparison.Ordinal),
+            "resizable windows keep MaxWidth/MaxHeight uncapped, fit initially inside rcWork, and do not clamp position on drag/snap");
+        // Every resizable window with manual sizing must leave MaxWidth/MaxHeight uncapped so
+        // maximize (including left/top taskbars) and Windows Snap behave identically to MainWindow.
+        Check(!WindowAppearanceHelper.ShouldEnforceMaxWorkAreaLimits(ResizeMode.CanResize, SizeToContent.Manual, true),
+            "CanResize + Manual windows never enforce MaxWidth/MaxHeight work-area caps");
+        Check(!WindowAppearanceHelper.ShouldEnforceMaxWorkAreaLimits(ResizeMode.CanResizeWithGrip, SizeToContent.Manual, true),
+            "CanResizeWithGrip + Manual windows never enforce MaxWidth/MaxHeight work-area caps");
+        Check(!WindowAppearanceHelper.ShouldEnforceMaxWorkAreaLimits(ResizeMode.NoResize, SizeToContent.Height, false),
+            "explicit enforceMaxLimits=false disables MaxWidth/MaxHeight caps");
+        Check(WindowAppearanceHelper.ShouldEnforceMaxWorkAreaLimits(ResizeMode.NoResize, SizeToContent.Height, true),
+            "NoResize + SizeToContent=Height dialogs keep MaxWidth/MaxHeight caps so footers never clip");
+        Check(WindowAppearanceHelper.ShouldEnforceMaxWorkAreaLimits(ResizeMode.CanMinimize, SizeToContent.Manual, true),
+            "CanMinimize dialogs keep MaxWidth/MaxHeight caps");
+        // Verify pure one-shot initial fit logic including left-edge taskbar work areas.
+        var leftTaskbarWork = new Rect(60, 0, 1860, 1080);
+        Check(WindowAppearanceHelper.ComputeInitialWindowFit(new Rect(400, 150, 860, 660), leftTaskbarWork) is null,
+            "normal SettingsWindow bounds inside left-taskbar work area are left untouched");
+        var underLeftTaskbar = WindowAppearanceHelper.ComputeInitialWindowFit(
+            new Rect(0, 100, 860, 660), leftTaskbarWork);
+        Check(underLeftTaskbar is { } shifted && shifted.Left >= leftTaskbarWork.Left + margin - 0.001,
+            "initial window positioned behind a left taskbar is nudged clear of the taskbar");
+        var smallLaptopWork = new Rect(0, 0, 1366 / 1.5, (768 - 40) / 1.5);
+        var fittedSettings = WindowAppearanceHelper.ComputeInitialWindowFit(
+            new Rect(10, 10, 860, 660), smallLaptopWork);
+        Check(fittedSettings is { } fs && fs.Height <= smallLaptopWork.Height - 2 * margin + 0.001 &&
+              fs.Width <= smallLaptopWork.Width - 2 * margin + 0.001,
+            "initial SettingsWindow 860x660 shrinks to fit a 1366x768@150% work area without capping MaxHeight");
+        var fittedCreate = WindowAppearanceHelper.ComputeInitialWindowFit(
+            new Rect(10, 10, 980, 590), smallLaptopWork);
+        Check(fittedCreate is { } fc && fc.Width <= smallLaptopWork.Width - 2 * margin + 0.001 &&
+              fc.Height <= smallLaptopWork.Height - 2 * margin + 0.001,
+            "initial CreateArchiveWindow 980x590 shrinks to fit a 1366x768@150% work area without capping MaxWidth/MaxHeight");
+        // Verify all 4 resizable secondary windows actually resolve to uncapped MaxWidth/MaxHeight.
+        EnsureWpfApplication();
+        using (var probeSession = new AppSession(new InMemoryRegistryBackend()))
+        {
+            foreach (var resizable in new Window[]
+                     {
+                         new SettingsWindow(null!, probeSession),
+                         new CreateArchiveWindow(null!, probeSession, [Path.Combine(Path.GetTempPath(), "probe.txt")]),
+                         new HashWindow(null!),
+                         new PasswordBookWindow(null!, probeSession),
+                     })
+            {
+                try
+                {
+                    Check(resizable.ResizeMode == ResizeMode.CanResize &&
+                          resizable.SizeToContent == SizeToContent.Manual,
+                        resizable.GetType().Name + " is resizable with manual sizing");
+                    Check(!WindowAppearanceHelper.ShouldEnforceMaxWorkAreaLimits(
+                            resizable.ResizeMode, resizable.SizeToContent, true),
+                        resizable.GetType().Name + " must not enforce MaxWidth/MaxHeight work-area caps");
+                    Check(double.IsPositiveInfinity(resizable.MaxWidth) &&
+                          double.IsPositiveInfinity(resizable.MaxHeight),
+                        resizable.GetType().Name + " keeps MaxWidth/MaxHeight uncapped");
+                }
+                finally
+                {
+                    resizable.Close();
+                }
+            }
+        }
         Check(helper.Contains("DispatcherTimer", StringComparison.Ordinal) &&
               helper.Contains("WorkAreaRecomputeThrottleMs", StringComparison.Ordinal),
             "LocationChanged/DpiChanged recomputation is debounced/throttled");
@@ -7854,13 +7957,14 @@ internal static class Program
                 Check(PasswordRevealFocus.ShouldTransfer(false, m2, p2) && r2 is null,
                     label + " mouse click (plain -> hide) must transfer to PasswordInput");
 
-                // 1c. Mouse click on toggle while another control held focus -> restore that control
+                // 1c. Mouse click on toggle while another control held focus -> do NOT transfer to
+                // the password editor and do NOT force focus back onto the unrelated control.
                 RaiseGotFocus(window, masked, other);
                 RaiseMouseLeftDown(toggle);
                 RaiseGotFocus(window, other, toggle);
                 var (m3, p3, r3) = tracker.Consume(false, false);
-                Check(!PasswordRevealFocus.ShouldTransfer(true, m3, p3) && ReferenceEquals(r3, other),
-                    label + " mouse click (other control -> show) must restore original control");
+                Check(!PasswordRevealFocus.ShouldTransfer(true, m3, p3) && r3 is null,
+                    label + " mouse click (other control -> show) must let focus leave naturally without restoring the unrelated control");
 
                 // 2a. UIA TogglePattern when focus jumped to toggle (no Tab/Space/Pointer) from masked editor
                 RaiseGotFocus(window, other, masked);
@@ -7884,12 +7988,13 @@ internal static class Program
                 Equal(fictional, masked.Password, label + " UIA Toggle hide must keep masked password");
 
                 // 2c. UIA focus jump from another control (even shortly after an earlier Tab that landed on other)
+                // must NOT steal focus to the password editor or yank focus back onto the unrelated control.
                 RaiseKey(window, System.Windows.Input.Key.Tab);
                 RaiseGotFocus(window, masked, other);
                 RaiseGotFocus(window, other, toggle);
                 var (m5, p5, r5) = tracker.Consume(false, false);
-                Check(!PasswordRevealFocus.ShouldTransfer(true, m5, p5) && ReferenceEquals(r5, other),
-                    label + " UIA focus jump (other control) must restore original control even after earlier Tab");
+                Check(!PasswordRevealFocus.ShouldTransfer(true, m5, p5) && r5 is null,
+                    label + " UIA focus jump (other control) must not force focus back onto the unrelated control");
 
                 // 2d. UIA Toggle without moving focus away from live masked editor
                 var (m6, p6, r6) = tracker.Consume(liveMaskedHasFocus: true, livePlainHasFocus: false);
@@ -7924,6 +8029,7 @@ internal static class Program
                 };
                 toggle.RaiseEvent(up);
                 Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+                Check(toggle.Focusable, label + " toggle Focusable must be restored after pointer click");
                 var (m9, p9, r9) = tracker.Consume(false, false);
                 Check(!m9 && !p9 && r9 is null,
                     label + " cancelled pointer click must clear pending capture state");
@@ -9422,9 +9528,18 @@ internal static class Program
                     control.ApplyTemplate();
                     template = control.Template;
                 }
-                return template is not null && template.Triggers.OfType<Trigger>().Any(trigger =>
-                    trigger.Property == UIElement.IsKeyboardFocusedProperty ||
-                    trigger.Property == UIElement.IsKeyboardFocusWithinProperty);
+                return template is not null &&
+                       (template.Triggers.OfType<Trigger>().Any(trigger =>
+                            trigger.Property == UIElement.IsKeyboardFocusedProperty ||
+                            trigger.Property == UIElement.IsKeyboardFocusWithinProperty) ||
+                        template.Triggers.OfType<MultiTrigger>().Any(multi =>
+                            multi.Conditions.Any(c =>
+                                (c.Property == UIElement.IsKeyboardFocusedProperty ||
+                                 c.Property == UIElement.IsKeyboardFocusWithinProperty) &&
+                                Equals(c.Value, true)) &&
+                            multi.Conditions.Any(c =>
+                                c.Property == InputAssist.IsKeyboardFocusVisibleProperty &&
+                                Equals(c.Value, true))));
             }
 
             static bool StyleHasFocusTrigger(Style? style)
@@ -9763,9 +9878,23 @@ internal static class Program
                        property == Border.BorderThicknessProperty ||
                        property == FrameworkElement.LayoutTransformProperty;
 
-                static void AssertFocusTriggerDoesNotShiftLayout(Trigger trigger, string label)
+                static TriggerBase RequireFocusVisibleTrigger(ControlTemplate template, string label)
                 {
-                    var setters = trigger.Setters.OfType<Setter>().ToList();
+                    var multi = template.Triggers.OfType<MultiTrigger>().FirstOrDefault(candidate =>
+                        candidate.Conditions.Any(c => c.Property == UIElement.IsKeyboardFocusedProperty && Equals(c.Value, true)) &&
+                        candidate.Conditions.Any(c => c.Property == InputAssist.IsKeyboardFocusVisibleProperty && Equals(c.Value, true)));
+                    Check(multi is not null, label + ": missing keyboard-only focus-visible MultiTrigger");
+                    return multi!;
+                }
+
+                static void AssertFocusTriggerDoesNotShiftLayout(TriggerBase trigger, string label)
+                {
+                    var setters = (trigger switch
+                    {
+                        Trigger t => t.Setters,
+                        MultiTrigger mt => mt.Setters,
+                        _ => null,
+                    })?.OfType<Setter>().ToList() ?? [];
                     Check(setters.Count > 0, label + ": keyboard focus trigger must set a visible visual property");
                     foreach (var setter in setters)
                     {
@@ -9784,7 +9913,7 @@ internal static class Program
                 slider.ApplyTemplate();
                 var sliderTemplate = slider.Template;
                 Check(sliderTemplate is not null, "slider template must be applied");
-                var sliderFocus = RequireTrigger(sliderTemplate!, UIElement.IsKeyboardFocusedProperty, "slider");
+                var sliderFocus = (MultiTrigger)RequireFocusVisibleTrigger(sliderTemplate!, "slider");
                 AssertFocusTriggerDoesNotShiftLayout(sliderFocus, "slider");
                 var sliderFocusSetter = sliderFocus.Setters.OfType<Setter>().FirstOrDefault(setter =>
                     setter.Property == Border.BorderBrushProperty &&
@@ -9830,7 +9959,7 @@ internal static class Program
                 Check(navTemplate is not null, "settings nav item template must be applied");
                 var navSelected = RequireTrigger(navTemplate!, ListBoxItem.IsSelectedProperty, "settings nav item selected");
                 var navHover = RequireTrigger(navTemplate!, UIElement.IsMouseOverProperty, "settings nav item hover");
-                var navFocus = RequireTrigger(navTemplate!, UIElement.IsKeyboardFocusedProperty, "settings nav item focus");
+                var navFocus = (MultiTrigger)RequireFocusVisibleTrigger(navTemplate!, "settings nav item focus");
                 var navDisabled = RequireTrigger(navTemplate!, UIElement.IsEnabledProperty, "settings nav item disabled");
                 AssertFocusTriggerDoesNotShiftLayout(navFocus, "settings nav item");
                 var navSelectedBackground = navSelected.Setters.OfType<Setter>().FirstOrDefault(setter =>
@@ -9870,9 +9999,15 @@ internal static class Program
                 Check(navDisabledSetters.Any(setter => setter.Property == UIElement.OpacityProperty &&
                                                       setter.Value is double navOpacity && navOpacity < 1.0),
                     "settings nav disabled state must be visibly distinct via reduced opacity");
-                foreach (var trigger in new[] { navSelected, navHover, navFocus, navDisabled })
+                foreach (var trigger in new TriggerBase[] { navSelected, navHover, navFocus, navDisabled })
                 {
-                    foreach (var setter in trigger.Setters.OfType<Setter>())
+                    var triggerSetters = trigger switch
+                    {
+                        Trigger t => t.Setters,
+                        MultiTrigger mt => mt.Setters,
+                        _ => null,
+                    };
+                    foreach (var setter in triggerSetters!.OfType<Setter>())
                     {
                         Check(!IsLayoutProperty(setter.Property),
                             "settings nav state trigger must not change layout metric " + setter.Property.Name);
@@ -10827,6 +10962,92 @@ internal static class Program
         finally
         {
             DeleteTestRoot(root);
+        }
+    }
+
+    private static void FileAssociationCatalogAndRegistryContract()
+    {
+        // Exact 1:1 count and extension match against ArchiveTypes.
+        Equal(ArchiveTypes.ExtensionCount, FileAssociationCatalog.Entries.Count,
+            "FileAssociationCatalog entry count must match ArchiveTypes.ExtensionCount");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in FileAssociationCatalog.Entries)
+        {
+            Check(seen.Add(entry.Extension), "duplicate extension in catalog: " + entry.Extension);
+            Check(ArchiveTypes.IsArchiveExtension(entry.Extension),
+                "catalog extension must exist in ArchiveTypes: " + entry.Extension);
+            Check(FileAssociationCatalog.IsHelloZipProgId(entry.ProgId),
+                "catalog ProgID must use HelloZip.Archive namespace: " + entry.ProgId);
+        }
+
+        // Exact 1:1 extension -> ProgID match against installer/Registry.wxi.
+        var wxi = Read("installer", "Registry.wxi");
+        var wxiMatches = System.Text.RegularExpressions.Regex.Matches(
+            wxi,
+            @"Capabilities\\FileAssociations""\s+Name=""\.([^""]+)""\s+Value=""([^""]+)""");
+        Equal(FileAssociationCatalog.Entries.Count, wxiMatches.Count,
+            "installer/Registry.wxi FileAssociations count must match FileAssociationCatalog");
+        foreach (System.Text.RegularExpressions.Match m in wxiMatches)
+        {
+            var ext = m.Groups[1].Value;
+            var progId = m.Groups[2].Value;
+            var entry = FileAssociationCatalog.FindByExtension(ext);
+            Check(entry is not null, "Registry.wxi extension missing from catalog: ." + ext);
+            Equal(progId, entry!.ProgId, "ProgID mismatch for ." + ext);
+        }
+
+        // Normalization & ProgID guard helpers.
+        var normalized = FileAssociationCatalog.NormalizeExtensions([".7Z", "7z", "ZIP", "exe", "../evil", "", "  .Tar "]);
+        Equal(3, normalized.Count, "NormalizeExtensions deduplicates and filters unknown extensions");
+        Equal("7z", normalized[0], "normalized lowercase without dot");
+        Equal("zip", normalized[1], "normalized zip");
+        Equal("tar", normalized[2], "normalized trimmed tar");
+        Check(FileAssociationCatalog.IsHelloZipProgId("HelloZip.Archive"), "base ProgID recognized");
+        Check(FileAssociationCatalog.IsHelloZipProgId("HelloZip.Archive.zip"), "typed ProgID recognized");
+        Check(!FileAssociationCatalog.IsHelloZipProgId("HelloZip.ArchiveEvil"), "prefix lookalike rejected");
+        Check(!FileAssociationCatalog.IsHelloZipProgId("CompressedFolder"), "foreign ProgID rejected");
+        Check(!FileAssociationCatalog.IsHelloZipProgId(null), "null ProgID rejected");
+
+        // Pure status evaluation rules (read-only UserChoice precedence).
+        var ucOurs = FileAssociationCatalog.EvaluateStatus("HelloZip.Archive.7z", "CompressedFolder", "CompressedFolder");
+        Check(ucOurs.IsAssociated && !ucOurs.IsOverriddenByUserChoice, "our UserChoice counts as associated");
+        var ucOther = FileAssociationCatalog.EvaluateStatus("CompressedFolder", "HelloZip.Archive.zip", "HelloZip.Archive.zip");
+        Check(!ucOther.IsAssociated && ucOther.IsOverriddenByUserChoice, "foreign UserChoice overrides HKCU and reports protected");
+        var hkcuOurs = FileAssociationCatalog.EvaluateStatus(null, "HelloZip.Archive.rar", "WinRAR");
+        Check(hkcuOurs.IsAssociated && !hkcuOurs.IsOverriddenByUserChoice, "HKCU default counts when no UserChoice exists");
+        var hkcuOther = FileAssociationCatalog.EvaluateStatus(null, "WinRAR", "HelloZip.Archive.rar");
+        Check(!hkcuOther.IsAssociated && !hkcuOther.IsOverriddenByUserChoice, "HKCU foreign default overrides HKCR");
+        var hkcrOurs = FileAssociationCatalog.EvaluateStatus(null, null, "HelloZip.Archive.tar");
+        Check(hkcrOurs.IsAssociated && !hkcrOurs.IsOverriddenByUserChoice, "HKCR fallback counts when HKCU/UserChoice absent");
+        var empty = FileAssociationCatalog.EvaluateStatus(null, null, null);
+        Check(!empty.IsAssociated && !empty.IsOverriddenByUserChoice, "empty state is unassociated");
+
+        // SettingsWindow UI wiring contract (direct HKCU toggle, no extra confirm button, never writes real registry in portable/test mode).
+        var settingsXaml = Read("src", "HelloZip", "Windows", "SettingsWindow.xaml");
+        Check(settingsXaml.Contains("x:Name=\"AssociateAllButton\"", StringComparison.Ordinal) &&
+              settingsXaml.Contains("x:Name=\"ClearAssociationsButton\"", StringComparison.Ordinal) &&
+              settingsXaml.Contains("x:Name=\"FileAssociationGrid\"", StringComparison.Ordinal) &&
+              settingsXaml.Contains("x:Name=\"OpenDefaultAppsButton\"", StringComparison.Ordinal),
+            "SettingsWindow DefaultAssociationCard must expose one-click associate, clear-all, checkbox grid and Open Settings");
+        var settingsCode = Read("src", "HelloZip", "Windows", "SettingsWindow.xaml.cs");
+        Check(settingsCode.Contains("FileAssociationService.RegisterAll()", StringComparison.Ordinal) &&
+              settingsCode.Contains("FileAssociationService.UnregisterAll()", StringComparison.Ordinal) &&
+              settingsCode.Contains("FileAssociationService.SetAssociated(", StringComparison.Ordinal),
+            "SettingsWindow wires one-click, clear-all and immediate per-checkbox association calls");
+        // Verify portable/in-memory SettingsWindow keeps DefaultAssociationCard collapsed and never populates checkboxes.
+        EnsureWpfApplication();
+        using var testSession = new AppSession(new InMemoryRegistryBackend());
+        var settings = new SettingsWindow(null, testSession);
+        try
+        {
+            Equal(Visibility.Collapsed, settings.DefaultAssociationCard.Visibility,
+                "portable/test SettingsWindow hides DefaultAssociationCard and never touches the real registry");
+            Equal(0, settings.FileAssociationGrid.Children.Count,
+                "portable/test SettingsWindow does not query or populate registry checkboxes");
+        }
+        finally
+        {
+            settings.Close();
         }
     }
 }

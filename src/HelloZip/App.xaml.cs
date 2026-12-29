@@ -33,6 +33,9 @@ public partial class Program : Application, IDisposable
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        // Only show bold focus frames during keyboard navigation (Tab/Arrows), never after mouse
+        // or touch clicks on buttons, checkboxes, radio buttons, nav items, combos, or list rows.
+        InputAssist.InstallKeyboardFocusVisibility();
         // Prevent WPF ComboBox hover-highlight from cascading RequestBringIntoView
         // all the way to the bottom of a scrollable dropdown (e.g. font picker).
         EventManager.RegisterClassHandler(

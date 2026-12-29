@@ -79,7 +79,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="PasswordLabel" Grid.Column="0" Text="{DynamicResource Loc.Extract.PasswordLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
-                <Grid Grid.Column="1">
+                <Grid x:Name="PasswordInputContainer" Grid.Column="1">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />

@@ -10,6 +10,7 @@ using System.Windows.Threading;
 using HelloZip.Services;
 using HelloZip.Core.Settings;
 using HelloZip.Core.Storage;
+using HelloZip.Core.Utilities;
 using Microsoft.Win32;
 
 namespace HelloZip.Windows;
@@ -80,6 +81,8 @@ public partial class SettingsWindow : Window
     private bool _smartGroup;
     private bool _initializing = true;
     private readonly List<CheckBox> _menuBoxes = [];
+    private readonly List<(string Extension, CheckBox Box)> _assocBoxes = [];
+    private bool _updatingAssociations;
     private readonly MutableChoice[] _languageChoices;
     private readonly MutableChoice[] _zoneIdChoices;
     private readonly CancellationTokenSource _diagnosticsCts = new();
@@ -109,6 +112,16 @@ public partial class SettingsWindow : Window
             PortableIntegrationInfo.Visibility = Visibility.Visible;
             DefaultAssociationCard.Visibility = Visibility.Collapsed;
             ExplorerMenuCard.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            BuildFileAssociationCheckboxes();
+            RefreshFileAssociationStates();
+            Activated += (_, _) =>
+            {
+                if (!_closed)
+                    RefreshFileAssociationStates();
+            };
         }
 
         foreach (var item in SimplifiedMenuItems)
@@ -233,6 +246,9 @@ public partial class SettingsWindow : Window
                 assemblyVersion?.Major ?? 0,
                 assemblyVersion?.Minor ?? 0,
                 assemblyVersion?.Build ?? 0);
+
+            if (_assocBoxes.Count > 0)
+                RefreshFileAssociationStates();
         }
         finally
         {
@@ -395,15 +411,182 @@ public partial class SettingsWindow : Window
 
     private void PathBox_LostFocus(object sender, RoutedEventArgs e) => FlushDebouncedCommit();
 
+    private void BuildFileAssociationCheckboxes()
+    {
+        FileAssociationGrid.Children.Clear();
+        _assocBoxes.Clear();
+        foreach (var entry in FileAssociationCatalog.Entries)
+        {
+            var label = "." + entry.Extension;
+            var box = new CheckBox
+            {
+                Content = label,
+                Tag = entry.Extension,
+                MinWidth = 86,
+                Margin = new Thickness(0, 2, 10, 2),
+                ToolTip = entry.Description,
+                Style = (Style)FindResource("SettingsCheckBoxStyle"),
+            };
+            AutomationProperties.SetName(box, label);
+            box.Checked += AssociationCheck_Changed;
+            box.Unchecked += AssociationCheck_Changed;
+            _assocBoxes.Add((entry.Extension, box));
+            FileAssociationGrid.Children.Add(box);
+        }
+    }
+
+    private void RefreshFileAssociationStates()
+    {
+        if (_assocBoxes.Count == 0 || _updatingAssociations)
+            return;
+        _updatingAssociations = true;
+        try
+        {
+            var statuses = FileAssociationService.QueryAllStatuses();
+            var associatedCount = 0;
+            var protectedTooltip = LocalizationService.T(
+                "Settings.AssocProtectedTooltip",
+                "已被 Windows 默认应用锁定，请在“打开系统设置”中确认");
+            foreach (var (ext, box) in _assocBoxes)
+            {
+                var status = statuses.TryGetValue(ext, out var s)
+                    ? s
+                    : new FileAssociationStatus(false, false, null);
+                box.IsChecked = status.IsAssociated;
+                if (status.IsAssociated)
+                    associatedCount++;
+                var entry = FileAssociationCatalog.FindByExtension(ext);
+                box.ToolTip = status.IsOverriddenByUserChoice
+                    ? protectedTooltip
+                    : entry?.Description ?? ("." + ext);
+            }
+            AssociationSummaryText.Text = LocalizationService.F(
+                "Settings.AssocSummaryFmt",
+                "已关联 {0} / {1} 种格式",
+                associatedCount,
+                _assocBoxes.Count);
+            ClearAssociationsButton.IsEnabled = associatedCount > 0;
+        }
+        finally
+        {
+            _updatingAssociations = false;
+        }
+    }
+
+    private void SetAssociationStatusMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            AssociationStatusText.Text = string.Empty;
+            AssociationStatusText.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            AssociationStatusText.Text = message;
+            AssociationStatusText.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void AssociationCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing || _updatingAssociations || sender is not CheckBox { Tag: string ext } box)
+            return;
+        var wantAssociated = box.IsChecked == true;
+        var result = FileAssociationService.SetAssociated(ext, wantAssociated);
+        RefreshFileAssociationStates();
+        if (result.FailedExtensions.Count > 0)
+        {
+            SetAssociationStatusMessage(LocalizationService.F(
+                "Settings.AssocFailedFmt",
+                "更新文件关联失败：{0}",
+                result.ErrorMessage ?? string.Join(", ", result.FailedExtensions.Select(x => "." + x))));
+        }
+        else if (wantAssociated && result.ProtectedExtensions.Count > 0)
+        {
+            SetAssociationStatusMessage(LocalizationService.F(
+                "Settings.AssocProtectedSingleFmt",
+                ".{0} 已被 Windows 默认应用锁定，请在“打开系统设置”中确认。",
+                ext));
+        }
+        else
+        {
+            SetAssociationStatusMessage(null);
+        }
+    }
+
+    private void AssociateAll_Click(object sender, RoutedEventArgs e)
+    {
+        var result = FileAssociationService.RegisterAll();
+        RefreshFileAssociationStates();
+        if (result.FailedExtensions.Count > 0 && result.AssociatedCount == 0 && result.ProtectedExtensions.Count == 0)
+        {
+            SetAssociationStatusMessage(LocalizationService.F(
+                "Settings.AssocFailedFmt",
+                "更新文件关联失败：{0}",
+                result.ErrorMessage ?? string.Join(", ", result.FailedExtensions.Select(x => "." + x))));
+        }
+        else if (result.ProtectedExtensions.Count > 0)
+        {
+            var preview = string.Join("、", result.ProtectedExtensions.Take(10).Select(x => "." + x));
+            if (result.ProtectedExtensions.Count > 10)
+                preview += "…";
+            SetAssociationStatusMessage(LocalizationService.F(
+                "Settings.AssocProtectedFmt",
+                "已关联 {0} / {1} 种格式；以下格式已被 Windows 默认应用锁定，请在“打开系统设置”中确认：{2}",
+                result.AssociatedCount,
+                FileAssociationCatalog.Entries.Count,
+                preview));
+        }
+        else
+        {
+            SetAssociationStatusMessage(LocalizationService.F(
+                "Settings.AssocAllDoneFmt",
+                "已关联全部 {0} 种支持格式。",
+                result.AssociatedCount));
+        }
+    }
+
+    private void ClearAssociations_Click(object sender, RoutedEventArgs e)
+    {
+        var result = FileAssociationService.UnregisterAll();
+        RefreshFileAssociationStates();
+        if (result.FailedExtensions.Count > 0)
+        {
+            SetAssociationStatusMessage(LocalizationService.F(
+                "Settings.AssocFailedFmt",
+                "更新文件关联失败：{0}",
+                result.ErrorMessage ?? string.Join(", ", result.FailedExtensions.Select(x => "." + x))));
+        }
+        else
+        {
+            SetAssociationStatusMessage(LocalizationService.T(
+                "Settings.AssocClearDone",
+                "已取消 HelloZip 的默认文件关联。"));
+        }
+    }
+
     private void OpenDefaultApps_Click(object sender, RoutedEventArgs e)
     {
-        try { Process.Start(new ProcessStartInfo("ms-settings:defaultapps") { UseShellExecute = true }); }
-        catch (Exception ex)
+        var registered = _session.Backend is WindowsRegistryBackend &&
+                         FileAssociationService.EnsureCapabilitiesRegistered(null, out _);
+        var uri = registered ? "ms-settings:defaultapps?registeredAppUser=HelloZip" : "ms-settings:defaultapps";
+        try
         {
-            MessageDialog.Error(
-                this,
-                LocalizationService.F("Settings.OpenWinSettingsFailed", "无法打开 Windows 设置：{0}", ex.Message),
-                LocalizationService.T("Settings.Title", "设置"));
+            Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
+        }
+        catch
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("ms-settings:defaultapps") { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                MessageDialog.Error(
+                    this,
+                    LocalizationService.F("Settings.OpenWinSettingsFailed", "无法打开 Windows 设置：{0}", ex.Message),
+                    LocalizationService.T("Settings.Title", "设置"));
+            }
         }
     }
 

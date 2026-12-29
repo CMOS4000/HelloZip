@@ -162,8 +162,16 @@ public partial class ExtractWindow : Window
                 menu.Items.Add(item);
             }
         }
-        menu.PlacementTarget = PasswordDropdownButton;
+        menu.PlacementTarget = PasswordInputContainer;
         menu.Placement = PlacementMode.Bottom;
+        menu.HorizontalOffset = -14;
+        menu.VerticalOffset = -7;
+        if (PasswordInputContainer.ActualWidth > 0)
+        {
+            var outerWidth = PasswordInputContainer.ActualWidth + 28;
+            menu.MinWidth = outerWidth;
+            menu.MaxWidth = Math.Max(outerWidth, 420);
+        }
         menu.IsOpen = true;
     }
 

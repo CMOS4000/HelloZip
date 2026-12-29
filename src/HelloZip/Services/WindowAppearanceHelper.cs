@@ -15,12 +15,15 @@ namespace HelloZip.Services;
 /// </summary>
 public static class WindowAppearanceHelper
 {
+    private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     private const int DWMWA_USE_IMMUTABLE_DARK_MODE = 20;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWA_CAPTION_COLOR = 35;
     private const int DWMWA_TEXT_COLOR = 36;
     private const int DWMWCP_ROUND = 2;
     private const int WM_ERASEBKGND = 0x0014;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
     private const uint MonitorDefaultToNearest = 2;
     private const uint MonitorInfoPrimary = 1;
     private const int MdtEffectiveDpi = 0;
@@ -36,6 +39,8 @@ public static class WindowAppearanceHelper
     {
         public bool Attached;
         public bool CapHeight;
+        public bool EnforceMaxLimits = true;
+        public bool InitialFitApplied;
         public bool Applying;
         public bool DeclaredCaptured;
         public double DeclaredMinWidth;
@@ -68,12 +73,24 @@ public static class WindowAppearanceHelper
     [DllImport("dwmapi.dll", PreserveSig = true)]
     private static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int attrValue, int attrSize);
 
+    [DllImport("dwmapi.dll", PreserveSig = true)]
+    private static extern int DwmGetWindowAttribute(nint hwnd, int attr, out RECT pvAttribute, int cbAttribute);
+
     [DllImport("gdi32.dll")]
     private static extern nint CreateSolidBrush(uint colorRef);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetClientRect(nint hwnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(nint hwnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(
+        nint hwnd, nint hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
 
     [DllImport("user32.dll")]
     private static extern int FillRect(nint hdc, in RECT lprc, nint hbr);
@@ -279,14 +296,80 @@ public static class WindowAppearanceHelper
     /// LocationChanged, so moving between monitors (including same-DPI monitors with a different
     /// work area) always recomputes the limits for the current display.
     /// <paramref name="capHeight"/> additionally caps MaxHeight; pass it only for windows whose
-    /// content scrolls or reflows so nothing is clipped. Before an HWND exists no guess is made
-    /// from the primary monitor: SourceInitialized/Loaded apply the limits once the window is on
-    /// its real monitor.
+    /// content scrolls or reflows so nothing is clipped. <paramref name="enforceMaxLimits"/> caps
+    /// MaxWidth (and MaxHeight when <paramref name="capHeight"/> is true) and clamps position on
+    /// open/display changes; pass <c>false</c> for resizable top-level windows such as
+    /// <c>MainWindow</c> so Windows Snap, full-height resizing and edge alignment are never blocked
+    /// by work-area margins. Position is never clamped during user-driven LocationChanged/
+    /// DpiChanged moves. Before an HWND exists no guess is made from the primary monitor:
+    /// SourceInitialized/Loaded apply the limits once the window is on its real monitor.
     /// </summary>
-    public static void ConstrainToWorkArea(Window window, bool capHeight = false)
+    /// <summary>
+    /// Returns true when work-area MaxWidth/MaxHeight caps should be enforced continuously.
+    /// Resizable windows with manual sizing (<see cref="ResizeMode.CanResize"/> /
+    /// <see cref="ResizeMode.CanResizeWithGrip"/> and <see cref="SizeToContent.Manual"/>) must
+    /// keep MaxWidth/MaxHeight uncapped: in Win32/WPF, capping them below the monitor work area
+    /// breaks both Windows Snap and maximized placement (especially with a left/top taskbar,
+    /// where the maximized window shifts behind the taskbar and leaves a gap on the opposite side).
+    /// Non-resizable or SizeToContent dialogs keep the cap so dynamic bodies scroll instead of
+    /// clipping their footer buttons off-screen.
+    /// </summary>
+    public static bool ShouldEnforceMaxWorkAreaLimits(
+        ResizeMode resizeMode,
+        SizeToContent sizeToContent,
+        bool enforceMaxLimits)
+        => enforceMaxLimits &&
+           (resizeMode is ResizeMode.NoResize or ResizeMode.CanMinimize ||
+            sizeToContent != SizeToContent.Manual);
+
+    /// <summary>
+    /// Pure one-shot initial fit for resizable windows. Returns <c>null</c> when the visual
+    /// window bounds already fit comfortably within <paramref name="workArea"/> (no resize or move
+    /// needed). Otherwise returns shrunk/clamped visual bounds inside <paramref name="workArea"/>
+    /// minus <paramref name="margin"/> so the window opens fully reachable on small/high-DPI
+    /// screens or non-bottom taskbars without capping MaxWidth/MaxHeight.
+    /// </summary>
+    public static Rect? ComputeInitialWindowFit(
+        Rect visualBounds,
+        Rect workArea,
+        double margin = DialogWorkAreaMargin)
     {
+        if (workArea.Width <= 1 || workArea.Height <= 1 ||
+            !double.IsFinite(visualBounds.Left) || !double.IsFinite(visualBounds.Top) ||
+            !double.IsFinite(visualBounds.Width) || !double.IsFinite(visualBounds.Height) ||
+            visualBounds.Width <= 0 || visualBounds.Height <= 0)
+            return null;
+        if (double.IsNaN(margin) || margin < 0 || !double.IsFinite(margin))
+            margin = 0;
+
+        var allowedWidth = Math.Max(1.0, workArea.Width - 2 * margin);
+        var allowedHeight = Math.Max(1.0, workArea.Height - 2 * margin);
+        var tooWide = visualBounds.Width > allowedWidth + 0.5;
+        var tooTall = visualBounds.Height > allowedHeight + 0.5;
+        var outside = visualBounds.Left < workArea.Left - 0.5 ||
+                      visualBounds.Top < workArea.Top - 0.5 ||
+                      visualBounds.Right > workArea.Right + 0.5 ||
+                      visualBounds.Bottom > workArea.Bottom + 0.5;
+        if (!tooWide && !tooTall && !outside)
+            return null;
+
+        var targetWidth = Math.Min(visualBounds.Width, allowedWidth);
+        var targetHeight = Math.Min(visualBounds.Height, allowedHeight);
+        var (clampedLeft, clampedTop) = ClampPositionToWorkArea(
+            visualBounds.Left, visualBounds.Top, targetWidth, targetHeight, workArea, margin);
+        return new Rect(clampedLeft, clampedTop, targetWidth, targetHeight);
+    }
+
+    public static void ConstrainToWorkArea(Window window, bool capHeight = false, bool enforceMaxLimits = true)
+    {
+        var effectiveEnforceMax = ShouldEnforceMaxWorkAreaLimits(
+            window.ResizeMode, window.SizeToContent, enforceMaxLimits);
         var state = WorkAreaConstraints.GetOrCreateValue(window);
         state.CapHeight |= capHeight;
+        if (!state.Attached)
+            state.EnforceMaxLimits = effectiveEnforceMax;
+        else
+            state.EnforceMaxLimits &= effectiveEnforceMax;
         if (!state.DeclaredCaptured)
         {
             state.DeclaredMinWidth = window.MinWidth;
@@ -298,15 +381,18 @@ public static class WindowAppearanceHelper
         if (!state.Attached)
         {
             state.Attached = true;
-            window.SourceInitialized += (_, _) => ApplyWorkAreaConstraint(window, state);
+            window.SourceInitialized += (_, _) => ApplyWorkAreaConstraint(window, state, clampPosition: state.EnforceMaxLimits);
             window.Loaded += (_, _) =>
             {
-                ApplyWorkAreaConstraint(window, state);
+                ApplyWorkAreaConstraint(window, state, clampPosition: state.EnforceMaxLimits);
+                if (!state.EnforceMaxLimits)
+                    FitInitialBoundsToWorkArea(window, state);
                 SubscribeDisplaySettings(window, state);
             };
             // Moving between monitors with the same DPI does not raise DpiChanged, so follow the
-            // window position too. LocationChanged/DpiChanged are debounced so per-frame drag
-            // events and WM_DPICHANGED timing skew cannot cause repeated layout thrash.
+            // window position too. LocationChanged/DpiChanged are debounced and only recompute
+            // size limits (never Left/Top) so dragging to edges, across monitors, past desktop
+            // borders or using Windows Snap never bounces back.
             window.DpiChanged += (_, _) => ScheduleWorkAreaConstraint(window, state);
             window.LocationChanged += (_, _) => ScheduleWorkAreaConstraint(window, state);
             window.Closed += (_, _) => DetachWorkAreaConstraint(state);
@@ -314,7 +400,7 @@ public static class WindowAppearanceHelper
         // No handle yet: do not fall back to the primary monitor and permanently mask a dialog
         // that will actually open on another display. SourceInitialized/Loaded will apply it.
         if (new WindowInteropHelper(window).Handle != 0)
-            ApplyWorkAreaConstraint(window, state);
+            ApplyWorkAreaConstraint(window, state, clampPosition: state.EnforceMaxLimits);
     }
 
     /// <summary>
@@ -376,7 +462,7 @@ public static class WindowAppearanceHelper
         timer.Tick += (_, _) =>
         {
             timer.Stop();
-            ApplyWorkAreaConstraint(window, state);
+            ApplyWorkAreaConstraint(window, state, clampPosition: false);
         };
         return timer;
     }
@@ -392,7 +478,7 @@ public static class WindowAppearanceHelper
                 if (window.Dispatcher.HasShutdownStarted || window.Dispatcher.HasShutdownFinished)
                     return;
                 window.Dispatcher.BeginInvoke(
-                    new Action(() => ApplyWorkAreaConstraint(window, state)),
+                    new Action(() => ApplyWorkAreaConstraint(window, state, clampPosition: state.EnforceMaxLimits)),
                     DispatcherPriority.Normal);
             }
             catch
@@ -426,7 +512,7 @@ public static class WindowAppearanceHelper
         }
     }
 
-    private static void ApplyWorkAreaConstraint(Window window, WorkAreaConstraintState state)
+    private static void ApplyWorkAreaConstraint(Window window, WorkAreaConstraintState state, bool clampPosition)
     {
         if (state.Applying || !state.DeclaredCaptured)
             return;
@@ -448,13 +534,25 @@ public static class WindowAppearanceHelper
                 window.MinWidth = limits.MinWidth;
             if (window.MinHeight != limits.MinHeight)
                 window.MinHeight = limits.MinHeight;
-            if (window.MaxWidth != limits.MaxWidth)
-                window.MaxWidth = limits.MaxWidth;
-            if (state.CapHeight && window.MaxHeight != limits.MaxHeight)
-                window.MaxHeight = limits.MaxHeight;
+            if (state.EnforceMaxLimits)
+            {
+                if (window.MaxWidth != limits.MaxWidth)
+                    window.MaxWidth = limits.MaxWidth;
+                if (state.CapHeight && window.MaxHeight != limits.MaxHeight)
+                    window.MaxHeight = limits.MaxHeight;
+            }
+            else
+            {
+                if (window.MaxWidth != state.DeclaredMaxWidth)
+                    window.MaxWidth = state.DeclaredMaxWidth;
+                if (window.MaxHeight != state.DeclaredMaxHeight)
+                    window.MaxHeight = state.DeclaredMaxHeight;
+            }
             // Never assign window.Width/Height here: they are the declared preferred size. Max*
             // and Min* coerce the actual size and release that coercion again on a larger monitor.
-            if (window.WindowState == WindowState.Normal)
+            // Position is clamped only on initial open / display-settings change for constrained
+            // dialogs, never on LocationChanged/DpiChanged so user drags and Windows Snap are free.
+            if (clampPosition && window.WindowState == WindowState.Normal)
             {
                 var width = window.ActualWidth > 0 ? window.ActualWidth : window.Width;
                 var height = window.ActualHeight > 0 ? window.ActualHeight : window.Height;
@@ -483,6 +581,72 @@ public static class WindowAppearanceHelper
     /// to WPF device-independent units with that monitor's DPI. Falls back to the primary
     /// monitor's work area before a handle exists or if Win32 cannot report the monitor.
     /// </summary>
+    private static void FitInitialBoundsToWorkArea(Window window, WorkAreaConstraintState state)
+    {
+        if (state.InitialFitApplied || state.Applying || window.WindowState != WindowState.Normal)
+            return;
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == 0)
+            return;
+        var monitor = MonitorFromWindow(hwnd, MonitorDefaultToNearest);
+        if (monitor == 0)
+            return;
+        var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+        if (!GetMonitorInfoW(monitor, ref info))
+            return;
+        if (!GetWindowRect(hwnd, out var windowRect))
+            return;
+
+        state.InitialFitApplied = true;
+        var hasVisual = DwmGetWindowAttribute(
+            hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out var visualRect, Marshal.SizeOf<RECT>()) == 0;
+        var frameRef = hasVisual ? visualRect : windowRect;
+
+        var dpi = GetMonitorDpi(monitor, hwnd);
+        var scale = dpi > 0 ? dpi / 96.0 : 1.0;
+        var workAreaPx = new Rect(
+            info.rcWork.Left,
+            info.rcWork.Top,
+            info.rcWork.Right - info.rcWork.Left,
+            info.rcWork.Bottom - info.rcWork.Top);
+        var visualBoundsPx = new Rect(
+            frameRef.Left,
+            frameRef.Top,
+            frameRef.Right - frameRef.Left,
+            frameRef.Bottom - frameRef.Top);
+        var fit = ComputeInitialWindowFit(visualBoundsPx, workAreaPx, DialogWorkAreaMargin * scale);
+        if (fit is not { } target)
+            return;
+
+        var frameLeft = windowRect.Left - frameRef.Left;
+        var frameTop = windowRect.Top - frameRef.Top;
+        var frameRight = windowRect.Right - frameRef.Right;
+        var frameBottom = windowRect.Bottom - frameRef.Bottom;
+        var winX = (int)Math.Round(target.Left) + frameLeft;
+        var winY = (int)Math.Round(target.Top) + frameTop;
+        var winW = Math.Max(1, (int)Math.Round(target.Width) + (frameRight - frameLeft));
+        var winH = Math.Max(1, (int)Math.Round(target.Height) + (frameBottom - frameTop));
+        state.Applying = true;
+        try
+        {
+            _ = SetWindowPos(hwnd, 0, winX, winY, winW, winH, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        finally
+        {
+            state.Applying = false;
+        }
+    }
+
+    private static uint GetMonitorDpi(nint monitor, nint hwnd)
+    {
+        // Prefer the target monitor's effective DPI. GetDpiForWindow can still report
+        // the old monitor's DPI when LocationChanged arrives before WM_DPICHANGED.
+        if (GetDpiForMonitor(monitor, MdtEffectiveDpi, out var dpiX, out _) == 0 && dpiX > 0)
+            return dpiX;
+        var windowDpi = GetDpiForWindow(hwnd);
+        return windowDpi > 0 ? windowDpi : 96u;
+    }
+
     private static Rect GetWorkAreaInDips(nint hwnd)
     {
         if (hwnd != 0)
@@ -493,18 +657,7 @@ public static class WindowAppearanceHelper
                 var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
                 if (GetMonitorInfoW(monitor, ref info))
                 {
-                    // Prefer the target monitor's effective DPI. GetDpiForWindow can still report
-                    // the old monitor's DPI when LocationChanged arrives before WM_DPICHANGED.
-                    var dpi = 96u;
-                    if (GetDpiForMonitor(monitor, MdtEffectiveDpi, out var dpiX, out _) != 0 || dpiX == 0)
-                    {
-                        var windowDpi = GetDpiForWindow(hwnd);
-                        dpi = windowDpi > 0 ? windowDpi : 96;
-                    }
-                    else
-                    {
-                        dpi = dpiX;
-                    }
+                    var dpi = GetMonitorDpi(monitor, hwnd);
                     var scale = dpi > 0 ? dpi / 96.0 : 1.0;
                     return new Rect(
                         info.rcWork.Left / scale,

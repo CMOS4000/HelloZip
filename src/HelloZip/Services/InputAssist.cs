@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 
 namespace HelloZip.Services;
 
@@ -38,6 +39,84 @@ public static class InputAssist
 
     public static bool GetShowClearButton(DependencyObject obj) => (bool)obj.GetValue(ShowClearButtonProperty);
     public static void SetShowClearButton(DependencyObject obj, bool value) => obj.SetValue(ShowClearButtonProperty, value);
+
+    public static readonly DependencyProperty IsKeyboardFocusVisibleProperty =
+        DependencyProperty.RegisterAttached(
+            "IsKeyboardFocusVisible",
+            typeof(bool),
+            typeof(InputAssist),
+            new PropertyMetadata(false));
+
+    public static bool GetIsKeyboardFocusVisible(DependencyObject obj) => (bool)obj.GetValue(IsKeyboardFocusVisibleProperty);
+    public static void SetIsKeyboardFocusVisible(DependencyObject obj, bool value) => obj.SetValue(IsKeyboardFocusVisibleProperty, value);
+
+    private static bool _focusVisibleInstalled;
+    private static bool _lastInputWasKeyboard;
+
+    /// <summary>
+    /// Tracks whether the most recent input came from keyboard navigation so focus rings behave
+    /// like CSS :focus-visible / WinUI 3: mouse and touch clicks never leave a bold focus frame
+    /// behind on buttons, checkboxes, radio buttons, nav items, combos, sliders, or list rows.
+    /// </summary>
+    public static void InstallKeyboardFocusVisibility()
+    {
+        if (_focusVisibleInstalled)
+            return;
+        _focusVisibleInstalled = true;
+
+        InputManager.Current.PreProcessInput += (_, e) =>
+        {
+            switch (e.StagingItem.Input)
+            {
+                case MouseButtonEventArgs { ButtonState: MouseButtonState.Pressed }:
+                case TouchEventArgs:
+                case StylusDownEventArgs:
+                    _lastInputWasKeyboard = false;
+                    if (Keyboard.FocusedElement is DependencyObject current && GetIsKeyboardFocusVisible(current))
+                        SetIsKeyboardFocusVisible(current, false);
+                    break;
+                case KeyEventArgs keyArgs when keyArgs.RoutedEvent == Keyboard.PreviewKeyDownEvent ||
+                                               keyArgs.RoutedEvent == Keyboard.KeyDownEvent:
+                    var key = keyArgs.Key == Key.System ? keyArgs.SystemKey : keyArgs.Key;
+                    if (IsFocusNavigationKey(key))
+                    {
+                        _lastInputWasKeyboard = true;
+                        if (key is not (Key.Tab) &&
+                            Keyboard.FocusedElement is DependencyObject focused &&
+                            !GetIsKeyboardFocusVisible(focused))
+                            SetIsKeyboardFocusVisible(focused, true);
+                    }
+                    break;
+            }
+        };
+
+        EventManager.RegisterClassHandler(
+            typeof(UIElement),
+            Keyboard.GotKeyboardFocusEvent,
+            new KeyboardFocusChangedEventHandler((sender, e) =>
+            {
+                if (ReferenceEquals(sender, e.NewFocus) && sender is DependencyObject target)
+                    SetIsKeyboardFocusVisible(target, _lastInputWasKeyboard);
+            }),
+            handledEventsToo: true);
+
+        EventManager.RegisterClassHandler(
+            typeof(UIElement),
+            Keyboard.LostKeyboardFocusEvent,
+            new KeyboardFocusChangedEventHandler((sender, e) =>
+            {
+                if (ReferenceEquals(sender, e.OldFocus) &&
+                    sender is DependencyObject target &&
+                    GetIsKeyboardFocusVisible(target))
+                    SetIsKeyboardFocusVisible(target, false);
+            }),
+            handledEventsToo: true);
+    }
+
+    private static bool IsFocusNavigationKey(Key key)
+        => key is Key.Tab or Key.Up or Key.Down or Key.Left or Key.Right or
+           Key.Home or Key.End or Key.PageUp or Key.PageDown or Key.F6 or
+           Key.LeftAlt or Key.RightAlt;
 
     public static readonly DependencyProperty AttachClearActionProperty =
         DependencyProperty.RegisterAttached(

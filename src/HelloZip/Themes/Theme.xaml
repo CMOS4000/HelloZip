@@ -122,10 +122,14 @@
                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentPressedBrush}" />
                 <Setter TargetName="Bd" Property="BorderBrush" Value="Transparent" />
             </Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True">
+            <MultiTrigger>
+                <MultiTrigger.Conditions>
+                    <Condition Property="IsKeyboardFocused" Value="True" />
+                    <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
+                </MultiTrigger.Conditions>
                 <Setter TargetName="Bd" Property="BorderBrush" Value="#000000" />
                 <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
-            </Trigger>
+            </MultiTrigger>
             <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="Bd" Property="Background" Value="#37000000" />
                 <Setter TargetName="Bd" Property="BorderBrush" Value="Transparent" />
@@ -155,10 +159,14 @@
                 <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource BorderBrushSoft}" />
                 <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
             </Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True">
+            <MultiTrigger>
+                <MultiTrigger.Conditions>
+                    <Condition Property="IsKeyboardFocused" Value="True" />
+                    <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
+                </MultiTrigger.Conditions>
                 <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
                 <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
-            </Trigger>
+            </MultiTrigger>
             <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource ControlFillDisabledBrush}" />
                 <Setter TargetName="Bd" Property="BorderBrush" Value="#14000000" />
@@ -186,10 +194,14 @@
             <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleFillTertiaryBrush}" />
             </Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True">
+            <MultiTrigger>
+                <MultiTrigger.Conditions>
+                    <Condition Property="IsKeyboardFocused" Value="True" />
+                    <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
+                </MultiTrigger.Conditions>
                 <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
                 <Setter TargetName="Bd" Property="BorderThickness" Value="1.5" />
-            </Trigger>
+            </MultiTrigger>
             <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="Bd" Property="Opacity" Value="0.34" />
             </Trigger>
@@ -236,10 +248,14 @@
                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource DangerPressedBrush}" />
                 <Setter TargetName="Bd" Property="BorderBrush" Value="Transparent" />
             </Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True">
+            <MultiTrigger>
+                <MultiTrigger.Conditions>
+                    <Condition Property="IsKeyboardFocused" Value="True" />
+                    <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
+                </MultiTrigger.Conditions>
                 <Setter TargetName="Bd" Property="BorderBrush" Value="#000000" />
                 <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
-            </Trigger>
+            </MultiTrigger>
             <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="Bd" Property="Background" Value="#37000000" />
                 <Setter TargetName="Bd" Property="BorderBrush" Value="Transparent" />
@@ -502,10 +518,14 @@
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource ControlFillPressedBrush}" />
                         </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsKeyboardFocused" Value="True" />
+                                <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
+                            </MultiTrigger.Conditions>
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentSoftBrush}" />
                             <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
-                        </Trigger>
+                        </MultiTrigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Bd" Property="Opacity" Value="0.45" />
                         </Trigger>
@@ -617,12 +637,13 @@
                                    IsHitTestVisible="False" />
                         <Popup x:Name="Popup"
                                Placement="Bottom"
+                               HorizontalOffset="0"
                                VerticalOffset="3"
                                AllowsTransparency="True"
                                Focusable="False"
                                PopupAnimation="Fade"
                                IsOpen="{TemplateBinding IsDropDownOpen}">
-                            <Border Margin="8,2,8,10"
+                            <Border Margin="14,10,14,18"
                                     Background="#FFFFFF"
                                     BorderBrush="#D8D8D8"
                                     BorderThickness="1"
@@ -646,10 +667,14 @@
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource ControlFillHoverBrush}" />
                         </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsKeyboardFocused" Value="True" />
+                                <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
+                            </MultiTrigger.Conditions>
                             <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
                             <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
-                        </Trigger>
+                        </MultiTrigger>
                         <Trigger Property="IsDropDownOpen" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource ControlFillPressedBrush}" />
                             <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
@@ -712,10 +737,14 @@
                                           RecognizesAccessKey="True" />
                     </Grid>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsKeyboardFocused" Value="True" />
+                                <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
+                            </MultiTrigger.Conditions>
                             <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
                             <Setter TargetName="Box" Property="BorderThickness" Value="2" />
-                        </Trigger>
+                        </MultiTrigger>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Box" Property="Background" Value="#EAEAEA" />
                             <Setter TargetName="Box" Property="BorderBrush" Value="#666666" />
@@ -772,10 +801,14 @@
                                           RecognizesAccessKey="True" />
                     </Grid>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsKeyboardFocused" Value="True" />
+                                <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
+                            </MultiTrigger.Conditions>
                             <Setter TargetName="Outer" Property="Stroke" Value="{StaticResource HelloZipInputBorderFocus}" />
                             <Setter TargetName="Outer" Property="StrokeThickness" Value="2" />
-                        </Trigger>
+                        </MultiTrigger>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="Outer" Property="Fill" Value="{StaticResource AccentBrush}" />
                             <Setter TargetName="Outer" Property="Stroke" Value="{StaticResource AccentBrush}" />
@@ -849,10 +882,14 @@
                         </Track>
                     </Grid>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsKeyboardFocused" Value="True" />
+                                <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
+                            </MultiTrigger.Conditions>
                             <Setter TargetName="FocusRing" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
                             <Setter TargetName="FocusRing" Property="Background" Value="{StaticResource AccentSoftBrush}" />
-                        </Trigger>
+                        </MultiTrigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Root" Property="Opacity" Value="0.45" />
                             <Setter TargetName="TrackBackground" Property="Background" Value="{StaticResource TextDisabledBrush}" />
@@ -1012,10 +1049,14 @@
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource ListItemHoverBrush}" />
                         </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsKeyboardFocused" Value="True" />
+                                <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
+                            </MultiTrigger.Conditions>
                             <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
                             <Setter TargetName="Bd" Property="BorderThickness" Value="1.5" />
-                        </Trigger>
+                        </MultiTrigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource ListItemSelectedBrush}" />
                             <Setter TargetName="Indicator" Property="Visibility" Value="Visible" />
@@ -1066,10 +1107,14 @@
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource ListItemHoverBrush}" />
                         </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsKeyboardFocused" Value="True" />
+                                <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
+                            </MultiTrigger.Conditions>
                             <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
                             <Setter TargetName="Bd" Property="BorderThickness" Value="1" />
-                        </Trigger>
+                        </MultiTrigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource ListItemSelectedBrush}" />
                             <Setter TargetName="SelPill" Property="Visibility" Value="Visible" />
@@ -1234,17 +1279,19 @@
     <Style TargetType="ContextMenu">
         <Setter Property="OverridesDefaultStyle" Value="True" />
         <Setter Property="HasDropShadow" Value="False" />
+        <Setter Property="HorizontalOffset" Value="-14" />
+        <Setter Property="VerticalOffset" Value="-10" />
+        <Setter Property="MinWidth" Value="224" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ContextMenu">
-                    <Border Margin="8,4,8,10"
+                    <Border Margin="14,10,14,18"
                             Background="#FFFFFF"
                             BorderBrush="#D8D8D8"
                             BorderThickness="1"
                             CornerRadius="6"
                             Padding="4"
-                            MinWidth="196"
                             Effect="{StaticResource PopupShadowEffect}"
                             SnapsToDevicePixels="True">
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -1314,7 +1361,7 @@
                                Focusable="False"
                                Placement="Right"
                                HorizontalOffset="2"
-                               VerticalOffset="-6"
+                               VerticalOffset="-5"
                                IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
                                PopupAnimation="{DynamicResource {x:Static SystemParameters.MenuPopupAnimationKey}}">
                             <Border Background="#FFFFFF"
@@ -1322,7 +1369,7 @@
                                     BorderThickness="1"
                                     CornerRadius="6"
                                     Padding="4"
-                                    Margin="4,2,8,6"
+                                    Margin="14,10,14,18"
                                     MinWidth="196"
                                     Effect="{StaticResource PopupShadowEffect}"
                                     SnapsToDevicePixels="True">
@@ -1386,7 +1433,7 @@
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="4"
                             Padding="8,5"
-                            Margin="4,2,4,6"
+                            Margin="14,10,14,18"
                             Effect="{StaticResource PopupShadowEffect}">
                         <ContentPresenter />
                     </Border>

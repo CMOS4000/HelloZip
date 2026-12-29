@@ -123,10 +123,12 @@ internal static class PasswordRevealFocus
 }
 
 /// <summary>
-/// Captures the keyboard focus owner before a ShowPasswordCheck toggle moves focus onto the
-/// checkbox (mouse click or UIA TogglePattern). Explicit keyboard activation (Space) keeps
-/// focus on the checkbox; otherwise focus transfers to the newly visible password editor or
-/// returns to the original control.
+/// Preserves password-editor focus continuity across a ShowPasswordCheck toggle (mouse click or
+/// UIA TogglePattern). When focus was on the masked/plaintext password editor, focus transfers
+/// seamlessly to the newly visible editor without bouncing through the checkbox. When focus was
+/// on any unrelated control (e.g. NameBox), focus is never pulled back or held there so clicking
+/// ShowPasswordCheck behaves identically to every other checkbox and button. Explicit keyboard
+/// activation (Space) keeps focus on the checkbox.
 /// </summary>
 internal sealed class PasswordRevealFocusTracker
 {
@@ -147,6 +149,7 @@ internal sealed class PasswordRevealFocusTracker
     private ToggleSource _source;
     private bool _focusedViaKeyboardNav;
     private bool _toggleFocused;
+    private bool _suppressedFocusable;
     private long _lastNavKeyTick = long.MinValue / 2;
     private WeakReference<IInputElement>? _lastNonToggleFocus;
     private WeakReference<IInputElement>? _pendingPrevious;
@@ -169,6 +172,7 @@ internal sealed class PasswordRevealFocusTracker
 
     private void Window_Deactivated(object? sender, EventArgs e)
     {
+        RestoreToggleFocusable();
         _source = ToggleSource.None;
         _pendingPrevious = null;
         _focusedViaKeyboardNav = false;
@@ -178,6 +182,7 @@ internal sealed class PasswordRevealFocusTracker
 
     private void Window_Closed(object? sender, EventArgs e)
     {
+        RestoreToggleFocusable();
         _window.PreviewKeyDown -= Window_PreviewKeyDown;
         _toggle.PreviewMouseLeftButtonDown -= Toggle_PreviewMouseLeftButtonDown;
         _toggle.PreviewMouseLeftButtonUp -= Toggle_PreviewMouseLeftButtonUp;
@@ -205,10 +210,34 @@ internal sealed class PasswordRevealFocusTracker
         }
         _source = ToggleSource.Pointer;
         var current = Keyboard.FocusedElement;
-        if (IsRestorableNonToggle(current))
-            _pendingPrevious = new WeakReference<IInputElement>(current!);
+        var editorTarget = IsInPasswordEditor(current)
+            ? current
+            : GetTarget(_lastNonToggleFocus) is { } last && IsInPasswordEditor(last) ? last : null;
+        if (editorTarget is not null)
+        {
+            _pendingPrevious = new WeakReference<IInputElement>(editorTarget);
+            // Only suppress CheckBox focus stealing when transferring directly between the
+            // masked and plaintext password editors (avoids an intermediate flicker/bounce).
+            // For unrelated controls (e.g. NameBox), let WPF move focus away naturally.
+            if (_toggle.Focusable)
+            {
+                _suppressedFocusable = true;
+                _toggle.Focusable = false;
+                _window.Dispatcher.BeginInvoke(RestoreToggleFocusable, DispatcherPriority.Input);
+            }
+        }
         else
-            _pendingPrevious = _lastNonToggleFocus;
+        {
+            _pendingPrevious = null;
+        }
+    }
+
+    private void RestoreToggleFocusable()
+    {
+        if (!_suppressedFocusable)
+            return;
+        _suppressedFocusable = false;
+        _toggle.Focusable = true;
     }
 
     private void Toggle_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
@@ -249,10 +278,12 @@ internal sealed class PasswordRevealFocusTracker
                 if (!_focusedViaKeyboardNav)
                 {
                     var oldFocus = e.OldFocus;
-                    if (IsRestorableNonToggle(oldFocus))
-                        _pendingPrevious = new WeakReference<IInputElement>(oldFocus!);
-                    else
-                        _pendingPrevious = _lastNonToggleFocus;
+                    var editorTarget = IsInPasswordEditor(oldFocus)
+                        ? oldFocus
+                        : GetTarget(_lastNonToggleFocus) is { } last && IsInPasswordEditor(last) ? last : null;
+                    _pendingPrevious = editorTarget is not null
+                        ? new WeakReference<IInputElement>(editorTarget)
+                        : null;
                 }
                 else
                 {
@@ -298,7 +329,7 @@ internal sealed class PasswordRevealFocusTracker
                 return (true, false, null);
             if (IsInElement(pending, _plain))
                 return (false, true, null);
-            return (false, false, pending);
+            return (false, false, null);
         }
 
         return (false, false, null);
@@ -306,12 +337,17 @@ internal sealed class PasswordRevealFocusTracker
 
     public static void RestoreFocus(IInputElement target)
     {
+        if (ReferenceEquals(Keyboard.FocusedElement, target))
+            return;
         if (target is UIElement ui && (!ui.IsEnabled || !ui.IsVisible || !ui.Focusable))
             return;
         if (target is ContentElement ce && (!ce.IsEnabled || !ce.Focusable))
             return;
         _ = Keyboard.Focus(target);
     }
+
+    private bool IsInPasswordEditor(IInputElement? element)
+        => IsInElement(element, _masked) || IsInElement(element, _plain);
 
     private bool IsInToggle(IInputElement? element)
         => element is DependencyObject obj && IsDescendantOrSelf(obj, _toggle);

@@ -52,9 +52,13 @@
                                 <Setter TargetName="Bd" Property="Background" Value="#E8E8E8" />
                                 <Setter TargetName="Indicator" Property="Visibility" Value="Visible" />
                             </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsKeyboardFocused" Value="True" />
+                                    <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
+                                </MultiTrigger.Conditions>
                                 <Setter TargetName="FocusRing" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
-                            </Trigger>
+                            </MultiTrigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Foreground" Value="{StaticResource TextDisabledBrush}" />
                                 <Setter TargetName="Bd" Property="Opacity" Value="0.55" />
@@ -125,19 +129,65 @@
                             </Border>
 
                             <Border x:Name="DefaultAssociationCard" Style="{StaticResource SettingsCardStyle}">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                        <TextBlock Text="{DynamicResource Loc.Settings.DefaultAssocTitle}" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
-                                        <TextBlock Text="{DynamicResource Loc.Settings.DefaultAssocDesc}"
-                                                   Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
-                                    </StackPanel>
-                                    <Button Grid.Column="1" Content="{DynamicResource Loc.Settings.OpenSystemSettings}" Style="{StaticResource SettingsActionButtonStyle}"
-                                            Click="OpenDefaultApps_Click" />
-                                </Grid>
+                                <StackPanel>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{DynamicResource Loc.Settings.DefaultAssocTitle}" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                            <TextBlock Text="{DynamicResource Loc.Settings.DefaultAssocDesc}"
+                                                       Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="AssociateAllButton"
+                                                    Content="{DynamicResource Loc.Settings.AssocAllButton}"
+                                                    Style="{StaticResource PrimaryButtonStyle}"
+                                                    MinWidth="96" Height="30" MinHeight="30" Padding="14,0"
+                                                    Margin="0,0,8,0"
+                                                    VerticalAlignment="Center"
+                                                    Click="AssociateAll_Click" />
+                                            <Button x:Name="OpenDefaultAppsButton"
+                                                    Content="{DynamicResource Loc.Settings.OpenSystemSettings}"
+                                                    Style="{StaticResource SettingsActionButtonStyle}"
+                                                    Click="OpenDefaultApps_Click" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <Border Height="1" Background="{StaticResource DividerBrush}" Margin="0,12,0,10" />
+
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="AssociationSummaryText"
+                                                   Grid.Column="0"
+                                                   Style="{StaticResource CaptionTextStyle}"
+                                                   VerticalAlignment="Center"
+                                                   Margin="0,0,12,0"
+                                                   TextWrapping="Wrap" />
+                                        <Button x:Name="ClearAssociationsButton"
+                                                Grid.Column="1"
+                                                Content="{DynamicResource Loc.Settings.AssocClearAllButton}"
+                                                Style="{StaticResource SettingsCompactButtonStyle}"
+                                                Click="ClearAssociations_Click" />
+                                    </Grid>
+
+                                    <WrapPanel x:Name="FileAssociationGrid" Margin="0,0,0,4" />
+
+                                    <TextBlock x:Name="AssociationStatusText"
+                                               Style="{StaticResource CaptionTextStyle}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,6,0,0"
+                                               Visibility="Collapsed" />
+
+                                    <TextBlock Text="{DynamicResource Loc.Settings.AssocNote}"
+                                               Style="{StaticResource CaptionTextStyle}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,6,0,0" />
+                                </StackPanel>
                             </Border>
 
                             <Border Style="{StaticResource SettingsCardStyle}">

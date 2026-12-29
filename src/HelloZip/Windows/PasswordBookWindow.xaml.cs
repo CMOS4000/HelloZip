@@ -5,7 +5,7 @@ using HelloZip.Core.Storage;
 
 namespace HelloZip.Windows;
 
-public sealed record PasswordEntryRow(string Name, string Masked);
+public sealed record PasswordEntryRow(string Name);
 
 public partial class PasswordBookWindow : Window
 {
@@ -61,7 +61,7 @@ public partial class PasswordBookWindow : Window
 
     private void RefreshRows(int selectIndex = -1)
     {
-        EntriesList.ItemsSource = _entries.Select(entry => new PasswordEntryRow(entry.Name, "••••••••")).ToList();
+        EntriesList.ItemsSource = _entries.Select(entry => new PasswordEntryRow(entry.Name)).ToList();
         if (_entries.Count == 0)
             return;
         EntriesList.SelectedIndex = selectIndex >= 0 && selectIndex < _entries.Count

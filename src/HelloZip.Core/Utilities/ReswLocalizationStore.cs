@@ -14,15 +14,15 @@ public sealed class ReswLocalizationStore
     public static IReadOnlyList<LocaleInfo> SelectableLocales { get; } =
     [
         new("", "跟随系统"),
-        new("zh-Hans", "简体中文 (zh-Hans)"),
-        new("en", "English (en)"),
+        new("zh-Hans", "简体中文"),
+        new("en", "English"),
     ];
 
     public static IReadOnlyList<LocaleInfo> SupportedLocales { get; } =
     [
         new("", "跟随系统"),
-        new("zh-Hans", "简体中文 (zh-Hans)"),
-        new("en", "English (en)"),
+        new("zh-Hans", "简体中文"),
+        new("en", "English"),
     ];
 
     private readonly string _stringsRoot;

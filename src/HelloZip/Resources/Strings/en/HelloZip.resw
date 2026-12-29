@@ -368,8 +368,19 @@ Continue?</value></data>
   <data name="Portable.FallbackTempMessage" xml:space="preserve"><value>The portable program folder is not writable. Settings are being saved in a temporary profile instead:&#10;{0}&#10;The app remains fully usable. To keep portable settings, move the app to a writable folder.&#10;The original portable folder was left untouched (reason: {1}).</value></data>
   <data name="Portable.FallbackReadOnlyMessage" xml:space="preserve"><value>The portable program folder is not writable and a temporary profile could not be created. Started in read-only mode: settings changes will not be saved, while the rest of the app remains usable.&#10;The original portable folder was left untouched (reason: {0}).</value></data>
   <data name="Settings.DefaultAssocTitle" xml:space="preserve"><value>Default file associations</value></data>
-  <data name="Settings.DefaultAssocDesc" xml:space="preserve"><value>Associate .7z, .zip, and other archive formats in Windows Settings.</value></data>
+  <data name="Settings.DefaultAssocDesc" xml:space="preserve"><value>Choose archive formats to open with HelloZip by default; changes apply immediately.</value></data>
   <data name="Settings.OpenSystemSettings" xml:space="preserve"><value>Open Settings</value></data>
+  <data name="Settings.AssocAllButton" xml:space="preserve"><value>Associate all</value></data>
+  <data name="Settings.AssocClearAllButton" xml:space="preserve"><value>Clear all</value></data>
+  <data name="Settings.AssocSummaryFmt" xml:space="preserve"><value>{0} / {1} formats associated</value></data>
+  <data name="Settings.AssocAllDoneFmt" xml:space="preserve"><value>Associated all {0} supported formats.</value></data>
+  <data name="Settings.AssocClearDone" xml:space="preserve"><value>Cleared HelloZip default file associations.</value></data>
+  <data name="Settings.AssocProtectedFmt" xml:space="preserve"><value>Associated {0} / {1} formats; the following are locked by Windows default-app protection—confirm them in Open Settings: {2}</value></data>
+  <data name="Settings.AssocProtectedSingleFmt" xml:space="preserve"><value>.{0} is locked by Windows default-app protection. Confirm it in Open Settings.</value></data>
+  <data name="Settings.AssocProtectedTooltip" xml:space="preserve"><value>Locked by Windows default-app protection; confirm in Open Settings</value></data>
+  <data name="Settings.AssocFailedFmt" xml:space="preserve"><value>Could not update file associations: {0}</value></data>
+  <data name="Settings.AssocExeMissing" xml:space="preserve"><value>Could not locate HelloZip.exe.</value></data>
+  <data name="Settings.AssocNote" xml:space="preserve"><value>Note: If formats like .zip or .cab are locked by Windows default-app protection, click Open Settings to switch them.</value></data>
   <data name="Settings.OpenWinSettingsFailed" xml:space="preserve"><value>Unable to open Windows Settings: {0}</value></data>
   <data name="Settings.ExplorerMenuTitle" xml:space="preserve"><value>Explorer context menu</value></data>
   <data name="Settings.ExpOpen" xml:space="preserve"><value>Open archive</value></data>

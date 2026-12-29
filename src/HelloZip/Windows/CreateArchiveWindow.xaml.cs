@@ -750,11 +750,13 @@ public partial class CreateArchiveWindow : Window
         }
         menu.PlacementTarget = PasswordComboBorder;
         menu.Placement = PlacementMode.Bottom;
-        menu.HorizontalOffset = -8;
+        menu.HorizontalOffset = -14;
+        menu.VerticalOffset = -7;
         if (PasswordComboBorder.ActualWidth > 0)
         {
-            menu.MinWidth = PasswordComboBorder.ActualWidth + 16;
-            menu.MaxWidth = PasswordComboBorder.ActualWidth + 16;
+            var outerWidth = PasswordComboBorder.ActualWidth + 28;
+            menu.MinWidth = outerWidth;
+            menu.MaxWidth = Math.Max(outerWidth, 420);
         }
         menu.IsOpen = true;
     }

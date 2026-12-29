@@ -410,9 +410,10 @@ public partial class MainWindow : Window, IDisposable
     {
         InitializeComponent();
         WindowAppearanceHelper.ApplyModernChrome(this);
-        // Keep the main window inside small/high-DPI work areas (e.g. 1366x768 at 150%) without
-        // changing its preferred size on normal displays; captures Min*/Max* after XAML load.
-        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true);
+        // Allow MainWindow to shrink below its declared MinWidth/MinHeight on small/high-DPI work
+        // areas (e.g. 1366x768 at 150%) without capping MaxWidth/MaxHeight or clamping position
+        // during drags, so Windows Snap, edge alignment and multi-monitor dragging work natively.
+        WindowAppearanceHelper.ConstrainToWorkArea(this, capHeight: true, enforceMaxLimits: false);
         _session = session;
         _options = options;
         RestorePersistedWindowPlacement();
@@ -479,7 +480,26 @@ public partial class MainWindow : Window, IDisposable
         if (!WindowPlacementHelper.HasSavedPlacement(
                 settings.MainWindowLeft, settings.MainWindowTop,
                 settings.MainWindowWidth, settings.MainWindowHeight))
+        {
+            // No saved placement: shrink only the initial launch size when the primary work area
+            // is smaller than the default 900x570 (e.g. 1366x768 at 150%), keeping MaxWidth/
+            // MaxHeight uncapped so Windows Snap and edge alignment work normally afterward.
+            var workAreas = WindowAppearanceHelper.GetWorkAreasInDips();
+            if (workAreas.Count > 0)
+            {
+                var fit = WindowPlacementHelper.Resolve(
+                    0, 0, 0, 0, false, workAreas, Width, Height, MinWidth, MinHeight);
+                if (fit.Width < Width || fit.Height < Height)
+                {
+                    WindowStartupLocation = WindowStartupLocation.Manual;
+                    Left = fit.Left;
+                    Top = fit.Top;
+                    Width = fit.Width;
+                    Height = fit.Height;
+                }
+            }
             return;
+        }
         var bounds = WindowPlacementHelper.Resolve(
             settings.MainWindowLeft,
             settings.MainWindowTop,
@@ -784,6 +804,7 @@ public partial class MainWindow : Window, IDisposable
         UpdateMenuStates();
         menu.PlacementTarget = MoreButton;
         menu.Placement = PlacementMode.Bottom;
+        menu.VerticalOffset = -7;
         menu.IsOpen = true;
     }
 
@@ -1514,6 +1535,7 @@ public partial class MainWindow : Window, IDisposable
         menu.Items.Add(realIconToggle);
         menu.PlacementTarget = ColumnLayoutButton;
         menu.Placement = PlacementMode.Bottom;
+        menu.VerticalOffset = -7;
         menu.IsOpen = true;
     }
 
@@ -1879,6 +1901,7 @@ public partial class MainWindow : Window, IDisposable
         }
         menu.PlacementTarget = HistoryButton;
         menu.Placement = PlacementMode.Bottom;
+        menu.VerticalOffset = -7;
         menu.IsOpen = true;
     }
 
