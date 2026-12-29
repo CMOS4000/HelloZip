@@ -16,15 +16,17 @@
 
 ### 1.1 未发布开发线核对（2026-12-29，不升版）
 
-> 当前 `work/r6-stability` 基于 `dev/v0.2.1@9cbf00e` 收口 R6-D0–D5 与 S01–S14；**版本号仍为 `0.2.0`，未发布、未合并 `main`、未打 Tag**。以下条目按实际交付区分“已修 / 已有覆盖 / 待确认”；已标注 Done 的条目仅为未发布开发线成果，实际对外能力以未来正式发布为准，详细变更与验证见 `CHANGELOG.md` 的 `0.2.1 (未发布 / Unreleased)` 区。
+> 当前 `work/r6-stability` 基于 `dev/v0.2.1@9cbf00e` 收口 R6-D0–D5、S01–S14 与 R7-D0–D5；**版本号仍为 `0.2.0`，未发布、未合并 `main`、未打 Tag**。以下条目按实际交付区分“已修 / 已有覆盖 / 待确认”；已标注 Done 的条目仅为未发布开发线成果，实际对外能力以未来正式发布为准，详细变更与验证见 `CHANGELOG.md` 的 `0.2.1 (未发布 / Unreleased)` 区与 `night_reports/R7/`。
 
 | 类别 | 路线图编号 / 卡 | 实际结果 |
 |---|---|---|
-| 已修（本轮及未发布开发线） | R6-D0、R6-S01、R6-S04、R6-S10、R6-S11、R6-S12、R6-S13、R6-S14 | 修复便携横幅按钮垂直居中、安装预检失败误清理已有安装、无扩展名缺尾 7z 分卷误入 brotli 解码、App `--paths-file` 严格 UTF-8/32 MiB 边界、密码显示切换焦点转移、设置页四个浏览按钮可区分名称与输入/组合按钮键盘焦点样式、主窗最小化绕过 `DialogOwner` 与最小化退出覆盖位置、夜间汇总阶段大小写不一致导致重复计数；R6-D1/D2/D3/D4 另修复夜间逐行汇总、默认 fuzz 临时目录归属、`formats --json` 版本字段与 `--files-from` 严格读取、覆盖归档后残留自定义编码、目录子项名称校验不对称及重写零字节产物校验。 |
-| 已实现（前序未发布提交） | A1、A5、B1、B2、B3、B4、B5、D1、D2、D4 | ZIP 代码页覆盖（ABI 3）、`SetSize/Seek` 预算计费、CLI 参数/退出码/取消统一、JSON `schemaVersion` 与路径清单、窗口 DIP 位置持久化与夹紧、统一弹窗归属/工作区夹紧、英文文案润色均已落地并有自动化测试；B3/B4 的剩余缺口由 R6-D2/S10 补齐。 |
+| 已修（R6 及未发布开发线） | R6-D0、R6-S01、R6-S04、R6-S10、R6-S11、R6-S12、R6-S13、R6-S14 | 修复便携横幅按钮垂直居中、安装预检失败误清理已有安装、无扩展名缺尾 7z 分卷误入 brotli 解码、App `--paths-file` 严格 UTF-8/32 MiB 边界、密码显示切换焦点转移、设置页四个浏览按钮可区分名称与输入/组合按钮键盘焦点样式、主窗最小化绕过 `DialogOwner` 与最小化退出覆盖位置、夜间汇总阶段大小写不一致导致重复计数；R6-D1/D2/D3/D4 另修复夜间逐行汇总、默认 fuzz 临时目录归属、`formats --json` 版本字段与 `--files-from` 严格读取、覆盖归档后残留自定义编码、目录子项名称校验不对称及重写零字节产物校验。 |
+| 已修（R7，未发布） | R7-D1、R7-D2、R7-D3 | Split/AdvancedOptions/Hash 表单 9 控件 `LabeledBy` 真实标签；密码本/哈希结果/创建预览列表行与行容器的可读名称仅用显示名/算法/项目名（不朗读密码、掩码、Hex、路径或对象转储）；Slider 与 `SettingsNavItemStyle` 可见键盘焦点与选中/悬停/禁用/焦点四态区分且不挤动布局；Message/TextInput 标题、Hash 进度文字、密码本上下移按钮改动态字号/`AppIconFont`/`AppIconSize` 并在 6/10/13/32pt 断言名称不丢；密码本只读横幅按读取失败/无法解密区分并完整原因仅一次（不截断/不切割）；ProgressWindow 进度条读屏名、`LiveSetting=Polite` 与阶段/25-50-75 里程碑（3 秒节流）/取消/终态克制通知，未知总量不伪造百分比；`formats --json` 新增 `extensionList`（空格分词、保序、空值 `[]`）并保留 `extensions` 原串/`schemaVersion=1`/`l --json`/文本输出。 |
+| 已有覆盖 / 质量工程（R7，未发布） | R7-D0、R7-D1–D4 回归、D5 | 五测试 runner 成功回收自身临时根、失败保留证据并打印 `EVIDENCE_DIR`/`TEMP_CLEANUP_FAILED`，Verify/Stress 增加 `%TEMP%` 前后只读残留审计；App 无头套件 112→116，CLI 36，Test-NightSummary 83→110；FZ-03 归档字节/元数据变异（Worker Job Object 隔离、连接超时/墙钟、看门狗、哨兵/残留/崩溃重启、最小复现/`--replay`）与 FZ-07 CLI 端到端变异（`--seconds`、18 个结构化/多卷种子、越界哨兵/残留/孤儿 Worker、最小复现/`--replay`）补齐，夜间编排扩为 5 阶段；真实 5 分钟档 seed 20261228 共 **14,874,581 cases、0 anomalies、0 残留 Worker/临时目录**，Test-NightSummary 历史合计仍 6,769,866。 |
+| 已实现（前序未发布提交） | A1、A5、B1、B2、B3、B4、B5、D1、D2、D4 | ZIP 代码页覆盖（ABI 3）、`SetSize/Seek` 预算计费、CLI 参数/退出码/取消统一、JSON `schemaVersion` 与路径清单、窗口 DIP 位置持久化与夹紧、统一弹窗归属/工作区夹紧、英文文案润色均已落地并有自动化测试；B3 的 `schemaVersion`/`mtimeUtc` 由 R6-D2 补齐、`extensionList` 由 R7-D3 补齐；B4 的严格读取与边界由 R6-D2/S10 补齐。 |
 | 已有覆盖（未发现产品缺陷，仅补回归） | R6-S02、R6-S03、R6-S05、R6-S06、R6-S07、R6-S08、R6-S09 | 重写归档暂存产物校验与失败保留原件、CLI 覆盖解压失败/取消/重试、配置多编码/重复键/保存失败保留原字节、归档打开失败/枚举失败/迟到切换状态、主窗 `ExecuteSafeAsync` 错误/取消/重试、分别压缩部分成功与删源/编码决策、传统 ZIP 编码列表/落盘/选中解压/重开均已由新增或既有无头用例确认。 |
-| 部分完成 / 继续跟进 | D3、E1、E2 | D3 仅完成 S11/S12 的密码显示焦点与关键浏览/组合按钮局部无障碍，Slider/设置导航其余目标、列表行命名与其余表单标签仍待确认；E1 已有主要 P0 覆盖但逐编号对账待规划者核对；E2 实际为 3 个 runner / 5 个阶段（`native-path`/`native-options`/`cli-args`/`protocol`/`core-docs`），FZ-03/FZ-07 与真实 5 分钟夜间档未完成。 |
-| 待确认（实机 / 规划） | 实机视觉与读屏、D1/D2 多屏、E2、C1–C4、A2–A4、v0.3.0 | D0/D3 真实窗口表现、S11 密码显示焦点、S12 读屏/可见焦点、S13 混合 DPI/真实拔屏与最大化标题栏需前台或真机复验；D1 存储口径为 DIP 而非物理像素，文档/设计口径待确认；A2/A3 未实现、A4 持续跟踪；C1/C3/C4 在独立分支 `chore/ci-and-pkg-managers` 未合并，C2 Setup 自定义目录未实现；深色模式 Phase 0–2 未实施（仅保留草案于 `night_reports/R6/preserve/Palette.Dark.xaml`）。 |
+| 部分完成 / 继续跟进 | E1 | E1 已有主要 P0 覆盖但逐编号对账待规划者核对；D3 的无头实现与回归、E2 的 FZ-03/FZ-07 补齐与 5 分钟实跑已在 R7-D1–D4 完成（见上两行），仅真实读屏/前台视觉与 FZ 真实异常 finding 的失败保留路径待实机或后续确认。 |
+| 待确认（实机 / 规划） | 实机视觉与读屏（含 R7-D1/D2）、D1/D2 多屏、C1–C4、A2–A4、v0.3.0 | R7-D1/D2 真实读屏（Narrator/NVDA）播报、Tab 可见焦点渲染/高对比度、6/10/13/32pt 动态字号下无截断与布局效果、进度通知真实播报接收体验需前台或真机复验（R7-G1）；R7-D2 期间 Engine 既有并发时序用例 `A3 handle-relative: concurrent target appearance is never overwritten` 首次完整门禁偶发失败一次（重跑通过，证据保留，见 D2 报告）且 R7-D4 正式 5 分钟档 0 anomaly 未产出真实 finding，失败保留/异常 finding 路径待确认；D0/D3 真实窗口表现、S11 密码显示焦点、S12 读屏/可见焦点、S13 混合 DPI/真实拔屏与最大化标题栏需实机复验；D1 存储口径为 DIP 而非物理像素待确认；A2/A3 未实现、A4 持续跟踪；C1/C3/C4 在独立分支 `chore/ci-and-pkg-managers` 未合并，C2 Setup 自定义目录未实现；深色模式 Phase 0–2 未实施（仅保留草案于 `night_reports/R6/preserve/Palette.Dark.xaml`）。 |
 
 ## 2. 短期演进（v0.2.x 高价值迭代）
 
@@ -73,11 +75,11 @@
 - **前置条件**：补 CLI 参数解析表驱动测试；保持 `-p --lang` 语义（值是密码）与 `--` 边界不变。
 - **验收**：`-v --lang` 组合退出 0；`x/a` 用法错误 + 未关闭 stdin 管道时立即退出 2 不等待输入；文档示例与测试一致。
 
-#### B3. `l --json` 增补 `schemaVersion` 与 ISO `mtimeUtc`（P1，Done · 未发布；R6-D2 补齐 `formats --json`）
+#### B3. `l --json` 增补 `schemaVersion` 与 ISO `mtimeUtc`（P1，Done · 未发布；R6-D2 补齐 `formats --json` schemaVersion，R7-D3 补齐 `extensionList`）
 - **范围**：`l --json` 与 `formats --json` 增加 `schemaVersion: 1`；`entries[]` 在保留 `mtimeUtcFileTime`（FILETIME 数值）兼容字段的同时新增 `mtimeUtc`（ISO 8601 `O` 字符串）。
-- **文档**：明确 `mtimeUtcFileTime` 超出 `2^53` 精度限制与 `formats[].extensions` 为空格分隔字符串（或补充 `extensionList` 数组）。
+- **文档**：明确 `mtimeUtcFileTime` 超出 `2^53` 精度限制与 `formats[].extensions` 为空格分隔字符串，并补充 `extensionList` 字符串数组（按空格分词、保序、空值 `[]`；`extensions` 原串保留）。
 - **前置条件**：不删除既有字段、不改变字段顺序承诺前先文档化；`Cli.Tests` JSON 形状断言更新。
-- **验收**：JS/jq 可安全使用 `mtimeUtc`；`schemaVersion` 存在且旧字段保留；文档与 `--json` 测试同步。
+- **验收**：JS/jq 可安全使用 `mtimeUtc`；`schemaVersion` 存在且旧字段保留；`formats[].extensions` 原串、`l --json` 与 `formats` 文本输出不变且 `extensionList` 与之一致（R7-D3 测试遍历 65 个格式并覆盖空值/多空格/保序）；文档与 `--json` 测试同步。
 
 #### B4. `@file` / `--files-from` 响应文件（P1，Done · 未发布；R6-D2/S10 补齐严格读取与边界）
 - **范围**：在 `Run` 入口支持 `@responsefile` 展开（UTF-8 读取、Windows 命令行/每行一参数规则明确、`@@` 表示字面 `@`、`--` 后不展开）。
@@ -130,12 +132,12 @@
 - **前置条件**：D1 的窗口放置模型与工作区纯函数先行；交互决策“跨屏拖拽时是否延迟恢复声明尺寸”需产品确认。
 - **验收**：主窗最小化时右键菜单触发弹窗可见且不屏外；全部弹窗走统一归属；多屏/改缩放/任务栏变更矩阵无屏外弹窗。
 
-#### D3. 剩余无障碍 P1（P1，部分完成 · 未发布；S11/S12 局部修复，其余待确认）
+#### D3. 剩余无障碍 P1（P1，Done · 未发布；无头实现与回归完成，真实读屏/前台视觉待 R7-G1 实机）
 - **范围**：按 `audit_wpf_a11y_multidpi.md` §2.8：补齐 5 处无可见焦点样式（Slider、设置导航项、2 个创建窗按钮样式、`JoinedInputButtonStyle`）。
 - **标注与命名**：`PasswordBookWindow`/`HashWindow`/`CreateArchiveWindow` 列表行补 `AutomationProperties.Name`；4 个浏览按钮给可区分名称；密码显示切换后焦点转移合理；`SplitWindow`/`AdvancedOptionsWindow`/`HashWindow` 表单补齐 `LabeledBy`。
 - **字号与图标**：4 处硬编码字号（含密码本上移/下移按钮图标字体与字号）改动态资源并走 `AppIconFont` 或 Fluent 图标。
 - **前置条件**：沿用已有无头 STA 测试结构；新增文案同步 zh-Hans/en `.resw` 与 C# 回退文案。
-- **验收**：上述每项有静态/无头测试守护；键盘 Tab 全链路可见焦点；屏幕阅读器名称与标签无歧义；6–32pt 字号无截断。
+- **验收**：上述每项有静态/无头测试守护；键盘 Tab 全链路可见焦点；屏幕阅读器名称与标签无歧义；6–32pt 字号无截断。**R7 落地**：R6-S11/S12 完成密码显示焦点、浏览按钮名称与关键组合按钮局部无障碍；R7-D1 完成 Split/AdvancedOptions/Hash 9 控件 `LabeledBy`、密码本/哈希结果/创建预览列表行与容器可读名称、Slider 与 `SettingsNavItemStyle` 可见键盘焦点/禁用态/四态区分且不挤动布局；R7-D2 完成标题/进度文字/密码本上下移按钮动态字号/`AppIconFont`/`AppIconSize`、只读横幅原因去重与 ProgressWindow 读屏名/克制通知，并在 zh-Hans/en 与 6/10/13/32pt 真实控件上断言名称不丢。无头 App 套件 112→116、最终 R7-D5 统一门禁 403 passed / 0 failed；真实屏幕阅读器播报、Tab 可见焦点渲染与 6–32pt 字号无截断视觉待 R7-G1 实机确认。
 
 #### D4. 择优合入 70 条英文母语润色建议（P1，Done · 未发布，分批）
 - **范围**：从 `night_reports/backlog_v0.2.x_v0.3.0/audit_en_ux_copy.md` 的 70 条建议（术语一致性、中式英语/直译、单复数与标点）中择优分批合入 `en/HelloZip.resw`，优先 P0/高频界面。
@@ -154,7 +156,7 @@
 - **前置条件**：仅加测试与必要的 fail-closed 小修复；不修改既有行为除非确认缺陷；压测/慢用例用 Trait/Category 隔离，避免拖慢日常 `dotnet test`。
 - **验收**：每个编号至少有 1 个确定性回归用例；全部在 5 个 runner 中通过；发现的缺陷记录到报告并按最小修复单独提交。
 
-#### E2. 零新依赖的 5 分钟夜间 Fuzzing（FZ-01~07，P1，部分实现 · 未发布；实际 3 runner/5 阶段，FZ-03/07 与 5 分钟档待确认）
+#### E2. 零新依赖的 5 分钟夜间 Fuzzing（FZ-01~07，P1，Done · 未发布；R7-D4 补齐 FZ-03/FZ-07 与 5 阶段编排，5 分钟实跑通过）
 - **范围**：按 `design_fuzzing_and_coverage.md` §3 落地 `tools/Invoke-NightFuzz.ps1 -Minutes 5 -Seed <date>`（墙钟硬截止、隔离 `%TEMP%\HelloZip.NightFuzz\<run>\`、异常/超时/残留/新增 Worker 校验、失败保存最小复现），在现有测试 exe 增加 `--fuzz` 模式，不引入新外部依赖：
   - `FZ-01` C++ 路径规则（`SanitizeEntryPath`/`ValidateArchivePathSegment`/`SplitLinkPath` 等，in-process 快速循环）；
   - `FZ-02` C++ 选项解析（`ParseOptions` 及 `raw=`/分卷/线程/等级边界）；
@@ -164,7 +166,7 @@
   - `FZ-06` profile/分卷清单/密码本 JSON 与 `.resw` XML/SFX PE 文档解析（Core 进程内）；
   - `FZ-07` CLI 端到端变异（增强 `tools/fuzz_archives.py`：`--seconds`、结构化恶意种子、越界哨兵、残留检查、最小复现）。
 - **前置条件**：`HelloZip.Cli.Tests` 获得必要 `InternalsVisibleTo`/内部入口；保持 `fuzz_archives.py` 默认 504 例语义与夜间 CI 兼容；新增 fuzz 为 opt-in，不进入日常 `Verify` 门禁，稳定后接入 nightly。
-- **验收**：5 分钟档 0 anomaly 或产出可复现最小样本；结束时无 `HelloZip.Worker.exe` 残留与 `%TEMP%` 残留；报告记录每阶段例数/种子/耗时。
+- **验收**：5 分钟档 0 anomaly 或产出可复现最小样本；结束时无 `HelloZip.Worker.exe` 残留与 `%TEMP%` 残留；报告记录每阶段例数/种子/耗时。**R7-D4 落地与实跑（2026-12-29）**：Engine `--fuzz archive-bytes`（FZ-03，Worker Job Object 隔离、4 秒连接超时/12 秒墙钟、14 个种子、字节+结构化元数据变异、看门狗/哨兵/残留/Worker 崩溃重启检测、最小复现与 `--replay`）；`tools/fuzz_archives.py`（FZ-07，`--seconds`/`--structured-seeds`/`--findings-dir`/`--replay`，18 个结构化/多卷种子，越界哨兵/残留/孤儿 Worker 检查）；`Invoke-NightFuzz.ps1` 5 阶段顺序单并发（engine 50s / archive 90s / cli 30s / core 60s / e2e 70s），`Test-NightSummary.ps1` 110 passed / 0 failed、历史规范合计仍 6,769,866；最终 HEAD `76898ad` 的 5 分钟档 `-Minutes 5 -Seed 20261228`：**14,874,581 cases、0 anomalies、0 崩溃/挂起、RESIDUE workers=0 staging=0 temp=0**。真实异常 finding 的失败保留路径未在正式全绿档触发，留待确认。
 
 ## 3. 中期大版本规划（v0.3.0）
 

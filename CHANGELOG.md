@@ -2,7 +2,27 @@
 
 ## 0.2.1 (未发布 / Unreleased)
 
-> **版本未提升**：`Directory.Build.props` 与发布身份仍为 `0.2.0` / `0.2.0.0`；本区记录 `dev/v0.2.1` 开发线（当前 `work/r6-stability`）在 `main@7cf845c` 之后累积的未发布成果，**未合并 `main`、未打 Tag、未发布**。R6 收口后在提交文档的同一干净 HEAD 依次执行门禁：五套件 **399 passed / 0 failed**（Engine 176 / Core 66 / App 112 / CLI 36 / ShellExtension 9），Stress **8/8**，离线 NightSummary **83 passed / 0 failed**；明细与原始 SHA-256 见 `night_reports/R6/`。
+> **版本未提升**：`Directory.Build.props` 与发布身份仍为 `0.2.0` / `0.2.0.0`；本区记录 `dev/v0.2.1` 开发线（当前 `work/r6-stability`）在 `main@7cf845c` 之后累积的未发布成果，**未合并 `main`、未打 Tag、未发布**。R7 收口后在提交文档的同一干净 HEAD 依次执行门禁：五套件 **403 passed / 0 failed**（Engine 176 / Core 66 / App 116 / CLI 36 / ShellExtension 9），Stress **8/8**，离线 NightSummary **110 passed / 0 failed**；按卡 `-SkipWpfSmoke` 跳过可见 WPF smoke，产物 SHA-256 与明细见 `night_reports/R7/`（R6 历史快照为 399/8/83，见 `night_reports/R6/`）。
+
+### R7 收口（D0–D5，2026-12-29，未发布）
+
+**中文**
+- **已修 · 无障碍标签/名称/焦点（R7-D1）**：`SplitWindow` / `AdvancedOptionsWindow` / `HashWindow` 表单 9 个控件补 `AutomationProperties.LabeledBy` 并指向真实存在的标签元素；密码本、哈希结果与创建预览的列表行和行容器补可读名称，只使用显示名/算法/项目名，不朗读密码、掩码、Hex、路径或对象转储；`Slider` 与 `SettingsNavItemStyle` 补可见键盘焦点（含禁用态，选中/悬停/禁用/焦点四态可区分，固定厚度焦点环不挤动布局，Slider 高 24 与导航项 38 不变）。真实控件无头断言覆盖 zh-Hans/en。
+- **已修 · 动态字号与图标（R7-D2）**：`MessageDialog` / `TextInputDialog` 标题改用 `AppHeadingFontSize`，`HashWindow` 进度文字改用 `AppCaptionFontSize`，密码本上移/下移按钮改用 `AppIconFont` / `AppIconSize` 与 E70E/E70D 字形；真实控件在 6/10/13/32pt 四档及运行时动态切换下字号跟随且可读名称/提示不丢。
+- **已修 · 密码本只读横幅去重（R7-D2）**：按 `ProtectedReadFailed` 区分“读取失败”与“无法解密”，完整 `ProtectedLoadError` 原文只展示一次（不截断/不切割，240+ 字符长 detail 保留），保留只读编辑禁用、原有数据/原密文不覆盖提示、OK 报错原因一次与重建确认。
+- **已修 · 进度窗读屏与克制通知（R7-D2）**：进度条补动态读屏名与 `LiveSetting=Polite`；新增 `ProgressAnnouncementPolicy`，只播阶段变化（过滤 `[i/n]`、路径、文件扩展名与近期进度文件名，重复去重）、25/50/75 里程碑（3 秒节流、最高跨界节点）、取消一次及完成/取消/失败终态一次，关闭后停止；无总量保持 indeterminate 且不显示假百分比，成功终态仅在已知总量时写 100%。
+- **已修 · CLI `formats --json` 补 `extensionList`（R7-D3）**：每个格式新增字符串数组（按 `extensions` 空格分词、保持顺序、空值为 `[]`），保留 `extensions` 原串、`schemaVersion=1`、`l --json` 与文本输出不变；`docs/CLI_REFERENCE.md` 同步字段表与示例。
+- **新增覆盖与质量工程（R7-D0、R7-D4、R7-D5）**：R7-D0 五个测试 runner 成功结束后回收自身临时根、失败保留证据并打印 `EVIDENCE_DIR`/`TEMP_CLEANUP_FAILED`，Verify/Stress 新增 `%TEMP%` 前后只读残留审计；R7-D4 新增 FZ-03 归档字节/元数据变异（`--fuzz archive-bytes`，Worker Job Object 隔离、4 秒连接超时、12 秒墙钟、解压看门狗、哨兵/残留/崩溃重启检测、最小复现与 `--replay`）与 FZ-07 CLI 端到端变异（`fuzz_archives.py` 的 `--seconds`/`--structured-seeds`/`--findings-dir`/`--replay`、18 个结构化/多卷种子、越界哨兵/残留/孤儿 Worker 检查、最小复现），夜间编排扩为 5 个顺序阶段并保留失败现场；Test-NightSummary 83→110、历史规范合计仍 6,769,866；实际 5 分钟档 seed 20261228 共 **14,874,581 cases、0 anomalies、0 残留 Worker/临时目录**。App 无头套件 112→116；Engine 默认 176、CLI 36 不变。
+- R7 未改 Worker/协议/存储/原生层，未升版（仍 0.2.0 未发布、未合并 `main`、未打 Tag）。
+
+**English**
+- **Fixed · accessibility labels/names/focus (R7-D1)**: nine form controls in `SplitWindow` / `AdvancedOptionsWindow` / `HashWindow` now use `AutomationProperties.LabeledBy` pointing at real label elements; password-book, hash-result and create-preview list rows and containers expose readable names using only display name/algorithm/item name (never passwords, masks, Hex, paths or object dumps); `Slider` and `SettingsNavItemStyle` gain visible keyboard focus (including disabled, with selected/hover/disabled/focus states distinguishable and fixed-thickness focus rings that never shift layout; Slider height 24 and nav item height 38 unchanged). Real-control headless assertions cover zh-Hans/en.
+- **Fixed · dynamic font sizes and icons (R7-D2)**: `MessageDialog` / `TextInputDialog` titles use `AppHeadingFontSize`; `HashWindow` progress text uses `AppCaptionFontSize`; password-book up/down buttons use `AppIconFont` / `AppIconSize` with E70E/E70D glyphs. Real controls follow 6/10/13/32pt resource levels and live switches without losing accessible names or tooltips.
+- **Fixed · password-book read-only banner cause dedup (R7-D2)**: distinguishes read failure from decryption failure via `ProtectedReadFailed`; the full `ProtectedLoadError` text appears exactly once (never truncated or cut; a 240+ character detail is preserved). Read-only edit restrictions, existing-data/original-ciphertext non-overwrite notices, one-shot OK error reason and rebuild confirmation are retained.
+- **Fixed · progress-window accessibility and restrained notifications (R7-D2)**: the progress bar has a dynamic accessible name and `LiveSetting=Polite`; the new `ProgressAnnouncementPolicy` announces only stage changes (filtering `[i/n]`, paths, file extensions and recent progress file names, deduplicated), 25/50/75 milestones (3-second throttle, highest crossed node), one cancel request and one completed/cancelled/failed terminal state, then stops after close. Unknown totals stay indeterminate with no fabricated percentage; the success terminal writes 100% only when a total is known.
+- **Fixed · CLI `formats --json` `extensionList` (R7-D3)**: every format gains a string array made by space-splitting `extensions` in order (empty string → `[]`), while the original `extensions` string, `schemaVersion=1`, `l --json` and text output stay unchanged; `docs/CLI_REFERENCE.md` field tables and example are synchronized.
+- **New coverage and quality engineering (R7-D0, R7-D4, R7-D5)**: R7-D0 makes all five test runners reclaim their own temp roots after success, retain evidence on failure and print `EVIDENCE_DIR`/`TEMP_CLEANUP_FAILED`, with read-only pre/post `%TEMP%` residue audits in Verify/Stress. R7-D4 adds FZ-03 archive-byte/metadata fuzzing (`--fuzz archive-bytes`, Worker Job Object isolation, 4-second connection timeout, 12-second wall clock, extraction watchdog, sentinel/residue/crash-restart checks, minimal repro and `--replay`) and FZ-07 CLI end-to-end fuzzing (`fuzz_archives.py` `--seconds`/`--structured-seeds`/`--findings-dir`/`--replay`, 18 structured/multi-volume seeds, out-of-bounds sentinel/residue/orphan-Worker checks, minimal repro); the nightly orchestrator now runs five sequential stages and keeps artifacts on failure. `Test-NightSummary` grew 83→110 while the historical canonical total stays 6,769,866; the real 5-minute run with seed 20261228 executed **14,874,581 cases with 0 anomalies and 0 Worker/temp residue**. The App headless suite grew 112→116; default Engine 176 and CLI 36 are unchanged.
+- R7 changed no Worker/protocol/storage/native layer and did not bump the version (still 0.2.0, unreleased, unmerged into `main`, no Tag).
 
 ### 已修复（R6-D0–D5 与 S01–S14 实测缺陷）
 
@@ -28,13 +48,13 @@
 
 ### 未发布开发线前序实现（`main..dev/v0.2.1` 已包含）
 
-- 传统非 UTF-8 ZIP 文件名编码（A1，ABI 3 保持）、`SetSize/Seek` 写预算计费（A5）、CLI 参数/退出码/取消统一与 JSON/路径清单（B1–B5）、窗口 DIP 位置/尺寸/最大化持久化与多屏弹窗归属基础（D1/D2）、英文文案润色（D4）、主要 P0 测试盲区（E1，Worker 强杀、真实分卷、profile 8 MiB 上限、NUL/特殊密码、协议解析）、零新依赖夜间 Fuzz 初始模式（E2 实际 3 runner / 5 阶段）及柱状菜单模板修复；完整提交见 `main..HEAD`。
+- 传统非 UTF-8 ZIP 文件名编码（A1，ABI 3 保持）、`SetSize/Seek` 写预算计费（A5）、CLI 参数/退出码/取消统一与 JSON/路径清单（B1–B5）、窗口 DIP 位置/尺寸/最大化持久化与多屏弹窗归属基础（D1/D2）、英文文案润色（D4）、主要 P0 测试盲区（E1，Worker 强杀、真实分卷、profile 8 MiB 上限、NUL/特殊密码、协议解析）、零新依赖夜间 Fuzz（E2 的 FZ-01~07 与 5 阶段编排由 R7-D4 补齐，见上方 R7 节）及柱状菜单模板修复；完整提交见 `main..HEAD`。
 
 ### 待确认 / 未完成（不作为已发布能力）
 
-- **真实 GUI / 设备**：D0 便携只读横幅按钮视觉、D3 覆盖归档后编码恢复真实窗口、S11 密码显示焦点真实交互、S12 屏幕阅读器实际播报与可见焦点渲染、S13 混合 DPI/负坐标多屏/真实拔屏/最大化标题栏还原，均只有无头或纯函数证据，待前台/真机复现；S01 安装清理只跑离线替身，未运行真实安装/卸载。
-- **范围待确认**：D3 其余无障碍项（Slider、设置导航、其余列表行/表单标签等）、D1 存储口径为 DIP 而非路线图原写物理像素、E2 的 FZ-03/FZ-07 与 5 分钟夜间档、E1 逐编号对账；A2/A3 未实现、A4 持续跟踪；C1/C3/C4 位于独立分支 `chore/ci-and-pkg-managers` 未合并，C2 Setup 自定义目录未实现；v0.3.0 深色模式 Phase 0–2 未实施（草案仅保存于 `night_reports/R6/preserve/Palette.Dark.xaml`）。
-- **门禁口径**：本轮 `Verify-HelloZip.ps1 -Clean -SkipWpfSmoke` 明确跳过可见 WPF smoke（任务卡要求），不启动夜间扫描；无 Runner/Worker 残留与测试临时目录残留，Engine 条件跳过以最终验证日志为准。
+- **真实 GUI / 设备（含 R7-G1 待验）**：R7-D1/D2 的真实屏幕阅读器（Narrator/NVDA）播报顺序与语气、Tab 键可见键盘焦点渲染/高对比度、6/10/13/32pt 动态字号下无截断与实际布局效果、进度通知的真实播报接收/节流体验，以及 D0 便携只读横幅按钮视觉、D3 覆盖归档后编码恢复真实窗口、S11 密码显示焦点真实交互、S12 屏幕阅读器实际播报与可见焦点渲染、S13 混合 DPI/负坐标多屏/真实拔屏/最大化标题栏还原，均只有无头或纯函数证据，待前台/真机复现；S01 安装清理只跑离线替身，未运行真实安装/卸载。
+- **范围待确认（R7 后）**：D1 存储口径为 DIP 而非路线图原写物理像素、E1 逐编号对账仍待规划者核对；A2/A3 未实现、A4 持续跟踪；C1/C3/C4 位于独立分支 `chore/ci-and-pkg-managers` 未合并，C2 Setup 自定义目录未实现；v0.3.0 深色模式 Phase 0–2 未实施（草案仅保存于 `night_reports/R6/preserve/Palette.Dark.xaml`）。R7-D2 期间 Engine 既有并发时序用例 `A3 handle-relative: concurrent target appearance is never overwritten` 曾首次完整门禁偶发失败一次（175 passed / 1 failed，保留证据于 `%TEMP%\HelloZip.Engine.Tests\0b63b1552c824d21b777a8de615fc849`（对应 D2 报告）；定向用例与后续完整门禁均通过，未改 Engine 产品代码）；R7-D4 正式 5 分钟档 0 anomaly 未产出真实 finding，最小复现/失败保留分支仅在开发期误报与烟测中验证，真实异常 finding 的失败保留现场路径仍待确认。
+- **门禁口径（R7-D5）**：在文档提交后的同一干净 HEAD 上 `Verify-HelloZip.ps1 -Clean -SkipWpfSmoke` **ALL PASS**（0 警告 0 错误；Engine 176 / Core 66 / App 116 / CLI 36 / ShellExtension 9 = **403 passed / 0 failed**）；`Invoke-StressSuite.ps1 -NoBuild` **8/8**；`Test-NightSummary.ps1` **110 passed / 0 failed**、历史规范合计 6,769,866；按卡 `-SkipWpfSmoke` 跳过可见 WPF smoke；无 Runner/Worker 残留与测试临时目录残留；本次 `HelloZip.exe`、`HelloZip.dll`、`HelloZip.Engine.dll`、`hz.exe`、`HelloZip.Worker.exe` SHA-256 与完整门禁日志见 `night_reports/R7/deepseek_D5_76898ad_1.md`。
 
 ## 0.2.0 (2026-12-28)
 
