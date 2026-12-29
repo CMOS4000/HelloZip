@@ -114,6 +114,7 @@ internal static class Program
         Run("Accessibility labeled forms, list row names and keyboard focus states (D1)", AccessibilityLabeledFormsListNamesAndFocusStatesD1);
         Run("Dynamic font resources follow 6/10/13/32pt without losing accessible names (D2)", DynamicFontResourcesPreserveAccessibleNamesD2);
         Run("FitColumnsToViewport keeps column widths valid at 6/10/13/32pt and 760/1800 DIP (R8-D1)", FitColumnsToViewportKeepsColumnWidthsSafeAcrossFontSizesAndViewportsR8D1);
+        Run("HashWindow and CreateArchiveWindow layouts stay unclipped and non-overlapping at 6/10/13/32pt (R8-D4)", DynamicFontLayoutHashAndCreateWindowsR8D4);
         Run("Password book read-only banner deduplicates causes and keeps safety notices (D2)", PasswordBookReadOnlyBannerDeduplicatesCauseD2);
         Run("Progress window accessible name and restrained notifications (D2)", ProgressWindowAnnouncementsD2);
         Run("Localization keys used by code and XAML exist in both resw files", LocalizationKeysConsistent);
@@ -9650,6 +9651,299 @@ internal static class Program
         finally
         {
             FontHelper.ApplyToResources(resources, HelloZipDefaults.DefaultFontFamily, HelloZipDefaults.DefaultFontSizeTenths);
+        }
+    }
+
+    private static void DynamicFontLayoutHashAndCreateWindowsR8D4()
+    {
+        EnsureWpfApplication();
+        var resources = Application.Current!.Resources;
+        var localization = new LocalizationService();
+        var previousLocale = localization.ActiveLocale;
+        var root = CreateTestRoot("r8-d4-font-layout");
+        var inputA = Path.Combine(root, "alpha.txt");
+        var inputB = Path.Combine(root, "beta-report.txt");
+        File.WriteAllText(inputA, new string('A', 40));
+        File.WriteAllText(inputB, new string('B', 2048));
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        var updatePreviewLimit = typeof(CreateArchiveWindow).GetMethod(
+            "UpdatePreviewListHeightLimit", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("CreateArchiveWindow.UpdatePreviewListHeightLimit is missing");
+        var applyResponsive = typeof(CreateArchiveWindow).GetMethod(
+            "ApplyResponsiveLayout", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("CreateArchiveWindow.ApplyResponsiveLayout is missing");
+
+        static IEnumerable<DependencyObject> VisualDescendants(DependencyObject rootElement)
+        {
+            var count = VisualTreeHelper.GetChildrenCount(rootElement);
+            for (var i = 0; i < count; i++)
+            {
+                var child = VisualTreeHelper.GetChild(rootElement, i);
+                yield return child;
+                foreach (var descendant in VisualDescendants(child))
+                    yield return descendant;
+            }
+        }
+
+        static Rect BoundsIn(FrameworkElement element, Visual ancestor)
+        {
+            var topLeft = element.TransformToAncestor(ancestor).Transform(new Point(0, 0));
+            return new Rect(topLeft, new Size(element.ActualWidth, element.ActualHeight));
+        }
+
+        static void LayoutWindowContent(FrameworkElement content, double width, double height)
+        {
+            for (var pass = 0; pass < 3; pass++)
+            {
+                content.Measure(new Size(width, height));
+                content.Arrange(new Rect(0, 0, width, height));
+                content.UpdateLayout();
+            }
+        }
+
+        static void CheckNoHorizontalOverlap(Rect left, Rect right, string label)
+        {
+            Check(left.Right <= right.Left + 0.5,
+                $"{label}: horizontal overlap ({left.Left:0.#}..{left.Right:0.#} vs {right.Left:0.#}..{right.Right:0.#})");
+        }
+
+        static void CheckTextFits(TextBlock textBlock, string label)
+        {
+            var text = textBlock.Text;
+            var formatted = new FormattedText(
+                text,
+                CultureInfo.CurrentUICulture,
+                FlowDirection.LeftToRight,
+                new Typeface(textBlock.FontFamily, textBlock.FontStyle, textBlock.FontWeight, textBlock.FontStretch),
+                textBlock.FontSize,
+                Brushes.Black,
+                1.0);
+            Check(textBlock.ActualWidth + 1.5 >= formatted.WidthIncludingTrailingWhitespace,
+                $"{label}: text '{text}' clipped horizontally (actual {textBlock.ActualWidth:0.#} < needed {formatted.WidthIncludingTrailingWhitespace:0.#})");
+            Check(textBlock.ActualHeight + 1.5 >= formatted.Height * 0.9,
+                $"{label}: text '{text}' clipped vertically (actual {textBlock.ActualHeight:0.#} < needed {formatted.Height:0.#})");
+        }
+
+        var sampleHashes = new[]
+        {
+            new HashRow("Crc32", "A1B2C3D4"),
+            new HashRow("Crc64", "0123456789ABCDEF"),
+            new HashRow("Sha1", "0123456789ABCDEF0123456789ABCDEF01234567"),
+            new HashRow("Sha256", "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"),
+            new HashRow("XxHash64", "FEDCBA9876543210"),
+            new HashRow("Blake3", "89ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF01234567"),
+        };
+
+        try
+        {
+            foreach (var locale in new[] { "zh-Hans", "en" })
+            {
+                localization.Apply(locale);
+                localization.ApplyToResources(resources);
+
+                foreach (var points in new[] { 6u, 10u, 13u, 32u })
+                {
+                    FontHelper.ApplyToResources(resources, HelloZipDefaults.DefaultFontFamily, points * 10);
+                    var fontDip = (double)resources["AppFontSize"];
+
+                    // --- HashWindow at default window size (800x520 DIP -> ~784x481 client) ---
+                    var hash = new HashWindow(null);
+                    try
+                    {
+                        var hashContent = hash.Content as FrameworkElement
+                            ?? throw new InvalidOperationException("HashWindow.Content missing");
+                        hash.ResultsList.ItemsSource = sampleHashes;
+                        var clientW = hash.Width - 16.0;
+                        var clientH = hash.Height - 39.0;
+                        LayoutWindowContent(hashContent, clientW, clientH);
+
+                        var label = $"HashWindow {locale} {points}pt";
+                        var bodyScroll = (ScrollViewer)hash.FindName("BodyScrollViewer");
+                        var resultsCard = (Border)hash.FindName("ResultsCard");
+                        var resultsHeader = (Border)hash.FindName("ResultsHeader");
+                        var computeBtn = hash.ComputeButton;
+                        var copyBtn = hash.CopyButton;
+
+                        Check(bodyScroll.Visibility == Visibility.Visible && bodyScroll.ActualHeight > 0,
+                            $"{label}: BodyScrollViewer must be visible with positive height");
+                        Check(resultsCard.ActualHeight >= 180.0 - 0.5,
+                            $"{label}: ResultsCard must not collapse (actual {resultsCard.ActualHeight:0.#})");
+                        Check(hash.ResultsList.ActualWidth > 400.0,
+                            $"{label}: ResultsList width must stay wide (actual {hash.ResultsList.ActualWidth:0.#})");
+                        Check(hash.ResultsList.ActualHeight >= Math.Min(120.0, fontDip * 2.5),
+                            $"{label}: ResultsList height must remain usable (actual {hash.ResultsList.ActualHeight:0.#})");
+                        Check(resultsHeader.ActualHeight >= fontDip,
+                            $"{label}: ResultsHeader height must fit font (actual {resultsHeader.ActualHeight:0.#}, font {fontDip:0.#})");
+
+                        var headerTexts = VisualDescendants(resultsHeader).OfType<TextBlock>().ToList();
+                        Check(headerTexts.Count >= 2, $"{label}: ResultsHeader must expose algorithm and result headers");
+                        CheckTextFits(headerTexts[0], $"{label} header '{headerTexts[0].Text}'");
+                        CheckNoHorizontalOverlap(BoundsIn(headerTexts[0], resultsHeader), BoundsIn(headerTexts[1], resultsHeader),
+                            $"{label} header columns");
+
+                        var prevBottom = double.NegativeInfinity;
+                        for (var i = 0; i < sampleHashes.Length; i++)
+                        {
+                            var container = hash.ResultsList.ItemContainerGenerator.ContainerFromIndex(i) as FrameworkElement;
+                            Check(container is not null, $"{label}: row {i} container must be generated");
+                            var rowRect = BoundsIn(container!, hash.ResultsList);
+                            Check(rowRect.Height >= fontDip,
+                                $"{label}: row {i} height {rowRect.Height:0.#} must fit font {fontDip:0.#}");
+                            Check(rowRect.Width > 300.0,
+                                $"{label}: row {i} width {rowRect.Width:0.#} must stay readable");
+                            if (i > 0)
+                                Check(rowRect.Top >= prevBottom - 0.5,
+                                    $"{label}: row {i} overlaps row {i - 1} ({rowRect.Top:0.#} < {prevBottom:0.#})");
+                            prevBottom = rowRect.Bottom;
+
+                            var rowTexts = VisualDescendants(container!).OfType<TextBlock>().ToList();
+                            Check(rowTexts.Count >= 2, $"{label}: row {i} must have algorithm and hex texts");
+                            CheckTextFits(rowTexts[0], $"{label} row {i} algo '{rowTexts[0].Text}'");
+                            CheckNoHorizontalOverlap(BoundsIn(rowTexts[0], container!), BoundsIn(rowTexts[1], container!),
+                                $"{label} row {i} algo vs hex");
+                        }
+
+                        var scrollRect = BoundsIn(bodyScroll, hashContent);
+                        var computeRect = BoundsIn(computeBtn, hashContent);
+                        var copyRect = BoundsIn(copyBtn, hashContent);
+                        Check(computeRect.Top >= scrollRect.Bottom - 0.5,
+                            $"{label}: footer ComputeButton must stay outside BodyScrollViewer");
+                        Check(computeRect.Height >= fontDip && copyRect.Height >= fontDip,
+                            $"{label}: footer buttons must fit font height");
+                        CheckNoHorizontalOverlap(computeRect, copyRect, $"{label} footer buttons");
+                    }
+                    finally
+                    {
+                        hash.Close();
+                    }
+
+                    // --- CreateArchiveWindow at default window size (980x590 DIP -> ~964x551 client) ---
+                    var create = new CreateArchiveWindow(null, session, [inputA, inputB]);
+                    try
+                    {
+                        var createContent = create.Content as FrameworkElement
+                            ?? throw new InvalidOperationException("CreateArchiveWindow.Content missing");
+                        var clientW = create.Width - 16.0;
+                        var clientH = create.Height - 39.0;
+                        applyResponsive.Invoke(create, null);
+                        LayoutWindowContent(createContent, clientW, clientH);
+                        updatePreviewLimit.Invoke(create, null);
+                        LayoutWindowContent(createContent, clientW, clientH);
+
+                        var label = $"CreateArchiveWindow {locale} {points}pt";
+                        var mainScroll = (ScrollViewer)create.FindName("MainScrollViewer");
+                        var mainGrid = (Grid)create.FindName("MainContentGrid");
+                        var leftPane = (Grid)create.FindName("LeftPaneGrid");
+                        var rightCard = (Border)create.FindName("RightPaneCard");
+                        var previewHeader = (Border)create.FindName("PreviewHeader");
+                        var previewList = (ListView)create.FindName("PreviewList");
+                        var suffixBadge = (Border)create.FindName("SuffixBadge");
+                        var suffixText = (TextBlock)create.FindName("SuffixText");
+                        var folderBox = (TextBox)create.FindName("TargetFolderBox");
+                        var folderBtn = (Button)create.FindName("TargetFolderBrowseButton");
+                        var pwdBorder = (Border)create.FindName("PasswordComboBorder");
+
+                        Check(mainGrid.ActualWidth <= mainScroll.ViewportWidth + 1.5,
+                            $"{label}: MainContentGrid must fit viewport width without horizontal overflow ({mainGrid.ActualWidth:0.#} vs {mainScroll.ViewportWidth:0.#})");
+
+                        var leftRect = BoundsIn(leftPane, mainGrid);
+                        var rightRect = BoundsIn(rightCard, mainGrid);
+                        if (points == 32u)
+                        {
+                            Check(rightRect.Top >= leftRect.Bottom - 0.5,
+                                $"{label}: RightPaneCard must stack below LeftPaneGrid at 32pt (rightTop={rightRect.Top:0.#}, leftBottom={leftRect.Bottom:0.#})");
+                        }
+                        else
+                        {
+                            Check(rightRect.Left >= leftRect.Right - 0.5,
+                                $"{label}: RightPaneCard must sit beside LeftPaneGrid at {points}pt");
+                        }
+
+                        // Preview header & rows: no clipping or column overlap
+                        Check(previewHeader.ActualHeight >= fontDip,
+                            $"{label}: PreviewHeader height must fit font ({previewHeader.ActualHeight:0.#} vs {fontDip:0.#})");
+                        var previewHeaderTexts = VisualDescendants(previewHeader).OfType<TextBlock>().ToList();
+                        Check(previewHeaderTexts.Count == 3, $"{label}: PreviewHeader must have 3 column headers");
+                        CheckNoHorizontalOverlap(
+                            BoundsIn(previewHeaderTexts[0], previewHeader),
+                            BoundsIn(previewHeaderTexts[1], previewHeader),
+                            $"{label} preview header Name vs Size");
+                        CheckNoHorizontalOverlap(
+                            BoundsIn(previewHeaderTexts[1], previewHeader),
+                            BoundsIn(previewHeaderTexts[2], previewHeader),
+                            $"{label} preview header Size vs Path");
+                        CheckTextFits(previewHeaderTexts[1], $"{label} preview header Size");
+
+                        Check(previewList.ActualHeight >= Math.Max(80.0, Math.Round(fontDip * 3.0)) - 2.0,
+                            $"{label}: PreviewList must keep usable height ({previewList.ActualHeight:0.#})");
+                        var row0 = previewList.ItemContainerGenerator.ContainerFromIndex(0) as FrameworkElement;
+                        Check(row0 is not null, $"{label}: PreviewList row 0 must be generated");
+                        var row0Texts = VisualDescendants(row0!).OfType<TextBlock>().ToList();
+                        Check(row0Texts.Count == 3, $"{label}: PreviewList row 0 must have 3 text columns");
+                        CheckNoHorizontalOverlap(BoundsIn(row0Texts[0], row0!), BoundsIn(row0Texts[1], row0!),
+                            $"{label} preview row 0 Name vs Size");
+                        CheckNoHorizontalOverlap(BoundsIn(row0Texts[1], row0!), BoundsIn(row0Texts[2], row0!),
+                            $"{label} preview row 0 Size vs Path");
+                        CheckTextFits(row0Texts[1], $"{label} preview row 0 Size '{row0Texts[1].Text}'");
+
+                        // Suffix badge, folder button, password combo border must grow with font
+                        Check(suffixBadge.ActualHeight >= suffixText.ActualHeight + 1.0 &&
+                              suffixBadge.ActualWidth >= suffixText.ActualWidth + 1.0,
+                            $"{label}: SuffixBadge must contain SuffixText without clipping ({suffixBadge.ActualWidth:0.#}x{suffixBadge.ActualHeight:0.#} vs {suffixText.ActualWidth:0.#}x{suffixText.ActualHeight:0.#})");
+                        CheckTextFits(suffixText, $"{label} SuffixText");
+                        Check(Math.Abs(folderBtn.ActualHeight - folderBox.ActualHeight) <= 2.0,
+                            $"{label}: TargetFolderBrowseButton height must match TargetFolderBox ({folderBtn.ActualHeight:0.#} vs {folderBox.ActualHeight:0.#})");
+                        Check(pwdBorder.ActualHeight >= fontDip + 4.0,
+                            $"{label}: PasswordComboBorder height must fit font ({pwdBorder.ActualHeight:0.#} vs {fontDip:0.#})");
+
+                        // Every labeled ComboBox/Password control must remain visible inside MainContentGrid
+                        var fieldPairs = new (string Name, string LabelName, string ControlName)[]
+                        {
+                            ("Format", "FormatLabel", "FormatCombo"),
+                            ("Level", "LevelLabel", "LevelCombo"),
+                            ("Volume", "VolumeSizeLabel", "VolumeCombo"),
+                            ("Password", "PasswordLabel", "PasswordComboBorder"),
+                            ("Method", "MethodLabel", "MethodCombo"),
+                            ("Dict", "DictSizeLabel", "DictCombo"),
+                            ("Solid", "SolidLabel", "SolidCombo"),
+                            ("Threads", "ThreadsLabel", "ThreadsCombo"),
+                        };
+                        foreach (var (fieldName, labelName, controlName) in fieldPairs)
+                        {
+                            var lbl = (TextBlock)create.FindName(labelName);
+                            var ctrl = (FrameworkElement)create.FindName(controlName);
+                            var lblRect = BoundsIn(lbl, mainGrid);
+                            var ctrlRect = BoundsIn(ctrl, mainGrid);
+                            Check(ctrlRect.Width >= 80.0,
+                                $"{label}: {fieldName} control width too small ({ctrlRect.Width:0.#})");
+                            Check(ctrlRect.Height >= fontDip + 4.0,
+                                $"{label}: {fieldName} control height clipped ({ctrlRect.Height:0.#} vs font {fontDip:0.#})");
+                            Check(ctrlRect.Left >= -0.5 && ctrlRect.Right <= mainGrid.ActualWidth + 0.5,
+                                $"{label}: {fieldName} control overflows MainContentGrid ({ctrlRect.Left:0.#}..{ctrlRect.Right:0.#} vs 0..{mainGrid.ActualWidth:0.#})");
+                            CheckNoHorizontalOverlap(lblRect, ctrlRect, $"{label} {fieldName} label vs control");
+                        }
+
+                        var advBtn = (Button)create.FindName("AdvancedOptionsButton");
+                        var mainScrollRect = BoundsIn(mainScroll, createContent);
+                        var advRect = BoundsIn(advBtn, createContent);
+                        Check(advRect.Top >= mainScrollRect.Bottom - 0.5,
+                            $"{label}: AdvancedOptionsButton must stay outside MainScrollViewer");
+                        Check(advRect.Height >= fontDip,
+                            $"{label}: footer button height must fit font");
+                    }
+                    finally
+                    {
+                        create.Close();
+                    }
+                }
+            }
+        }
+        finally
+        {
+            FontHelper.ApplyToResources(resources, HelloZipDefaults.DefaultFontFamily, HelloZipDefaults.DefaultFontSizeTenths);
+            localization.Apply(previousLocale);
+            localization.ApplyToResources(resources);
+            DeleteTestRoot(root);
         }
     }
 
