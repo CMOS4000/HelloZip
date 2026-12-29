@@ -800,8 +800,11 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Slider">
-                    <Grid VerticalAlignment="Center">
-                        <Border Height="4" CornerRadius="2" Background="#C8C8C8" VerticalAlignment="Center" />
+                    <Grid x:Name="Root" VerticalAlignment="Center" Background="Transparent">
+                        <!-- Always present so the keyboard focus ring never changes layout size. -->
+                        <Border x:Name="FocusRing" CornerRadius="4" BorderThickness="1"
+                                BorderBrush="Transparent" Background="Transparent" />
+                        <Border x:Name="TrackBackground" Height="4" CornerRadius="2" Background="#C8C8C8" VerticalAlignment="Center" />
                         <Track x:Name="PART_Track">
                             <Track.DecreaseRepeatButton>
                                 <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
@@ -845,6 +848,16 @@
                             </Track.IncreaseRepeatButton>
                         </Track>
                     </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="FocusRing" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                            <Setter TargetName="FocusRing" Property="Background" Value="{StaticResource AccentSoftBrush}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Root" Property="Opacity" Value="0.45" />
+                            <Setter TargetName="TrackBackground" Property="Background" Value="{StaticResource TextDisabledBrush}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
