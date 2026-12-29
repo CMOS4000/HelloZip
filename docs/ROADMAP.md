@@ -33,7 +33,7 @@
 
 ### A. 归档与安全纵深
 
-#### A1. 传统非 UTF-8 ZIP 文件名编码覆盖（P1，Done · 未发布）
+#### A1. 传统非 UTF-8 ZIP 文件名编码覆盖（P1，Done · 0.2.1）
 - **范围**：原生新增加法式导出 `HZ_SetArchiveCodePage(HZ_Archive*, uint32_t)`，对 ZIP handler 的 `ISetProperties("cp", VT_UI4)` 做转发；**保持 `HZ_ABI_VERSION = 3`**。非 ZIP 格式返回 `E_NOTIMPL`，Core 只在用户显式指定编码时调用。
 - **链路**：Worker 协议 `openArchive` 增加可选 `codePage` 字段；Core `OpenArchive(..., uint codePage = 0)` 透传；GUI 打开/解压窗增加“文件名编码”（自动/UTF-8/GBK/Shift-JIS/Big5/CP437/Windows-1252）；CLI 增加对应选项并同步 `docs/CLI_REFERENCE.md`。
 - **语义**：`cp` 只作用于未设置 UTF-8 flag 且无匹配 Info-ZIP Unicode Path（`0x7075`）的 ZIP 条目；`65001` 按 UTF-8；默认 0 保持现行 7-Zip HostOS/OEMCP 启发式不变。重命名/解压冲突仍走既有覆盖策略，不静默覆盖。
@@ -58,37 +58,37 @@
 - **前置条件**：新二进制可获取且可核验上游来源与许可；所有固定值引用位置同步（自动化测试必须拦截漏改）；不得破坏当前 65 格式/ABI 3。
 - **验收**：每次 ZS 升级均通过全量测试、Stress、可复现构建与 `Test-ReproducibleBuild.ps1`；`PROVENANCE.md` 记录哈希与来源。
 
-#### A5. 收紧 `BudgetedOutStream` 的接口级预算计费（P2，Done · 未发布，Round 3 F-2）
+#### A5. 收紧 `BudgetedOutStream` 的接口级预算计费（P2，Done · 0.2.1，Round 3 F-2）
 - **范围**：让 `BudgetedOutStream` 对 `IOutStream` / `SetSize` / 越界 `Seek` 引发的文件增长同样计入实际写入硬上限（或仅暴露 `ISequentialOutStream`、对 `SetSize` 返回 `E_NOTIMPL`）；当前 7-Zip 解压路径通常只顺序 `Write`，属防御性加固。
 - **验收**：构造调用 `SetSize`/越界 `Seek` 的回归测试，超预算时立即失败并清理临时文件；常规解压与可复现哈希不变。
 
 ### B. CLI 与脚本体验
 
-#### B1. `rn` 与非空路径退出码统一（P1，Done · 未发布）
+#### B1. `rn` 与非空路径退出码统一（P1，Done · 0.2.1）
 - **范围**：CLI 用共享 Core `PathNameRules` 对所有位置参数做纯语法预校验（空/空白路径、`..`、绝对路径、冒号/ADS、通配符、尾点尾空格、保留设备名）→ 统一**本地化**退出 `2`。
 - **边界**：引擎返回的重复路径、目录树冲突、目录移入子孙、格式拒绝仍映射 `1`；`l/t/x/h` 空路径与 `a` 空输入不再落到英文 .NET 异常（1）。
 - **前置条件**：纯语法校验与引擎规则共用同一真源，禁止匹配引擎错误字符串；同步 `docs/CLI_REFERENCE.md` 第 5/6 节。
 - **验收**：`rn`/`l/t/x/h/a` 空路径与非法语法均退出 2 且输出本地化；冲突/越界/保留名矩阵测试补齐；不改变正常成功路径。
 
-#### B2. `-v --lang` 与 stdin 前纯参数校验顺序（P1，Done · 未发布）
+#### B2. `-v --lang` 与 stdin 前纯参数校验顺序（P1，Done · 0.2.1）
 - **范围**：修正 `ExtractLanguageOption` 仅当已识别到 `a` 子命令语境时才把 `-v` 当带值选项，顶层 `-v` 不再吞掉 `--lang`（`hz -v --lang en`、`hz -v --lang=zh` 正常）。
 - **校验顺序**：把 `x`/`a` 中不依赖密码的校验（`-o` 空值、覆盖策略互斥、`--quiet`+`--progress`、`--append`+`--overwrite`、`-v` 冲突、append 格式限制）全部移到 `ReadPassword` 之前，避免 `--password-stdin` 先阻塞再报用法错误。
 - **前置条件**：补 CLI 参数解析表驱动测试；保持 `-p --lang` 语义（值是密码）与 `--` 边界不变。
 - **验收**：`-v --lang` 组合退出 0；`x/a` 用法错误 + 未关闭 stdin 管道时立即退出 2 不等待输入；文档示例与测试一致。
 
-#### B3. `l --json` 增补 `schemaVersion` 与 ISO `mtimeUtc`（P1，Done · 未发布；R6-D2 补齐 `formats --json` schemaVersion，R7-D3 补齐 `extensionList`）
+#### B3. `l --json` 增补 `schemaVersion` 与 ISO `mtimeUtc`（P1，Done · 0.2.1；R6-D2 补齐 `formats --json` schemaVersion，R7-D3 补齐 `extensionList`）
 - **范围**：`l --json` 与 `formats --json` 增加 `schemaVersion: 1`；`entries[]` 在保留 `mtimeUtcFileTime`（FILETIME 数值）兼容字段的同时新增 `mtimeUtc`（ISO 8601 `O` 字符串）。
 - **文档**：明确 `mtimeUtcFileTime` 超出 `2^53` 精度限制与 `formats[].extensions` 为空格分隔字符串，并补充 `extensionList` 字符串数组（按空格分词、保序、空值 `[]`；`extensions` 原串保留）。
 - **前置条件**：不删除既有字段、不改变字段顺序承诺前先文档化；`Cli.Tests` JSON 形状断言更新。
 - **验收**：JS/jq 可安全使用 `mtimeUtc`；`schemaVersion` 存在且旧字段保留；`formats[].extensions` 原串、`l --json` 与 `formats` 文本输出不变且 `extensionList` 与之一致（R7-D3 测试遍历 65 个格式并覆盖空值/多空格/保序）；文档与 `--json` 测试同步。
 
-#### B4. `@file` / `--files-from` 响应文件（P1，Done · 未发布；R6-D2/S10 补齐严格读取与边界）
+#### B4. `@file` / `--files-from` 响应文件（P1，Done · 0.2.1；R6-D2/S10 补齐严格读取与边界）
 - **范围**：在 `Run` 入口支持 `@responsefile` 展开（UTF-8 读取、Windows 命令行/每行一参数规则明确、`@@` 表示字面 `@`、`--` 后不展开）。
 - **替代**：或为 `a` 增加 `--files-from <file>`（UTF-8 每行一个路径，自动追加为 inputs；明确 BOM/空行/注释/重复路径规则）；展开后限制总参数数量/长度，超限退出 `2` 并本地化报错。
 - **前置条件**：不破坏现有 `-` 字面文件名与 `--` 语义；更新 `docs/CLI_REFERENCE.md` 用法与安全限制。
 - **验收**：构造 >32K 命令行长度的文件清单可成功压缩；`@@`、空行、BOM、超限与非法 UTF-8 矩阵测试通过。
 
-#### B5. 首次 Ctrl+C 全路径优雅退出 3（P2，Done · 未发布，Round 3 F-3）
+#### B5. 首次 Ctrl+C 全路径优雅退出 3（P2，Done · 0.2.1，Round 3 F-3）
 - **范围**：让 CLI `--password-stdin` 等待输入阶段与 `l`/`formats`/`diag` 等只读命令同样响应首次 Ctrl+C（打断阻塞读取并打印取消消息退出 `3`），避免首按被吞掉或落到退出码 `2`。
 - **验收**：交互终端/未关闭管道等待密码输入时按一次 Ctrl+C 立即优雅退出 `3`；只读命令取消有自动化测试且不破坏无参数/正常输出路径。
 
@@ -120,27 +120,27 @@
 
 ### D. 桌面体验与文案
 
-#### D1. 窗口位置 / 尺寸 / 最大化持久化（含多屏/拔屏夹紧）（P1，已实现 · 未发布；DIP 口径与实机混合 DPI 待确认）
+#### D1. 窗口位置 / 尺寸 / 最大化持久化（含多屏/拔屏夹紧）（P1，已实现 · 0.2.1；DIP 口径与实机混合 DPI 待确认）
 - **范围**：设置模型新增物理像素级 `WindowLeftPx/TopPx/WidthPx/HeightPx`、`WindowMaximized`、可选 `WindowMonitorDevice` 与保存时 `WindowDpiScale`。
 - **恢复算法（纯函数可测）**：校验保存显示器是否存在 → 不存在时落到主屏/最近屏 → 按当前工作区（复用 16 DIP 边距）夹紧尺寸与位置 → 最大化仅在位置校验通过后恢复 → 最小化状态不持久化。
 - **运行中响应**：监听显示设置变更（分辨率/任务栏/显示器增删）重新夹紧，避免拔副屏或改缩放后落到屏外。
 - **前置条件**：不改主窗现有工作区约束与每用户 profile 兼容（旧配置无字段走默认）；多屏/混合 DPI 需 VM 或实机验证。
 - **验收**：纯函数覆盖正常、越界、拔屏、跨 DPI、最大化和最小化场景；实机验证副屏拔出/分辨率变化重启后窗口在主屏可见且尺寸合理。
 
-#### D2. 多屏弹窗归属细节（P1，已实现 · 未发布；真实多屏/任务栏变更待确认）
+#### D2. 多屏弹窗归属细节（P1，已实现 · 0.2.1；真实多屏/任务栏变更待确认）
 - **范围**：按 `audit_wpf_a11y_multidpi.md` §1：`ApplyDialogOwner` 对最小化主窗返回 `null`（独立居中 + `ShowInTaskbar=true`）或先恢复主窗；把仍直接 `Owner = owner` 的 7 个弹窗统一收口到 `ApplyDialogOwner`。
 - **位置策略**：`ConstrainToWorkArea` 夹紧 `Left/Top` 而不只 Min/Max；`LocationChanged` 重算合并节流并按目标显示器 DPI（`MonitorFromWindow`/`DpiChanged`）计算；监听 `SystemEvents.DisplaySettingsChanged` 处理同 DPI 工作区变化；修正 `SourceInitialized` 计算时机与启动期原生 `MessageBox` owner 一致性。
 - **前置条件**：D1 的窗口放置模型与工作区纯函数先行；交互决策“跨屏拖拽时是否延迟恢复声明尺寸”需产品确认。
 - **验收**：主窗最小化时右键菜单触发弹窗可见且不屏外；全部弹窗走统一归属；多屏/改缩放/任务栏变更矩阵无屏外弹窗。
 
-#### D3. 剩余无障碍 P1（P1，Done · 未发布；无头实现与回归完成，真实读屏/前台视觉待 R8-G1 实机复验）
+#### D3. 剩余无障碍 P1（P1，Done · 0.2.1；无头实现与回归完成，真实读屏/前台视觉待 R8-G1 实机复验）
 - **范围**：按 `audit_wpf_a11y_multidpi.md` §2.8：补齐 5 处无可见焦点样式（Slider、设置导航项、2 个创建窗按钮样式、`JoinedInputButtonStyle`）。
 - **标注与命名**：`PasswordBookWindow`/`HashWindow`/`CreateArchiveWindow` 列表行补 `AutomationProperties.Name`；4 个浏览按钮给可区分名称；密码显示切换后焦点转移合理；`SplitWindow`/`AdvancedOptionsWindow`/`HashWindow` 表单补齐 `LabeledBy`。
 - **字号与图标**：4 处硬编码字号（含密码本上移/下移按钮图标字体与字号）改动态资源并走 `AppIconFont` 或 Fluent 图标。
 - **前置条件**：沿用已有无头 STA 测试结构；新增文案同步 zh-Hans/en `.resw` 与 C# 回退文案。
 - **验收**：上述每项有静态/无头测试守护；键盘 Tab 全链路可见焦点；屏幕阅读器名称与标签无歧义；6–32pt 字号无截断。**R7 落地**：R6-S11/S12 完成密码显示焦点、浏览按钮名称与关键组合按钮局部无障碍；R7-D1 完成 Split/AdvancedOptions/Hash 9 控件 `LabeledBy`、密码本/哈希结果/创建预览列表行与容器可读名称、Slider 与 `SettingsNavItemStyle` 可见键盘焦点/禁用态/四态区分且不挤动布局；R7-D2 完成标题/进度文字/密码本上下移按钮动态字号/`AppIconFont`/`AppIconSize`、只读横幅原因去重与 ProgressWindow 读屏名/克制通知，并在 zh-Hans/en 与 6/10/13/32pt 真实控件上断言名称不丢。无头 App 套件 112→116、最终 R7-D5 统一门禁 403 passed / 0 failed。**R7-G1 实机 FAIL**（D-3 32pt 主窗崩溃、D-4 32pt `HashWindow` 塌陷、D-5 32pt `CreateArchiveWindow` 裁切重叠等）；R8-D1 修复 32pt 主窗崩溃、R8-D4 修复 `HashWindow`/`CreateArchiveWindow` 32pt 布局并实机截图自验、R8-D5 修复三窗密码显隐焦点（实机 33/33）；**6–32pt 全窗口（含 `SettingsWindow`/`PasswordBookWindow`）无截断/无重叠仍未达成**，需 R8-G1 整轮复验；真实屏幕阅读器播报与 Tab 可见焦点渲染仍待实机确认。
 
-#### D4. 择优合入 70 条英文母语润色建议（P1，Done · 未发布，分批）
+#### D4. 择优合入 70 条英文母语润色建议（P1，Done · 0.2.1，分批）
 - **范围**：从 `night_reports/backlog_v0.2.x_v0.3.0/audit_en_ux_copy.md` 的 70 条建议（术语一致性、中式英语/直译、单复数与标点）中择优分批合入 `en/HelloZip.resw`，优先 P0/高频界面。
 - **约束**：避让测试固定文案（`Open archive`/`Test archive`/`Smart extract`/`Smart extract to folder`/`File hashes`/`New archive`）与 `Settings.ZoneIdTitle` 必须保留 `Zone.Identifier` 子串；每条同时核对 `zh-Hans` 含义与 `{0}` 占位符一致。
 - **前置条件**：逐条评审不改变功能语义/安全提示；保留 `CodeFallbackTextsMatchZhHans`、`ZhEnResourceParity` 等本地化守卫。
@@ -148,7 +148,7 @@
 
 ### E. 质量与防回归
 
-#### E1. 补齐 P0 测试盲区（P0，已有覆盖 · 部分编号待核对；未发布）
+#### E1. 补齐 P0 测试盲区（P0，已有覆盖 · 部分编号待核对；0.2.1）
 - **范围 1 — Worker 中途被杀 GUI/CLI 恢复（WB-01/02/03/06/07）**：`openArchive`/`getEntries` 中途杀 Worker 后保留原视图/地址栏还原/加载态消失/可重试；压缩与解压中途杀 Worker 后 CLI 退出码、暂存 `.hz-tmp-*`/`hz-ext-*` 提示与清理、无孤儿 Worker；GUI 错误弹窗/状态机复位。
 - **范围 2 — 真实多卷缺卷/损坏（MV-01/02）**：引擎级真实 7z/zip 分卷缺 `.002`/缺尾卷/零字节卷/多余 `.005`/同长度损坏/加密头卷集；断言 `t` 失败、`x` 不留下已提交损坏文件、CLI 退出码 `1`（不得误报 `3` 密码错误）、输出目录零文件。
 - **范围 3 — `profile.json` 异常变体（PR-01/PR-07 等）**：UTF-8/UTF-16/UTF-32 BOM 合法 profile 正常加载；超大 profile（如 64 MB/512 MB）在读取前设合理上限（建议 4–16 MiB）fail-closed，不 OOM/不长时间卡启动；同步盘点仅空白/仅 BOM/重复键/深嵌套/尾随垃圾。
@@ -157,7 +157,7 @@
 - **前置条件**：仅加测试与必要的 fail-closed 小修复；不修改既有行为除非确认缺陷；压测/慢用例用 Trait/Category 隔离，避免拖慢日常 `dotnet test`。
 - **验收**：每个编号至少有 1 个确定性回归用例；全部在 5 个 runner 中通过；发现的缺陷记录到报告并按最小修复单独提交。
 
-#### E2. 零新依赖的 5 分钟夜间 Fuzzing（FZ-01~07，P1，Done · 未发布；R7-D4 补齐 FZ-03/FZ-07 与 5 阶段编排，5 分钟实跑通过）
+#### E2. 零新依赖的 5 分钟夜间 Fuzzing（FZ-01~07，P1，Done · 0.2.1；R7-D4 补齐 FZ-03/FZ-07 与 5 阶段编排，5 分钟实跑通过）
 - **范围**：按 `design_fuzzing_and_coverage.md` §3 落地 `tools/Invoke-NightFuzz.ps1 -Minutes 5 -Seed <date>`（墙钟硬截止、隔离 `%TEMP%\HelloZip.NightFuzz\<run>\`、异常/超时/残留/新增 Worker 校验、失败保存最小复现），在现有测试 exe 增加 `--fuzz` 模式，不引入新外部依赖：
   - `FZ-01` C++ 路径规则（`SanitizeEntryPath`/`ValidateArchivePathSegment`/`SplitLinkPath` 等，in-process 快速循环）；
   - `FZ-02` C++ 选项解析（`ParseOptions` 及 `raw=`/分卷/线程/等级边界）；
