@@ -21,95 +21,110 @@
         TextOptions.TextRenderingMode="Auto">
     <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <TextBlock Grid.Row="0" Text="{DynamicResource Loc.Hash.Title}" Style="{StaticResource DialogTitleStyle}" Margin="24,14,24,12" />
-
-        <Grid Grid.Row="1" Margin="24,0,24,16">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-            </Grid.RowDefinitions>
-
-            <TextBlock x:Name="FilePathLabelText" Grid.Row="0" Text="{DynamicResource Loc.Hash.FilePathLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5" />
-            <Grid Grid.Row="1" Margin="0,0,0,12">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="8" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <TextBox x:Name="FilePathBox" Style="{StaticResource FlatTextBoxStyle}"
-                         AutomationProperties.LabeledBy="{Binding ElementName=FilePathLabelText}"
-                         svc:InputAssist.ShowClearButton="True" TextChanged="FilePathBox_TextChanged" />
-                <Button x:Name="BrowseButton" Grid.Column="2" Content="{DynamicResource Loc.Common.BrowseEllipsis}" MinWidth="72" Click="Browse_Click" />
-            </Grid>
-
-            <WrapPanel Grid.Row="2" Margin="0,0,0,10">
-                <CheckBox x:Name="Crc32Check" Content="CRC32" IsChecked="True" Margin="0,0,18,6" />
-                <CheckBox x:Name="Crc64Check" Content="CRC64" IsChecked="True" Margin="0,0,18,6" />
-                <CheckBox x:Name="Sha1Check" Content="SHA-1" IsChecked="True" Margin="0,0,18,6" />
-                <CheckBox x:Name="Sha256Check" Content="SHA-256" IsChecked="True" Margin="0,0,18,6" />
-                <CheckBox x:Name="XxHash64Check" Content="xxHash64" IsChecked="True" Margin="0,0,18,6" />
-                <CheckBox x:Name="Blake3Check" Content="BLAKE3" IsChecked="True" Margin="0,0,0,6" />
-            </WrapPanel>
-
-            <Border Grid.Row="3"
-                    Background="{StaticResource SurfaceBaseBrush}"
-                    BorderBrush="{StaticResource BorderBrushSoft}"
-                    BorderThickness="1"
-                    CornerRadius="6"
-                    ClipToBounds="True">
+        <ScrollViewer x:Name="BodyScrollViewer"
+                      Grid.Row="0"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False">
+            <Border Padding="24,14,24,16"
+                    MinHeight="{Binding ViewportHeight, ElementName=BodyScrollViewer}">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" MinHeight="180" />
                     </Grid.RowDefinitions>
-                    <Border Grid.Row="0"
-                            Background="{StaticResource HeaderBackgroundBrush}"
-                            BorderBrush="{StaticResource DividerBrush}"
-                            BorderThickness="0,0,0,1"
-                            Padding="10,6">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="120" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Hash.ColAlgo}" FontWeight="SemiBold" />
-                            <TextBlock Grid.Column="1" Text="{DynamicResource Loc.Hash.ColResult}" FontWeight="SemiBold" />
-                        </Grid>
-                    </Border>
-                    <ListBox x:Name="ResultsList" Grid.Row="1" BorderThickness="0" Background="Transparent"
-                             SelectionChanged="ResultsList_SelectionChanged">
-                        <ListBox.ItemContainerStyle>
-                            <Style TargetType="ListBoxItem">
-                                <Setter Property="AutomationProperties.Name" Value="{Binding Algorithm}" />
-                            </Style>
-                        </ListBox.ItemContainerStyle>
-                        <ListBox.ItemTemplate>
-                            <DataTemplate>
-                                <Grid AutomationProperties.Name="{Binding Algorithm}">
+
+                    <TextBlock Grid.Row="0" Text="{DynamicResource Loc.Hash.Title}" Style="{StaticResource DialogTitleStyle}" Margin="0,0,0,12" />
+
+                    <TextBlock x:Name="FilePathLabelText" Grid.Row="1" Text="{DynamicResource Loc.Hash.FilePathLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5" />
+                    <Grid Grid.Row="2" Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="FilePathBox" Style="{StaticResource FlatTextBoxStyle}"
+                                 AutomationProperties.LabeledBy="{Binding ElementName=FilePathLabelText}"
+                                 svc:InputAssist.ShowClearButton="True" TextChanged="FilePathBox_TextChanged" />
+                        <Button x:Name="BrowseButton" Grid.Column="2" Content="{DynamicResource Loc.Common.BrowseEllipsis}" MinWidth="72" Click="Browse_Click" />
+                    </Grid>
+
+                    <WrapPanel Grid.Row="3" Margin="0,0,0,10">
+                        <CheckBox x:Name="Crc32Check" Content="CRC32" IsChecked="True" Margin="0,0,18,6" />
+                        <CheckBox x:Name="Crc64Check" Content="CRC64" IsChecked="True" Margin="0,0,18,6" />
+                        <CheckBox x:Name="Sha1Check" Content="SHA-1" IsChecked="True" Margin="0,0,18,6" />
+                        <CheckBox x:Name="Sha256Check" Content="SHA-256" IsChecked="True" Margin="0,0,18,6" />
+                        <CheckBox x:Name="XxHash64Check" Content="xxHash64" IsChecked="True" Margin="0,0,18,6" />
+                        <CheckBox x:Name="Blake3Check" Content="BLAKE3" IsChecked="True" Margin="0,0,0,6" />
+                    </WrapPanel>
+
+                    <Border x:Name="ResultsCard"
+                            Grid.Row="4"
+                            MinHeight="180"
+                            Background="{StaticResource SurfaceBaseBrush}"
+                            BorderBrush="{StaticResource BorderBrushSoft}"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            ClipToBounds="True">
+                        <Grid Grid.IsSharedSizeScope="True">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <Border x:Name="ResultsHeader"
+                                    Grid.Row="0"
+                                    Background="{StaticResource HeaderBackgroundBrush}"
+                                    BorderBrush="{StaticResource DividerBrush}"
+                                    BorderThickness="0,0,0,1"
+                                    Padding="10,6">
+                                <Grid>
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="120" />
+                                        <ColumnDefinition Width="Auto" MinWidth="120" SharedSizeGroup="HashAlgoCol" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="{Binding Algorithm}" VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="1" Text="{Binding Hex}" FontFamily="Cascadia Mono, Consolas"
-                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Hash.ColAlgo}" FontWeight="SemiBold" Margin="0,0,12,0" />
+                                    <TextBlock Grid.Column="1" Text="{DynamicResource Loc.Hash.ColResult}" FontWeight="SemiBold" />
                                 </Grid>
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
+                            </Border>
+                            <ListBox x:Name="ResultsList" Grid.Row="1" BorderThickness="0" Background="Transparent"
+                                     ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     SelectionChanged="ResultsList_SelectionChanged">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="AutomationProperties.Name" Value="{Binding Algorithm}" />
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid AutomationProperties.Name="{Binding Algorithm}">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" MinWidth="120" SharedSizeGroup="HashAlgoCol" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="{Binding Algorithm}" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                            <TextBlock Grid.Column="1" Text="{Binding Hex}" FontFamily="Cascadia Mono, Consolas"
+                                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
+                    </Border>
                 </Grid>
             </Border>
-        </Grid>
+        </ScrollViewer>
 
         <!-- Full-bleed Footer Bar -->
-        <Border Grid.Row="2" Style="{StaticResource DialogFooterStyle}">
+        <Border Grid.Row="1" Style="{StaticResource DialogFooterStyle}">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -119,8 +134,10 @@
                 </Grid.ColumnDefinitions>
                 <Button x:Name="ComputeButton" Grid.Column="0" Content="{DynamicResource Loc.Hash.ComputeBtn}" Style="{StaticResource PrimaryButtonStyle}" MinWidth="96" Click="Compute_Click" />
                 <Button x:Name="CopyButton" Grid.Column="1" Content="{DynamicResource Loc.Hash.CopyBtn}" MinWidth="92" Margin="8,0,0,0" Click="Copy_Click" IsEnabled="False" />
-                <ProgressBar x:Name="BusyBar" Grid.Column="2" Width="140" Height="6" Minimum="0" Maximum="100" IsIndeterminate="False" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="14,0,0,0" />
-                <TextBlock x:Name="ProgressText" Grid.Column="2" Margin="160,0,8,0" VerticalAlignment="Center" FontSize="{DynamicResource AppCaptionFontSize}" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                <StackPanel Grid.Column="2" Margin="14,0,8,0" VerticalAlignment="Center">
+                    <ProgressBar x:Name="BusyBar" MaxWidth="140" Height="6" Minimum="0" Maximum="100" IsIndeterminate="False" Visibility="Collapsed" HorizontalAlignment="Stretch" />
+                    <TextBlock x:Name="ProgressText" Margin="0,4,0,0" VerticalAlignment="Center" FontSize="{DynamicResource AppCaptionFontSize}" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                </StackPanel>
                 <Button Grid.Column="3" Content="{DynamicResource Loc.Common.Close}" IsCancel="True" MinWidth="92" Click="Close_Click" />
             </Grid>
         </Border>
