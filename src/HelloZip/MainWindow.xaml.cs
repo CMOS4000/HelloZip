@@ -433,11 +433,12 @@ public partial class MainWindow : Window, IDisposable
         _session = session;
         _options = options;
         RestorePersistedWindowPlacement();
-        // --hash reads files directly in-process; skip session.GetEngine()'s worker warm-up so
-        // the hash command does not start HelloZip.Worker.exe and load both 7z DLLs needlessly.
+        // Defer spawning HelloZip.Worker.exe and loading both 7z DLLs until after frame 1
+        // renders (ContentRendered + ApplicationIdle), so neither MainWindow nor right-click
+        // CreateArchiveWindow competes with worker startup during launch.
         _engine = engineOverride ?? (options.Command == CliCommand.Hash
             ? ArchiveEngineFactory.CreateDefaultLazy()
-            : session.GetEngine());
+            : session.GetEngine(warmUp: false));
         MessageDialog.DiagnosticsProvider = async ct =>
             await DiagnosticsService.BuildReportAsync(_session, ct).ConfigureAwait(false);
         if (!options.IsHeadlessCommand)
@@ -454,6 +455,11 @@ public partial class MainWindow : Window, IDisposable
             if (!IsKeyboardFocusWithin)
                 FileList.Focus();
         };
+        if (!options.IsHeadlessCommand && !options.SelfTest && options.Command != CliCommand.Hash)
+        {
+            ContentRendered += (_, _) =>
+                Dispatcher.BeginInvoke(new Action(() => _session.WarmUpEngine()), DispatcherPriority.ApplicationIdle);
+        }
         Closed += (_, _) =>
         {
             _windowClosed = true;
@@ -576,7 +582,7 @@ public partial class MainWindow : Window, IDisposable
         _ = _session.PersistSettings(updated);
     }
 
-    internal void PreloadStartupDirectory()
+    internal void PreloadStartupDirectory(int waitMilliseconds = 0)
     {
         if (_startupHandled || _options.SelfTest || _options.Command != CliCommand.None)
             return;
@@ -586,6 +592,48 @@ public partial class MainWindow : Window, IDisposable
         var startDir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         if (string.IsNullOrEmpty(startDir) || !Directory.Exists(startDir))
             startDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (waitMilliseconds > 0)
+        {
+            try
+            {
+                var options = CaptureFileSystemListOptions();
+                var showRealIcons = _showRealIcons;
+                using var cts = new CancellationTokenSource(waitMilliseconds);
+                var token = cts.Token;
+                var fastTask = Task.Run(() =>
+                {
+                    var res = FileSystemList.EnumerateAsync(startDir, options, token).GetAwaiter().GetResult();
+                    if (res.Status != FileSystemListStatus.Success)
+                        return (res, (List<FileItemViewModel>?)null);
+                    var built = BuildFileSystemItems(res.Entries, showRealIcons, token);
+                    return (res, (List<FileItemViewModel>?)built);
+                }, token);
+                if (fastTask.Wait(waitMilliseconds) && fastTask.IsCompletedSuccessfully)
+                {
+                    var (res, builtItems) = fastTask.Result;
+                    if (res.Status == FileSystemListStatus.Success && builtItems is not null)
+                    {
+                        ApplyFileSystemResult(res, builtItems, suppressHistoryRecord: false);
+                        // Pre-resolve icons for the first visible viewport so frame 1 paints
+                        // rows, text and icons together under the native DWM open animation.
+                        var warmCount = Math.Min(_viewItems.Count, 24);
+                        for (var i = 0; i < warmCount; i++)
+                            _ = _viewItems[i].IconImage;
+                        UpdateLayout();
+                        SettleStartupAndDrainExternalArgs();
+                        return;
+                    }
+                }
+                else
+                {
+                    try { cts.Cancel(); } catch { }
+                }
+            }
+            catch
+            {
+                // Fall back to the standard async load path if the fast path times out or fails.
+            }
+        }
         _ = LoadFileSystemAsync(startDir);
         SettleStartupAndDrainExternalArgs();
     }
@@ -1251,6 +1299,15 @@ public partial class MainWindow : Window, IDisposable
                 return false;
         }
 
+        ApplyFileSystemResult(result, items, suppressHistoryRecord);
+        return true;
+    }
+
+    private void ApplyFileSystemResult(
+        FileSystemListResult result,
+        List<FileItemViewModel>? items,
+        bool suppressHistoryRecord)
+    {
         if (!suppressHistoryRecord)
             RecordNavigationTarget(result.FullPath);
         _sessionController.Reset();
@@ -1263,7 +1320,6 @@ public partial class MainWindow : Window, IDisposable
         ApplySort();
         _statusTextBeforeLoading = null;
         UpdateCommandAvailability();
-        return true;
     }
 
     internal async Task<bool> OpenArchiveWithPromptAsync(

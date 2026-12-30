@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Threading;
 using HelloZip.Services;
 using HelloZip.Core.Storage;
 using HelloZip.Core.Utilities;
@@ -104,6 +105,8 @@ public partial class CreateArchiveWindow : Window
             NameBox.SelectAll();
             UpdatePreviewListHeightLimit();
         };
+        ContentRendered += (_, _) =>
+            Dispatcher.BeginInvoke(new Action(() => _session.WarmUpEngine()), DispatcherPriority.ApplicationIdle);
         Closed += (_, _) =>
         {
             _closed = true;

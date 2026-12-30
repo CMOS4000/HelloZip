@@ -57,15 +57,19 @@ public sealed class AppSession : IDisposable
         }
     }
 
-    public IArchiveEngine? GetEngine()
+    public IArchiveEngine? GetEngine(bool warmUp = true)
     {
         if (_engine is not null || _engineError is not null)
+        {
+            if (warmUp)
+                WarmUpEngine();
             return _engine;
+        }
         try
         {
             var worker = ArchiveEngineFactory.CreateDefaultLazy();
             _engine = worker;
-            if (worker is HelloZip.Core.Worker.WorkerEngine lazyWorker)
+            if (warmUp && worker is HelloZip.Core.Worker.WorkerEngine lazyWorker)
                 lazyWorker.WarmUp();
         }
         catch (Exception exception)
@@ -73,6 +77,15 @@ public sealed class AppSession : IDisposable
             _engineError = exception.Message;
         }
         return _engine;
+    }
+
+    /// <summary>Starts the isolated worker process in the background after the first UI frame renders.</summary>
+    public void WarmUpEngine()
+    {
+        if (_disposed)
+            return;
+        if (_engine is HelloZip.Core.Worker.WorkerEngine lazyWorker)
+            lazyWorker.WarmUp();
     }
 
     public string? EngineError => _engineError;

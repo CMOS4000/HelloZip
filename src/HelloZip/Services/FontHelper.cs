@@ -216,13 +216,7 @@ public static class FontHelper
     }
 
     public static FontFamily GetIconFontFamily()
-    {
-        if (_cachedIconFont is not null)
-            return _cachedIconFont;
-        var hasFluent = GetSystemFontMap().ContainsKey("Segoe Fluent Icons");
-        _cachedIconFont = new FontFamily(hasFluent ? "Segoe Fluent Icons, Segoe MDL2 Assets" : "Segoe MDL2 Assets");
-        return _cachedIconFont;
-    }
+        => _cachedIconFont ??= new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
 
     public static IReadOnlyList<string> EnumerateDisplayFontFamilies()
     {

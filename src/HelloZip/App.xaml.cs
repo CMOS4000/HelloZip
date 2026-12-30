@@ -311,7 +311,7 @@ public partial class Program : Application, IDisposable
             return;
         }
         if (!Options.SelfTest && Options.Command == CliCommand.None)
-            mainWindow.PreloadStartupDirectory();
+            mainWindow.PreloadStartupDirectory(waitMilliseconds: 250);
         mainWindow.Show();
     }
 
