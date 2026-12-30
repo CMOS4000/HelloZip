@@ -94,6 +94,7 @@ internal static class Program
         Run(nameof(Round5CoreHardening), Round5CoreHardening);
         Run(nameof(FormatTablesConsistency), FormatTablesConsistency);
         Run(nameof(NativeLimitsConsistency), NativeLimitsConsistency);
+        Run(nameof(ExtractPolicyLimitsConsistency), ExtractPolicyLimitsConsistency);
         Run(nameof(ErrorSemanticsAndRegistryResults), ErrorSemanticsAndRegistryResults);
         Run(nameof(DiagnosticsReportRedactsAndPins), DiagnosticsReportRedactsAndPins);
         Run(nameof(CoreTextLanguageSwitch), CoreTextLanguageSwitch);
@@ -1084,6 +1085,9 @@ internal static class Program
         Equal("995dc9bbdf1939fa", Hex("123456789", HashKind.Crc64), "CRC64 ECMA check value");
         Equal("f7c3bc1d808e04732adf679965ccc34ca7ae3441", Hex("123456789", HashKind.Sha1), "SHA1 check value");
         Equal("15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225", Hex("123456789", HashKind.Sha256), "SHA256 check value");
+        Equal("900150983cd24fb0d6963f7d28e17f72", Hex("abc", HashKind.Md5), "MD5 check value");
+        Equal("ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+            Hex("abc", HashKind.Sha512), "SHA512 check value");
         Equal("ef46db3751d8e999", Hex("", HashKind.XxHash64), "xxHash64 empty");
         Equal("d24ec4f1a98c6e5b", Hex("a", HashKind.XxHash64), "xxHash64 a");
         Equal("44bc2cf5ad770999", Hex("abc", HashKind.XxHash64), "xxHash64 abc");
@@ -2821,10 +2825,11 @@ internal static class Program
             Check(!ArchiveOptionBuilder.SupportsDictionary("7z", unsupported), "7z must not advertise dictionary for " + unsupported);
             Check(!ArchiveOptionBuilder.SupportsDictionary("zip", unsupported), "zip must not advertise dictionary for " + unsupported);
         }
-        foreach (var supported in new[] { "LZMA", "LZMA2", "FLZMA2", "ZSTD", "BZip2", "BROTLI", "LZ4", "LZ5", "LIZARD", "lzma2", "zstd", "bzip2" })
+        foreach (var supported in new[] { "LZMA", "LZMA2", "ZSTD", "BZip2", "BROTLI", "LZ4", "LZ5", "LIZARD", "lzma2", "zstd", "bzip2" })
             Check(ArchiveOptionBuilder.SupportsDictionary("7z", supported), "7z supports dictionary for " + supported);
-        foreach (var supported in new[] { "ZSTD", "BZip2", "LZMA", "XZ", "zstd", "xz" })
+        foreach (var supported in new[] { "BZip2", "LZMA", "XZ", "xz" })
             Check(ArchiveOptionBuilder.SupportsDictionary("zip", supported), "zip supports dictionary for " + supported);
+        Check(!ArchiveOptionBuilder.SupportsDictionary("zip", "ZSTD"), "zip does not advertise dictionary for ZSTD (single-kernel Option B)");
         foreach (var stream in new[] { "bzip2", "xz", "zstd", "brotli", "lz4", "lz5", "lizard" })
             Check(ArchiveOptionBuilder.SupportsDictionary(stream, "anything"), "stream format accepts dictionary: " + stream);
         Check(!ArchiveOptionBuilder.SupportsDictionary("tar", "pax"), "tar has no dictionary option");
@@ -2867,15 +2872,17 @@ internal static class Program
             Check(!built.Contains("dict=", StringComparison.Ordinal), $"Build must not emit dict= for 7z {method}: {built}");
             Check(built.Contains("method=" + method, StringComparison.Ordinal), "method is still forwarded: " + built);
         }
-        foreach (var method in new[] { "LZMA", "LZMA2", "FLZMA2", "ZSTD", "BZip2", "BROTLI", "LZ4", "LZ5", "LIZARD" })
+        foreach (var method in new[] { "LZMA", "LZMA2", "ZSTD", "BZip2", "BROTLI", "LZ4", "LZ5", "LIZARD" })
         {
             var built = ArchiveOptionBuilder.Build("7z", "5", method, "16m", null, true, null, null, null, null);
             Check(built.Contains("dict=16m", StringComparison.Ordinal), $"7z {method} keeps dict=16m: {built}");
         }
         Check(!ArchiveOptionBuilder.Build("zip", "5", "Deflate", "16m", null, false, null, null, null, null)
             .Contains("dict=", StringComparison.Ordinal), "zip Deflate does not emit dict=");
-        Check(ArchiveOptionBuilder.Build("zip", "5", "ZSTD", "16m", null, false, null, null, null, null)
-            .Contains("dict=16m", StringComparison.Ordinal), "zip ZSTD emits dict=16m");
+        Check(!ArchiveOptionBuilder.Build("zip", "5", "ZSTD", "16m", null, false, null, null, null, null)
+            .Contains("dict=", StringComparison.Ordinal), "zip ZSTD does not emit dict= (single-kernel Option B)");
+        Check(ArchiveOptionBuilder.Build("zip", "5", "LZMA", "16m", null, false, null, null, null, null)
+            .Contains("dict=16m", StringComparison.Ordinal), "zip LZMA emits dict=16m");
         Check(ArchiveOptionBuilder.Build("7z", "5", "LZMA2", null, null, true, null, null, "off", null)
             .Contains("volume=off", StringComparison.Ordinal), "volume=off is forwarded");
         Check(ArchiveOptionBuilder.Build("7z", "5", "LZMA2", null, null, true, null, null, "10m", null)
@@ -3504,7 +3511,9 @@ internal static class Program
         public string OfficialBackendPath => "fake-official";
         public IReadOnlyList<FormatInfo> GetFormats() => [];
         public IReadOnlyList<MethodInfo> GetMethods() => [];
-        public IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0) => throw new NotSupportedException();
+        public IArchiveSession OpenArchive(
+            string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0,
+            string? formatName = null) => throw new NotSupportedException();
         public void DeleteArchiveItems(string archivePath, IReadOnlyList<uint> indices, ArchiveControl? control = null,
             Action<ArchiveProgress>? progress = null, string? password = null, int encryptHeaders = -1) => throw new NotSupportedException();
         public void RenameArchiveItem(string archivePath, uint index, string newRelativePath, ArchiveControl? control = null,
@@ -4085,6 +4094,14 @@ internal static class Program
         return int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
     }
 
+    private static ulong ParseNativeUInt64Constant(string header, string name)
+    {
+        var match = Regex.Match(header, @"\b" + Regex.Escape(name) + @"\s*=\s*(\d+)(?:ull|ULL)?\s*;");
+        if (!match.Success)
+            throw new Exception($"Native constant '{name}' was not found in internal.h");
+        return ulong.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+    }
+
     private static void NativeLimitsConsistency()
     {
         var internalHeader = FindRepositoryFile(Path.Combine("src", "HelloZip.Engine", "src", "internal.h"));
@@ -4100,6 +4117,41 @@ internal static class Program
         // The managed leaf-name rule enforces the same 255-char NTFS component limit.
         Check(PathNameRules.IsValidSubfolderName(new string('a', 255)), "managed leaf limit accepts 255 chars");
         Check(!PathNameRules.IsValidSubfolderName(new string('a', 256)), "managed leaf limit rejects 256 chars");
+    }
+
+    private static void ExtractPolicyLimitsConsistency()
+    {
+        var internalHeader = FindRepositoryFile(Path.Combine("src", "HelloZip.Engine", "src", "internal.h"));
+        var header = File.ReadAllText(internalHeader);
+        Equal(ExtractPolicyLimits.MaxSingleFileBytes, ParseNativeUInt64Constant(header, "kMaxSingleFileExtractBytes"),
+            "native single-file extraction limit");
+        Equal(ExtractPolicyLimits.MaxTotalBytes, ParseNativeUInt64Constant(header, "kMaxTotalExtractBytes"),
+            "native total extraction limit");
+        Equal(ExtractPolicyLimits.RatioThreshold, ParseNativeUInt64Constant(header, "kExtractRatioThreshold"),
+            "native ratio threshold");
+        Equal(ExtractPolicyLimits.RatioMinOutputBytes, ParseNativeUInt64Constant(header, "kExtractRatioMinOutputBytes"),
+            "native ratio minimum output");
+        Equal(ExtractPolicyLimits.MaxZeroByteEntries, ParseNativeUInt64Constant(header, "kMaxZeroByteExtractEntries"),
+            "native zero-byte entry limit");
+
+        Check(ExtractPolicyLimits.RatioExceeds(101, 1), "101:1 exceeds the default ratio");
+        Check(!ExtractPolicyLimits.RatioExceeds(100, 1), "exactly 100:1 is allowed");
+        Check(!ExtractPolicyLimits.RatioExceeds(0, 0), "zero output with zero input is allowed");
+        Check(ExtractPolicyLimits.RatioExceeds(1, 0), "positive output with zero input is refused");
+        Check(!ExtractPolicyLimits.RatioExceeds(ulong.MaxValue, ulong.MaxValue, 100),
+            "ratio multiplication overflow is treated as unknown and not falsely refused");
+        Check(ExtractPolicyLimits.SaturatingAdd(ulong.MaxValue, 1) == ulong.MaxValue,
+            "saturating add clamps at ulong.MaxValue");
+        Check(ExtractPolicyLimits.SaturatingAdd(10, 20) == 30, "saturating add keeps normal sums");
+
+        Equal(unchecked((int)0x8004F001), ErrorSemantics.HResultExtractPolicyLimit,
+            "A3 policy-limit HRESULT");
+        Equal(HelloZipErrorCategory.PolicyLimit,
+            ErrorSemantics.Classify(ErrorSemantics.HResultExtractPolicyLimit), "A3 policy-limit category");
+        Check(ErrorSemantics.Describe(HelloZipErrorCategory.PolicyLimit).Contains("safety policy", StringComparison.Ordinal),
+            "A3 policy-limit description is explicit");
+        Check(!new ExtractOptions().AllowLarge, "AllowLarge defaults to false");
+        Check(new ExtractOptions { AllowLarge = true }.AllowLarge, "AllowLarge can be set explicitly");
     }
 
     private static void ErrorSemanticsAndRegistryResults()
@@ -4275,10 +4327,10 @@ internal static class Program
                     .ToArray();
                 return Convert.ToHexString(bytes).ToLowerInvariant();
             }
-            Equal(DiagnosticsReport.PinnedZsBackendSha256, NativePinHex(loader, "kExpectedZsSha256"),
-                "DiagnosticsReport ZS pin matches engine_loader.cpp");
             Equal(DiagnosticsReport.PinnedOfficialBackendSha256, NativePinHex(loader, "kExpectedOfficialSha256"),
                 "DiagnosticsReport official pin matches engine_loader.cpp");
+            Equal("(self-built)", DiagnosticsReport.PinnedZsBackendSha256,
+                "DiagnosticsReport plugin slot is marked self-built");
         }
         finally
         {
@@ -5252,7 +5304,7 @@ internal static class Program
         Check(ArchiveOptionBuilder.SupportsSolid("7z", "LZMA2"), "7z LZMA2 supports solid");
         Check(ArchiveOptionBuilder.GetDefaultSolid("7z", "LZMA2"), "7z LZMA2 defaults to solid on");
         Equal("4g", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "LZMA2"), "LZMA2 default block size");
-        Equal("4g", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "FLZMA2"), "FLZMA2 default block size");
+        Equal("4g", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "LZMA2"), "LZMA2 default block size");
         Equal("2g", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "LZMA"), "LZMA default block size");
         Equal("512m", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "PPMd"), "PPMd default block size");
         Equal("256m", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "ZSTD"), "ZSTD default block size");

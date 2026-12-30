@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>18.0</VCProjectVersion>
+    <ProjectGuid>{7B8C4C7A-1E2B-4B22-9C3D-8E3C3B3A0003}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <RootNamespace>HelloZipCodecs</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <TargetName>HelloZip.Codecs</TargetName>
+    <OutDir>$(MSBuildThisFileDirectory)..\..\artifacts\native\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(MSBuildThisFileDirectory)..\..\artifacts\obj\codecs\$(Platform)\$(Configuration)\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <WarningLevel>Level4</WarningLevel>
+      <TreatWarningAsError>true</TreatWarningAsError>
+      <SDLCheck>true</SDLCheck>
+      <ControlFlowGuard>Guard</ControlFlowGuard>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <ConformanceMode>true</ConformanceMode>
+      <AdditionalOptions>/utf-8 /Brepro /guard:ehcont %(AdditionalOptions)</AdditionalOptions>
+      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;_UNICODE;UNICODE;ZSTD_MULTITHREAD;ZSTD_DISABLE_ASM;ZSTD_LEGACY_SUPPORT=0;BROTLI_BUILD_PORTABLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)src;$(MSBuildThisFileDirectory)third_party\zstd;$(MSBuildThisFileDirectory)third_party\zstd\common;$(MSBuildThisFileDirectory)third_party\lz4;$(MSBuildThisFileDirectory)third_party\xxhash;$(MSBuildThisFileDirectory)third_party\brotli;$(MSBuildThisFileDirectory)third_party\brotli\include;$(MSBuildThisFileDirectory)third_party\lz5;$(MSBuildThisFileDirectory)third_party\lizard;$(MSBuildThisFileDirectory)third_party\zstdmt;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <TreatLinkerWarningAsErrors>true</TreatLinkerWarningAsErrors>
+      <ModuleDefinitionFile>HelloZip.Codecs.def</ModuleDefinitionFile>
+      <AdditionalOptions>/Brepro /PDBALTPATH:%_PDB% /CETCOMPAT /guard:ehcont %(AdditionalOptions)</AdditionalOptions>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>ole32.lib;oleaut32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <WarningLevel>Level4</WarningLevel>
+      <TreatWarningAsError>true</TreatWarningAsError>
+      <SDLCheck>true</SDLCheck>
+      <ControlFlowGuard>Guard</ControlFlowGuard>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <ConformanceMode>true</ConformanceMode>
+      <AdditionalOptions>/utf-8 /Brepro /guard:ehcont %(AdditionalOptions)</AdditionalOptions>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;_UNICODE;UNICODE;NDEBUG;ZSTD_MULTITHREAD;ZSTD_DISABLE_ASM;ZSTD_LEGACY_SUPPORT=0;BROTLI_BUILD_PORTABLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)src;$(MSBuildThisFileDirectory)third_party\zstd;$(MSBuildThisFileDirectory)third_party\zstd\common;$(MSBuildThisFileDirectory)third_party\lz4;$(MSBuildThisFileDirectory)third_party\xxhash;$(MSBuildThisFileDirectory)third_party\brotli;$(MSBuildThisFileDirectory)third_party\brotli\include;$(MSBuildThisFileDirectory)third_party\lz5;$(MSBuildThisFileDirectory)third_party\lizard;$(MSBuildThisFileDirectory)third_party\zstdmt;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <TreatLinkerWarningAsErrors>true</TreatLinkerWarningAsErrors>
+      <ModuleDefinitionFile>HelloZip.Codecs.def</ModuleDefinitionFile>
+      <AdditionalOptions>/Brepro /PDBALTPATH:%_PDB% /CETCOMPAT /guard:ehcont %(AdditionalOptions)</AdditionalOptions>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>ole32.lib;oleaut32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <DisableSpecificWarnings>%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <!-- Suppress upstream C warnings without weakening /W4 /WX on our own C++ wrappers -->
+  <ItemGroup>
+    <None Include="HelloZip.Codecs.def" />
+    <ClInclude Include="src\codecs_abi.h" />
+    <ClInclude Include="src\codecs_com.h" />
+    <ClInclude Include="src\codec_mt_template.h" />
+    <ClCompile Include="src\codecs_exports.cpp" />
+    <ClCompile Include="src\codec_zstd.cpp" />
+    <ClCompile Include="src\codec_brotli.cpp" />
+    <ClCompile Include="src\codec_lz4.cpp" />
+    <ClCompile Include="src\codec_lz5.cpp" />
+    <ClCompile Include="src\codec_lizard.cpp" />
+    <ClCompile Include="src\handler_stream.cpp" />
+    <ClCompile Include="src\handler_lzip.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="third_party\brotli\**\*.c;third_party\lizard\**\*.c;third_party\lz4\**\*.c;third_party\lz5\**\*.c;third_party\xxhash\**\*.c;third_party\zstd\**\*.c;third_party\zstdmt\**\*.c">
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <TreatWarningAsError>false</TreatWarningAsError>
+      <SDLCheck>false</SDLCheck>
+      <CompileAs>CompileAsC</CompileAs>
+      <ObjectFileName>$(IntDir)tp_%(Filename).obj</ObjectFileName>
+    </ClCompile>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

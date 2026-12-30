@@ -16,10 +16,12 @@ internal static partial class CliApplication
         RequirePositionals(args, 1, "l <archive>");
         RequireNonBlankPositional(args.Positionals[0], "归档路径不能为空。", "The archive path must not be empty.");
         var codePage = ResolveEncoding(args);
+        var formatName = ResolveOpenFormat(args);
         cancellation.ThrowIfCancellationRequested();
         var password = ReadPassword(args, cancellation);
         using var engine = OpenEngine();
-        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password), codePage);
+        formatName = ValidateOpenFormat(engine, formatName);
+        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password), codePage, formatName);
         cancellation.ThrowIfCancellationRequested();
         var entries = archive.GetEntries();
         cancellation.ThrowIfCancellationRequested();
@@ -74,12 +76,14 @@ internal static partial class CliApplication
         RequirePositionals(args, 1, "t <archive>");
         RequireNonBlankPositional(args.Positionals[0], "归档路径不能为空。", "The archive path must not be empty.");
         var codePage = ResolveEncoding(args);
+        var formatName = ResolveOpenFormat(args);
         var showProgress = ValidateOutputOptions(args);
         var quiet = args.Has("quiet");
         var reporter = new ProgressPrinter(showProgress);
         var password = ReadPassword(args, cancellation);
         using var engine = OpenEngine();
-        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password), codePage);
+        formatName = ValidateOpenFormat(engine, formatName);
+        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password), codePage, formatName);
         try
         {
             archive.Test(new ExtractOptions
@@ -119,6 +123,8 @@ internal static partial class CliApplication
         if (output is not null && string.IsNullOrWhiteSpace(output))
             throw new UsageException(L("选项 '-o' 的目录不能为空。", "The directory for option '-o' must not be empty."));
         var codePage = ResolveEncoding(args);
+        var formatName = ResolveOpenFormat(args);
+        var allowLarge = args.Has("allowLarge");
         var policies = (args.Has("overwrite") ? 1 : 0) + (args.Has("skip") ? 1 : 0) + (args.Has("rename") ? 1 : 0);
         if (policies > 1)
             throw new UsageException(L("--overwrite、--skip、--rename 只能选择其中一个。", "Only one of --overwrite, --skip, or --rename may be specified."));
@@ -172,13 +178,15 @@ internal static partial class CliApplication
         };
 
         using var engine = OpenEngine();
-        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password), codePage);
+        formatName = ValidateOpenFormat(engine, formatName);
+        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password), codePage, formatName);
         try
         {
             archive.Extract(destination, new ExtractOptions
             {
                 Control = cancellation.Control,
                 StripSingleTopFolder = args.Has("strip"),
+                AllowLarge = allowLarge,
                 Callbacks = callbacks,
             });
         }
@@ -193,6 +201,12 @@ internal static partial class CliApplication
         catch (HelloZipException ex) when (IsCredentialFailureForArchive(ex, archive))
         {
             throw new CliCredentialException(ex.Message);
+        }
+        catch (HelloZipException ex) when (ex.HResultCode == ErrorSemantics.HResultExtractPolicyLimit && !allowLarge)
+        {
+            throw new CliFailureException(L(
+                $"解压内容超过默认安全限制：{ex.Message}\n如需继续，请显式添加 --allow-large。",
+                $"Extraction exceeds the default safety limits: {ex.Message}\nPass --allow-large to override."));
         }
         finally
         {
@@ -581,11 +595,13 @@ internal static partial class CliApplication
             "crc64" => HashKind.Crc64,
             "sha1" => HashKind.Sha1,
             "sha256" => HashKind.Sha256,
+            "md5" => HashKind.Md5,
+            "sha512" or "sha-512" => HashKind.Sha512,
             "blake3" => HashKind.Blake3,
             "xxhash64" or "xxh64" => HashKind.XxHash64,
             _ => throw new UsageException(L(
-                $"未知哈希算法 '{algorithm}'（可选：crc32、crc64、sha1、sha256、blake3、xxhash64）。",
-                $"Unknown hash algorithm '{algorithm}' (available: crc32, crc64, sha1, sha256, blake3, xxhash64).")),
+                $"未知哈希算法 '{algorithm}'（可选：crc32、crc64、sha1、sha256、md5、sha512、blake3、xxhash64）。",
+                $"Unknown hash algorithm '{algorithm}' (available: crc32, crc64, sha1, sha256, md5, sha512, blake3, xxhash64).")),
         };
         var result = FileHasher.ComputeFile(args.Positionals[0], kind, cancellation.Token);
         Console.WriteLine($"{result.Hex}  {EscapeUntrustedText(args.Positionals[0])}");
@@ -670,7 +686,7 @@ internal static partial class CliApplication
     private static void PrintDiagnostics()
     {
         var engineDirectory = Path.Combine(AppContext.BaseDirectory, "engine");
-        var zsPath = Path.Combine(engineDirectory, "7z.dll");
+        var zsPath = Path.Combine(engineDirectory, "HelloZip.Codecs.dll");
         var officialPath = Path.Combine(engineDirectory, "7z-official.dll");
         var zsSha = DiagnosticsReport.ComputeSha256(zsPath);
         var officialSha = DiagnosticsReport.ComputeSha256(officialPath);
@@ -682,9 +698,7 @@ internal static partial class CliApplication
             OperatingSystem = RuntimeInformation.OSDescription,
             ZsBackendPath = zsPath,
             ZsBackendSha256 = zsSha ?? "(missing)",
-            ZsBackendMatchesPin = zsSha is null
-                ? null
-                : string.Equals(zsSha, DiagnosticsReport.PinnedZsBackendSha256, StringComparison.OrdinalIgnoreCase),
+            ZsBackendMatchesPin = null,
             OfficialBackendPath = officialPath,
             OfficialBackendSha256 = officialSha ?? "(missing)",
             OfficialBackendMatchesPin = officialSha is null

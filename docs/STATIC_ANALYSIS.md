@@ -109,6 +109,12 @@ foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY')) {
 
 处理后在相同命令下两个原生项目均为 **0 告警 0 错误**。`NativeRecommendedRules.ruleset` 之外的规则（例如 `/analyze:all`）未作为门禁，如需更严格审计可手动追加。
 
+### 2.4 编译期缓解与可选 ASan（2026-12-30，P1-1）
+
+- `HelloZip.Engine.vcxproj` 与 `HelloZip.ShellExtension.vcxproj` 的 Debug/Release 均启用 `/CETCOMPAT`、`/guard:ehcont` 与 `/Qspectre`；`dumpbin /headers` 显示 `CET compatible`，`dumpbin /loadconfig` 显示 CFG 与 EH Continuation table。`HelloZip.Codecs.vcxproj` 保持既有 `/CETCOMPAT`、`/guard:ehcont`。
+- `HelloZip.Worker/ProcessMitigations.cs` 在既有 DEP/ASLR/CFG 之上启用 StrictHandleCheck（无效句柄引用抛异常并永久启用）与 ImageLoadPolicy（`NoRemoteImages` / `NoLowMandatoryLabelImages`）。`HelloZip.Engine.Tests` 的 worker 缓解测试通过 `GetProcessMitigationPolicy` 查询实际标志，并完成 7z+ZSTD 创建/读取/校验。
+- 可选 ASan 构建入口为 `tools\Invoke-ASanBuild.ps1`：使用 `HelloZipEnableASan=true` 将 Engine 输出到独立 `artifacts\native\x64\<Configuration>-ASan`，在 `artifacts\verify\asan\<run>\worker` 暂存 Worker 副本并运行 `HelloZip.Engine.Tests --mode worker --fuzz archive-bytes`；不覆盖默认 Release。运行前需安装 Visual Studio 组件 `C++ AddressSanitizer`（`Microsoft.VisualStudio.Component.VC.ASAN`）；本机 Visual Studio 18 缺少 x64 ASan 运行库，`-CheckOnly` 已实测返回明确缺组件提示。
+
 ## 3. 复核方式
 
 - 托管门禁随 Clean Verify 自动执行：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\Verify-HelloZip.ps1 -Clean`。

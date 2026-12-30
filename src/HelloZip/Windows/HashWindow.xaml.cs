@@ -96,8 +96,10 @@ public partial class HashWindow : Window
         var kinds = new List<HashKind>();
         if (Crc32Check.IsChecked == true) kinds.Add(HashKind.Crc32);
         if (Crc64Check.IsChecked == true) kinds.Add(HashKind.Crc64);
+        if (Md5Check.IsChecked == true) kinds.Add(HashKind.Md5);
         if (Sha1Check.IsChecked == true) kinds.Add(HashKind.Sha1);
         if (Sha256Check.IsChecked == true) kinds.Add(HashKind.Sha256);
+        if (Sha512Check.IsChecked == true) kinds.Add(HashKind.Sha512);
         if (XxHash64Check.IsChecked == true) kinds.Add(HashKind.XxHash64);
         if (Blake3Check.IsChecked == true) kinds.Add(HashKind.Blake3);
         if (kinds.Count == 0)

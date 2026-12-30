@@ -98,6 +98,7 @@
   <data name="Main.MorePaste" xml:space="preserve"><value>Paste</value></data>
   <data name="Main.MoreHash" xml:space="preserve"><value>File hashes...</value></data>
   <data name="Main.MoreProperties" xml:space="preserve"><value>Properties</value></data>
+  <data name="Main.MoreOpenAs" xml:space="preserve"><value>Open as archive...</value></data>
   <data name="Main.MoreArchiveInfo" xml:space="preserve"><value>Archive info</value></data>
   <data name="Main.MoreSplit" xml:space="preserve"><value>Split file...</value></data>
   <data name="Main.MoreCombine" xml:space="preserve"><value>Combine volumes...</value></data>
@@ -235,6 +236,9 @@ Because {0} item(s) failed in this run, source deletion was skipped and all sour
 
 Could not add the Mark of the Web (Zone.Identifier) to {0} extracted files.</value></data>
   <data name="Cmd.ExtractFailedTitle" xml:space="preserve"><value>Extraction failed</value></data>
+  <data name="Cmd.ExtractLargeLimitTitle" xml:space="preserve"><value>Extraction Safety Limit</value></data>
+  <data name="Cmd.ExtractLargeContinue" xml:space="preserve"><value>Continue Extracting</value></data>
+  <data name="Cmd.ExtractLargeConfirm" xml:space="preserve"><value>The extraction exceeds the default safety limits:&#10;{0}&#10;&#10;Continue extracting? Disk space, the actual-write hard cap and the Worker memory limit still apply.</value></data>
   <data name="Zone.PropagationFailed" xml:space="preserve"><value>Could not add the Mark of the Web (Zone.Identifier) to {0} extracted files; the operation was aborted.</value></data>
   <data name="Cmd.ExtractHereTitle" xml:space="preserve"><value>Extract here</value></data>
 
@@ -792,4 +796,9 @@ This session is read-only: changes will not be saved and the existing data will 
   <data name="Create.SolidBlockSize" xml:space="preserve"><value>Solid block:</value></data>
   <data name="Create.SolidUnlimited" xml:space="preserve"><value>Unlimited</value></data>
   <data name="Create.DefaultSuffixFmt" xml:space="preserve"><value>{0} (default)</value></data>
+  <data name="OpenAs.Title" xml:space="preserve"><value>Open as archive</value></data>
+  <data name="OpenAs.FormatLabel" xml:space="preserve"><value>Archive format</value></data>
+  <data name="OpenAs.Hint" xml:space="preserve"><value>Automatic detection covers safe archive formats only. This dialog opens the selected file with the chosen handler and never falls back to another format.</value></data>
+  <data name="OpenAs.NoFormats" xml:space="preserve"><value>No archive formats are available.</value></data>
+  <data name="OpenAs.SelectFile" xml:space="preserve"><value>Select one file in the file list first.</value></data>
 </root>

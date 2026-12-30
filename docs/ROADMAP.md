@@ -1,211 +1,142 @@
-# HelloZip 演进路线图（v0.2.x / v0.3.0）
+# HelloZip 长期发展计划（2026-12 起）
 
-> 本文是 HelloZip 面向贡献者与后续开发会话的**唯一演进真源**，替代已归档的
-> `docs/archive/ARCHITECTURE_ROADMAP.md`（归档文本仅作历史记录，不再作为实现依据）。
-> 基线：`dev/v0.2.0` 的 `v0.2.0` RC（见 `docs/RELEASE_RECORD_0.2.0.md` 与
-> `night_reports/v0.2.0_packaging_and_repro.md`）。
-> 依据：`night_reports/backlog_v0.2.x_v0.3.0/` 下留存的两轮审计与设计报告（`audit_*`、
-> `design_fuzzing_and_coverage.md`、`oss_ci_and_pkg_managers.md`、`v0.2.0_perf_baseline.md`）。
+> 本文是 HelloZip 产品演进的**唯一真源**。旧版按任务编号展开的 0.2.x 详细路线已归档为 [docs/archive/ROADMAP_0.2.x.md](archive/ROADMAP_0.2.x.md)，其中已完成项作为历史记录保留，不再作为新任务依据。
 >
-> 优先级：**P0** 下一个补丁优先，**P1** 高价值迭代，**P2** 按需/先测量。
-> 每项均写明范围、前置条件与验收口径；未满足前置条件不启动实现。
+> 配套资料：[外部产品借鉴资料区](borrowing/README.md)、[安全政策](../SECURITY.md)、[CLI 手册](CLI_REFERENCE.md)、[上游同步台账](UPSTREAM_SYNC.md)、[发布流程](RELEASING.md)。
 
-## 1. 当前基线（v0.2.0）
+## 0. 一页结论
 
-`v0.2.0` 已闭环“全部 LZX 格式锁定官方 26.06 后端 + 解压实际写入硬上限/fail-closed + 压缩 reparse point/部分失败禁止删源 + CLI UTF-8 stdin 与优雅取消”的安全底盘，完成 7 页设置与工具栏重组、术语统一、高 DPI/便携只读降级、无障碍基础补齐与列零重建/诊断异步，并建立原生 `/analyze`、9 个托管工程 0 警告、5 个测试 runner 367 passed、Stress 8/8、三形态 Clean 打包、绝对路径 0 泄露与两次干净构建可复现的质量门禁（明细见 `CHANGELOG.md`，不在本文重复）。
+HelloZip 已经完成“从可用工具到单内核安全归档工具”的第一阶段：官方 7-Zip 26.06 单内核 + 自研 `HelloZip.Codecs.dll`、65 格式 / 30 编解码器、Worker 隔离、完整测试与打包链路都已落地。下一阶段**不再以增加格式、哈希或视觉框架为目标**，而是围绕三件事补齐真正影响长期使用的短板：
 
-### 1.1 0.2.1 收口核对（2026-12-29）
+1. **可信分发**：确定性安装器身份、可升级/可卸载的安装体验、Winget/Scoop 与签名准备。
+2. **稳定质量**：真实机器上的 WPF/读屏/高 DPI 验收、安装升级矩阵、可选 ASan fuzz、上游升级与 CVE 回归。
+3. **少量高频体验**：只在价值明确、且不增加解析器或长期维护负担时，补 Windows 资源管理器与日常工作流中的小缺口。
 
-> 当前 `work/r6-stability` 基于 `dev/v0.2.1@9cbf00e` 收口 R6-D0–D5、S01–S14、R7-D0–D5 与 R8-D1–D7；**版本号已由 R8-D7 升至 `0.2.1`（未合并 `main`、未打 Tag、未 push/发布）**。以下条目按实际交付区分“已修 / 已有覆盖 / 未达成 / 待确认”；已标注 Done 的条目为 0.2.1 收口成果，实际对外能力以正式发布为准，详细变更与验证见 `CHANGELOG.md` 的 `0.2.1 (2026-12-29)` 区、`docs/RELEASE_RECORD_0.2.1.md` 与 `night_reports/R7/`、`night_reports/R8/`。
+建议节奏（版本号仅为规划，实际升版需用户授权）：
 
-| 类别 | 路线图编号 / 卡 | 实际结果 |
+| 阶段 | 建议版本 | 主题 | 目标 |
+|---|---|---|---|
+| Phase 0 | `0.2.4` | 收口与可发布 | 当前安全/哈希/文档改动完成真实环境验收，不新增功能 |
+| Phase 1 | `0.3.x` | 可信分发 | 安装器确定性身份、安装选项、包管理器与签名准备 |
+| Phase 2 | `0.4.x` | 轻量高频体验 | 少量 Shell/双击/命名模板类增强，按数据决定取舍 |
+| Phase 3 | `1.0` 及以后 | 长期维护 | 上游同步、CVE 回归、ASan/性能与文档维护，保持架构简单 |
+
+## 1. 产品定位与不可动摇的约束
+
+**定位**：轻量、清爽、离线优先的 Windows 压缩/解压工具，面向普通用户、开发者和需要无提权部署的小团队。
+
+**架构约束**：
+
+- 唯一官方 7-Zip 内核（`7z-official.dll`，固定 SHA-256）；自研轻插件只提供现代编解码器与 6 个单流 handler；不 fork 7-Zip 源码。
+- 不把容器解析搬回 GUI/Shell 进程；所有归档解析继续在 `HelloZip.Worker.exe` 中执行。
+- 保持 WPF 统一界面、便携模式与每用户无提权安装；不为竞品形态放弃自身优势。
+- 不新增第三方 NuGet/运行时依赖；不改变 `HZ_ABI_VERSION`、固定后端哈希或发布包结构，除非先完成设计与验收矩阵并由用户授权。
+
+**每一项新功能的三个门槛**：
+
+1. 是否解决真实用户阻塞或发布/安全风险，而不是“竞品有”；
+2. 是否与单内核、Worker 隔离、WPF、便携/每用户安装兼容；
+3. 是否引入新的长期解析器、算法、网络服务或系统级挂钩；若是，默认不做，除非有明确需求和完整测试预算。
+
+**工作方式**：小步提交、单写租约、每次先有可复现测试再合并；功能、文档、回退方案与未测项一起交付。不把“更多功能”当成“更成熟”。
+
+## 2. 当前基线（2026-12-30）
+
+- 已发布 `v0.2.3`（`35055844`）：核心功能、深色/高对比度、多种压缩/解压工作流、安装器与发布流程。
+- 当前分支 `feat/single-kernel-codecs`（未合并、未 push、版本仍 `0.2.3`）已包含：
+  - **A4**：单官方 7-Zip 26.06 内核 + `HelloZip.Codecs.dll`；65 格式 / 30 编解码器。
+  - **A2**：自动探测 29 个安全归档/压缩流 handler，36 个高危/非归档 handler 显式 opt-in；CLI `--format`、GUI 高级打开。
+  - **A3**：默认解压策略（单文件 4 GiB、总量 10 GiB、≥64 MiB 时 100:1、20,000 个零字节/未知条目）；`--allow-large` 与 GUI 二次确认。
+  - **P1-1**：Engine/ShellExtension 启用 CET/EHCONT/Qspectre；Worker 启用 StrictHandleCheck 与 ImageLoadPolicy；可选 ASan 脚本。
+  - **P1-2**：FileHasher/CLI/HashWindow 新增 MD5、SHA-512（共 8 种常用哈希）。
+  - 文档整合：`docs/borrowing/` 集中 Bandizip/NanaZip 借鉴资料。
+- 质量基线：Clean Verify 434 passed / 0 failed（0 warnings / 0 errors）、Stress 8/8、fuzz 0 anomalies；真实 WPF 自检、读屏/多屏与当前分支的安装升级矩阵仍待授权复验。
+- 已有 CI：`.github/workflows/verify.yml`（PR Verify、手工打包、Nightly）与 `release.yml`；C3 的基础工作流已具备，剩余是真实标签发布演练、签名与可复现性收口。
+
+## 3. 对外部经验的取舍（NanaZip / Bandizip）
+
+### 3.1 值得补足并纳入计划
+
+| 方向 | 来源 | 判断 | 阶段 / 触发条件 |
+|---|---|---|---|
+| 确定性 `ProductCode` / `ProviderKey`、跨版本升级与变体切换矩阵 | NanaZip 分发/版本经验；原 C1 | **必做**：Winget/Scoop 和 MSI 长期稳定性的基础 | Phase 1；先确认“任何重建必须升版本” |
+| Setup 自定义安装目录、升级固定旧目录 | 原 C2 | **必做**：企业/多用户常见安装诉求 | Phase 1，与 C1 升级矩阵一起上线 |
+| Winget / Scoop 清单，从真实发布产物提取哈希与标识 | NanaZip 的多渠道分发 | **必做**：降低获取门槛，但不改应用架构 | Phase 1，需真实 Release 产物 |
+| 代码签名准备与发布链硬化 | NanaZip Store/签名分发经验 | **条件必做**：当前未签名是最大信任缺口 | Phase 1 准备；证书到位后启用签名门，未到位不启用 MSIX/Store |
+| 上游官方版本跟踪、CVE 回归样本、升级演练 | NanaZip `UpstreamSynchronization` | **值得做**：单内核依赖官方修复，需防“发了新版但没同步” | Phase 3；每次官方安全版本更新触发 |
+| 可选 ASan fuzz 纳入非默认 CI/夜间任务 | NanaZip sanitizer 构建 | **值得做**：捕获原生包装层内存问题，不影响默认 Release | Phase 0/3；CI 或本地安装 x64 ASan 组件后启用 |
+| 真实机器 WPF/读屏/高 DPI/多屏与 32pt 布局复验 | NanaZip 的无障碍/桌面打磨经验 | **必做质量项**：不是新功能，是发布门槛 | Phase 0，需前台/真实显示器授权 |
+| 干净环境安装/升级/卸载/保留配置矩阵 | NanaZip MSIX/MSI 生命周期经验 | **必做质量项**：当前分支变更需重新验证 | Phase 0，真实安装需授权 |
+| 右键“解压到此处 / 解压到文件夹”等少量快捷动作 | Bandizip | **可做的小增量**：现有 Shell 菜单只有智能解压、智能解压到文件夹等 | Phase 2，先做菜单可见性/顺序设计，不新增解析逻辑 |
+| 双击归档默认动作（打开/智能解压） | Bandizip | **条件考虑**：切换者可感知，但改变关联语义和误触风险 | Phase 2 后期；需产品数据与用户确认，默认仍为“打开” |
+| 压缩文件名模板、右键快速压缩 ZIP/7z | Bandizip | **条件考虑**：日常备份有用，但需模板解析、冲突策略与 Shell 测试 | Phase 2 后期；只在有明确需求时立项 |
+
+### 3.2 明确暂缓或不做
+
+| 候选 | 结论 | 理由 |
 |---|---|---|
-| 已修（R6 及 0.2.1 开发线） | R6-D0、R6-S01、R6-S04、R6-S10、R6-S11、R6-S12、R6-S13、R6-S14 | 修复便携横幅按钮垂直居中、安装预检失败误清理已有安装、无扩展名缺尾 7z 分卷误入 brotli 解码、App `--paths-file` 严格 UTF-8/32 MiB 边界、密码显示切换焦点转移、设置页四个浏览按钮可区分名称与输入/组合按钮键盘焦点样式、主窗最小化绕过 `DialogOwner` 与最小化退出覆盖位置、夜间汇总阶段大小写不一致导致重复计数；R6-D1/D2/D3/D4 另修复夜间逐行汇总、默认 fuzz 临时目录归属、`formats --json` 版本字段与 `--files-from` 严格读取、覆盖归档后残留自定义编码、目录子项名称校验不对称及重写零字节产物校验。 |
-| 已修（R7，0.2.1） | R7-D1、R7-D2、R7-D3 | Split/AdvancedOptions/Hash 表单 9 控件 `LabeledBy` 真实标签；密码本/哈希结果/创建预览列表行与行容器的可读名称仅用显示名/算法/项目名（不朗读密码、掩码、Hex、路径或对象转储）；Slider 与 `SettingsNavItemStyle` 可见键盘焦点与选中/悬停/禁用/焦点四态区分且不挤动布局；Message/TextInput 标题、Hash 进度文字、密码本上下移按钮改动态字号/`AppIconFont`/`AppIconSize` 并在 6/10/13/32pt 断言名称不丢；密码本只读横幅按读取失败/无法解密区分并完整原因仅一次（不截断/不切割）；ProgressWindow 进度条读屏名、`LiveSetting=Polite` 与阶段/25-50-75 里程碑（3 秒节流）/取消/终态克制通知，未知总量不伪造百分比；`formats --json` 新增 `extensionList`（空格分词、保序、空值 `[]`）并保留 `extensions` 原串/`schemaVersion=1`/`l --json`/文本输出。 |
-| 已有覆盖 / 质量工程（R7，0.2.1） | R7-D0、R7-D1–D4 回归、D5 | 五测试 runner 成功回收自身临时根、失败保留证据并打印 `EVIDENCE_DIR`/`TEMP_CLEANUP_FAILED`，Verify/Stress 增加 `%TEMP%` 前后只读残留审计；App 无头套件 112→116，CLI 36，Test-NightSummary 83→110；FZ-03 归档字节/元数据变异（Worker Job Object 隔离、连接超时/墙钟、看门狗、哨兵/残留/崩溃重启、最小复现/`--replay`）与 FZ-07 CLI 端到端变异（`--seconds`、18 个结构化/多卷种子、越界哨兵/残留/孤儿 Worker、最小复现/`--replay`）补齐，夜间编排扩为 5 阶段；真实 5 分钟档 seed 20261228 共 **14,874,581 cases、0 anomalies、0 残留 Worker/临时目录**，Test-NightSummary 历史合计仍 6,769,866。 |
-| 已修（R8，0.2.1） | R8-D1–D7 | R8-D1 修复 32pt 主窗 `FitColumnsToViewport` 崩溃（6/10/13/32pt × 760/1800 DIP 真控件 16 组回归）；R8-D2 修复 `%TEMP%` 不可写时光标构造导致的只读降级启动崩溃（系统光标兜底 + 临时目录/横幅回归）；R8-D3 定性 Engine `[worker] A3 concurrent target appearance` 为测试时序 flaky 并隔离出日常 runner（保留 `--include-flaky` 独立回归）；R8-D4 修复 32pt `HashWindow` 塌陷与 `CreateArchiveWindow` 裁切重叠（实机截图自验，新增 6/10/13/32pt 布局回归）；R8-D5 修复三窗密码显隐切换焦点（实机 33/33）；R8-D6 三处窗口构造签名改 `Window?`、`Test-InstallFlow.ps1` 退出码契约注释、`CLI_REFERENCE` 补 `--paths-file` 截断边界、确认 F6 tar 魔数偏移 257 已由既有提交修正（无代码改动）；R7-G1 实机结论修正为 **FAIL**（5 项缺陷，D-1..D-5 已由 R8-D1/D2/D4/D5 修复），R8-G1 整轮复验尚未执行；R8-D7 升版 `0.2.1` / `0.2.1.0`，对齐 README/CHANGELOG/ROADMAP，完成完整 Clean Verify（含可见 WPF 自检）、默认 fuzz 三模式、`Package-HelloZip.ps1 -Clean`、SHA-256 核对与可复现构建核验（结果见 `docs/RELEASE_RECORD_0.2.1.md`；未合并 `main`、未打 Tag、未 push/发布）。 |
-| 已实现（前序提交，含于 0.2.1） | A1、A5、B1、B2、B3、B4、B5、D1、D2、D4 | ZIP 代码页覆盖（ABI 3）、`SetSize/Seek` 预算计费、CLI 参数/退出码/取消统一、JSON `schemaVersion` 与路径清单、窗口 DIP 位置持久化与夹紧、统一弹窗归属/工作区夹紧、英文文案润色均已落地并有自动化测试；B3 的 `schemaVersion`/`mtimeUtc` 由 R6-D2 补齐、`extensionList` 由 R7-D3 补齐；B4 的严格读取与边界由 R6-D2/S10 补齐。 |
-| 已有覆盖（未发现产品缺陷，仅补回归） | R6-S02、R6-S03、R6-S05、R6-S06、R6-S07、R6-S08、R6-S09 | 重写归档暂存产物校验与失败保留原件、CLI 覆盖解压失败/取消/重试、配置多编码/重复键/保存失败保留原字节、归档打开失败/枚举失败/迟到切换状态、主窗 `ExecuteSafeAsync` 错误/取消/重试、分别压缩部分成功与删源/编码决策、传统 ZIP 编码列表/落盘/选中解压/重开均已由新增或既有无头用例确认。 |
-| 部分完成 / 继续跟进 | E1 | E1 已有主要 P0 覆盖但逐编号对账待规划者核对；D3 的无头实现与回归、E2 的 FZ-03/FZ-07 补齐与 5 分钟实跑已在 R7-D1–D4 完成（见上两行），仅真实读屏/前台视觉与 FZ 真实异常 finding 的失败保留路径待实机或后续确认。 |
-| 待确认 / 未达成（实机 / 规划） | 实机视觉与读屏（R7-G1 FAIL，R8 部分修复）、32pt 全窗布局、D1/D2 多屏、C1–C4、A2–A4、v0.3.0 | **R7-G1 实机结论为 FAIL**（D-1..D-5）；R8-D1/D2/D4/D5 已修复 `%TEMP%` 光标崩溃、32pt 主窗崩溃、32pt `HashWindow`/`CreateArchiveWindow` 布局与三窗密码显隐焦点，R8-G1 整轮复验尚未执行。**6/10/13/32pt 全窗口（含 `SettingsWindow`/`PasswordBookWindow`）无截断/无重叠仍未达成**，待 R8-G1 复验；Narrator/NVDA 真实播报、Tab 可见焦点渲染/高对比度、进度通知真实接收体验仍需实机复验；R8-D3 已将 Engine A3 偶发定性为测试时序 flaky 并隔离出日常 runner（`--include-flaky` 独立回归保留）；R7-D4 正式 5 分钟档 0 anomaly 未产出真实 finding，失败保留/异常 finding 路径待确认；D0/D3 真实窗口表现、S11/S12/S13 实机项与 32pt 设置窗/密码本窗待复验；D1 存储口径为 DIP 而非物理像素待确认；A2/A3 未实现、A4 持续跟踪；C1/C3/C4 在独立分支 `chore/ci-and-pkg-managers` 未合并，C2 Setup 自定义目录未实现；深色模式 Phase 0–2 未实施（仅保留草案于 `night_reports/R6/preserve/Palette.Dark.xaml`）。 |
+| NanaZip 的 18+ 冷门只读镜像/格式、自定义归档格式 | **不做** | 与“轻量安全归档工具”定位不符，长期解析器攻击面与测试成本过高 |
+| 40+ 哈希算法、BLAKE2b/XXH3 | **暂缓 / 按需** | 现有 8 种已覆盖校验、兼容与速度场景；新算法需自研或新依赖，不主动扩充 |
+| ADMX/ADML 企业组策略、注册表全局限权 | **暂缓** | HelloZip 面向个人与小团队；如企业需求明确再做最小设置锁定，不照搬整套策略框架 |
+| Detours/进程挂钩、全局禁用动态代码 | **不做** | HelloZip 已有独立 Worker + Job Object + CET/EHCONT/CFG，进程内挂钩会破坏兼容性 |
+| MSIX/Store、ARM64、32 位、自动更新 | **条件不做** | 当前未签名/无 ARM64 工具链；按 `ROADMAP` 原决策，商业签名到位且需求明确后再评估 |
+| XAML Islands/Mica、内部图像查看器、79 种语言 | **不做** | 与 WPF/双语文档定位冲突，维护成本远大于收益 |
+| Shell 进程内预览、按内容强制嗅探、管理员解压/压缩、自动运行包内可执行文件 | **不做** | 安全边界与 A2 方向直接冲突；已有明确安全论证 |
+| 外部插件市场、通用插件 ABI、源码级 7-Zip 分支 | **不做** | 增加长期契约与供应链负担；现有 5 个插件编解码器已满足需求 |
+| 邮件发送、资源管理器空白处菜单、系统级右键生态绑定 | **不做** | 低频、偏离工具职责或依赖过时接口 |
 
-## 2. 短期演进（v0.2.x 高价值迭代）
+## 4. 分阶段路线
 
-### A. 归档与安全纵深
+### Phase 0 — `0.2.4` 收口与可发布（当前优先）
 
-#### A1. 传统非 UTF-8 ZIP 文件名编码覆盖（P1，Done · 0.2.1）
-- **范围**：原生新增加法式导出 `HZ_SetArchiveCodePage(HZ_Archive*, uint32_t)`，对 ZIP handler 的 `ISetProperties("cp", VT_UI4)` 做转发；**保持 `HZ_ABI_VERSION = 3`**。非 ZIP 格式返回 `E_NOTIMPL`，Core 只在用户显式指定编码时调用。
-- **链路**：Worker 协议 `openArchive` 增加可选 `codePage` 字段；Core `OpenArchive(..., uint codePage = 0)` 透传；GUI 打开/解压窗增加“文件名编码”（自动/UTF-8/GBK/Shift-JIS/Big5/CP437/Windows-1252）；CLI 增加对应选项并同步 `docs/CLI_REFERENCE.md`。
-- **语义**：`cp` 只作用于未设置 UTF-8 flag 且无匹配 Info-ZIP Unicode Path（`0x7075`）的 ZIP 条目；`65001` 按 UTF-8；默认 0 保持现行 7-Zip HostOS/OEMCP 启发式不变。重命名/解压冲突仍走既有覆盖策略，不静默覆盖。
-- **前置条件**：ABI 3 兼容性测试 + 双后端固定哈希不漂移；不引入第三方编码库（使用 Windows `MultiByteToWideChar` 由 7-Zip 内部完成）。
-- **验收**：GBK/Shift-JIS/Big5 构造 ZIP 的列表与解压文件名正确；UTF-8 flag 与 `0x7075` 优先规则回归；非 ZIP 指定 `cp` 明确报错；CLI 与 GUI 编码选择路径均有自动化测试。
+**目标**：让当前分支的安全/哈希/文档改进达到可发布状态，不加入新功能。
 
-#### A2. 60 handler 内容探测白名单与高危二进制解析器显式开启（P1）
-- **范围**：将 `OpenOnBackend` pass 0/1/2 的自动内容探测收敛到**安全归档 allowlist**（7z/zip/tar/rar/rar5/cab/iso/udf/wim/gz/bz2/xz/zst/br/lz4/lz5/lizard/lzip/lzma/base64/split/rpm/cpio/ar/arj/lzh/xar 等）。
-- **显式开启**：PE/COFF/ELF/MachO/TE/UEFIc/UEFIf/NSIS/Compound/SWF/SWFc/FLV/MsLZ/Mub/PPMd/LP/Sparse/IHex/APM/GPT/MBR/CHM/HXS 等可执行/固件/文档/多媒体解析器默认不参与自动探测，仅通过 `--format <name>` 或 GUI“以归档方式打开（高级）”显式 opt-in。
-- **前置条件**：确定高级入口的产品交互与 CLI 错误文案（未知扩展名给出清晰拒绝）；不删除 65 格式能力，仅收紧默认探测面。
-- **验收**：`foo.bin`（PE/ELF/NSIS 内容）默认被拒绝，MZ 文件改名为 `.zip` 不落入 PE handler；显式 `--format PE` 可打开；60 共享 handler 表逐项标注 allowlist/opt-in 并纳入自动测试。
+- 复核当前分支与基线，保持 `feat/single-kernel-codecs` 单写范围；完成 Clean Verify、Stress、fuzz 与 `%TEMP%` 审计。
+- 在授权前台环境完成可见 WPF 自检、32pt `SettingsWindow`/关键窗布局、真实读屏与多屏/高 DPI 验收；未完成项如实记录，不宣称通过。
+- 在干净环境执行当前分支的安装、升级、卸载、配置保留与文件关联回归；真实安装/卸载必须先获用户授权。
+- 在安装 x64 ASan 组件的环境运行 `tools\Invoke-ASanBuild.ps1` + `archive-bytes` fuzz；记录结果，不阻塞普通 Verify。
+- 同步 CHANGELOG/README/ROADMAP、版本与发布记录；**版本号、合并、Tag、push、打包均需用户明确授权**。
+- 退出条件：434+ 测试全绿、0 warnings/0 errors、Stress 8/8、fuzz 0 anomalies；真实环境未测项有明确记录；发布包与安装矩阵通过（授权后）。
 
-#### A3. 解压压缩比与零字节洪水上限（P1）
-- **范围**：在已落地的“实际写入字节硬上限”之上，增加可配置的默认上限：单文件解压上限、单次操作总解压上限、压缩比阈值（建议 >100:1 或总输出 >10 GiB 触发警告/拒绝）。
-- **交互**：GUI 可确认继续，CLI 提供 `--allow-large` 显式覆盖（默认拒绝）；零字节条目也计入条目/元数据预算，避免 500k 空条目仅耗时间与 MFT 不计费。
-- **前置条件**：保留现有磁盘预算/实时空间/Worker 内存上限，计费在覆盖/跳过决策后执行且失败退款；阈值常量与设置模型可测试；不得误杀正常大归档（覆盖开关可解除）。
-- **验收**：高压缩比全零样本、声明大小偏小样本、大量零字节条目均在超限时立即 E_ABORT 并清理临时文件；`--allow-large`/确认路径有测试；`SECURITY.md` 已知限制条目同步更新。
+### Phase 1 — `0.3.x` 可信分发
 
-#### A4. 跟踪上游 ZS 同步 7-Zip 26.06+ LZX 修复（P1，持续项）
-- **范围**：ZS 26.05 仍固定用于 ZS-only 5 格式（brotli/lz4/lz5/lizard/lzip）及含 ZS 编解码器的 7z/zip；持续跟踪 7-Zip ZS 何时合入 26.06 及之后的解析器安全修复。
-- **升级流程**：上游发布新版本后按既有流程升级固定 SHA-256、更新 `engine_loader.cpp` / 测试固定值 / `PROVENANCE.md` / `THIRD_PARTY_NOTICES.md`，并复核共享 handler 回退面（当前 official 失败后共享格式仍可能回退 ZS，建议逐步把安全敏感 handler 纳入 official-only 或仅将 ZS 用于数据流解码）。
-- **前置条件**：新二进制可获取且可核验上游来源与许可；所有固定值引用位置同步（自动化测试必须拦截漏改）；不得破坏当前 65 格式/ABI 3。
-- **验收**：每次 ZS 升级均通过全量测试、Stress、可复现构建与 `Test-ReproducibleBuild.ps1`；`PROVENANCE.md` 记录哈希与来源。
+**目标**：把“能下载、能安装、能升级、能卸载”做扎实，不增加新解析能力。
 
-#### A5. 收紧 `BudgetedOutStream` 的接口级预算计费（P2，Done · 0.2.1，Round 3 F-2）
-- **范围**：让 `BudgetedOutStream` 对 `IOutStream` / `SetSize` / 越界 `Seek` 引发的文件增长同样计入实际写入硬上限（或仅暴露 `ISequentialOutStream`、对 `SetSize` 返回 `E_NOTIMPL`）；当前 7-Zip 解压路径通常只顺序 `Write`，属防御性加固。
-- **验收**：构造调用 `SetSize`/越界 `Seek` 的回归测试，超预算时立即失败并清理临时文件；常规解压与可复现哈希不变。
+- C1：确定性 `ProductCode`/`ProviderKey`；确定并文档化“任何重建必须升版本”语义；补同版本重装、跨版本升级、两个变体切换矩阵测试。
+- C2：Setup 选项页 `INSTALLFOLDER` 接线；升级时仍固定旧目录；补自定义目录升级/旧目录缺失/ACL 拒绝测试。
+- C4：从真实发布产物生成并验证 Winget/Scoop 清单；未签名状态如实披露。
+- 代码签名准备：确定证书/签名流程（外部费用与密钥保管由用户决定）；签名后验证 MSI/Burn/Portable 全部自有二进制与时间戳；未签名时继续明确披露。
+- 发布链：补齐真实标签 Draft Release 演练、签名门与可复现性检查；不把签名或 Store/ARM64 作为自动前提。
+- 退出条件：安装器标识稳定、升级/变体/卸载矩阵通过、包管理器清单与真实产物一致；签名状态与披露一致。
 
-### B. CLI 与脚本体验
+### Phase 2 — `0.4.x` 轻量高频体验
 
-#### B1. `rn` 与非空路径退出码统一（P1，Done · 0.2.1）
-- **范围**：CLI 用共享 Core `PathNameRules` 对所有位置参数做纯语法预校验（空/空白路径、`..`、绝对路径、冒号/ADS、通配符、尾点尾空格、保留设备名）→ 统一**本地化**退出 `2`。
-- **边界**：引擎返回的重复路径、目录树冲突、目录移入子孙、格式拒绝仍映射 `1`；`l/t/x/h` 空路径与 `a` 空输入不再落到英文 .NET 异常（1）。
-- **前置条件**：纯语法校验与引擎规则共用同一真源，禁止匹配引擎错误字符串；同步 `docs/CLI_REFERENCE.md` 第 5/6 节。
-- **验收**：`rn`/`l/t/x/h/a` 空路径与非法语法均退出 2 且输出本地化；冲突/越界/保留名矩阵测试补齐；不改变正常成功路径。
+**目标**：只做少量高频、低架构风险、可关闭的体验补强；不做功能堆砌。
 
-#### B2. `-v --lang` 与 stdin 前纯参数校验顺序（P1，Done · 0.2.1）
-- **范围**：修正 `ExtractLanguageOption` 仅当已识别到 `a` 子命令语境时才把 `-v` 当带值选项，顶层 `-v` 不再吞掉 `--lang`（`hz -v --lang en`、`hz -v --lang=zh` 正常）。
-- **校验顺序**：把 `x`/`a` 中不依赖密码的校验（`-o` 空值、覆盖策略互斥、`--quiet`+`--progress`、`--append`+`--overwrite`、`-v` 冲突、append 格式限制）全部移到 `ReadPassword` 之前，避免 `--password-stdin` 先阻塞再报用法错误。
-- **前置条件**：补 CLI 参数解析表驱动测试；保持 `-p --lang` 语义（值是密码）与 `--` 边界不变。
-- **验收**：`-v --lang` 组合退出 0；`x/a` 用法错误 + 未关闭 stdin 管道时立即退出 2 不等待输入；文档示例与测试一致。
+- Shell 快捷动作：评估新增普通“解压到此处 / 解压到文件夹”或快速压缩子项；沿用设置页菜单可见性开关，避免默认菜单膨胀。
+- 条件项：双击动作（默认仍“打开”）、自定义压缩文件名模板、快速压缩 ZIP/7z；先测真实使用频率与误操作风险，再决定是否实现。
+- 不新增容器解析器、不新增第三方运行时；如需新哈希/新格式，必须单独立项并证明不是重复能力。
+- 退出条件：新增动作全部可关闭、无菜单/焦点/高对比度回归；若数据不成立，允许只保留评估结论而不实现。
 
-#### B3. `l --json` 增补 `schemaVersion` 与 ISO `mtimeUtc`（P1，Done · 0.2.1；R6-D2 补齐 `formats --json` schemaVersion，R7-D3 补齐 `extensionList`）
-- **范围**：`l --json` 与 `formats --json` 增加 `schemaVersion: 1`；`entries[]` 在保留 `mtimeUtcFileTime`（FILETIME 数值）兼容字段的同时新增 `mtimeUtc`（ISO 8601 `O` 字符串）。
-- **文档**：明确 `mtimeUtcFileTime` 超出 `2^53` 精度限制与 `formats[].extensions` 为空格分隔字符串，并补充 `extensionList` 字符串数组（按空格分词、保序、空值 `[]`；`extensions` 原串保留）。
-- **前置条件**：不删除既有字段、不改变字段顺序承诺前先文档化；`Cli.Tests` JSON 形状断言更新。
-- **验收**：JS/jq 可安全使用 `mtimeUtc`；`schemaVersion` 存在且旧字段保留；`formats[].extensions` 原串、`l --json` 与 `formats` 文本输出不变且 `extensionList` 与之一致（R7-D3 测试遍历 65 个格式并覆盖空值/多空格/保序）；文档与 `--json` 测试同步。
+### Phase 3 — `1.0` 长期维护与稳定
 
-#### B4. `@file` / `--files-from` 响应文件（P1，Done · 0.2.1；R6-D2/S10 补齐严格读取与边界）
-- **范围**：在 `Run` 入口支持 `@responsefile` 展开（UTF-8 读取、Windows 命令行/每行一参数规则明确、`@@` 表示字面 `@`、`--` 后不展开）。
-- **替代**：或为 `a` 增加 `--files-from <file>`（UTF-8 每行一个路径，自动追加为 inputs；明确 BOM/空行/注释/重复路径规则）；展开后限制总参数数量/长度，超限退出 `2` 并本地化报错。
-- **前置条件**：不破坏现有 `-` 字面文件名与 `--` 语义；更新 `docs/CLI_REFERENCE.md` 用法与安全限制。
-- **验收**：构造 >32K 命令行长度的文件清单可成功压缩；`@@`、空行、BOM、超限与非法 UTF-8 矩阵测试通过。
+**目标**：以低维护成本保持长期可信。
 
-#### B5. 首次 Ctrl+C 全路径优雅退出 3（P2，Done · 0.2.1，Round 3 F-3）
-- **范围**：让 CLI `--password-stdin` 等待输入阶段与 `l`/`formats`/`diag` 等只读命令同样响应首次 Ctrl+C（打断阻塞读取并打印取消消息退出 `3`），避免首按被吞掉或落到退出码 `2`。
-- **验收**：交互终端/未关闭管道等待密码输入时按一次 Ctrl+C 立即优雅退出 `3`；只读命令取消有自动化测试且不破坏无参数/正常输出路径。
+- 官方 7-Zip 版本跟踪与 CVE 回归样本：每次安全版本发布按 `docs/UPSTREAM_SYNC.md` 升级固定 DLL/SFX、重跑全量门禁并记录证据。
+- 可选 ASan/夜间任务保持 opt-in；不改变默认 Release 可复现构建。
+- 每年复核性能基线、支持 Windows 版本、测试规模、文档真源与本计划 Non-Goals。
+- 仅在有明确用户需求时重新评估 BLAKE2b/XXH3、ADMX、更多只读格式或双击动作；重新评估也必须先更新本文件。
 
-### C. 安装器与开源分发
+## 5. 待用户决策
 
-#### C1. 确定性 `ProductCode` / `ProviderKey` 与同版本重建语义评估（P1）
-- **范围**：`HelloZip.wxs` 显式 `ProductCode="$(var.ProductCode)"`（按 `version + variant` 派生稳定 GUID）；`Bundle.wxs` 显式 `ProviderKey="$(var.ProviderKey)"`（同一变体跨版本固定、普通/自包含互异）；`Build-HelloZipInstallers.ps1` 生成并传递。Winget 的 MSI/Burn ARP key 由此长期稳定。
-- **关键权衡（必须先决策再合入）**：同 `ProductCode` 的同版本重建会从当前“随机 ProductCode + `AllowSameVersionUpgrades` 触发 MajorUpgrade 替换”变成 Windows Installer 同产品维护/重装语义；推荐接受该语义并立发版规范“**任何重建必须升版本**”，禁止同版本重发不同字节的 MSI/Setup；若业务要求同版本重建仍可覆盖，则把内容哈希加入派生（会破坏 Winget 稳定化，不推荐）。
-- **前置条件**：先写升级/同版本重建/变体切换测试与 `Test-InstallFlow.ps1` 扩展；确认旧 0.1.x 自动 ProviderKey 升级到 author ProviderKey 的 ARP 清理行为；清理 `installer/` 与 `Test-InstallerScripts.ps1` 固定值。
-- **验收**：同版本变体切换、跨版本升级、同版本重装矩阵符合选定语义；`winget` 清单的 `ProductCode` 不再随构建变化。
+1. **Phase 0 收口与发布**：是否升 `0.2.4`、何时授权合并/Tag/push/打包、是否安排前台 WPF 与真实安装验收。
+2. **C1 语义**：是否接受“任何重建必须升版本”，以及同版本重装/变体切换的目标行为。
+3. **代码签名**：是否/何时采购或使用证书；在签名前继续维持未签名披露，不启用 MSIX/Store。
+4. **Phase 2 取舍**：双击动作、快速压缩子项、自定义文件名模板是否确有需求；未确认前不实现。
+5. **可选扩展**：BLAKE2b/XXH3、ADMX/ADML、更多只读格式是否出现明确需求；默认不做。
 
-#### C2. Setup 选项页 `INSTALLFOLDER` 接线（P1）
-- **范围**：在 `Bundle.wxs` 声明 `Variable Name="InstallFolder" Type="string" Value="[LocalAppDataFolder]Programs\HelloZip" bal:Overridable="yes"`，`MsiPackage` 增加 `<MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]" />`。
-- **升级协同**：与既有 R-01 `PinInstallFolderToPrevious` 联合：首次安装可由命令行/选项页传目录，升级仍固定沿用旧目录并明确忽略新路径；同步 `README-INSTALL` 与 CLI/安装文档。
-- **前置条件**：回归 `Test-InstallFlow.ps1` 自定义目录升级（旧 A → 新传 B 被 Pin 到 A）、旧目录缺失/ACL 拒绝/盘符消失的失败提示与文档逃生路径；不破坏每用户无提权安装。
-- **验收**：Setup 选项页/命令行首次自定义目录生效；升级目录固定有测试；静默安装与交互安装行为一致。
+## 6. 维护约定
 
-#### C3. GitHub Actions PR / Tag Draft 双流水线落地（P1）
-- **范围**：按 `night_reports/backlog_v0.2.x_v0.3.0/oss_release_kit/release_workflow_draft.yml` 与 `oss_ci_and_pkg_managers.md` §2：PR 门禁收敛为单 job（`windows-latest` + `global.json` 固定 SDK + MSVC，`Verify-HelloZip.ps1 -Clean -SkipWpfSmoke`，不上 WiX）。
-- **Tag 发布**：校验标签/版本/干净树/CHANGELOG → 固定 WiX 5.0.2 → `Package-HelloZip.ps1 -Clean` → `Test-InstallerScripts.ps1` + 独立校验 7 行 `SHA256SUMS.txt`/侧文件/`SIGNING.txt` → 上传 artifact → `gh release create --draft --verify-tag`；`nightly`（完整 Verify + WPF 自检 + 三模式 fuzz）拆独立工作流；为 `v*` 标签配置 ruleset。
-- **前置条件**：先在测试仓库/测试标签实跑一次 Draft Release，核对附件清单与哈希；`Publish` 人工门保留（未签名阶段不得自动公开）。
-- **验收**：PR 仅跑 Verify 且 0 failed；推送 `v0.2.0` 类测试标签自动产出完整 Draft Release，失败任一步不创建 Release。
-
-#### C4. Scoop 与 Winget 清单提审（P1，外部仓库人工门）
-- **范围**：在最终 GitHub Release 产物生成后，从实际 `SHA256SUMS.txt` 与 MSI/ARP 读取最终哈希与 `ProductCode`/Burn ARP key，按 `night_reports/backlog_v0.2.x_v0.3.0/oss_ci_and_pkg_managers.md` §3/§4 的清单规范生成最终 Scoop `hellozip.json` 与 Winget 清单。
-- **变体策略**：Winget 主推自包含每用户 MSI；普通版如并存使用独立 `PackageIdentifier`，避免依赖 .NET 运行时问题；Scoop 针对便携 ZIP（`persist: data`、`checkver/autoupdate`）。
-- **前置条件**：C1 已落地或明确从最终产物读取占位符的发布流水线；未签名披露在 Release/Scoop notes/Winget `InstallationNotes` 一致。
-- **验收**：本地 `scoop install` / `winget validate` / `winget install` / `winget upgrade` / `winget uninstall` 全流程验证后提交外部 PR；清单哈希/ProductCode 与同一批 Release 产物一致。
-
-### D. 桌面体验与文案
-
-#### D1. 窗口位置 / 尺寸 / 最大化持久化（含多屏/拔屏夹紧）（P1，已实现 · 0.2.1；DIP 口径与实机混合 DPI 待确认）
-- **范围**：设置模型新增物理像素级 `WindowLeftPx/TopPx/WidthPx/HeightPx`、`WindowMaximized`、可选 `WindowMonitorDevice` 与保存时 `WindowDpiScale`。
-- **恢复算法（纯函数可测）**：校验保存显示器是否存在 → 不存在时落到主屏/最近屏 → 按当前工作区（复用 16 DIP 边距）夹紧尺寸与位置 → 最大化仅在位置校验通过后恢复 → 最小化状态不持久化。
-- **运行中响应**：监听显示设置变更（分辨率/任务栏/显示器增删）重新夹紧，避免拔副屏或改缩放后落到屏外。
-- **前置条件**：不改主窗现有工作区约束与每用户 profile 兼容（旧配置无字段走默认）；多屏/混合 DPI 需 VM 或实机验证。
-- **验收**：纯函数覆盖正常、越界、拔屏、跨 DPI、最大化和最小化场景；实机验证副屏拔出/分辨率变化重启后窗口在主屏可见且尺寸合理。
-
-#### D2. 多屏弹窗归属细节（P1，已实现 · 0.2.1；真实多屏/任务栏变更待确认）
-- **范围**：按 `audit_wpf_a11y_multidpi.md` §1：`ApplyDialogOwner` 对最小化主窗返回 `null`（独立居中 + `ShowInTaskbar=true`）或先恢复主窗；把仍直接 `Owner = owner` 的 7 个弹窗统一收口到 `ApplyDialogOwner`。
-- **位置策略**：`ConstrainToWorkArea` 夹紧 `Left/Top` 而不只 Min/Max；`LocationChanged` 重算合并节流并按目标显示器 DPI（`MonitorFromWindow`/`DpiChanged`）计算；监听 `SystemEvents.DisplaySettingsChanged` 处理同 DPI 工作区变化；修正 `SourceInitialized` 计算时机与启动期原生 `MessageBox` owner 一致性。
-- **前置条件**：D1 的窗口放置模型与工作区纯函数先行；交互决策“跨屏拖拽时是否延迟恢复声明尺寸”需产品确认。
-- **验收**：主窗最小化时右键菜单触发弹窗可见且不屏外；全部弹窗走统一归属；多屏/改缩放/任务栏变更矩阵无屏外弹窗。
-
-#### D3. 剩余无障碍 P1（P1，Done · 0.2.1；无头实现与回归完成，真实读屏/前台视觉待 R8-G1 实机复验）
-- **范围**：按 `audit_wpf_a11y_multidpi.md` §2.8：补齐 5 处无可见焦点样式（Slider、设置导航项、2 个创建窗按钮样式、`JoinedInputButtonStyle`）。
-- **标注与命名**：`PasswordBookWindow`/`HashWindow`/`CreateArchiveWindow` 列表行补 `AutomationProperties.Name`；4 个浏览按钮给可区分名称；密码显示切换后焦点转移合理；`SplitWindow`/`AdvancedOptionsWindow`/`HashWindow` 表单补齐 `LabeledBy`。
-- **字号与图标**：4 处硬编码字号（含密码本上移/下移按钮图标字体与字号）改动态资源并走 `AppIconFont` 或 Fluent 图标。
-- **前置条件**：沿用已有无头 STA 测试结构；新增文案同步 zh-Hans/en `.resw` 与 C# 回退文案。
-- **验收**：上述每项有静态/无头测试守护；键盘 Tab 全链路可见焦点；屏幕阅读器名称与标签无歧义；6–32pt 字号无截断。**R7 落地**：R6-S11/S12 完成密码显示焦点、浏览按钮名称与关键组合按钮局部无障碍；R7-D1 完成 Split/AdvancedOptions/Hash 9 控件 `LabeledBy`、密码本/哈希结果/创建预览列表行与容器可读名称、Slider 与 `SettingsNavItemStyle` 可见键盘焦点/禁用态/四态区分且不挤动布局；R7-D2 完成标题/进度文字/密码本上下移按钮动态字号/`AppIconFont`/`AppIconSize`、只读横幅原因去重与 ProgressWindow 读屏名/克制通知，并在 zh-Hans/en 与 6/10/13/32pt 真实控件上断言名称不丢。无头 App 套件 112→116、最终 R7-D5 统一门禁 403 passed / 0 failed。**R7-G1 实机 FAIL**（D-3 32pt 主窗崩溃、D-4 32pt `HashWindow` 塌陷、D-5 32pt `CreateArchiveWindow` 裁切重叠等）；R8-D1 修复 32pt 主窗崩溃、R8-D4 修复 `HashWindow`/`CreateArchiveWindow` 32pt 布局并实机截图自验、R8-D5 修复三窗密码显隐焦点（实机 33/33）；**6–32pt 全窗口（含 `SettingsWindow`/`PasswordBookWindow`）无截断/无重叠仍未达成**，需 R8-G1 整轮复验；真实屏幕阅读器播报与 Tab 可见焦点渲染仍待实机确认。
-
-#### D4. 择优合入 70 条英文母语润色建议（P1，Done · 0.2.1，分批）
-- **范围**：从 `night_reports/backlog_v0.2.x_v0.3.0/audit_en_ux_copy.md` 的 70 条建议（术语一致性、中式英语/直译、单复数与标点）中择优分批合入 `en/HelloZip.resw`，优先 P0/高频界面。
-- **约束**：避让测试固定文案（`Open archive`/`Test archive`/`Smart extract`/`Smart extract to folder`/`File hashes`/`New archive`）与 `Settings.ZoneIdTitle` 必须保留 `Zone.Identifier` 子串；每条同时核对 `zh-Hans` 含义与 `{0}` 占位符一致。
-- **前置条件**：逐条评审不改变功能语义/安全提示；保留 `CodeFallbackTextsMatchZhHans`、`ZhEnResourceParity` 等本地化守卫。
-- **验收**：每批仅改 `.resw` 与必要回退文案；全量本地化测试与 UI 防截断测试通过；剩余条目在报告中标记接受/拒绝及原因。
-
-### E. 质量与防回归
-
-#### E1. 补齐 P0 测试盲区（P0，已有覆盖 · 部分编号待核对；0.2.1）
-- **范围 1 — Worker 中途被杀 GUI/CLI 恢复（WB-01/02/03/06/07）**：`openArchive`/`getEntries` 中途杀 Worker 后保留原视图/地址栏还原/加载态消失/可重试；压缩与解压中途杀 Worker 后 CLI 退出码、暂存 `.hz-tmp-*`/`hz-ext-*` 提示与清理、无孤儿 Worker；GUI 错误弹窗/状态机复位。
-- **范围 2 — 真实多卷缺卷/损坏（MV-01/02）**：引擎级真实 7z/zip 分卷缺 `.002`/缺尾卷/零字节卷/多余 `.005`/同长度损坏/加密头卷集；断言 `t` 失败、`x` 不留下已提交损坏文件、CLI 退出码 `1`（不得误报 `3` 密码错误）、输出目录零文件。
-- **范围 3 — `profile.json` 异常变体（PR-01/PR-07 等）**：UTF-8/UTF-16/UTF-32 BOM 合法 profile 正常加载；超大 profile（如 64 MB/512 MB）在读取前设合理上限（建议 4–16 MiB）fail-closed，不 OOM/不长时间卡启动；同步盘点仅空白/仅 BOM/重复键/深嵌套/尾随垃圾。
-- **范围 4 — NUL 与特殊字符密码（PW-01 及周边）**：嵌入 `\0` 必须显式拒绝（避免 C 回调 `wcslen` 静默截断），CR/LF/Tab、首尾空格、引号/反斜杠/分号/等号、`-` 开头、孤立代理/组合字符/双向控制符、4096 多字节密码跨 GUI/CLI/Worker/7z 往返与不回显；`--password-stdin` 的 BOM/空行/超长/多行边界。
-- **范围 5 — 协议/解析层 P0（OT-01~05）**：Worker 帧畸形矩阵、C++ `ParseOptions`、`HZ_GetItemInfo` 元数据、C# `CliArguments`/`ExtractLanguageOption`/`AppOptions` 的表驱动边界。
-- **前置条件**：仅加测试与必要的 fail-closed 小修复；不修改既有行为除非确认缺陷；压测/慢用例用 Trait/Category 隔离，避免拖慢日常 `dotnet test`。
-- **验收**：每个编号至少有 1 个确定性回归用例；全部在 5 个 runner 中通过；发现的缺陷记录到报告并按最小修复单独提交。
-
-#### E2. 零新依赖的 5 分钟夜间 Fuzzing（FZ-01~07，P1，Done · 0.2.1；R7-D4 补齐 FZ-03/FZ-07 与 5 阶段编排，5 分钟实跑通过）
-- **范围**：按 `design_fuzzing_and_coverage.md` §3 落地 `tools/Invoke-NightFuzz.ps1 -Minutes 5 -Seed <date>`（墙钟硬截止、隔离 `%TEMP%\HelloZip.NightFuzz\<run>\`、异常/超时/残留/新增 Worker 校验、失败保存最小复现），在现有测试 exe 增加 `--fuzz` 模式，不引入新外部依赖：
-  - `FZ-01` C++ 路径规则（`SanitizeEntryPath`/`ValidateArchivePathSegment`/`SplitLinkPath` 等，in-process 快速循环）；
-  - `FZ-02` C++ 选项解析（`ParseOptions` 及 `raw=`/分卷/线程/等级边界）；
-  - `FZ-03` 归档字节/元数据变异（Worker Job Object 隔离、独立超时）；
-  - `FZ-04` C# CLI 参数（`CliArguments`/`ExtractLanguageOption`/`AppOptions`，in-process + 抽样 `hz`）；
-  - `FZ-05` Worker 协议帧（`JsonFrameStream` 进程内 + 真实管道畸形帧）；
-  - `FZ-06` profile/分卷清单/密码本 JSON 与 `.resw` XML/SFX PE 文档解析（Core 进程内）；
-  - `FZ-07` CLI 端到端变异（增强 `tools/fuzz_archives.py`：`--seconds`、结构化恶意种子、越界哨兵、残留检查、最小复现）。
-- **前置条件**：`HelloZip.Cli.Tests` 获得必要 `InternalsVisibleTo`/内部入口；保持 `fuzz_archives.py` 默认 504 例语义与夜间 CI 兼容；新增 fuzz 为 opt-in，不进入日常 `Verify` 门禁，稳定后接入 nightly。
-- **验收**：5 分钟档 0 anomaly 或产出可复现最小样本；结束时无 `HelloZip.Worker.exe` 残留与 `%TEMP%` 残留；报告记录每阶段例数/种子/耗时。**R7-D4 落地与实跑（2026-12-29）**：Engine `--fuzz archive-bytes`（FZ-03，Worker Job Object 隔离、4 秒连接超时/12 秒墙钟、14 个种子、字节+结构化元数据变异、看门狗/哨兵/残留/Worker 崩溃重启检测、最小复现与 `--replay`）；`tools/fuzz_archives.py`（FZ-07，`--seconds`/`--structured-seeds`/`--findings-dir`/`--replay`，18 个结构化/多卷种子，越界哨兵/残留/孤儿 Worker 检查）；`Invoke-NightFuzz.ps1` 5 阶段顺序单并发（engine 50s / archive 90s / cli 30s / core 60s / e2e 70s），`Test-NightSummary.ps1` 110 passed / 0 failed、历史规范合计仍 6,769,866；最终 HEAD `76898ad` 的 5 分钟档 `-Minutes 5 -Seed 20261228`：**14,874,581 cases、0 anomalies、0 崩溃/挂起、RESIDUE workers=0 staging=0 temp=0**。真实异常 finding 的失败保留路径未在正式全绿档触发，留待确认。
-
-## 3. 中期大版本规划（v0.3.0）
-
-### 3.1 深色模式与系统高对比度三阶段路线（不引入第三方主题库）
-
-- **Phase 0：调色板解耦与动态化（无视觉变化，先立架构）**
-  - 将 `Theme.xaml` 调色板拆出为 `Palette.Light.xaml`（语义 key 约 25–35 个），`App.xaml` 合并 `Theme.xaml` + `Palette.Light.xaml`。
-  - 将 `Theme.xaml` 123 处 + 15 个窗口 XAML 130 处调色板画刷引用全部由 `StaticResource` 改为 `DynamicResource`（只动画刷 key，不动样式/模板/字体/Effect 的 262 处 `StaticResource`）。
-  - 清理 60 处调色板外硬编码 hex（含 `PrimaryButtonTemplate`/`DangerButtonTemplate` 焦点边框与主窗图标画刷），统一语义焦点环 `FocusRingBrush`/`FocusRingOnAccentBrush`。
-  - 测试断言调色板 key 集合一致、XAML 无调色板外 hex、画刷引用均为 `DynamicResource`。
-- **Phase 1：跟随系统 / 手动深色（v0.3.0 主体）**
-  - 设置模型增加 `ThemeMode`（`0=跟随系统`、`1=浅色`、`2=深色`，默认 0），`SettingsStore` 读写 `Options\ThemeMode` 并按既有 `Normalize`/diff/重置约定处理；zh-Hans/en 各补约 6–8 个 `Loc.Settings.Theme*` 键（1:1 对齐）。
-  - 新增 `ThemeService`：解析系统深浅色（`AppsUseLightTheme` 注册表/`SystemParameters` 回退）、按 `(ThemeMode, systemDark)` 解析 effectiveDark 纯函数、应用调色板；订阅 `SystemEvents.UserPreferenceChanged` 实时跟随。
-  - `WindowAppearanceHelper.ApplyModernChrome` 支持 dark 参数与 `DWMWA_USE_IMMUTABLE_DARK_MODE`，已开窗口 `ReapplyChrome`（含标题栏/`WM_ERASEBKGND` 无白闪）；`MessageDialog` 与 7 处启动 `MessageBox` 一致。
-  - 深色半透明填充改浅色 alpha（如 `#14FFFFFF`/`#3DFFFFFF`），逐窗口实机验收无不可见控件。
-- **Phase 2：高对比度与无障碍补齐**
-  - 检测 `SystemParameters.HighContrast`（及 `SystemParameters.HighContrastKey`），高对比度下使用系统 `SystemColors`/专用 HC 调色板，跳过 DWM 标题栏颜色覆盖。
-  - 逐控件验证按钮/输入框/列表/菜单/焦点环/ToolTip/进度条/滚动条可辨识；补自动化契约（主题切换往返、HC 解析纯函数、chrome 重刷）。
-- **前置条件与验收**：按 Phase 0 → 1 → 2 独立原子提交，每阶段全量测试与 0 警告；不引入第三方主题库；不改变浅色外观与现有交互习惯；每阶段给出实机多屏/深色/高对比度验收截图。
-
-### 3.2 网络共享 / 慢盘场景的按需异步防抖（P2，先测量后立项）
-
-- **现状实测**（`night_reports/backlog_v0.2.x_v0.3.0/v0.2.0_perf_baseline.md`）：本地列表选中 `Directory.Exists/GetLastWriteTime` 仅 **0.027–0.055 ms/次**，创建窗逐键 `File.Exists` 均值 **0.076 ms/次**（微基准命中 13.86 µs/未命中 9.92 µs），本地处于噪声级；仅 UNC/离线重定向/慢网络共享有放大为数十毫秒至超时级卡顿的静态风险。
-- **触发条件**：仅在取得真实 SMB/离线网络目录测量数据（例如单次 >50 ms 或 UI 帧掉 >100 ms）后启动，不在本地路径上做无收益改动。
-- **计划**：列表选中改为缓存目录时间戳或异步/非关键状态更新；创建窗 `TextChanged` 的 `File.Exists` 改为异步/防抖并丢弃过期结果。
-- **验收**：本地交互保持即时响应；慢网络模拟下无 UI 线程长阻塞；取消/关闭无悬挂、无临时线程泄漏测试。
-
-## 4. 明确不做与条件延后项（Non-Goals / 决策备忘）
-
-以下决策已有实测或架构依据，除非前提发生根本变化（商业签名到位、打包形态改变、慢网络实测数据成立），否则**不重复立项**：
-
-| 项目 | 结论 | 依据 / 重新评估条件 |
-|---|---|---|
-| Windows 11 一级右键菜单（Sparse Package / MSIX `IExplorerCommand`） | **No-Go（当前不做）** | 稀疏包/一级菜单需商业可信 Authenticode 签名；自签名需管理员导入证书并破坏现有每用户无提权安装模型，且带来侧载/长期维护成本。继续使用单一 `ContextMenuHandlers` 经典菜单（Win11 在“显示更多选项”中可见）。仅当获得商业证书且安装模型可接受改变时重评。 |
-| `PublishReadyToRun`（R2R） | **不启用** | A/B 实测便携冷启动仅省 **15–33 ms（约 3–5%）**，全量 R2R 包体增 **10–14%**；干净构建可一致但非干净增量构建导致 `Core.dll` 哈希漂移，破坏可复现门禁。首窗 ~580 ms 主导成本仍在 XAML/资源/系统初始化，收益不抵代价；仅当启动策略整体重做且坚持干净构建门禁时评估 App+Core 子集。 |
-| `FontHelper.GetSystemFontMap` 重写 | **不优先折腾** | UI 线程实测仅约 **12 ms（启动 ~2%）**，收益极低；改字体枚举/缓存会引入多语言字体回退风险。仅在启动剖析出现新的字体瓶颈证据时再看。 |
-| 32 位 / ARM64 / 纯 MSIX 形态 | **维持不做** | 双 7-Zip 原生后端与 Shell 扩展为固定 x64 PE；项目定位 Windows x64 桌面归档工具。纯 MSIX 与每用户无提权/CLI 便携分发及 Shell 集成目标冲突；ARM64/32 位需上游原生二进制与完整测试矩阵，当前无需求与维护能力。 |
-
----
-
-**维护约定**：路线图条目完成后移入 `CHANGELOG.md` 并在此标记 Done/移除；新增决策先改第 4 节并附测量或审计依据；实现计划引用本文件编号（A1/B3/FZ-05 等），避免在多个文档复制路线图。
+- 本文件取代旧 ROADMAP；旧任务编号（A1–A6、B1–B5、C1–C4、D1–D4、E1–E2）已完成项只在归档中保留，不再逐项复制。
+- 新增或重新排序计划前先更新本文件；实施完成后同步 `CHANGELOG.md`、相关用户文档与 `docs/borrowing/README.md` 的状态。
+- 版本号、Tag、合并、push、真实安装/卸载与 GUI 前台验收均保留为用户授权门槛。

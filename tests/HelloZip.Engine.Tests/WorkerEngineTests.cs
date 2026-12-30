@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -380,7 +381,7 @@ internal static class WorkerEngineTests
     public static void AuditRound1WorkerHardening(TestContext ctx)
     {
         var workerExe = Program.FindWorkerExecutable();
-        var zsDll = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var zsDll = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialDll = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
 
         // 1. Disposing a pre-crash session must not swallow pendingFault or spawn a fresh worker.
@@ -933,7 +934,7 @@ internal static class WorkerEngineTests
     public static void HostIgnoresMalformedWorkerFrames(TestContext ctx)
     {
         var previous = Environment.GetEnvironmentVariable("HELLOZIP_TEST_MALFORMED_FRAMES");
-        var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         Hz.Worker.WorkerEngine? fake = null;
         try
@@ -959,7 +960,7 @@ internal static class WorkerEngineTests
     public static void WorkerTransportCloseCancelsLocalControl(TestContext ctx)
     {
         var workerExe = Program.FindWorkerExecutable();
-        var zsDll = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var zsDll = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialDll = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         var input = ctx.PathOf("close-cancel-input.bin");
         var bytes = new byte[32 * 1024 * 1024];
@@ -1047,7 +1048,7 @@ internal static class WorkerEngineTests
     {
         var originalTimeout = Hz.Worker.WorkerConnection.SilentRequestTimeout;
         var originalFlag = Environment.GetEnvironmentVariable("HELLOZIP_TEST_STALL_SILENT_REQUEST");
-        var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         var input = ctx.PathOf("stall-silent-input.bin");
         TestContext.WriteFile(input, new byte[64 * 1024]);
@@ -1746,4 +1747,46 @@ internal static class WorkerEngineTests
             "Dispose's explicit closed error should be surfaced, not a liveness timeout");
         Thread.Sleep(200); // let the released progress handler unwind after gate.Set()
     }
+
+    public static void ProcessMitigationsActive(TestContext ctx)
+    {
+        using var worker = new Hz.Worker.WorkerEngine(Program.FindWorkerExecutable());
+        Assert.True(worker.GetFormats().Count == 65,
+            "the mitigated worker must load both native DLLs and expose all 65 formats");
+        var pid = worker.WorkerProcessId;
+        Assert.True(pid > 0, "worker process id should be available");
+        using var process = Process.GetProcessById(pid);
+        var strict = QueryProcessMitigation(process.Handle, 3 /* ProcessStrictHandleCheckPolicy */);
+        var imageLoad = QueryProcessMitigation(process.Handle, 10 /* ProcessImageLoadPolicy */);
+        Assert.True((strict & 0b11u) == 0b11u,
+            $"strict handle check must raise on invalid handles and stay enabled (flags=0x{strict:X})");
+        Assert.True((imageLoad & 0b11u) == 0b11u,
+            $"image load policy must block remote and low-label images (flags=0x{imageLoad:X})");
+
+        // Exercise the mitigated process end to end: 7z creation/read uses the official
+        // kernel and the codec plugin is already loaded by GetFormats above.
+        var input = ctx.PathOf("mitigation-input.txt");
+        TestContext.WriteText(input, "worker mitigation end-to-end");
+        var archive = ctx.PathOf("mitigation.7z");
+        worker.CreateArchive([input], archive, "7z", new Hz.CreateArchiveOptions { Options = "method=ZSTD;level=3" });
+        using var opened = worker.OpenArchive(archive);
+        Assert.Equal("7z", opened.FormatName, "mitigated worker should create and reopen a 7z archive");
+        opened.Test();
+    }
+
+    private static uint QueryProcessMitigation(IntPtr process, int policy)
+    {
+        if (!GetProcessMitigationPolicy(process, policy, out var flags, (UIntPtr)sizeof(uint)))
+        {
+            var error = Marshal.GetLastWin32Error();
+            throw new InvalidOperationException(
+                $"GetProcessMitigationPolicy({policy}) failed with Win32 error {error}");
+        }
+        return flags;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessMitigationPolicy(
+        IntPtr hProcess, int mitigationPolicy, out uint policy, UIntPtr length);
 }

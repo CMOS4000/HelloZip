@@ -355,11 +355,12 @@ bool OptionsRequireZsBackend(const std::vector<OptionSpec>& options)
 }
 
 HZ_Backend* SelectCreationBackend(
-    HZ_Engine* engine, const std::wstring& formatLower, const std::vector<OptionSpec>& options)
+    HZ_Engine* engine, const std::wstring& formatLower, const std::vector<OptionSpec>&)
 {
+    // Only the 6 single-stream formats (zstd/brotli/lz4/lz5/lizard/lzip) are created
+    // through HelloZip.Codecs.dll; ALL container creation (including 7z+ZSTD/BROTLI/
+    // LZ4/LZ5/LIZARD) goes through the official 7-Zip 26.06+ DLL via SetCodecs.
     if (hz::routing::IsZsOnlyStreamFormat(formatLower))
-        return &engine->zs;
-    if ((formatLower == L"7z" || formatLower == L"zip") && OptionsRequireZsBackend(options))
         return &engine->zs;
     return &engine->official;
 }

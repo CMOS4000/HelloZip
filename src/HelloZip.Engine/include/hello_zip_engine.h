@@ -35,12 +35,30 @@ extern "C" {
 #define HZ_ABI_VERSION 3u
 
 /*
+ * Set by HZ_GetFormatInfo in HZ_FormatInfo::flags when the handler takes part
+ * in automatic content probing. Handlers without this bit are opt-in only and
+ * must be selected explicitly with HZ_OpenArchiveWithFormat. The low bits keep
+ * the 7-Zip handler flags unchanged.
+ */
+#define HZ_FORMAT_FLAG_AUTO_OPEN 0x80000000u
+
+/*
  * Credential failure: password missing, wrong, or a password prompt was cancelled.
  * Kept distinct from E_ACCESSDENIED (which is also a normal filesystem ACL error)
  * so hosts can classify password failures without matching English error text.
  * Added as a new HRESULT value only; existing signatures and ABI version are unchanged.
  */
 #define HZ_E_CREDENTIAL_FAILURE ((int32_t)0x8007052EL) /* HRESULT_FROM_WIN32(ERROR_WRONG_PASSWORD) */
+
+/*
+ * Extraction refused by the default A3 safety policy (single file > 4 GiB,
+ * total output > 10 GiB, compression ratio > 100:1 with output >= 64 MiB, or
+ * more than 20,000 zero-byte/unknown-size entries). Callers may confirm with
+ * the user and retry after HZ_SetExtractAllowLarge(archive, 1); disk-space
+ * budget, actual-write hard cap, item limits and Worker memory limits still
+ * apply.
+ */
+#define HZ_E_EXTRACT_POLICY_LIMIT ((int32_t)0x8004F001)
 
 typedef struct HZ_Engine  HZ_Engine;
 typedef struct HZ_Archive HZ_Archive;
@@ -188,20 +206,40 @@ HZ_API uint32_t HZ_GetStartupError(wchar_t* buf, uint32_t maxChars);
 /* ---------------- Open / enumerate ---------------- */
 
 /*
- * Opens an archive by file path (format auto-detection). For archives with
- * encrypted headers, pwdCb is invoked during Open; otherwise it can be NULL
- * here and supplied to HZ_ExtractArchive. userData is passed to pwdCb.
+ * Opens an archive by file path using automatic content detection. Only
+ * handlers marked HZ_FORMAT_FLAG_AUTO_OPEN participate in extension, signature
+ * and IsArc probing. Executable/firmware/filesystem/document/multimedia
+ * parsers require HZ_OpenArchiveWithFormat. For archives with encrypted
+ * headers, pwdCb is invoked during Open; otherwise it can be NULL here and
+ * supplied to HZ_ExtractArchive. userData is passed to pwdCb.
  * When extension, magic-signature and IsArc probing all fail, a PE image is
  * additionally checked for an embedded 7z signature within the first 1 MiB
  * (SFX archives built from a PE stub + 7z payload). Plain PE files without a
- * valid embedded 7z archive are never selected as 7z by this fallback; the
- * pre-existing handlers (and their failures) are unchanged.
+ * valid embedded 7z archive are never selected as 7z by this fallback.
  */
 HZ_API int32_t HZ_OpenArchive(
     HZ_Engine* engine,
     const wchar_t* archivePath,
     HZ_PasswordCallback pwdCb,
     void* userData,
+    HZ_Archive** outArchive);
+
+/*
+ * Explicit opt-in open. formatName is matched case-insensitively against the
+ * 65-handler capability table (for example L"PE", L"ELF", L"Nsis", L"Chm",
+ * L"Compound" or L"7z") and bypasses the automatic-probing allowlist. Only
+ * the named handler is attempted; there is no fallback to another format.
+ * An unknown formatName fails with ERROR_NOT_FOUND; null/empty returns
+ * E_INVALIDARG. All existing
+ * HZ_OpenArchive behavior remains unchanged for automatic opens. ABI version
+ * stays 3 because this is an additive export.
+ */
+HZ_API int32_t HZ_OpenArchiveWithFormat(
+    HZ_Engine* engine,
+    const wchar_t* archivePath,
+    HZ_PasswordCallback pwdCb,
+    void* userData,
+    const wchar_t* formatName,
     HZ_Archive** outArchive);
 
 /*
@@ -222,6 +260,15 @@ HZ_API int32_t HZ_OpenArchive(
  * code page. On failure the archive stays open and usable.
  */
 HZ_API int32_t HZ_SetArchiveCodePage(HZ_Archive* archive, uint32_t codePage);
+
+/*
+ * Sets whether the next HZ_ExtractArchive(Ex) call on this archive may bypass
+ * the default A3 extraction policy limits. 0 = enforce defaults (initial state),
+ * non-zero = allow large extraction (policy limits only; all hard limits remain).
+ * The value is stored on the open archive handle; Core sets it before every call.
+ * HZ_ExtractArchiveVerifyData and testOnly passes ignore this policy.
+ */
+HZ_API int32_t HZ_SetExtractAllowLarge(HZ_Archive* archive, int32_t allowLarge);
 
 HZ_API int32_t HZ_GetItemCount(HZ_Archive* archive, uint32_t* outCount);
 

@@ -34,12 +34,12 @@ internal static class Program
             Environment.GetEnvironmentVariable("HELLOZIP_TEST_MALFORMED_FRAMES") == "1")
             return MalformedFrameWorker(args[1]);
 
-        var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialEnginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         if (!File.Exists(enginePath) || !File.Exists(officialEnginePath))
         {
             Console.Error.WriteLine(
-                $"Both 7z.dll backends are required at '{enginePath}' and '{officialEnginePath}'. Build HelloZip.Engine and copy native assets first.");
+                $"Both HelloZip.Codecs.dll and 7z-official.dll are required at '{enginePath}' and '{officialEnginePath}'. Build HelloZip.Engine/Codecs and copy native assets first.");
             return 2;
         }
 
@@ -97,6 +97,8 @@ internal static class Program
         var tests = new (string Name, Action<TestContext> Body)[]
         {
             ("capabilities", EngineTests.Capabilities),
+            ("content-probe allowlist and explicit opt-in (A2)", EngineTests.ContentProbeAllowlistAndExplicitOptIn),
+            ("A3 extraction policy limits and allow-large", EngineTests.ExtractPolicyLimitsAndAllowLarge),
             ("7z roundtrip", EngineTests.SevenZipRoundtrip),
             ("zip and tar roundtrip", EngineTests.ZipAndTarRoundtrip),
             ("7z + ZSTD roundtrip", EngineTests.ZstdRoundtrip),
@@ -178,6 +180,7 @@ internal static class Program
             ("A3 handle-relative: parent rename/junction swap rejected", EngineTests.ParentSwapRejectedHandleRelative),
             ("worker callbacks, Zone.Identifier and batched entries", WorkerEngineTests.CallbacksZoneAndBatches),
             ("worker crash during operation and recovery", WorkerEngineTests.CrashAndRecover),
+            ("worker strict handle and image-load mitigations are active", WorkerEngineTests.ProcessMitigationsActive),
             ("worker host abrupt exit leaves no worker process", WorkerEngineTests.HostExitLeavesNoOrphan),
             ("worker dispose releases pending operation", WorkerEngineTests.DisposeUnblocksPendingOperation),
             ("worker hello/createEngine startup has an overall deadline and kills a silent worker", WorkerEngineTests.StartupHandshakeDeadline),
@@ -388,6 +391,9 @@ internal static class Program
 
     internal static string FindWorkerExecutable()
     {
+        var overridePath = Environment.GetEnvironmentVariable("HELLOZIP_TEST_WORKER");
+        if (!string.IsNullOrWhiteSpace(overridePath) && File.Exists(overridePath))
+            return Path.GetFullPath(overridePath);
         var configuration = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).Parent?.Name ?? "Release";
         var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
         var candidate = Path.Combine(

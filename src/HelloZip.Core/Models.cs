@@ -85,6 +85,12 @@ public sealed class ExtractOptions
     public IReadOnlyList<uint>? Indices { get; init; }
     public bool TestOnly { get; init; }
     public bool StripSingleTopFolder { get; init; }
+    /// <summary>
+    /// Opt out of the default A3 extraction policy limits (single file, total output,
+    /// compression ratio, zero-byte entry count). Disk budget, actual-write hard cap,
+    /// item limits and Worker memory limits still apply.
+    /// </summary>
+    public bool AllowLarge { get; init; }
     public ArchiveControl? Control { get; init; }
     public ArchiveCallbacks? Callbacks { get; init; }
 

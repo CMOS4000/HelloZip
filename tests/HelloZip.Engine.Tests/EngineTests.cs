@@ -103,6 +103,278 @@ internal static class EngineTests
         Assert.True(formats.Count >= 60, "expected the full 7-Zip format table");
     }
 
+    public static void ContentProbeAllowlistAndExplicitOptIn(TestContext ctx)
+    {
+        const uint autoOpenFlag = 0x80000000u;
+        var expectedAuto = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "7z", "zip", "tar", "Rar", "Rar5", "Cab", "Iso", "Udf", "wim",
+            "gzip", "bzip2", "xz", "zstd", "brotli", "lz4", "lz5", "lizard",
+            "lzip", "lzma", "lzma86", "Base64", "Split", "Rpm", "Cpio", "Ar",
+            "Arj", "Lzh", "Xar", "Z",
+        };
+        var formats = ctx.Engine.GetFormats();
+        Assert.Equal(65, formats.Count, "A2 classification must cover the full 65-handler table");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var format in formats)
+        {
+            Assert.True(seen.Add(format.Name), $"duplicate format in capability table: {format.Name}");
+            var auto = (format.Flags & autoOpenFlag) != 0;
+            Assert.Equal(expectedAuto.Contains(format.Name), auto,
+                $"auto-probe classification for '{format.Name}' (flags=0x{format.Flags:X8})");
+        }
+        Assert.Equal(expectedAuto.Count, seen.Count(expectedAuto.Contains),
+            "every allowlisted handler must exist in the live capability table");
+
+        // A real PE image must not be auto-probed through the PE handler. The same bytes
+        // renamed to .zip must also be rejected instead of falling into PE by signature.
+        var hostExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "HelloZip.Engine.Tests.exe");
+        Assert.True(File.Exists(hostExe), "test host PE should exist");
+        var peBin = ctx.PathOf("foo.bin");
+        File.Copy(hostExe, peBin);
+        var peAutoError = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.OpenArchive(peBin), "PE content must not participate in automatic probing");
+        Assert.Equal(unchecked((int)0x8007000B), peAutoError.HResultCode, "auto-probed PE stays ERROR_BAD_FORMAT");
+
+        var renamedPe = ctx.PathOf("mz-renamed.zip");
+        File.Copy(hostExe, renamedPe);
+        var renamedError = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.OpenArchive(renamedPe), "MZ content renamed to .zip must not fall into PE");
+        Assert.Equal(unchecked((int)0x8007000B), renamedError.HResultCode, "renamed MZ rejection stays ERROR_BAD_FORMAT");
+
+        // Minimal ELF and NSIS signatures are enough to prove the default probe rejects
+        // them before any opt-in handler is invoked.
+        var elf = new byte[128];
+        elf[0] = 0x7F; elf[1] = (byte)'E'; elf[2] = (byte)'L'; elf[3] = (byte)'F';
+        elf[4] = 2; elf[5] = 1; elf[6] = 1;
+        elf[16] = 2; elf[18] = 0x3E; elf[20] = 1;
+        elf[52] = 64; elf[54] = 56; elf[56] = 1; elf[58] = 64;
+        var elfBin = ctx.PathOf("foo-elf.bin");
+        TestContext.WriteFile(elfBin, elf);
+        Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.OpenArchive(elfBin), "ELF content must not participate in automatic probing");
+
+        var nsis = new byte[512];
+        byte[] nsisSignature =
+        [
+            0xEF, 0xBE, 0xAD, 0xDE, (byte)'N', (byte)'u', (byte)'l', (byte)'l',
+            (byte)'s', (byte)'o', (byte)'f', (byte)'t', (byte)'I', (byte)'n', (byte)'s', (byte)'t',
+        ];
+        Array.Copy(nsisSignature, 0, nsis, 4, nsisSignature.Length);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(nsis.AsSpan(24), 64);
+        var nsisBin = ctx.PathOf("foo-nsis.bin");
+        TestContext.WriteFile(nsisBin, nsis);
+        Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.OpenArchive(nsisBin), "NSIS content must not participate in automatic probing");
+
+        // Explicit opt-in opens exactly the named handler, with no fallback.
+        using (var explicitPe = ctx.Engine.OpenArchive(peBin, formatName: "PE"))
+        {
+            Assert.Equal("PE", explicitPe.FormatName, "explicit --format PE must reach the PE handler");
+            Assert.Equal("official", explicitPe.BackendName, "explicit PE must use the official kernel");
+            Assert.True(explicitPe.Count > 0, "explicit PE must expose its section entries");
+        }
+        var wrongFormat = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.OpenArchive(peBin, formatName: "7z"),
+            "an explicit format must never fall back to another handler");
+        Assert.Equal(unchecked((int)0x8007000B), wrongFormat.HResultCode, "explicit wrong-format failure stays ERROR_BAD_FORMAT");
+        var unknownFormat = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.OpenArchive(peBin, formatName: "NotAFormat"),
+            "unknown explicit format must fail clearly");
+        Assert.Equal(unchecked((int)0x80070490), unknownFormat.HResultCode, "unknown format is ERROR_NOT_FOUND");
+        Assert.True(unknownFormat.Message.Contains("NotAFormat", StringComparison.Ordinal),
+            "unknown format error should name the rejected value");
+
+        // A plugin-only stream format must also honor an explicit opt-in even when the
+        // file carries an unrelated known extension that blocks automatic pass 2.
+        var pluginInput = ctx.PathOf("plugin-explicit-input.txt");
+        TestContext.WriteText(pluginInput, "plugin-only explicit format");
+        var brotliArchive = ctx.PathOf("plugin-explicit.br");
+        ctx.Engine.CreateArchive([pluginInput], brotliArchive, "brotli");
+        var disguisedBrotli = ctx.PathOf("plugin-explicit.msi");
+        File.Copy(brotliArchive, disguisedBrotli);
+        Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.OpenArchive(disguisedBrotli),
+            "a plugin stream renamed to a known opt-in extension must not auto-open");
+        using (var explicitBrotli = ctx.Engine.OpenArchive(disguisedBrotli, formatName: "brotli"))
+        {
+            Assert.Equal("zs", explicitBrotli.BackendName, "explicit Brotli must use HelloZip.Codecs.dll");
+            Assert.True(explicitBrotli.FormatName.Contains("brotli", StringComparison.OrdinalIgnoreCase),
+                $"explicit Brotli format name: {explicitBrotli.FormatName}");
+            explicitBrotli.Test();
+        }
+    }
+
+    public static void ExtractPolicyLimitsAndAllowLarge(TestContext ctx)
+    {
+        const int policyLimit = unchecked((int)0x8004F001);
+        static void AssertNoExtractedFiles(string directory)
+        {
+            Assert.True(!Directory.Exists(directory) || !Directory.EnumerateFileSystemEntries(directory).Any(),
+                $"policy refusal must leave no extracted files in '{directory}'");
+        }
+
+        byte[] MakeGzip(byte[] payload, bool forgeZeroIsize)
+        {
+            using var buffer = new MemoryStream();
+            using (var gzip = new GZipStream(buffer, CompressionLevel.SmallestSize, leaveOpen: true))
+                gzip.Write(payload);
+            var bytes = buffer.ToArray();
+            if (forgeZeroIsize)
+                Array.Clear(bytes, bytes.Length - 4, 4);
+            return bytes;
+        }
+
+        // 1) Declared single-file limit: preflight refuses before creating the destination.
+        var singleInput = ctx.PathOf("a3-single-input.bin");
+        var singlePayload = new byte[200 * 1024];
+        Array.Fill(singlePayload, (byte)0x31);
+        TestContext.WriteFile(singleInput, singlePayload);
+        var singleArchive = ctx.PathOf("a3-single.zip");
+        ctx.Engine.CreateArchive([singleInput], singleArchive, "zip");
+        var singleOut = ctx.PathOf("a3-single-out");
+        var (singleHr, singleError) = NativeExtractWithTestHooks(
+            singleArchive, singleOut, ("HELLOZIP_ENGINE_TEST_MAX_SINGLE_FILE_BYTES", "100000"));
+        Assert.Equal(policyLimit, singleHr, "declared single-file limit refusal: " + singleError);
+        Assert.True(singleError.Contains("single file", StringComparison.OrdinalIgnoreCase),
+            "single-file policy message: " + singleError);
+        AssertNoExtractedFiles(singleOut);
+        var (singleAllowedHr, singleAllowedError) = NativeExtractWithTestHooksAndAllowLarge(
+            singleArchive, ctx.PathOf("a3-single-allowed"), true,
+            ("HELLOZIP_ENGINE_TEST_MAX_SINGLE_FILE_BYTES", "100000"));
+        Assert.Equal(0, singleAllowedHr, "allow-large bypasses the single-file policy: " + singleAllowedError);
+        Assert.Equal((long)singlePayload.Length,
+            new FileInfo(Directory.EnumerateFiles(ctx.PathOf("a3-single-allowed"), "*", SearchOption.AllDirectories).Single()).Length,
+            "allow-large single-file output length");
+
+        // 2) Declared total limit.
+        var totalInput = ctx.PathOf("a3-total-input");
+        TestContext.WriteFile(Path.Combine(totalInput, "one.bin"), Enumerable.Repeat((byte)0x41, 80 * 1024).ToArray());
+        TestContext.WriteFile(Path.Combine(totalInput, "two.bin"), Enumerable.Repeat((byte)0x42, 80 * 1024).ToArray());
+        var totalArchive = ctx.PathOf("a3-total.zip");
+        ctx.Engine.CreateArchive([totalInput], totalArchive, "zip");
+        var totalOut = ctx.PathOf("a3-total-out");
+        var (totalHr, totalError) = NativeExtractWithTestHooks(
+            totalArchive, totalOut, ("HELLOZIP_ENGINE_TEST_MAX_TOTAL_BYTES", "100000"));
+        Assert.Equal(policyLimit, totalHr, "declared total limit refusal: " + totalError);
+        Assert.True(totalError.Contains("total output", StringComparison.OrdinalIgnoreCase),
+            "total policy message: " + totalError);
+        AssertNoExtractedFiles(totalOut);
+        var (totalAllowedHr, totalAllowedError) = NativeExtractWithTestHooksAndAllowLarge(
+            totalArchive, ctx.PathOf("a3-total-allowed"), true,
+            ("HELLOZIP_ENGINE_TEST_MAX_TOTAL_BYTES", "100000"));
+        Assert.Equal(0, totalAllowedHr, "allow-large bypasses the total policy: " + totalAllowedError);
+
+        // 3) Compression ratio: a lower test minimum lets a 256 KiB gzip trigger the
+        // policy; without the hook the 64 MiB minimum protects the same small sample.
+        var ratioPayload = Enumerable.Repeat((byte)0x41, 256 * 1024).ToArray();
+        var ratioGzip = ctx.PathOf("a3-ratio.gz");
+        TestContext.WriteFile(ratioGzip, MakeGzip(ratioPayload, forgeZeroIsize: false));
+        var ratioOut = ctx.PathOf("a3-ratio-out");
+        var (ratioHr, ratioError) = NativeExtractWithTestHooks(
+            ratioGzip, ratioOut, ("HELLOZIP_ENGINE_TEST_RATIO_MIN_OUTPUT_BYTES", "65536"));
+        Assert.Equal(policyLimit, ratioHr, "compression ratio refusal: " + ratioError);
+        Assert.True(ratioError.Contains("ratio", StringComparison.OrdinalIgnoreCase),
+            "ratio policy message: " + ratioError);
+        AssertNoExtractedFiles(ratioOut);
+        using (var ratioOpened = ctx.Engine.OpenArchive(ratioGzip))
+        {
+            var ratioDefaultOut = ctx.PathOf("a3-ratio-default-out");
+            ratioOpened.Extract(ratioDefaultOut);
+            Assert.Equal((long)ratioPayload.Length,
+                new FileInfo(Directory.EnumerateFiles(ratioDefaultOut, "*", SearchOption.AllDirectories).Single()).Length,
+                "default 64 MiB ratio minimum must not reject a small gzip");
+        }
+        var (ratioAllowedHr, ratioAllowedError) = NativeExtractWithTestHooksAndAllowLarge(
+            ratioGzip, ctx.PathOf("a3-ratio-allowed"), true,
+            ("HELLOZIP_ENGINE_TEST_RATIO_MIN_OUTPUT_BYTES", "65536"));
+        Assert.Equal(0, ratioAllowedHr, "allow-large bypasses the ratio policy: " + ratioAllowedError);
+
+        // 4) Forged ISIZE=0: declared checks pass, so the live total check must abort
+        // before the actual write exceeds the lowered cap.
+        var forgedGzip = ctx.PathOf("a3-forged.gz");
+        TestContext.WriteFile(forgedGzip, MakeGzip(ratioPayload, forgeZeroIsize: true));
+        var forgedOut = ctx.PathOf("a3-forged-out");
+        var (forgedHr, forgedError) = NativeExtractWithTestHooks(
+            forgedGzip, forgedOut, ("HELLOZIP_ENGINE_TEST_MAX_TOTAL_BYTES", "100000"));
+        Assert.Equal(policyLimit, forgedHr, "live total policy refusal: " + forgedError);
+        AssertNoExtractedFiles(forgedOut);
+        Assert.True(!Directory.Exists(forgedOut) ||
+            !Directory.EnumerateFiles(forgedOut, "hz-ext-*.tmp", SearchOption.AllDirectories).Any(),
+            "live policy failure must clean temporary output");
+        var (forgedAllowedHr, forgedAllowedError) = NativeExtractWithTestHooksAndAllowLarge(
+            forgedGzip, ctx.PathOf("a3-forged-allowed"), true,
+            ("HELLOZIP_ENGINE_TEST_MAX_TOTAL_BYTES", "100000"));
+        // The forged gzip may still fail its own CRC/ISIZE consistency check after the
+        // policy is bypassed; what matters is that the policy limit itself is gone.
+        Assert.True(forgedAllowedHr != policyLimit,
+            "allow-large must not report the live policy limit: " + forgedAllowedError);
+
+        // 5) Zero-byte / directory flood.
+        var zeroInput = ctx.PathOf("a3-zero-input");
+        for (var i = 0; i < 10; ++i)
+            TestContext.WriteFile(Path.Combine(zeroInput, $"empty-{i}.txt"), Array.Empty<byte>());
+        var zeroArchive = ctx.PathOf("a3-zero.zip");
+        ctx.Engine.CreateArchive([zeroInput], zeroArchive, "zip");
+        var zeroOut = ctx.PathOf("a3-zero-out");
+        var (zeroHr, zeroError) = NativeExtractWithTestHooks(
+            zeroArchive, zeroOut, ("HELLOZIP_ENGINE_TEST_MAX_ZERO_ENTRIES", "5"));
+        Assert.Equal(policyLimit, zeroHr, "zero-byte entry policy refusal: " + zeroError);
+        Assert.True(zeroError.Contains("zero-byte", StringComparison.OrdinalIgnoreCase),
+            "zero-entry policy message: " + zeroError);
+        AssertNoExtractedFiles(zeroOut);
+        var (zeroAllowedHr, zeroAllowedError) = NativeExtractWithTestHooksAndAllowLarge(
+            zeroArchive, ctx.PathOf("a3-zero-allowed"), true,
+            ("HELLOZIP_ENGINE_TEST_MAX_ZERO_ENTRIES", "5"));
+        Assert.Equal(0, zeroAllowedHr, "allow-large bypasses the zero-entry policy: " + zeroAllowedError);
+        Assert.Equal(10, Directory.EnumerateFiles(ctx.PathOf("a3-zero-allowed"), "empty-*.txt", SearchOption.AllDirectories).Count(),
+            "allow-large must extract all empty files");
+
+        // 6) SetSize bypass still passes through the policy check.
+        var bypassArchive = ctx.PathOf("a3-bypass.zip");
+        ctx.Engine.CreateArchive([singleInput], bypassArchive, "zip");
+        var bypassOut = ctx.PathOf("a3-bypass-out");
+        var (bypassHr, bypassError) = NativeExtractWithTestHooks(
+            bypassArchive, bypassOut,
+            ("HELLOZIP_ENGINE_TEST_MAX_SINGLE_FILE_BYTES", "1048576"),
+            ("HELLOZIP_ENGINE_TEST_OUTSTREAM_BYPASS", "setsize"));
+        Assert.Equal(policyLimit, bypassHr, "SetSize policy refusal: " + bypassError);
+        AssertNoExtractedFiles(bypassOut);
+
+        // 7) API contract and ABI.
+        Assert.Equal(unchecked((int)0x80070057), NativeExtractApi.HZ_SetExtractAllowLarge(IntPtr.Zero, 1),
+            "HZ_SetExtractAllowLarge rejects a null archive");
+        Assert.Equal(3u, NativeExtractApi.HZ_GetAbiVersion(), "A3 keeps HZ_ABI_VERSION=3");
+
+        // 8) End-to-end transport test at the real 64 MiB ratio floor. 66 MiB of zeros
+        // compresses to a few KiB and exceeds both the ratio minimum and 100:1.
+        var largeGzip = ctx.PathOf("a3-large.gz");
+        using (var file = File.Create(largeGzip))
+        using (var gzip = new GZipStream(file, CompressionLevel.SmallestSize))
+        {
+            var chunk = new byte[1024 * 1024];
+            for (var i = 0; i < 66; ++i)
+                gzip.Write(chunk, 0, chunk.Length);
+        }
+        using (var opened = ctx.Engine.OpenArchive(largeGzip))
+        {
+            var rejectedOut = ctx.PathOf("a3-large-rejected");
+            var rejected = Assert.Throws<Hz.HelloZipException>(
+                () => opened.Extract(rejectedOut), "66 MiB gzip must hit the default ratio policy");
+            Assert.Equal(policyLimit, rejected.HResultCode, "default policy refusal code");
+            AssertNoExtractedFiles(rejectedOut);
+            opened.Test();
+            var allowedOut = ctx.PathOf("a3-large-allowed");
+            opened.Extract(allowedOut, new Hz.ExtractOptions { AllowLarge = true });
+            var extracted = Directory.EnumerateFiles(allowedOut, "*", SearchOption.AllDirectories).Single();
+            Assert.Equal(66L * 1024 * 1024, new FileInfo(extracted).Length, "allow-large 66 MiB output size");
+            var head = new byte[1024];
+            using (var stream = File.OpenRead(extracted))
+                stream.ReadExactly(head);
+            Assert.True(head.All(value => value == 0), "allow-large 66 MiB output starts with zeros");
+        }
+    }
+
     public static void SevenZipRoundtrip(TestContext ctx)
     {
         var payload = CreatePayload(ctx);
@@ -342,19 +614,19 @@ internal static class EngineTests
         Assert.Equal("中文.txt", SingleName(upCorruptZip, 936), "E11 invalid 0x7075 CRC falls back to GBK");
         Assert.True(SingleName(upCorruptZip, 932) != "中文.txt", "E11 invalid 0x7075 CRC does not win over cp");
 
-        // E15: ZS-routed ZIP handler also accepts the cp property (UTF-8 flag keeps its name).
+        // E15: Official ZIP handler accepts the cp property (UTF-8 flag keeps its name).
         var zsInputDir = ctx.PathOf("legacy-zs-dir");
         TestContext.EnsureDirectory(zsInputDir);
         TestContext.WriteText(Path.Combine(zsInputDir, "中文.txt"),
-            string.Concat(Enumerable.Repeat("zs routing payload 0123456789\r\n", 500)));
+            string.Concat(Enumerable.Repeat("zip cp payload 0123456789\r\n", 500)));
         var zsZip = ctx.PathOf("legacy-zs.zip");
         ctx.Engine.CreateArchive([Path.Combine(zsInputDir, "中文.txt")], zsZip, "zip",
-            new Hz.CreateArchiveOptions { Options = "method=ZSTD;level=3" });
+            new Hz.CreateArchiveOptions { Options = "method=Deflate;level=3" });
         using (var zsOpened = ctx.Engine.OpenArchive(zsZip, null, 936))
         {
-            Assert.Equal("zs", zsOpened.BackendName.ToLowerInvariant(), "E15 ZSTD zip routes to ZS");
+            Assert.Equal("official", zsOpened.BackendName.ToLowerInvariant(), "E15 ZIP routes to official 26.06");
             Assert.True(zsOpened.GetEntries().Any(e => e.RelativePath == "中文.txt"),
-                "E15 ZS handler applies cp without breaking UTF-8-flagged names");
+                "E15 official handler applies cp without breaking UTF-8-flagged names");
         }
 
         // E13 native boundaries.
@@ -1049,7 +1321,7 @@ internal static class EngineTests
     {
         var startup = Assert.Throws<Hz.HelloZipException>(
             () => Hz.Engine.Create(
-                ctx.PathOf("does-not-exist", "7z.dll"),
+                ctx.PathOf("does-not-exist", "HelloZip.Codecs.dll"),
                 Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll")),
             "missing 7z.dll");
         Assert.True(!string.IsNullOrWhiteSpace(startup.Message), "startup error should carry a message");
@@ -2497,8 +2769,8 @@ internal static class EngineTests
             {
                 var label = $"{Path.GetFileName(archive)}/{mode}";
                 var outDir = ctx.PathOf("bypass-out-" + Path.GetFileName(archive) + "-" + mode);
-                var (hr, error) = NativeExtractWithTestHooks(
-                    archive, outDir,
+                var (hr, error) = NativeExtractWithTestHooksAndAllowLarge(
+                    archive, outDir, true,
                     ("HELLOZIP_ENGINE_TEST_DISK_BUDGET_BYTES", (64 * 1024).ToString()),
                     ("HELLOZIP_ENGINE_TEST_OUTSTREAM_BYPASS", mode));
                 Assert.True(hr < 0, $"{label} must not bypass the actual-write budget: {error}");
@@ -2517,8 +2789,8 @@ internal static class EngineTests
         foreach (var archive in new[] { zipArchive, gzipArchive })
         {
             var controlOut = ctx.PathOf("bypass-control-" + Path.GetFileName(archive));
-            var (controlHr, controlError) = NativeExtractWithTestHooks(
-                archive, controlOut,
+            var (controlHr, controlError) = NativeExtractWithTestHooksAndAllowLarge(
+                archive, controlOut, true,
                 ("HELLOZIP_ENGINE_TEST_DISK_BUDGET_BYTES", (64 * 1024).ToString()),
                 ("HELLOZIP_ENGINE_TEST_OUTSTREAM_BYPASS", null));
             Assert.Equal(0, controlHr, $"{Path.GetFileName(archive)} normal extraction under budget: {controlError}");
@@ -2943,7 +3215,7 @@ internal static class EngineTests
         Assert.True(!TestContext.FileExists(zipArchive), "rejected zip option must not create an archive");
     }
 
-    private static string SevenZipDllPath() => Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+    private static string SevenZipDllPath() => Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
     private static string OfficialSevenZipDllPath() => Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
 
     /// <summary>
@@ -2960,6 +3232,11 @@ internal static class EngineTests
 
     private static (int Hr, string Error) NativeExtractWithTestHooks(
         string archivePath, string destination, params (string Variable, string? Value)[] hooks)
+        => NativeExtractWithTestHooksAndAllowLarge(archivePath, destination, false, hooks);
+
+    private static (int Hr, string Error) NativeExtractWithTestHooksAndAllowLarge(
+        string archivePath, string destination, bool allowLarge,
+        params (string Variable, string? Value)[] hooks)
     {
         var previous = new Dictionary<string, string?>(StringComparer.Ordinal);
         var previousMasterSwitch = Environment.GetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS");
@@ -2971,6 +3248,8 @@ internal static class EngineTests
             Assert.Equal(0, openHr, "native archive open for the hooked extraction");
             try
             {
+                var policyHr = NativeExtractApi.HZ_SetExtractAllowLarge(archive, allowLarge ? 1 : 0);
+                Assert.Equal(0, policyHr, "native extraction policy configuration");
                 // The native test-only hooks require the explicit master switch as well.
                 Environment.SetEnvironmentVariable("HELLOZIP_ENGINE_TEST_HOOKS", "1");
                 foreach (var (variable, value) in hooks)
@@ -4379,7 +4658,7 @@ internal static class EngineTests
         var singleBytes = TestContext.ReadFile(singleFile);
 
         // All 13 primary 7z codecs
-        foreach (var method in new[] { "LZMA2", "FLZMA2", "LZMA", "ZSTD", "BROTLI", "LZ4", "LZ5", "LIZARD", "PPMd", "BZip2", "Deflate", "Deflate64", "Copy" })
+        foreach (var method in new[] { "LZMA2", "LZMA", "ZSTD", "BROTLI", "LZ4", "LZ5", "LIZARD", "PPMd", "BZip2", "Deflate", "Deflate64", "Copy" })
         {
             var arc = ctx.PathOf($"c7z_{method}.7z");
             ctx.Engine.CreateArchive([payload.Directory], arc, "7z", new Hz.CreateArchiveOptions { Options = $"method={method};level=3" });
@@ -4390,8 +4669,8 @@ internal static class EngineTests
             VerifyPayload(ctx, payload, dest);
         }
 
-        // All 8 zip codecs
-        foreach (var method in new[] { "Deflate", "Deflate64", "ZSTD", "BZip2", "LZMA", "PPMd", "XZ", "Copy" })
+        // All 7 supported zip codecs (ZIP+ZSTD write is intentionally omitted in single-kernel Option B)
+        foreach (var method in new[] { "Deflate", "Deflate64", "BZip2", "LZMA", "PPMd", "XZ", "Copy" })
         {
             var arc = ctx.PathOf($"czip_{method}.zip");
             ctx.Engine.CreateArchive([payload.Directory], arc, "zip", new Hz.CreateArchiveOptions { Options = $"method={method};level=3" });
@@ -4454,7 +4733,6 @@ internal static class EngineTests
         {
             ("zstd", "zst", "level=22;dict=1m;fb=64;threads=2"),
             ("7z", "7z", "method=ZSTD;level=22;dict=1m;fb=64;threads=2"),
-            ("zip", "zip", "method=ZSTD;level=22;dict=1m;fb=64;threads=2"),
             ("brotli", "br", "level=11;dict=1m;fb=64"),
             ("lz4", "lz4", "level=12;dict=1m;fb=64"),
             ("lz5", "lz5", "level=15;dict=1m;fb=64"),
@@ -4548,11 +4826,11 @@ internal static class EngineTests
     public static void DualBackendRequirementsAndCapabilities(TestContext ctx)
     {
         Assert.Equal(3u, Hz.Engine.AbiVersion, "dual-engine C ABI version");
-        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         Assert.True(
-            System.Diagnostics.FileVersionInfo.GetVersionInfo(zsPath).FileVersion?.Contains("26.05", StringComparison.Ordinal) == true,
-            "pinned ZS backend must report 26.05");
+            File.Exists(zsPath),
+            "HelloZip.Codecs.dll plugin must exist");
         Assert.True(
             System.Diagnostics.FileVersionInfo.GetVersionInfo(officialPath).FileVersion?.Contains("26.06", StringComparison.Ordinal) == true,
             "official backend must report 26.06");
@@ -4584,7 +4862,7 @@ internal static class EngineTests
         var formats = ctx.Engine.GetFormats();
         var methods = ctx.Engine.GetMethods();
         Assert.Equal(65, formats.Count, "merged format count (60 official + 5 ZS-only)");
-        Assert.Equal(36, methods.Count, "merged codec count");
+        Assert.Equal(30, methods.Count, "merged codec count (25 official + 5 plugin)");
         var formatNames = new HashSet<string>(formats.Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
         foreach (var name in new[]
                  {
@@ -4595,8 +4873,8 @@ internal static class EngineTests
         var methodNames = new HashSet<string>(methods.Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
         foreach (var name in new[]
                  {
-                     "ZSTD", "BROTLI", "LZ4", "LZ5", "LIZARD", "FLZMA2", "LZMA2",
-                     "Deflate", "Bzip2", "7zAES", "XChaCha20",
+                     "ZSTD", "BROTLI", "LZ4", "LZ5", "LIZARD", "LZMA2",
+                     "Deflate", "Bzip2", "7zAES",
                  })
             Assert.True(methodNames.Contains(name), $"merged method table should contain '{name}'");
         Assert.Equal(formats.Count, formats.Select(f => f.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
@@ -4646,25 +4924,27 @@ internal static class EngineTests
             opened.Test();
         }
 
-        // ZS-only stream formats resolve to the ZS backend by extension/content.
-        foreach (var (format, extension) in new[]
+        // Plugin-only single-stream formats open via HelloZip.Codecs.dll; .zst is read
+        // directly by official 7-Zip 26.06+ (and created via HelloZip.Codecs.dll).
+        foreach (var (format, extension, expectedBackend) in new[]
                  {
-                     ("zstd", "zst"), ("brotli", "br"), ("lz4", "lz4"), ("lz5", "lz5"), ("lizard", "liz"),
+                     ("zstd", "zst", "official"), ("brotli", "br", "zs"), ("lz4", "lz4", "zs"),
+                     ("lz5", "lz5", "zs"), ("lizard", "liz", "zs"),
                  })
         {
             var archive = ctx.PathOf("zs-only." + extension);
             ctx.Engine.CreateArchive([sample], archive, format);
             using var opened = ctx.Engine.OpenArchive(archive);
-            Assert.Equal("zs", opened.BackendName, $"ZS stream format {format} should use the ZS backend");
+            Assert.Equal(expectedBackend, opened.BackendName, $"stream format {format} open backend");
             opened.Test();
         }
 
-        // 7z/ZIP containers using ZS-only methods must switch to ZS even though
-        // the official build can open the container headers (and some ZIP codecs).
+        // Single-kernel architecture: 7z containers using plugin codecs (ZSTD/BROTLI/LZ4/
+        // LZ5/LIZARD) are created and opened exclusively by official 7-Zip 26.06+ via SetCodecs.
         foreach (var (format, method, extension) in new[]
                  {
                      ("7z", "ZSTD", "7z"), ("7z", "BROTLI", "7z"), ("7z", "LZ4", "7z"),
-                     ("7z", "LZ5", "7z"), ("7z", "LIZARD", "7z"), ("zip", "ZSTD", "zip"),
+                     ("7z", "LZ5", "7z"), ("7z", "LIZARD", "7z"),
                  })
         {
             var archive = ctx.PathOf($"zs-{format}-{method}.{extension}");
@@ -4672,28 +4952,12 @@ internal static class EngineTests
                 [sample], archive, format,
                 new Hz.CreateArchiveOptions { Options = $"method={method};level=3" });
             using var opened = ctx.Engine.OpenArchive(archive);
-            Assert.Equal("zs", opened.BackendName, $"{format} with {method} must be opened by the ZS backend");
+            Assert.Equal("official", opened.BackendName, $"{format} with {method} must be opened by the official backend via SetCodecs");
             opened.Test();
             var destination = ctx.PathOf($"zs-{format}-{method}-out");
             opened.Extract(destination);
             var extracted = Directory.GetFiles(destination, "sample.txt", SearchOption.AllDirectories).Single();
             TestContext.SequenceEqual(sampleBytes, TestContext.ReadFile(extracted), $"{format}+{method} extracted bytes");
-        }
-
-        // FLZMA2 emits standards-compatible LZMA2 streams. Creation must be
-        // handled by ZS (official 26.06 has no FLZMA2 encoder); opening may be
-        // served by either backend as long as the roundtrip is exact.
-        var flzmaArchive = ctx.PathOf("flzma2.7z");
-        ctx.Engine.CreateArchive(
-            [sample], flzmaArchive, "7z",
-            new Hz.CreateArchiveOptions { Options = "method=FLZMA2;level=5" });
-        using (var opened = ctx.Engine.OpenArchive(flzmaArchive))
-        {
-            opened.Test();
-            var destination = ctx.PathOf("flzma2-out");
-            opened.Extract(destination);
-            var extracted = Directory.GetFiles(destination, "sample.txt", SearchOption.AllDirectories).Single();
-            TestContext.SequenceEqual(sampleBytes, TestContext.ReadFile(extracted), "FLZMA2 roundtrip bytes");
         }
     }
 
@@ -4707,7 +4971,7 @@ internal static class EngineTests
         TestContext.WriteText(second, secondContent);
         foreach (var (format, method) in new[]
                  {
-                     ("7z", "ZSTD"), ("zip", "ZSTD"), ("7z", "FLZMA2"),
+                     ("7z", "ZSTD"),
                  })
         {
             var archive = ctx.PathOf($"append-zs-{format}-{method}.{format}");
@@ -4717,8 +4981,7 @@ internal static class EngineTests
                 new Hz.CreateArchiveOptions { Options = $"append=1;method={method};level=3" });
             using var opened = ctx.Engine.OpenArchive(archive);
             Assert.Equal(2, opened.Count, $"{format} append with {method} should keep old and add new");
-            if (method == "ZSTD")
-                Assert.Equal("zs", opened.BackendName, $"{format}+{method} appended archive should route to ZS");
+            Assert.Equal("official", opened.BackendName, $"{format}+{method} appended archive runs on official 26.06 via SetCodecs");
             opened.Test();
             var destination = ctx.PathOf($"append-zs-{format}-{method}-out");
             opened.Extract(destination);
@@ -4731,7 +4994,7 @@ internal static class EngineTests
 
     public static void BackendPinsAndCabNoFallback(TestContext ctx)
     {
-        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         var renamedZs = ctx.PathOf("7z-renamed-as-official.dll");
         File.Copy(zsPath, renamedZs);
@@ -4774,7 +5037,7 @@ internal static class EngineTests
 
     public static void OfficialOnlyLzxRoutingNoFallback(TestContext ctx)
     {
-        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         using var raw = Hz.Engine.Create(zsPath, officialPath);
 
@@ -4826,7 +5089,7 @@ internal static class EngineTests
 
     public static void AuditRound1EngineHardening(TestContext ctx)
     {
-        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         using var raw = Hz.Engine.Create(zsPath, officialPath);
 
@@ -4867,8 +5130,8 @@ internal static class EngineTests
         var rightCalls = 0;
         using (var opened = ctx.Engine.OpenArchive(heZstd7z, () => { rightCalls++; return "right"; }))
         {
-            Assert.Equal("zs", opened.BackendName, "he=on 7z+ZSTD must route to ZS");
-            Assert.Equal(1, rightCalls, "right password across official->ZS yield must invoke callback only once");
+            Assert.Equal("official", opened.BackendName, "he=on 7z+ZSTD runs on official 26.06 via SetCodecs");
+            Assert.Equal(1, rightCalls, "right password must invoke callback only once");
         }
 
         // 3. Windows reserved device names and wildcard characters are rejected cleanly by SanitizeEntryPath.
@@ -5802,7 +6065,7 @@ internal static class EngineTests
         // by the engine directly. CON / ADS / wildcard leaves are also checked
         // through ctx.Engine (the transport under test) below.
         using var raw = Hz.Engine.Create(
-            Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll"),
+            Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll"),
             Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll"));
         foreach (var badLeaf in new[] { "CON", "CON.txt", "NUL", "trail.", "trail ", "ads:stream", "wild*.txt", "que?.txt" })
         {

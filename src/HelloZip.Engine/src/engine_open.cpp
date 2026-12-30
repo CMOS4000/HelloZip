@@ -411,6 +411,7 @@ HRESULT OpenOnBackend(
     const std::wstring& archiveExtension, bool volumeSet,
     hz::ComPtr<hz::IInStream>& stream, const std::vector<unsigned char>& prefix,
     size_t prefixSize, HZ_PasswordCallback pwdCb, void* userData,
+    const std::wstring& forcedFormat,
     BackendOpenResult* out)
 {
     if (!backend || !out)
@@ -423,6 +424,17 @@ HRESULT OpenOnBackend(
     out->suppressedSplitFallback = false;
     out->lastHandlerHr = E_FAIL;
 
+    const std::wstring forcedLower = Lower(forcedFormat);
+    const bool explicitFormat = !forcedLower.empty();
+    uint32_t forcedIndex = 0;
+    if (explicitFormat &&
+        FAILED(FindBackendFormatIndex(backend, forcedFormat, &forcedIndex))) {
+        // The requested handler lives on the other backend (for example an
+        // official container selected on the plugin pass). Do not fall back to
+        // another format: the next backend may own the named handler.
+        return S_OK;
+    }
+
     const uint32_t formatCount = backend->formatCount;
     bool opened = false;
     bool sawAbort = false;
@@ -432,12 +444,14 @@ HRESULT OpenOnBackend(
     // Format probing: stream handlers such as Brotli intentionally return S_OK
     // from Open() without validating input, leaving validation to IsArc().
     // Therefore we must never select a handler from Open() alone.
-    for (int pass = 0; pass < 3 && !out->iface; ++pass) {
+    for (int pass = 0; pass < (explicitFormat ? 1 : 3) && !out->iface; ++pass) {
         if (pass >= 1 && sawAbort)
             break; // Never probe fallback formats after an encrypted header prompt was rejected/cancelled.
         if (pass == 2 && (extensionMatchedAny || LooksLikeKnownArchiveMagic(prefix.data(), prefixSize)))
             break; // Signature-less stream decoders (e.g. brotli) must not hijack known-extension or known-signature files.
         for (uint32_t i = 0; i < formatCount && !out->iface; ++i) {
+            if (explicitFormat && i != forcedIndex)
+                continue;
             hz::PropGuard classProp;
             HRESULT hr = ReadHandlerProperty(backend, i, 1 /* kClassID */, &classProp.value);
             if (FAILED(hr) || classProp.value.vt != VT_BSTR)
@@ -457,11 +471,21 @@ HRESULT OpenOnBackend(
                 PropVariantToString(extProp.value, &handlerExtensions);
             const bool extensionMatch = ExtensionListContains(handlerExtensions, archiveExtension);
             if (pass == 0) {
-                if (!extensionMatch)
+                if (!explicitFormat) {
+                    if (!extensionMatch)
+                        continue;
+                    // Any known handler extension blocks the signature-less pass 2,
+                    // even when that handler is opt-in only. A garbage .chm/.msi/.exe
+                    // must not fall through to Base64 or another stream decoder.
+                    extensionMatchedAny = true;
+                    if (!hz::routing::IsAutoOpenAllowedHandler(handlerName))
+                        continue;
+                }
+            } else {
+                if (!explicitFormat && !hz::routing::IsAutoOpenAllowedHandler(handlerName))
                     continue;
-                extensionMatchedAny = true;
-            } else if (extensionMatch) {
-                continue;
+                if (extensionMatch)
+                    continue;
             }
 
             HZ_Backend::Func_IsArc isArc = nullptr;
@@ -470,7 +494,7 @@ HRESULT OpenOnBackend(
                 if (SUCCEEDED(backend->getIsArc(i, &resolved)))
                     isArc = resolved;
             }
-            if (pass == 0) {
+            if (explicitFormat || pass == 0) {
                 // k_IsArc_Res_NEED_MORE (2) is not a rejection: hand it to Open()
                 // and let the real handler decide with the complete stream.
                 if (isArc && isArc(prefix.data(), prefixSize) == 0)
@@ -534,7 +558,8 @@ HRESULT OpenOnBackend(
     // a non-zero offset (i.e. an executable stub prepended to a 7z payload),
     // let this backend's 7z handler itself search for the real header within 8 MiB.
     // A plain PE file without a valid embedded 7z archive still fails here.
-    if (!out->iface && !sawAbort && LooksLikePeImage(prefix.data(), prefixSize) &&
+    if (!out->iface && !sawAbort && (!explicitFormat || forcedLower == L"7z") &&
+        LooksLikePeImage(prefix.data(), prefixSize) &&
         ContainsSevenZipSignature(prefix.data(), prefixSize)) {
         uint32_t sevenZipFormatIndex = 0;
         if (SUCCEEDED(FindBackendFormatIndex(backend, L"7z", &sevenZipFormatIndex))) {
@@ -589,7 +614,9 @@ HRESULT OpenOnBackend(
     // concatenated bytes as a "Split" archive.
     const bool archiveVolumeSet =
         volumeSet && (extensionMatchedAny || LooksLikeKnownArchiveMagic(prefix.data(), prefixSize));
-    if (!out->iface && !sawAbort && volumeSet && !archiveVolumeSet) {
+    if (!out->iface && !sawAbort &&
+        (!explicitFormat || forcedLower == L"split") && volumeSet &&
+        (!archiveVolumeSet || (explicitFormat && forcedLower == L"split"))) {
         uint32_t splitIndex = 0;
         if (SUCCEEDED(FindBackendFormatIndex(backend, L"Split", &splitIndex))) {
             hz::PropGuard classProp;
@@ -667,13 +694,38 @@ extern "C" {
 
 int32_t HZ_OpenArchiveInternal(
     HZ_Engine* engine, const wchar_t* archivePath,
-    HZ_PasswordCallback pwdCb, void* userData, HZ_Archive** outArchive, bool preferZs)
+    HZ_PasswordCallback pwdCb, void* userData, HZ_Archive** outArchive, bool preferZs,
+    const wchar_t* formatName)
 HZ_EXPORT_TRY
 {
     if (outArchive)
         *outArchive = nullptr;
     if (!engine || !archivePath || !archivePath[0] || !outArchive)
         return E_INVALIDARG;
+
+    std::wstring forcedFormat;
+    if (formatName && formatName[0]) {
+        forcedFormat = formatName;
+        bool found = false;
+        for (const HZ_BackendIndex& slot : engine->formats) {
+            hz::PropGuard nameProp;
+            std::wstring available;
+            if (SUCCEEDED(ReadHandlerProperty(
+                    slot.backend, slot.backendIndex, 0 /* kName */, &nameProp.value)) &&
+                PropVariantToString(nameProp.value, &available) &&
+                _wcsicmp(available.c_str(), forcedFormat.c_str()) == 0) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return FailEngine(
+                engine, HRESULT_FROM_WIN32(ERROR_NOT_FOUND),
+                L"Archive format '%s' is not available; use a format name listed by 'hz formats'",
+                forcedFormat.c_str());
+        }
+    }
+    const std::wstring forcedFormatLower = Lower(forcedFormat);
 
     const std::wstring absolute = GetFullPathString(archivePath);
     if (absolute.empty()) {
@@ -720,21 +772,27 @@ HZ_EXPORT_TRY
         }
     }
 
-    // CAB, CHM, HXS/LIT and WIM/SWM/ESD/PPKG are the LZX-capable formats: when the
-    // extension or the file magic identifies one, only the patched official backend
-    // may touch it (the ZS 26.05 LZX decoder lacks the 26.06 security fixes).
+    // Single-kernel architecture: ALL container formats (7z, zip, tar, rar, rar5, cab,
+    // chm, hxs, wim, iso, udf, gz, bz2, xz, zst, pe, nsis, ...) open exclusively on the
+    // pinned official 7-Zip 26.06+ DLL (with SetCodecs wired for ZSTD/Brotli/LZ4/LZ5/Lizard
+    // and ZIP method-93 ZSTD decoding). Only the 5 plugin-only single-stream extensions
+    // (.br/.lz4/.lz5/.liz/.lz) try HelloZip.Codecs.dll first (and may fall back to official
+    // if a container archive was renamed to one of those extensions). Automatic opens are
+    // additionally restricted to the safe-archive allowlist; explicit --format opens route
+    // directly to the named handler's owning backend.
     const bool officialOnlyLzx =
         hz::routing::IsOfficialOnlyLzxExtension(archiveExtension) ||
         hz::routing::IsOfficialOnlyLzxMagic(prefix.data(), prefixSize);
     HZ_Backend* order[2] = {nullptr, nullptr};
     if (officialOnlyLzx) {
         order[0] = &engine->official;
-    } else if (hz::routing::IsZsPreferredExtension(archiveExtension) || preferZs) {
+    } else if (hz::routing::IsPluginOnlyOpenFormat(forcedFormatLower) ||
+               hz::routing::IsZsPreferredExtension(archiveExtension) || preferZs) {
         order[0] = &engine->zs;
         order[1] = &engine->official;
     } else {
         order[0] = &engine->official;
-        order[1] = &engine->zs;
+        order[1] = nullptr;
     }
 
     hz::ComPtr<hz::IInArchive> opened;
@@ -779,7 +837,7 @@ HZ_EXPORT_TRY
         BackendOpenResult result;
         hr = OpenOnBackend(
             backend, absolute, archiveExtension, volumeSet, stream,
-            prefix, prefixSize, attemptPwdCb, attemptUserData, &result);
+            prefix, prefixSize, attemptPwdCb, attemptUserData, forcedFormat, &result);
         if (FAILED(hr)) {
             if (yieldedOfficial) {
                 // A backend attempted after the official yield failed hard (for example
@@ -869,6 +927,12 @@ HZ_EXPORT_TRY
                 L"Archive '%s' looks like an incomplete or damaged volume set; refusing to fall back to the raw Split format",
                 absolute.c_str());
         }
+        if (!forcedFormat.empty()) {
+            return FailEngine(
+                engine, HRESULT_FROM_WIN32(ERROR_BAD_FORMAT),
+                L"File '%s' could not be opened as format '%s' (last handler: %s)",
+                absolute.c_str(), forcedFormat.c_str(), FormatHResult(lastHandlerHr).c_str());
+        }
         return FailEngine(
             engine, HRESULT_FROM_WIN32(ERROR_BAD_FORMAT),
             L"File '%s' is not a supported archive (last handler: %s)",
@@ -918,12 +982,25 @@ HZ_EXPORT_TRY
 }
 HZ_EXPORT_CATCH_INT32
 
+int32_t HZ_OpenArchiveWithFormat(
+    HZ_Engine* engine, const wchar_t* archivePath,
+    HZ_PasswordCallback pwdCb, void* userData,
+    const wchar_t* formatName, HZ_Archive** outArchive)
+HZ_EXPORT_TRY
+{
+    if (!formatName || !formatName[0])
+        return E_INVALIDARG;
+    return HZ_OpenArchiveInternal(
+        engine, archivePath, pwdCb, userData, outArchive, false, formatName);
+}
+HZ_EXPORT_CATCH_INT32
+
 int32_t HZ_OpenArchive(
     HZ_Engine* engine, const wchar_t* archivePath,
     HZ_PasswordCallback pwdCb, void* userData, HZ_Archive** outArchive)
 HZ_EXPORT_TRY
 {
-    return HZ_OpenArchiveInternal(engine, archivePath, pwdCb, userData, outArchive, false);
+    return HZ_OpenArchiveInternal(engine, archivePath, pwdCb, userData, outArchive, false, nullptr);
 }
 HZ_EXPORT_CATCH_INT32
 

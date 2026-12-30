@@ -95,6 +95,8 @@ internal static partial class Program
         {
             ("help, version and usage errors", HelpAndUsageErrors),
             ("formats exposes merged dual-engine capabilities", FormatsCapabilities),
+            ("explicit --format opt-in and errors (A2)", ExplicitFormatOptInAndErrors),
+            ("A3 extraction policy limit and --allow-large", ExtractPolicyLimitAndAllowLarge),
             ("create/list/test/extract with Unicode and spaces", UnicodeLifecycle),
             ("stream formats wrap directories and multiple inputs as tar.*", StreamTarWrapping),
             ("dash-leading paths use the -- terminator", DashPaths),
@@ -861,6 +863,152 @@ internal static partial class Program
             "NUL rejection must not echo password content: " + nulCreate.StandardError);
     }
 
+    private static void ExplicitFormatOptInAndErrors()
+    {
+        var dir = PathOf("explicit-format");
+        Directory.CreateDirectory(dir);
+        var hostExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "HelloZip.Cli.Tests.exe");
+        Check(File.Exists(hostExe), "test host PE should exist");
+        var peBin = Path.Combine(dir, "foo.bin");
+        File.Copy(hostExe, peBin);
+        var renamedPe = Path.Combine(dir, "mz-renamed.zip");
+        File.Copy(hostExe, renamedPe);
+
+        var auto = RunCli("l", peBin, "--lang", "en");
+        Equal(1, auto.ExitCode, "PE content must be rejected by automatic probing");
+        Check(auto.StandardError.Contains("not a supported archive", StringComparison.OrdinalIgnoreCase),
+            "auto rejection should stay clear: " + auto.Both);
+
+        var renamed = RunCli("l", renamedPe, "--lang", "en");
+        Equal(1, renamed.ExitCode, "MZ content renamed to .zip must not open through PE");
+        Check(!renamed.StandardOutput.Contains("Format: PE", StringComparison.OrdinalIgnoreCase) &&
+              !renamed.StandardError.Contains("Format: PE", StringComparison.OrdinalIgnoreCase),
+            "renamed MZ must not be classified as PE: " + renamed.Both);
+
+        var explicitPe = Expect(0, "explicit PE list", "l", peBin, "--format", "PE", "--lang", "en");
+        Check(explicitPe.StandardOutput.Contains("Format: PE", StringComparison.Ordinal) &&
+              explicitPe.StandardOutput.Contains("Backend: official", StringComparison.Ordinal),
+            "explicit --format PE must use the PE handler on the official kernel: " + explicitPe.Both);
+        using (var peJson = Json(Expect(0, "explicit PE JSON", "l", peBin, "-f", "PE", "--json")))
+            Equal("PE", peJson.RootElement.GetProperty("format").GetString(), "explicit PE JSON format");
+
+        // t/x also accept the explicit override. A real 7z archive proves the option
+        // is passed through the read-only lifecycle without changing normal behavior.
+        var input = Path.Combine(dir, "input.txt");
+        WriteText(input, "explicit format lifecycle");
+        var archive = Path.Combine(dir, "sample.7z");
+        Expect(0, "create sample archive", "a", archive, input, "--lang", "en");
+        Expect(0, "explicit 7z test", "t", archive, "--format", "7z", "--lang", "en");
+        var output = Path.Combine(dir, "out");
+        Expect(0, "explicit 7z extract", "x", archive, "-o", output, "-f", "7z", "--lang", "en");
+        Check(File.Exists(Path.Combine(output, "input.txt")), "explicit 7z extract must produce the file");
+
+        var brotliArchive = Path.Combine(dir, "plugin.br");
+        Expect(0, "create brotli stream", "a", brotliArchive, input, "-f", "brotli", "--lang", "en");
+        var disguisedBrotli = Path.Combine(dir, "plugin-disguised.msi");
+        File.Copy(brotliArchive, disguisedBrotli);
+        Equal(1, RunCli("l", disguisedBrotli, "--lang", "en").ExitCode,
+            "a Brotli stream renamed to .msi must not auto-open");
+        using (var brotliJson = Json(Expect(0, "explicit brotli JSON", "l", disguisedBrotli, "--format", "brotli", "--json")))
+            Check(brotliJson.RootElement.GetProperty("format").GetString()!.Contains("brotli", StringComparison.OrdinalIgnoreCase),
+                "explicit brotli JSON must report the plugin handler");
+
+        var wrong = RunCli("l", peBin, "--format", "7z", "--lang", "en");
+        Equal(1, wrong.ExitCode, "wrong explicit format must fail, never fall back to PE");
+        Check(wrong.StandardError.Contains("could not be opened as format '7z'", StringComparison.OrdinalIgnoreCase),
+            "wrong explicit format should identify the requested handler: " + wrong.Both);
+
+        var unknown = RunCli("l", peBin, "--format", "NotAFormat", "--lang", "en");
+        Equal(2, unknown.ExitCode, "unknown explicit format is a usage error");
+        Check(unknown.StandardError.Contains("Unknown format 'NotAFormat'", StringComparison.Ordinal) &&
+              unknown.StandardError.Contains("hz formats", StringComparison.Ordinal),
+            "unknown format error should be localized and point at hz formats: " + unknown.Both);
+
+        Equal(2, RunCli("l", peBin, "--format", "", "--lang", "en").ExitCode, "empty format value exits 2");
+        Equal(2, RunCli("l", peBin, "--format").ExitCode, "missing format value exits 2");
+        Equal(2, RunCli("l", peBin, "--format", "PE", "-f", "PE").ExitCode, "duplicate format option exits 2");
+        Equal(2, RunCli("formats", "--format", "PE", "--lang", "en").ExitCode, "formats rejects --format");
+
+        var helpEn = Expect(0, "help en documents format", "--lang", "en", "--help");
+        var helpZh = Expect(0, "help zh documents format", "--help");
+        Check(helpEn.StandardOutput.Contains("--format <fmt>", StringComparison.Ordinal) &&
+              helpEn.StandardOutput.Contains("PE", StringComparison.Ordinal),
+            "English help should document explicit format opt-in");
+        Check(helpZh.StandardOutput.Contains("--format <格式>", StringComparison.Ordinal) &&
+              helpZh.StandardOutput.Contains("PE", StringComparison.Ordinal),
+            "Chinese help should document explicit format opt-in");
+    }
+
+    private static void ExtractPolicyLimitAndAllowLarge()
+    {
+        var dir = PathOf("a3-extract-policy");
+        Directory.CreateDirectory(dir);
+        var payload = Enumerable.Repeat((byte)'A', 256 * 1024).ToArray();
+        var gzipPath = Path.Combine(dir, "ratio.gz");
+        using (var file = File.Create(gzipPath))
+        using (var gzip = new GZipStream(file, CompressionLevel.SmallestSize))
+            gzip.Write(payload);
+
+        var ratioEnv = new Dictionary<string, string>
+        {
+            ["HELLOZIP_ENGINE_TEST_HOOKS"] = "1",
+            ["HELLOZIP_ENGINE_TEST_RATIO_MIN_OUTPUT_BYTES"] = "65536",
+        };
+        var rejected = Path.Combine(dir, "ratio-rejected");
+        var rejectedResult = RunCliIn(null, ratioEnv, "x", gzipPath, "-o", rejected, "--lang", "en");
+        Equal(1, rejectedResult.ExitCode, "ratio policy refusal exits 1");
+        Check(rejectedResult.StandardError.Contains("safety limits", StringComparison.OrdinalIgnoreCase) &&
+              rejectedResult.StandardError.Contains("--allow-large", StringComparison.Ordinal),
+            "ratio refusal should explain the policy and --allow-large: " + rejectedResult.Both);
+        Check(!Directory.Exists(rejected) || !Directory.EnumerateFileSystemEntries(rejected).Any(),
+            "ratio refusal must leave no extracted files");
+
+        var allowed = Path.Combine(dir, "ratio-allowed");
+        var allowedResult = RunCliIn(null, ratioEnv, "x", gzipPath, "-o", allowed, "--allow-large", "--lang", "en");
+        Equal(0, allowedResult.ExitCode, "ratio extraction with --allow-large exits 0: " + allowedResult.Both);
+        var extracted = Directory.EnumerateFiles(allowed, "*", SearchOption.AllDirectories).Single();
+        Check(File.ReadAllBytes(extracted).SequenceEqual(payload), "--allow-large must extract the exact payload");
+
+        var zeroZip = Path.Combine(dir, "zero.zip");
+        using (var file = File.Create(zeroZip))
+        using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
+        {
+            for (var i = 0; i < 3; ++i)
+            {
+                var entry = zip.CreateEntry($"empty-{i}.txt");
+                using var stream = entry.Open();
+            }
+        }
+        var zeroEnv = new Dictionary<string, string>
+        {
+            ["HELLOZIP_ENGINE_TEST_HOOKS"] = "1",
+            ["HELLOZIP_ENGINE_TEST_MAX_ZERO_ENTRIES"] = "2",
+        };
+        var zeroRejected = Path.Combine(dir, "zero-rejected");
+        var zeroRejectedResult = RunCliIn(null, zeroEnv, "x", zeroZip, "-o", zeroRejected, "--lang", "en");
+        Equal(1, zeroRejectedResult.ExitCode, "zero-byte flood refusal exits 1");
+        Check(zeroRejectedResult.StandardError.Contains("zero-byte", StringComparison.OrdinalIgnoreCase),
+            "zero-byte refusal should name the rule: " + zeroRejectedResult.Both);
+        var zeroAllowed = Path.Combine(dir, "zero-allowed");
+        Equal(0, RunCliIn(null, zeroEnv, "x", zeroZip, "-o", zeroAllowed, "--allow-large", "--lang", "en").ExitCode,
+            "zero-byte flood with --allow-large exits 0");
+        Equal(3, Directory.EnumerateFiles(zeroAllowed, "empty-*.txt", SearchOption.AllDirectories).Count(),
+            "--allow-large extracts every empty file");
+
+        Equal(2, RunCli("l", gzipPath, "--allow-large").ExitCode, "--allow-large is x-only (l rejects)");
+        Equal(2, RunCli("t", gzipPath, "--allow-large").ExitCode, "--allow-large is x-only (t rejects)");
+        Equal(2, RunCli("x", gzipPath, "--allow-large", "--allow-large").ExitCode, "duplicate --allow-large exits 2");
+
+        var helpEn = Expect(0, "help en documents --allow-large", "--lang", "en", "--help");
+        var helpZh = Expect(0, "help zh documents --allow-large", "--help");
+        Check(helpEn.StandardOutput.Contains("--allow-large", StringComparison.Ordinal) &&
+              helpEn.StandardOutput.Contains("10 GiB", StringComparison.Ordinal),
+            "English help should document --allow-large limits");
+        Check(helpZh.StandardOutput.Contains("--allow-large", StringComparison.Ordinal) &&
+              helpZh.StandardOutput.Contains("10 GiB", StringComparison.Ordinal),
+            "Chinese help should document --allow-large limits");
+    }
+
     private static void LegacyZipEncodingOptionAndErrors()
     {
         var dir = PathOf("legacy-encoding");
@@ -1152,7 +1300,7 @@ internal static partial class Program
         Expect(2, "--he on zip", "a", PathOf("out.zip"), PathOf("input.txt"), "--he", "-p", "pw");
         Expect(2, "conflicting extract policies", "x", PathOf("missing.zip"), "--skip", "--overwrite");
         Expect(2, "--append and --overwrite conflict", "a", PathOf("out.zip"), PathOf("input.txt"), "--append", "--overwrite");
-        Expect(2, "unknown hash algorithm", "h", PathOf("missing.txt"), "--algo", "md5");
+        Expect(2, "unknown hash algorithm", "h", PathOf("missing.txt"), "--algo", "sha3-256");
         Expect(2, "missing option value", "l", PathOf("missing.7z"), "-p");
         Expect(2, "empty password", "l", PathOf("missing.7z"), "-p", "");
         Expect(2, "whitespace output dir", "x", PathOf("missing.zip"), "-o", "   ");
@@ -1249,7 +1397,7 @@ internal static partial class Program
     private static void FormatsCapabilities()
     {
         var text = Expect(0, "formats", "formats");
-        Check(text.StandardOutput.Contains("65 种格式 / 36 种编解码器", StringComparison.Ordinal), "merged capability totals");
+        Check(text.StandardOutput.Contains("65 种格式 / 30 种编解码器", StringComparison.Ordinal), "merged capability totals");
         Check(text.StandardOutput.Contains("ZSTD", StringComparison.Ordinal), "ZS codec exposed");
         Check(text.StandardOutput.Contains("Cab", StringComparison.Ordinal), "official CAB handler exposed");
         Check(text.StandardOutput.Contains("(zip z01 zipx jar xpi odt ods docx xlsx epub ipa apk appx)", StringComparison.Ordinal),
@@ -1261,9 +1409,9 @@ internal static partial class Program
         Equal(1, root.GetProperty("schemaVersion").GetInt32(), "formats --json must expose schemaVersion=1");
         Equal(3, root.GetProperty("abi").GetInt32(), "formats --json must keep the abi field");
         Equal(65, root.GetProperty("formatCount").GetInt32(), "formatCount");
-        Equal(36, root.GetProperty("methodCount").GetInt32(), "methodCount");
+        Equal(30, root.GetProperty("methodCount").GetInt32(), "methodCount");
         Equal(65, root.GetProperty("formats").GetArrayLength(), "formats array length");
-        Equal(36, root.GetProperty("methods").GetArrayLength(), "methods array length");
+        Equal(30, root.GetProperty("methods").GetArrayLength(), "methods array length");
         var formatItem = root.GetProperty("formats")[0];
         Equal(JsonValueKind.Number, formatItem.GetProperty("index").ValueKind, "formats[].index must stay a number");
         Equal(JsonValueKind.String, formatItem.GetProperty("name").ValueKind, "formats[].name must stay a string");
@@ -1390,7 +1538,7 @@ internal static partial class Program
         using (var listing = Json(Expect(0, "list zstd wrap", "l", zst, "--json")))
         {
             Equal("zstd", listing.RootElement.GetProperty("format").GetString(), "stream format");
-            Equal("zs", listing.RootElement.GetProperty("backend").GetString(), "zstd stream must use ZS backend");
+            Equal("official", listing.RootElement.GetProperty("backend").GetString(), "zstd stream opens on official 26.06");
             var entries = listing.RootElement.GetProperty("entries");
             Equal(1, entries.GetArrayLength(), "stream archive has one inner tar entry");
             Equal("bundle.tar", entries[0].GetProperty("path").GetString(), "inner tar name derived from output stem");
@@ -1505,7 +1653,8 @@ internal static partial class Program
         foreach (var (name, kind) in new[]
                  {
                      ("crc32", HashKind.Crc32), ("crc64", HashKind.Crc64), ("sha1", HashKind.Sha1),
-                     ("sha256", HashKind.Sha256), ("blake3", HashKind.Blake3), ("xxhash64", HashKind.XxHash64),
+                     ("sha256", HashKind.Sha256), ("md5", HashKind.Md5), ("sha512", HashKind.Sha512),
+                     ("blake3", HashKind.Blake3), ("xxhash64", HashKind.XxHash64),
                  })
         {
             var expected = FileHasher.ComputeFile(file, kind);
@@ -1516,6 +1665,9 @@ internal static partial class Program
         }
         var defaultHash = Expect(0, "default hash", "h", file);
         Equal(FileHasher.ComputeFile(file, HashKind.Sha256).Hex, defaultHash.StandardOutput.Split(' ')[0], "default algorithm should be sha256");
+        var sha512Alias = Expect(0, "sha-512 alias", "h", file, "--algo", "sha-512");
+        Check(sha512Alias.StandardOutput.StartsWith(FileHasher.ComputeFile(file, HashKind.Sha512).Hex + "  ", StringComparison.Ordinal),
+            "sha-512 alias should match SHA-512");
     }
 
     private static void PasswordFailures()
@@ -1708,7 +1860,7 @@ internal static partial class Program
         var archive = PathOf("options.7z");
         Expect(0, "create 7z+ZSTD with options", "a", archive, input, "-f", "7z", "-m", "ZSTD", "-l", "5", "-d", "1m", "-t", "2");
         using (var listing = Json(Expect(0, "list zstd 7z", "l", archive, "--json")))
-            Equal("zs", listing.RootElement.GetProperty("backend").GetString(), "7z+ZSTD should route to ZS");
+            Equal("official", listing.RootElement.GetProperty("backend").GetString(), "7z+ZSTD runs on official 26.06 via SetCodecs");
         Expect(0, "test zstd 7z", "t", archive);
         var outDir = PathOf("options-out");
         Expect(0, "extract zstd 7z", "x", archive, "-o", outDir);
@@ -2430,7 +2582,7 @@ internal static partial class Program
         info.Environment.Remove("HZ_PASSWORD");
         info.Environment["HELLOZIP_CLI_TEST_HOOKS"] = "1";
         info.Environment["HELLOZIP_CLI_TEST_CANCEL_TRIGGER_FILE"] = midTrigger;
-        foreach (var arg in new[] { "x", bigZip, "-o", bigOutDir, "--overwrite", "--lang", "en" })
+        foreach (var arg in new[] { "x", bigZip, "-o", bigOutDir, "--overwrite", "--allow-large", "--lang", "en" })
             info.ArgumentList.Add(arg);
         using (var process = Process.Start(info) ?? throw new Exception("Could not start hz.exe."))
         {
@@ -2478,7 +2630,7 @@ internal static partial class Program
         Equal(archiveText, ReadText(target), "healthy retry must replace the target with the archive content");
         CheckExtractDirectoryClean(outDir, "payload.txt");
 
-        var retryBig = RunCli("x", bigZip, "-o", bigOutDir, "--overwrite", "--lang", "en");
+        var retryBig = RunCli("x", bigZip, "-o", bigOutDir, "--overwrite", "--allow-large", "--lang", "en");
         Equal(0, retryBig.ExitCode, "healthy big retry in the same directory must exit 0\n" + retryBig.Both);
         Equal(Sha256File(bigInput), Sha256File(bigTarget), "healthy big retry must restore the archive payload bytes");
         CheckExtractDirectoryClean(bigOutDir, "big.bin");
@@ -2596,11 +2748,11 @@ internal static partial class Program
         Check(equalsForm.StandardOutput.Contains("Usage:", StringComparison.Ordinal), "--lang=en must be accepted");
 
         var englishFormats = Expect(0, "english formats", "--lang", "en", "formats");
-        Check(englishFormats.StandardOutput.Contains("Dual-engine capabilities: 65 formats / 36 codecs", StringComparison.Ordinal),
+        Check(englishFormats.StandardOutput.Contains("Dual-engine capabilities: 65 formats / 30 codecs", StringComparison.Ordinal),
             "--lang en formats must localize capability summary: " + englishFormats.StandardOutput);
         Check(!englishFormats.StandardOutput.Contains("双引擎能力", StringComparison.Ordinal), "English output must not contain Chinese summary");
         var chineseFormats = Expect(0, "chinese formats", "formats");
-        Check(chineseFormats.StandardOutput.Contains("双引擎能力: 65 种格式 / 36 种编解码器", StringComparison.Ordinal),
+        Check(chineseFormats.StandardOutput.Contains("双引擎能力: 65 种格式 / 30 种编解码器", StringComparison.Ordinal),
             "default formats output must remain Chinese");
         Expect(0, "english formats json", "--lang", "en", "formats", "--json");
 
@@ -2667,12 +2819,12 @@ internal static partial class Program
             "verbose version output starts with the version line");
         Check(verbose.StandardOutput.Contains("HelloZip diagnostics", StringComparison.Ordinal), "verbose output includes diagnostics header");
         Check(verbose.StandardOutput.Contains("abi=3", StringComparison.Ordinal), "verbose output includes ABI");
-        Check(verbose.StandardOutput.Contains("backend_zs_pin_match=yes", StringComparison.Ordinal),
-            "staged ZS backend matches its pin: " + verbose.StandardOutput);
+        Check(verbose.StandardOutput.Contains("backend_zs_sha256_pinned=(self-built)", StringComparison.Ordinal),
+            "staged codecs plugin is reported as self-built: " + verbose.StandardOutput);
         Check(verbose.StandardOutput.Contains("backend_official_pin_match=yes", StringComparison.Ordinal),
             "staged official backend matches its pin");
-        Check(verbose.StandardOutput.Contains("d480e5f7acf03183dc8cd9fe341a06d34e768b3c6606c0db4aec2a7d0eb5098e", StringComparison.Ordinal),
-            "diagnostics includes the ZS SHA-256");
+        Check(verbose.StandardOutput.Contains("HelloZip.Codecs.dll", StringComparison.Ordinal),
+            "diagnostics includes the HelloZip.Codecs.dll path");
         Check(verbose.StandardOutput.Contains("500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e", StringComparison.Ordinal),
             "diagnostics includes the official SHA-256");
         Check(!verbose.StandardError.Contains("Unhandled", StringComparison.OrdinalIgnoreCase), "diagnostics must not fail");

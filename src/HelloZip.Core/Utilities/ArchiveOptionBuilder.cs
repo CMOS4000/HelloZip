@@ -71,10 +71,10 @@ public static class ArchiveOptionBuilder
         {
             // 7-Zip's PPMd, Deflate and Deflate64 encoders reject the 'd' property outright;
             // only advertise dictionary sizes for methods that actually consume it.
-            return m is "LZMA2" or "FLZMA2" or "LZMA" or "ZSTD" or "BROTLI" or "LZ4" or "LZ5" or "LIZARD" or "BZIP2";
+            return m is "LZMA2" or "LZMA" or "ZSTD" or "BROTLI" or "LZ4" or "LZ5" or "LIZARD" or "BZIP2";
         }
         if (fmt == "zip")
-            return m is "ZSTD" or "BZIP2" or "LZMA" or "XZ";
+            return m is "BZIP2" or "LZMA" or "XZ";
         return fmt is "bzip2" or "xz" or "zstd" or "brotli" or "lz4" or "lz5" or "lizard";
     }
 
@@ -154,8 +154,8 @@ public static class ArchiveOptionBuilder
 
     public static IReadOnlyList<string> GetSupportedMethods(string? format) => NormalizeFormatKey(format) switch
     {
-        "7z" => ["LZMA2", "FLZMA2", "LZMA", "ZSTD", "BROTLI", "LZ4", "LZ5", "LIZARD", "PPMd", "BZip2", "Deflate", "Deflate64", "Copy"],
-        "zip" => ["Deflate", "Deflate64", "ZSTD", "BZip2", "LZMA", "PPMd", "XZ", "Copy"],
+        "7z" => ["LZMA2", "LZMA", "ZSTD", "BROTLI", "LZ4", "LZ5", "LIZARD", "PPMd", "BZip2", "Deflate", "Deflate64", "Copy"],
+        "zip" => ["Deflate", "Deflate64", "BZip2", "LZMA", "PPMd", "XZ", "Copy"],
         "tar" => ["pax", "posix", "gnu"],
         "wim" => ["Copy"],
         "gzip" => ["Deflate"],
@@ -320,7 +320,7 @@ public static class ArchiveOptionBuilder
             return string.Empty;
         return (method ?? string.Empty).Trim().ToUpperInvariant() switch
         {
-            "LZMA2" or "FLZMA2" => "4g",
+            "LZMA2" => "4g",
             "LZMA" => "2g",
             "PPMD" => "512m",
             "ZSTD" or "BROTLI" => "256m",

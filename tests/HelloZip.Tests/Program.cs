@@ -124,6 +124,7 @@ internal static class Program
         Run("Dynamic font resources follow 6/10/13/32pt without losing accessible names (D2)", DynamicFontResourcesPreserveAccessibleNamesD2);
         Run("FitColumnsToViewport keeps column widths valid at 6/10/13/32pt and 760/1800 DIP (R8-D1)", FitColumnsToViewportKeepsColumnWidthsSafeAcrossFontSizesAndViewportsR8D1);
         Run("HashWindow and CreateArchiveWindow layouts stay unclipped and non-overlapping at 6/10/13/32pt (R8-D4)", DynamicFontLayoutHashAndCreateWindowsR8D4);
+        Run("HashWindow exposes MD5 and SHA-512 algorithm options", HashWindowAlgorithmOptionsContract);
         Run("Password book read-only banner deduplicates causes and keeps safety notices (D2)", PasswordBookReadOnlyBannerDeduplicatesCauseD2);
         Run("Progress window accessible name and restrained notifications (D2)", ProgressWindowAnnouncementsD2);
         Run("Localization keys used by code and XAML exist in both resw files", LocalizationKeysConsistent);
@@ -168,6 +169,7 @@ internal static class Program
         Run("Diagnostics report from session redacts and pins backends", DiagnosticsReportFromSession);
         Run("User flow: open archive, extract conflicts, completion dialog deletes archive", UserFlowOpenExtractConflictsAndCompleteDialog);
         Run("MainWindow ExecuteSafeAsync create/extract errors, cancel and retry restore controls and release temp sessions", MainWindowExecuteSafeCreateExtractErrorCancelRetry);
+        Run("A3 extraction policy confirmation and allow-large retry", ExtractionPolicyLimitConfirmAndAllowLarge);
         Run("MainWindow individual compression partial success keeps actual outputs and session semantics (S08)", MainWindowIndividualPartialSuccessKeepsActualOutputsAndSessionSemantics);
         Run("MainWindow legacy ZIP encoding reopen, selected extraction, temp encoding and refresh (S09)", MainWindowLegacyEncodingReopenSelectedExtractionTempAndRefresh);
         Run("User flow: startup --open A then forwarded --open B (including during a headless command)", UserFlowStartupOpenAndForwardedOpen);
@@ -989,9 +991,9 @@ internal static class Program
     private static void ArchiveOptionBuilderZip()
     {
         var zip = ArchiveOptionBuilder.Build(
-            "zip", "5", "ZSTD", "16m", "4", true, "32", "ZipCrypto", "100m", "x=1");
-        Equal("level=5;method=ZSTD;dict=16m;fb=32;em=ZipCrypto;threads=4;volume=100m;raw=x=1",
-            zip, "zip ZSTD keeps dict/fb/em/volume/threads and omits solid");
+            "zip", "5", "LZMA", "16m", "4", true, "32", "ZipCrypto", "100m", "x=1");
+        Equal("level=5;method=LZMA;dict=16m;fb=32;em=ZipCrypto;threads=4;volume=100m;raw=x=1",
+            zip, "zip LZMA keeps dict/fb/em/volume/threads and omits solid");
         Equal("level=5;method=Deflate",
             ArchiveOptionBuilder.Build("zip", "5", "Deflate", "16m", "", false, "", "", "", ""),
             "zip Deflate omits unsupported dict");
@@ -1003,8 +1005,8 @@ internal static class Program
     private static void ArchiveOptionBuilderAllWritableFormats()
     {
         Equal(12, ArchiveOptionBuilder.WritableFormats.Count, "all 12 writable formats exposed");
-        Equal(13, ArchiveOptionBuilder.GetSupportedMethods("7z").Count, "7z exposes all 13 verified codecs");
-        Equal(8, ArchiveOptionBuilder.GetSupportedMethods("zip").Count, "zip exposes all 8 verified codecs");
+        Equal(12, ArchiveOptionBuilder.GetSupportedMethods("7z").Count, "7z exposes all 12 verified codecs (FLZMA2 retired)");
+        Equal(7, ArchiveOptionBuilder.GetSupportedMethods("zip").Count, "zip exposes all 7 verified codecs (ZSTD write retired)");
         Check(ArchiveOptionBuilder.GetSupportedLevels("zstd", "ZSTD").Contains(22), "zstd exposes level 22");
         Check(ArchiveOptionBuilder.GetSupportedLevels("7z", "ZSTD").Contains(22), "7z+ZSTD exposes level 22");
         Check(ArchiveOptionBuilder.GetSupportedLevels("zip", "ZSTD").Contains(22), "zip+ZSTD exposes level 22");
@@ -3653,6 +3655,7 @@ internal static class Program
         public int CreateCalls { get; private set; }
         public List<string?> PasswordsSeen { get; } = [];
         public List<uint> CodePagesSeen { get; } = [];
+        public List<string?> FormatsSeen { get; } = [];
         public List<string?> DeletePasswords { get; } = [];
         public List<string?> RenamePasswords { get; } = [];
         public List<string?> CreatePasswords { get; } = [];
@@ -3662,12 +3665,15 @@ internal static class Program
         public IReadOnlyList<FormatInfo> GetFormats() => [];
         public IReadOnlyList<HelloZip.Core.MethodInfo> GetMethods() => [];
 
-        public IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0)
+        public IArchiveSession OpenArchive(
+            string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0,
+            string? formatName = null)
         {
             OpenCalls++;
             var password = passwordProvider?.Invoke();
             PasswordsSeen.Add(password);
             CodePagesSeen.Add(codePage);
+            FormatsSeen.Add(formatName);
             return OpenWithCodePageHandler is { } handler
                 ? handler(archivePath, password, codePage)
                 : OpenHandler(archivePath, password);
@@ -3753,6 +3759,99 @@ internal static class Program
         var task = window.ExecuteExtractAsync(new ExtractRequest(archivePath, null, destination, false, mode, null, OpenFolderAfter: false));
         PumpUntil(task);
         return task.GetAwaiter().GetResult();
+    }
+
+    private static void ExtractionPolicyLimitConfirmAndAllowLarge()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var previousHeadless = ProgressWindow.RunWorkHeadlessForTests;
+        var previousError = MessageDialog.ErrorSink;
+        var previousConfirm = MessageDialog.ConfirmSink;
+        ProgressWindow.RunWorkHeadlessForTests = true;
+        var errors = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        var confirmations = 0;
+        var lastConfirmTitle = string.Empty;
+        MessageDialog.ConfirmSink = (_, title) =>
+        {
+            confirmations++;
+            lastConfirmTitle = title;
+            return confirmations == 1;
+        };
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        session.Settings.SuppressExtractCompletePrompt = true;
+        var root = CreateTestRoot("a3-extract-policy-gui");
+        var source = Path.Combine(root, "source.zip");
+        File.WriteAllText(source, "placeholder", new UTF8Encoding(false));
+        var calls = new List<bool>();
+        using var engine = new FakeArchiveEngine
+        {
+            OpenHandler = (_, _) =>
+            {
+                var created = new FakeArchiveSession
+                {
+                    FormatName = "zip",
+                    Entries = [TestEntry(0, "inside.txt", size: 7)],
+                };
+                created.ExtractHandler = (_, options) =>
+                {
+                    calls.Add(options?.AllowLarge == true);
+                    if (options?.AllowLarge != true)
+                        throw new HelloZipException("synthetic extraction policy limit",
+                            ErrorSemantics.HResultExtractPolicyLimit);
+                };
+                return created;
+            },
+        };
+        var window = new MainWindow(session, AppOptions.Parse([]), engine)
+        {
+            TestUiMode = true,
+            CompletionDialogOverride = _ => false,
+        };
+        try
+        {
+            var destination = Path.Combine(root, "confirmed");
+            Directory.CreateDirectory(destination);
+            var first = window.ExecuteExtractAsync(new ExtractRequest(
+                source, null, destination, false, ExtractOverwriteMode.Overwrite, null, false));
+            PumpUntil(first);
+            Check(first.GetAwaiter().GetResult(), "confirming the safety limit retries and succeeds");
+            Equal(2, calls.Count, "one failed extraction followed by one confirmed retry");
+            Check(!calls[0] && calls[1], "first attempt uses default policy, retry sets AllowLarge=true");
+            Equal(1, confirmations, "the policy failure asks for confirmation exactly once");
+            Equal(LocalizationService.T("Cmd.ExtractLargeLimitTitle", "解压安全限制"), lastConfirmTitle,
+                "policy confirmation uses the safety-limit title");
+
+            calls.Clear();
+            confirmations = 0;
+            MessageDialog.ConfirmSink = (_, title) =>
+            {
+                confirmations++;
+                lastConfirmTitle = title;
+                return false;
+            };
+            var destination2 = Path.Combine(root, "rejected");
+            Directory.CreateDirectory(destination2);
+            var second = window.ExecuteExtractAsync(new ExtractRequest(
+                source, null, destination2, false, ExtractOverwriteMode.Overwrite, null, false));
+            PumpUntil(second);
+            Check(!second.GetAwaiter().GetResult(), "declining confirmation keeps the extraction failed");
+            Equal(1, calls.Count, "declining confirmation must not retry");
+            Check(!calls[0], "declined attempt never enables AllowLarge");
+            Equal(1, confirmations, "declining confirmation still asks exactly once");
+            Check(errors.Count > 0 && errors[^1].Message.Contains("synthetic extraction policy limit", StringComparison.Ordinal),
+                "declined policy failure is reported to the user");
+        }
+        finally
+        {
+            try { window.Close(); } catch { }
+            ProgressWindow.RunWorkHeadlessForTests = previousHeadless;
+            MessageDialog.ErrorSink = previousError;
+            MessageDialog.ConfirmSink = previousConfirm;
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
     }
 
     private static void MainWindowExecuteSafeCreateExtractErrorCancelRetry()
@@ -5767,12 +5866,11 @@ internal static class Program
         Equal(Engine.SupportedAbiVersion.ToString(CultureInfo.InvariantCulture), abiMatch.Groups[1].Value,
             "Engine.SupportedAbiVersion must match HZ_ABI_VERSION");
 
-        // The two backend pins are intentionally duplicated (native loader, diagnostics, packaging
-        // and verification scripts, notices). This guard turns "keep them in sync" into a test.
-        var zs = DiagnosticsReport.PinnedZsBackendSha256;
+        // The official backend pin is intentionally duplicated (native loader, diagnostics, packaging
+        // and verification scripts, notices). The codec plugin (HelloZip.Codecs.dll) is self-built.
         var official = DiagnosticsReport.PinnedOfficialBackendSha256;
-        Equal(zs, DiagnosticsReport.ComputeSha256(Path.Combine(root, "native", "x64", "7z.dll")),
-            "the pinned ZS hash must match native/x64/7z.dll");
+        Equal("(self-built)", DiagnosticsReport.PinnedZsBackendSha256,
+            "the plugin slot must be marked self-built instead of a legacy ZS hash");
         Equal(official, DiagnosticsReport.ComputeSha256(Path.Combine(root, "native", "x64", "7z-official.dll")),
             "the pinned official hash must match native/x64/7z-official.dll");
 
@@ -5787,18 +5885,17 @@ internal static class Program
             Equal(32, bytes.Count, symbol + " must pin exactly 32 bytes");
             return string.Concat(bytes.Select(m => m.Groups[1].Value)).ToLowerInvariant();
         }
-        Equal(zs, CppDigest(loader, "kExpectedZsSha256"), "the native loader must pin the same ZS hash as diagnostics");
         Equal(official, CppDigest(loader, "kExpectedOfficialSha256"), "the native loader must pin the same official hash as diagnostics");
 
         foreach (var script in new[] { "Verify-HelloZip.ps1", "Package-HelloZip.ps1" })
         {
             var text = Read("tools", script);
-            Check(text.Contains(zs, StringComparison.Ordinal) && text.Contains(official, StringComparison.Ordinal),
-                script + " must pin the same backend hashes as the native loader and diagnostics");
+            Check(text.Contains(official, StringComparison.Ordinal),
+                script + " must pin the official backend hash");
         }
         var notices = Read("THIRD_PARTY_NOTICES.md");
-        Check(notices.Contains(zs, StringComparison.Ordinal) && notices.Contains(official, StringComparison.Ordinal),
-            "THIRD_PARTY_NOTICES.md must list both pinned backend hashes");
+        Check(notices.Contains(official, StringComparison.Ordinal),
+            "THIRD_PARTY_NOTICES.md must list the pinned official backend hash");
     }
 
     private static void MoreMenuAndShortcutHelpContracts()
@@ -5814,7 +5911,7 @@ internal static class Program
             foreach (var required in new[]
                      {
                          "rename", "newfolder", "copy", "cut", "paste", "hash", "properties", "encoding",
-                         "split", "combine", "shortcuts",
+                         "openas", "split", "combine", "shortcuts",
                      })
             {
                 Check(keys.Contains(required), "More menu must contain the '" + required + "' action");
@@ -5838,6 +5935,27 @@ internal static class Program
             Check(!window.MoreMenuItem("copy")!.IsEnabled, "More/copy is disabled without a selection");
             Check(!window.MoreMenuItem("hash")!.IsEnabled, "More/hash is disabled without a selection");
             Check(!window.MoreMenuItem("properties")!.IsEnabled, "More/properties is disabled without a selection");
+            Check(!window.MoreMenuItem("openas")!.IsEnabled, "More/openas is disabled without a selected file");
+
+            // A2: the advanced dialog lists every handler (including opt-in PE) and returns the choice.
+            var openAsDialog = new OpenAsArchiveWindow(
+            [
+                new FormatInfo(0, "PE", "exe dll sys", false, 0),
+                new FormatInfo(1, "7z", "7z", true, 0x80000000u),
+            ]);
+            try
+            {
+                var choices = openAsDialog.FormatCombo.ItemsSource.Cast<OpenAsArchiveWindow.Choice>().ToArray();
+                Equal(2, choices.Length, "OpenAs dialog should list every provided handler");
+                Equal("7z", choices[0].Name, "OpenAs dialog sorts handlers by name");
+                Check(choices.Any(choice => choice.Name == "PE"), "OpenAs dialog must include opt-in PE");
+                openAsDialog.FormatCombo.SelectedIndex = 1;
+                Equal("PE", openAsDialog.SelectedFormat, "OpenAs dialog returns the selected handler");
+            }
+            finally
+            {
+                try { openAsDialog.Close(); } catch { }
+            }
 
             // Shortcut help lists the documented keys (F1/F2/Delete/Ctrl+C/X/V/Backspace/F5/Ctrl+L/Alt+D/Alt+Left).
             var notices = new List<(string Message, string Title)>();
@@ -6033,6 +6151,15 @@ internal static class Program
                   menuTheme.Contains("IsSubmenuOpen", StringComparison.Ordinal) &&
                   menuTheme.Contains("TargetName=\"SubmenuArrow\"", StringComparison.Ordinal),
                 "G8 MenuItem template keeps the submenu popup so Reopen with Encoding is reachable");
+
+            // A2: the advanced open path forwards an explicit handler through the GUI controller.
+            var forcedPath = Path.Combine(root, "forced.bin");
+            File.WriteAllText(forcedPath, "placeholder");
+            var forcedOpen = window.OpenArchiveWithPromptAsync(
+                forcedPath, null, promptOnFailure: false, suppressHistoryRecord: true, formatName: "PE");
+            PumpUntil(forcedOpen);
+            Check(forcedOpen.GetAwaiter().GetResult(), "GUI explicit format open succeeds");
+            Equal("PE", engine.FormatsSeen.Last(), "GUI explicit format forwards the selected handler to the engine");
         }
         finally
         {
@@ -10140,6 +10267,27 @@ internal static class Program
         }
     }
 
+    private static void HashWindowAlgorithmOptionsContract()
+    {
+        EnsureWpfApplication();
+        var window = new HashWindow(null);
+        try
+        {
+            Check(window.Md5Check.Content?.ToString() == "MD5", "HashWindow exposes an MD5 checkbox");
+            Check(window.Sha512Check.Content?.ToString() == "SHA-512", "HashWindow exposes a SHA-512 checkbox");
+            Check(window.Md5Check.IsChecked == true && window.Sha512Check.IsChecked == true,
+                "MD5 and SHA-512 are selected by default like the existing algorithms");
+        }
+        finally
+        {
+            try { window.Close(); } catch { }
+        }
+        var code = Read("src", "HelloZip", "Windows", "HashWindow.xaml.cs");
+        Check(code.Contains("HashKind.Md5", StringComparison.Ordinal) &&
+              code.Contains("HashKind.Sha512", StringComparison.Ordinal),
+            "HashWindow ComputeAsync must collect the MD5 and SHA-512 selections");
+    }
+
     private static void DynamicFontLayoutHashAndCreateWindowsR8D4()
     {
         EnsureWpfApplication();
@@ -12086,7 +12234,7 @@ internal static class Program
             if (code.Contains("ApplyModernChrome(this)", StringComparison.Ordinal))
                 callFiles.Add(Path.GetRelativePath(root, file));
         }
-        Equal(16, callFiles.Count, "All 16 windows must invoke WindowAppearanceHelper.ApplyModernChrome(this)");
+        Equal(17, callFiles.Count, "All 17 windows must invoke WindowAppearanceHelper.ApplyModernChrome(this)");
     }
 
     private static void ThemePaletteSymmetryContracts()

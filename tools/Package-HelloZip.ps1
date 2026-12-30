@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
 Builds, verifies and packages HelloZip's portable ZIP, MSI installer and Burn EXE bundle.
@@ -48,7 +48,6 @@ $disclosureDocs = @(
     'third_party\xxHash\LICENSE.txt',
     'third_party\7zip-official\License.txt'
 )
-$expectedSevenZipSha256 = 'd480e5f7acf03183dc8cd9fe341a06d34e768b3c6606c0db4aec2a7d0eb5098e'
 $expectedOfficialSevenZipSha256 = '500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e'
 $expectedSfxSha256 = '73af2700392aa92bc9342ae63844dfeed157d8d68bd356326a9bddb5e9e312d7'
 $expectedSfxConsoleSha256 = '0aee2fc9478ca520068fc758d6b21854fd9993034a045364a8991e068080706c'
@@ -56,7 +55,6 @@ $expectedSfxConsoleSha256 = '0aee2fc9478ca520068fc758d6b21854fd9993034a045364a89
 function Assert-HelloZipPinnedEngineFiles {
     param([Parameter(Mandatory = $true)][string]$Directory)
     foreach ($pin in @(
-        @{ Relative = 'engine\7z.dll'; Hash = $expectedSevenZipSha256; Label = 'ZS 26.05' },
         @{ Relative = 'engine\7z-official.dll'; Hash = $expectedOfficialSevenZipSha256; Label = 'official 26.06' },
         @{ Relative = 'engine\7z.sfx'; Hash = $expectedSfxSha256; Label = 'official 26.06 7z.sfx' },
         @{ Relative = 'engine\7zCon.sfx'; Hash = $expectedSfxConsoleSha256; Label = 'official 26.06 7zCon.sfx' }
@@ -310,7 +308,7 @@ function Assert-HelloZipPortableZip {
 
     $required = @(
         'HelloZip.exe', 'HelloZip.dll', 'HelloZip.deps.json', 'HelloZip.runtimeconfig.json',
-        'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll',
+        'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\HelloZip.Codecs.dll', 'engine\7z-official.dll',
         'engine\7z.sfx', 'engine\7zCon.sfx',
         'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json',
         'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json',
@@ -618,7 +616,7 @@ try {
 
     $requiredRuntime = @(
         'HelloZip.exe', 'HelloZip.dll', 'HelloZip.deps.json', 'HelloZip.runtimeconfig.json',
-        'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll',
+        'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\HelloZip.Codecs.dll', 'engine\7z-official.dll',
         'engine\7z.sfx', 'engine\7zCon.sfx',
         'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json',
         'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json',
@@ -700,9 +698,9 @@ try {
         '',
         'License',
         '-------',
-        'Official 7-Zip 26.06 and 7-Zip ZS 26.05 / v1.5.7 R1 notices are in licenses/.',
-        'Both engine/7z-official.dll and engine/7z.dll are mandatory and dynamically loaded.',
-        'All LZX-capable formats (CAB, CHM, HXS/LIT, WIM/SWM/ESD/PPKG) are always decoded by the official 26.06 backend; the ZS 26.05 backend never invokes any LZX handler.',
+        'Official 7-Zip 26.06 notices are in licenses/.',
+        'engine/7z-official.dll (pinned official 7-Zip 26.06) owns all 60 container/archive formats.',
+        'engine/HelloZip.Codecs.dll is HelloZip''s self-built codec plugin (Zstd/Brotli/LZ4/LZ5/Lizard + single-stream handlers) mounted via SetCodecs; legacy ZS 7z.dll is no longer shipped.',
         'See THIRD_PARTY_NOTICES.md, PROVENANCE.md, third_party\ and licenses/ for details.',
         'The ZS 26.05 binary remains pinned for its extra codecs; the official 26.06 backend handles all LZX-capable formats.'
     )
@@ -830,7 +828,7 @@ try {
     foreach ($required in @(
         'HelloZip.exe', 'HelloZip.dll', 'HelloZip.deps.json', 'HelloZip.runtimeconfig.json',
         'HelloZip.Core.dll', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'System.Private.CoreLib.dll',
-        'PresentationFramework.dll', 'WindowsBase.dll', 'engine\HelloZip.Engine.dll', 'engine\7z.dll',
+        'PresentationFramework.dll', 'WindowsBase.dll', 'engine\HelloZip.Engine.dll', 'engine\HelloZip.Codecs.dll',
         'engine\7z-official.dll', 'engine\7z.sfx', 'engine\7zCon.sfx',
         'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json',
         'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json',
@@ -945,7 +943,7 @@ try {
             "Signed project binaries in the portable ZIP ($zipName; the ZIP container itself is not Authenticode-signed): $portableSignedList.",
             "Signed project binaries in the framework-dependent MSI payload ($frameworkManifestName): $installerSignedList.",
             "Signed project binaries in the self-contained MSI payload ($selfManifestName): $installerSignedList.",
-            "NOT signed by this certificate (outside its signing scope): engine\7z.dll (7-Zip ZS) and engine\7z-official.dll (official 7-Zip), engine\7z.sfx and engine\7zCon.sfx (official bare SFX stubs), and in the self-contained payload the bundled .NET runtime files. Their integrity is covered only by the payload manifest / SHA256SUMS.txt and any upstream signatures they already carry.",
+            "NOT signed by this certificate (outside its signing scope): engine\7z-official.dll (official 7-Zip), engine\7z.sfx and engine\7zCon.sfx (official bare SFX stubs), and in the self-contained payload the bundled .NET runtime files. Their integrity is covered only by the payload manifest / SHA256SUMS.txt and any upstream signatures they already carry.",
             'NOT Authenticode-signed: non-PE payload files (JSON configuration, icons, licenses, notices, README files, payload manifests), SHA256SUMS.txt, the per-artifact .sha256 files and this SIGNING.txt.'
         )
         if ($AllowUntrustedTestCertificate) {
@@ -959,8 +957,8 @@ try {
         $signingNote = @(
             "HelloZip $Version Authenticode signing status: UNSIGNED",
             "These artifacts ($zipName, $msiName, $setupName, $selfMsiName, $selfSetupName) were built from source without Authenticode code signing.",
-            ('No project-owned payload binary was signed either: HelloZip.exe, HelloZip.dll, HelloZip.Core.dll, hz.exe, hz.dll, HelloZip.Worker.exe, HelloZip.Worker.dll, engine\HelloZip.Engine.dll and shell\' + $Version + '\HelloZip.ShellExtension.dll (installer payloads only).'),
-            'Third-party engine files (engine\7z.dll, engine\7z-official.dll, engine\7z.sfx, engine\7zCon.sfx) and bundled .NET runtime files were not signed by this build. The portable ZIP container, manifests and checksum texts are not Authenticode-signed.',
+            ('No project-owned payload binary was signed either: HelloZip.exe, HelloZip.dll, HelloZip.Core.dll, hz.exe, hz.dll, HelloZip.Worker.exe, HelloZip.Worker.dll, engine\HelloZip.Engine.dll, engine\HelloZip.Codecs.dll and shell\' + $Version + '\HelloZip.ShellExtension.dll (installer payloads only).'),
+            'Third-party engine files (engine\7z-official.dll, engine\7z.sfx, engine\7zCon.sfx) and bundled .NET runtime files were not signed by this build. The portable ZIP container, manifests and checksum texts are not Authenticode-signed.',
             "Build provenance: $sourceDescription (no source-revision suffix is embedded; IncludeSourceRevisionInInformationalVersion=false).",
             'Verify integrity with SHA256SUMS.txt (and the per-artifact .sha256 files) before running.',
             'Maintainers: re-run tools\Package-HelloZip.ps1 with -CertificateThumbprint <sha1> (and optional -SignTool/-TimestampServer) to produce signed artifacts.'

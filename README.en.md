@@ -5,11 +5,11 @@
 [English](README.en.md) | [简体中文](README.md) | [Download](https://github.com/CMOS4000/HelloZip/releases/latest) | [Changelog](CHANGELOG.md) | [Third-Party Notices](THIRD_PARTY_NOTICES.md)
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4)
-![Formats](https://img.shields.io/badge/formats-65%20%2F%2036%20codecs-2E8B57)
+![Formats](https://img.shields.io/badge/formats-65%20%2F%2030%20codecs-2E8B57)
 ![Theme](https://img.shields.io/badge/theme-Light%20%2F%20Dark%20%2F%20High%20Contrast-444)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-HelloZip opens and extracts **65 archive formats / 36 codecs** — ZIP, 7Z, RAR, TAR, GZ, ZST and more — in a clean Windows 11-style interface with Light, Dark, and High Contrast themes, Chinese/English UI, and a standalone CLI (`hz.exe`). No ads, no bloat.
+HelloZip opens and extracts **65 archive formats / 30 codecs** — ZIP, 7Z, RAR, TAR, GZ, ZST and more — in a clean Windows 11-style interface with Light, Dark, and High Contrast themes, Chinese/English UI, and a standalone CLI (`hz.exe`). No ads, no bloat.
 
 <p align="center">
   <img src="docs/screenshots/main-window.png" width="49%" alt="HelloZip light main window">
@@ -42,7 +42,7 @@ Also attached: `HelloZip-0.2.3-x64-manifest.txt`, `HelloZip-0.2.3-x64-selfcontai
 - **Everyday essentials**: create, extract, test, delete/rename entries, split and combine volumes, build SFX executables, auto-test after compress, open destination after extract, exclude junk files (`Thumbs.db`, etc.), and one-step `.tar.gz`/`.tar.zst` extraction.
 - **Clean & customizable**: live Light / Dark / System / High Contrast themes; optional extended columns (packed size, ratio, CRC32, encrypted, attributes); 6–32pt font scaling, 29 format icons, `Esc` to exit, auto-enter single-root folders, and opt-in recent history.
 - **Encryption & privacy**: 7z AES-256 with header encryption, DPAPI-protected password book, registry-free portable mode, and Recycle Bin deletion by default when removing sources after compression.
-- **Isolated dual-engine core**: pairs official **7-Zip 26.06** (standard + all LZX formats) with **7-Zip ZS 26.05** (Zstd, Brotli, LZ4, LZ5, Lizard) inside a sandboxed `HelloZip.Worker.exe` process so a bad archive doesn't crash the UI.
+- **Isolated single-kernel core**: the pinned official **7-Zip 26.06** container kernel plus the self-built `HelloZip.Codecs.dll` codec plugin (Zstd, Brotli, LZ4, LZ5, Lizard) run inside a sandboxed `HelloZip.Worker.exe` process so a bad archive doesn't crash the UI.
 
 ---
 
@@ -82,8 +82,8 @@ hz a out.7z file.txt dir\ -m ZSTD -l 3  # Create (.tar.zst/.tar.gz wraps real TA
 hz a out.7z extra.txt --append          # Append
 hz d out.7z 3 5  |  hz rn out.7z 1 a.md # Delete / rename by index
 hz combine part.001 -o restored.bin     # Combine split volumes
-hz h file.bin --algo sha256             # Hash (CRC32/64, SHA-1/256, BLAKE3, xxHash64)
-hz formats --json                       # Formats & dual-engine routing
+hz h file.bin --algo sha256             # Hash (CRC32/64, MD5, SHA-1/256/512, BLAKE3, xxHash64)
+hz formats --json                       # Formats & single-kernel/plugin capabilities
 ```
 
 Exit codes: `0` OK / `1` operation failure / `2` usage error / `3` wrong password or cancelled. Supports `--lang zh|en`, `--quiet`, `--progress`, `--password-stdin`, and `HZ_PASSWORD`. Full docs: [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md).
@@ -92,10 +92,10 @@ Exit codes: `0` OK / `1` operation failure / `2` usage error / `3` wrong passwor
 
 | Area | Details |
 |---|---|
-| Dual engines | Official 7-Zip 26.06 exclusively owns LZX formats; ZS 26.05 adds modern codecs; SHA-256 pins verified for both DLLs and SFX stubs |
+| Single kernel + plugin | Official 7-Zip 26.06 is the only container kernel; self-built `HelloZip.Codecs.dll` adds Zstd/Brotli/LZ4/LZ5/Lizard; the loader pins the official kernel hash and verifies the plugin bridge |
 | Isolation | GUI and CLI talk to `HelloZip.Worker.exe` over named pipes with a Job Object memory limit; crashes recover cleanly |
 | I/O safety | Handle-relative native I/O, traversal/ADS/reserved/8.3-alias rejection, fail-closed reparse checks (incl. exclusion staging), atomic publishes, cross-process update lock |
-| Test gate | `tools\Verify-HelloZip.ps1 -Clean` passes with **0 warnings / 0 errors**, **424 passed / 0 failed** (Engine 176 / Core 69 / App 134 / CLI 36 / ShellExtension 9 + visible WPF self-test + 0 new `%TEMP%` entries) |
+| Test gate | `tools\Verify-HelloZip.ps1 -Clean -SkipWpfSmoke` (headless): **0 warnings / 0 errors**, **434 passed / 0 failed** (Engine 181 / Core 70 / App 136 / CLI 38 / ShellExtension 9), 0 new `%TEMP%` entries; visible WPF self-test needs a separate foreground run |
 
 More: [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md), [docs/PERFORMANCE.md](docs/PERFORMANCE.md), [docs/ROADMAP.md](docs/ROADMAP.md), [docs/RELEASE_RECORD_0.2.3.md](docs/RELEASE_RECORD_0.2.3.md).
 

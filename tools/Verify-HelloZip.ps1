@@ -9,7 +9,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$expectedSevenZipSha256 = 'd480e5f7acf03183dc8cd9fe341a06d34e768b3c6606c0db4aec2a7d0eb5098e'
 $expectedOfficialSevenZipSha256 = '500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e'
 $expectedSfxSha256 = '73af2700392aa92bc9342ae63844dfeed157d8d68bd356326a9bddb5e9e312d7'
 $expectedSfxConsoleSha256 = '0aee2fc9478ca520068fc758d6b21854fd9993034a045364a8991e068080706c'
@@ -280,11 +279,10 @@ function Clear-HelloZipGeneratedOutputs {
     }
 }
 
-$sevenZipDll = Join-Path $root 'native\x64\7z.dll'
 $officialSevenZipDll = Join-Path $root 'native\x64\7z-official.dll'
-$license = Join-Path $root 'third_party\7zip-zstd\License.txt'
 $officialLicense = Join-Path $root 'third_party\7zip-official\License.txt'
 $nativeProj = Join-Path $root 'src\HelloZip.Engine\HelloZip.Engine.vcxproj'
+$codecsProj = Join-Path $root 'src\HelloZip.Codecs\HelloZip.Codecs.vcxproj'
 $shellExtProj = Join-Path $root 'src\HelloZip.ShellExtension\HelloZip.ShellExtension.vcxproj'
 $appProj = Join-Path $root 'src\HelloZip\HelloZip.csproj'
 $cliProj = Join-Path $root 'src\HelloZip.Cli\HelloZip.Cli.csproj'
@@ -295,23 +293,7 @@ $appTestsProj = Join-Path $root 'tests\HelloZip.Tests\HelloZip.Tests.csproj'
 $cliTestsProj = Join-Path $root 'tests\HelloZip.Cli.Tests\HelloZip.Cli.Tests.csproj'
 $shellExtTestsProj = Join-Path $root 'tests\HelloZip.ShellExtension.Tests\HelloZip.ShellExtension.Tests.csproj'
 
-Write-Step 'Checking pinned dual 7z.dll backends and license notices'
-if (-not (Test-Path -LiteralPath $sevenZipDll)) {
-    throw "Missing pinned runtime: $sevenZipDll"
-}
-$actualHash = (Get-FileHash -LiteralPath $sevenZipDll -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($actualHash -ne $expectedSevenZipSha256) {
-    throw "7z.dll SHA-256 mismatch. Expected $expectedSevenZipSha256, got $actualHash"
-}
-if (-not (Test-Path -LiteralPath $license)) {
-    throw "Missing upstream license notice: $license"
-}
-$licenseText = Get-Content -LiteralPath $license -Raw -Encoding UTF8
-if ($licenseText -notmatch 'GNU LGPL' -or $licenseText -notmatch 'unRAR') {
-    throw 'Upstream license file does not contain the expected LGPL/unRAR notices.'
-}
-Write-Pass "7z.dll SHA-256 $actualHash and upstream notices"
-
+Write-Step 'Checking pinned official 7z.dll backend and license notices'
 if (-not (Test-Path -LiteralPath $officialSevenZipDll)) {
     throw "Missing pinned official runtime: $officialSevenZipDll"
 }
@@ -326,18 +308,14 @@ $officialLicenseText = Get-Content -LiteralPath $officialLicense -Raw -Encoding 
 if ($officialLicenseText -notmatch 'GNU LGPL' -or $officialLicenseText -notmatch 'unRAR') {
     throw 'Official 7-Zip license file does not contain the expected LGPL/unRAR notices.'
 }
-if ((Get-PeMachine $sevenZipDll) -ne 0x8664 -or (Get-PeMachine $officialSevenZipDll) -ne 0x8664) {
-    throw 'Both 7z.dll backends must be x64 PE images.'
+if ((Get-PeMachine $officialSevenZipDll) -ne 0x8664) {
+    throw 'Official 7z.dll backend must be an x64 PE image.'
 }
-$zsVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($sevenZipDll).FileVersion
 $officialVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($officialSevenZipDll).FileVersion
-if ([string]::IsNullOrWhiteSpace($zsVersion) -or $zsVersion -notmatch '26\.05') {
-    throw "Pinned ZS 7z.dll must report version 26.05 (found '$zsVersion')."
-}
 if ([string]::IsNullOrWhiteSpace($officialVersion) -or $officialVersion -notmatch '26\.06') {
     throw "Official 7z.dll must report version 26.06 (found '$officialVersion')."
 }
-Write-Pass "7z-official.dll SHA-256 $actualOfficialHash (official 7-Zip 26.06) + ZS 26.05; both x64"
+Write-Pass "7z-official.dll SHA-256 $actualOfficialHash (official 7-Zip 26.06, x64) and upstream notices"
 
 Write-Step 'Checking bundled official 7-Zip 26.06 SFX stubs'
 foreach ($sfxPin in @(
@@ -394,6 +372,22 @@ if ((Get-PeMachine $nativeDll) -ne 0x8664) {
     throw "HelloZip.Engine.dll is not an x64 PE image."
 }
 
+Write-Step "Building HelloZip.Codecs plugin (x64, $Configuration, $script:BuildModeShort)"
+$codecsCommand = 'set "HTTP_PROXY=" & set "HTTPS_PROXY=" & set "ALL_PROXY=" & set "NO_PROXY=" & ' +
+    'set "http_proxy=" & set "https_proxy=" & set "all_proxy=" & set "no_proxy=" & ' +
+    'set "VSLANG=1033" & ' +
+    '"' + $msbuild + '" "' + $codecsProj + '" /m /t:' + $msbuildTarget + ' /p:Configuration=' + $Configuration +
+    ' /p:Platform=x64' + $script:PlatformToolsetArg + ' /nologo /v:minimal'
+Invoke-LoggedBuild -FilePath 'cmd.exe' -Arguments @('/d', '/s', '/c', $codecsCommand) -LogName 'build-codecs.log' -Label "HelloZip.Codecs.dll ($Configuration x64 build)" -BuildMode $script:BuildModeText
+$codecsDll = Join-Path $root "artifacts\native\x64\$Configuration\HelloZip.Codecs.dll"
+if (-not (Test-Path -LiteralPath $codecsDll)) {
+    throw "Codecs plugin output was not produced: $codecsDll"
+}
+Write-Pass "HelloZip.Codecs.dll ($Configuration x64)"
+if ((Get-PeMachine $codecsDll) -ne 0x8664) {
+    throw "HelloZip.Codecs.dll is not an x64 PE image."
+}
+
 Write-Step "Building optional unregistered shell extension (x64, $Configuration, $script:BuildModeShort)"
 $shellExtCommand = 'set "HTTP_PROXY=" & set "HTTPS_PROXY=" & set "ALL_PROXY=" & set "NO_PROXY=" & ' +
     'set "http_proxy=" & set "https_proxy=" & set "all_proxy=" & set "no_proxy=" & ' +
@@ -420,7 +414,7 @@ Invoke-LoggedBuild -FilePath 'dotnet' -Arguments $appBuildArgs -LogName 'build-a
 $appDir = Join-Path $root "src\HelloZip\bin\$Configuration\net10.0-windows"
 $appExe = Join-Path $appDir 'HelloZip.exe'
 foreach ($required in @(
-    'HelloZip.exe', 'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\7z.dll',
+    'HelloZip.exe', 'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\HelloZip.Codecs.dll',
     'engine\7z-official.dll', 'engine\7z.sfx', 'engine\7zCon.sfx',
     'licenses\7z-LICENSE.txt', 'licenses\7z-LICENSE-official.txt',
     'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json',
@@ -458,9 +452,8 @@ if ($coreMachine -ne 0x8664 -or $appMachine -ne 0x8664) {
     $appMachineHex = '0x{0:X4}' -f $appMachine
     throw "Managed HelloZip assemblies must be compiled for x64 (Core PE machine=$coreMachineHex, App PE machine=$appMachineHex; expected 0x8664)."
 }
-if ((Get-PeMachine (Join-Path $root 'native\x64\7z.dll')) -ne 0x8664 -or
-    (Get-PeMachine (Join-Path $root 'native\x64\7z-official.dll')) -ne 0x8664) {
-    throw "Pinned 7z.dll backends are not both x64 PE images."
+if ((Get-PeMachine (Join-Path $root 'native\x64\7z-official.dll')) -ne 0x8664) {
+    throw "Pinned official 7z.dll backend is not an x64 PE image."
 }
 
 Write-Step "Building standalone HelloZip.Cli / hz.exe ($Configuration, $script:BuildModeShort)"
@@ -472,7 +465,7 @@ $cliExe = Join-Path $cliDir 'hz.exe'
 foreach ($required in @(
     'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json', 'HelloZip.Core.dll',
     'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json',
-    'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll', 'engine\7z.sfx', 'engine\7zCon.sfx',
+    'engine\HelloZip.Engine.dll', 'engine\HelloZip.Codecs.dll', 'engine\7z-official.dll', 'engine\7z.sfx', 'engine\7zCon.sfx',
     'licenses\7z-LICENSE.txt', 'licenses\7z-LICENSE-official.txt',
     'THIRD_PARTY_NOTICES.md', 'PROVENANCE.md', 'third_party\7zip-official\License.txt'
 )) {
@@ -521,7 +514,7 @@ $workerDir = Join-Path $root "src\HelloZip.Worker\bin\$Configuration\net10.0-win
 $workerExe = Join-Path $workerDir 'HelloZip.Worker.exe'
 foreach ($required in @(
     'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json',
-    'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll',
+    'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\HelloZip.Codecs.dll', 'engine\7z-official.dll',
     'engine\7z.sfx', 'engine\7zCon.sfx'
 )) {
     if (-not (Test-Path -LiteralPath (Join-Path $workerDir $required))) {
@@ -556,12 +549,12 @@ if ($workerDepsText -notmatch 'HelloZip\.Core') {
 Write-Pass "Worker staged without WPF/GUI references; engine assets and payload whitelist OK"
 
 $pinnedBackends = @(
-    @{ Relative = 'engine\7z.dll'; Hash = $expectedSevenZipSha256; Label = 'ZS 26.05' },
     @{ Relative = 'engine\7z-official.dll'; Hash = $expectedOfficialSevenZipSha256; Label = 'official 26.06' },
     @{ Relative = 'engine\7z.sfx'; Hash = $expectedSfxSha256; Label = 'official 26.06 7z.sfx' },
     @{ Relative = 'engine\7zCon.sfx'; Hash = $expectedSfxConsoleSha256; Label = 'official 26.06 7zCon.sfx' }
 )
 $engineHash = (Get-FileHash -LiteralPath $nativeDll -Algorithm SHA256).Hash.ToLowerInvariant()
+$codecsHash = (Get-FileHash -LiteralPath $codecsDll -Algorithm SHA256).Hash.ToLowerInvariant()
 foreach ($runtimeDir in @($appDir, $cliDir, $workerDir)) {
     foreach ($pin in $pinnedBackends) {
         $copy = Join-Path $runtimeDir $pin.Relative
@@ -577,6 +570,11 @@ foreach ($runtimeDir in @($appDir, $cliDir, $workerDir)) {
     $engineCopyHash = (Get-FileHash -LiteralPath $engineCopy -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($engineCopyHash -ne $engineHash) {
         throw "Runtime output copy '$engineCopy' does not match the freshly built HelloZip.Engine.dll ($engineCopyHash != $engineHash)."
+    }
+    $codecsCopy = Join-Path $runtimeDir 'engine\HelloZip.Codecs.dll'
+    $codecsCopyHash = (Get-FileHash -LiteralPath $codecsCopy -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($codecsCopyHash -ne $codecsHash) {
+        throw "Runtime output copy '$codecsCopy' does not match the freshly built HelloZip.Codecs.dll ($codecsCopyHash != $codecsHash)."
     }
 }
 Write-Pass 'App, CLI and Worker outputs contain the freshly built native engine, both pinned backend DLLs and pinned SFX stubs (SHA-256 verified)'

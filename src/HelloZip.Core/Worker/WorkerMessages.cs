@@ -107,6 +107,9 @@ public sealed class WorkerExtractParams
     public uint[]? Indices { get; set; }
     public bool TestOnly { get; set; }
     public bool Strip { get; set; }
+    /// <summary>Explicit A3 policy opt-in; omitted when false so existing frames stay compatible.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AllowLarge { get; set; }
     public int? ControlId { get; set; }
     public bool Paused { get; set; }
     public bool Canceled { get; set; }
@@ -157,6 +160,10 @@ public sealed class WorkerOpenParams
     /// <summary>0 = automatic/default. Omitted from the wire when 0 so existing frames stay byte-identical.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public uint CodePage { get; set; }
+
+    /// <summary>Explicit opt-in handler name (for example "PE" or "Chm"); null keeps auto-probing.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Format { get; set; }
 }
 
 public sealed class WorkerEntriesParams

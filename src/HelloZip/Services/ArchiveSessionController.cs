@@ -359,7 +359,8 @@ internal sealed class ArchiveSessionController
         bool promptOnFailure,
         bool preservePrefix,
         ArchiveOpenCallbacks callbacks,
-        uint codePage = 0)
+        uint codePage = 0,
+        string? formatName = null)
     {
         if (engine is null)
         {
@@ -395,7 +396,8 @@ internal sealed class ArchiveSessionController
             IArchiveSession? opened = null;
             try
             {
-                opened = engine.OpenArchive(fullPath, string.IsNullOrEmpty(password) ? null : () => password, codePage);
+                opened = engine.OpenArchive(
+                    fullPath, string.IsNullOrEmpty(password) ? null : () => password, codePage, formatName);
                 var entries = opened.GetEntries();
                 var sameArchive = !string.IsNullOrEmpty(ArchivePath) && PathSafety.IsSamePath(ArchivePath, fullPath);
                 var nextPrefix = (preservePrefix && sameArchive)
@@ -503,7 +505,8 @@ internal sealed class ArchiveSessionController
         ArchiveOpenCallbacks callbacks,
         CancellationToken cancellationToken = default,
         Func<bool>? canCommit = null,
-        uint codePage = 0)
+        uint codePage = 0,
+        string? formatName = null)
     {
         if (engine is null)
         {
@@ -542,7 +545,9 @@ internal sealed class ArchiveSessionController
                 var openedResult = await Task.Run(() =>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var session = engine.OpenArchive(fullPath, string.IsNullOrEmpty(attemptPassword) ? null : () => attemptPassword, codePage);
+                    var session = engine.OpenArchive(
+                        fullPath, string.IsNullOrEmpty(attemptPassword) ? null : () => attemptPassword,
+                        codePage, formatName);
                     try
                     {
                         var list = session.GetEntries();

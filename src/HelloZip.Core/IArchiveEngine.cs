@@ -11,7 +11,14 @@ public interface IArchiveEngine : IDisposable
     IReadOnlyList<FormatInfo> GetFormats();
     IReadOnlyList<MethodInfo> GetMethods();
 
-    IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0);
+    /// <summary>
+    /// Opens an archive. Pass <paramref name="formatName"/> only for an explicit
+    /// opt-in handler (for example "PE", "ELF", "Nsis" or "Chm"); null keeps the
+    /// safe-archive automatic-probing allowlist.
+    /// </summary>
+    IArchiveSession OpenArchive(
+        string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0,
+        string? formatName = null);
 
     void CreateArchive(
         IEnumerable<string> inputPaths,
@@ -86,8 +93,10 @@ public sealed class InProcessEngine : IArchiveEngine
     public IReadOnlyList<FormatInfo> GetFormats() => _engine.GetFormats();
     public IReadOnlyList<MethodInfo> GetMethods() => _engine.GetMethods();
 
-    public IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0) =>
-        new InProcessArchiveSession(_engine.OpenArchive(archivePath, passwordProvider, codePage));
+    public IArchiveSession OpenArchive(
+        string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0,
+        string? formatName = null) =>
+        new InProcessArchiveSession(_engine.OpenArchive(archivePath, passwordProvider, codePage, formatName));
 
     public void CreateArchive(
         IEnumerable<string> inputPaths,

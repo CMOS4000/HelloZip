@@ -1316,6 +1316,7 @@ public partial class MainWindow
                         archive.Extract(stageDir, new ExtractOptions
                         {
                             Control = ctx.Control,
+                            AllowLarge = request.AllowLarge,
                             Callbacks = new ArchiveCallbacks
                             {
                                 Progress = progress => ctx.Report(progress),
@@ -1340,6 +1341,7 @@ public partial class MainWindow
                         innerTar.Extract(request.DestinationDirectory, new ExtractOptions
                         {
                             StripSingleTopFolder = request.StripSingleTopFolder,
+                            AllowLarge = request.AllowLarge,
                             Control = ctx.Control,
                             Callbacks = callbacks,
                             FileCommittedSynchronous = zonePropagator.IsActive,
@@ -1352,6 +1354,7 @@ public partial class MainWindow
                         {
                             Indices = request.Indices,
                             StripSingleTopFolder = request.StripSingleTopFolder,
+                            AllowLarge = request.AllowLarge,
                             Control = ctx.Control,
                             Callbacks = callbacks,
                             // Only an active zone propagator needs the synchronous per-file callback
@@ -1367,6 +1370,20 @@ public partial class MainWindow
         activeProgress = dialog;
         var extractSucceeded = dialog.Run();
         activeProgress = null;
+        var policyLimit = !extractSucceeded && !dialog.WasCancelled &&
+            dialog.ErrorHResult == ErrorSemantics.HResultExtractPolicyLimit &&
+            dialog.ErrorMessage is not null;
+        if (policyLimit && !request.AllowLarge &&
+            MessageDialog.Confirm(
+                DialogOwner,
+                LocalizationService.F("Cmd.ExtractLargeConfirm",
+                    "解压内容超过默认安全上限：\n{0}\n\n是否继续解压？继续后仍受可用磁盘空间、实际写入上限与 Worker 内存上限约束。",
+                    dialog.ErrorMessage!),
+                LocalizationService.T("Cmd.ExtractLargeLimitTitle", "解压安全限制"),
+                LocalizationService.T("Cmd.ExtractLargeContinue", "继续解压")))
+        {
+            return await ExecuteExtractAsync(request with { AllowLarge = true }, quiet).ConfigureAwait(true);
+        }
         // Keep the in-memory password cache in sync with what actually happened. On success,
         // remember the password that worked (for example one typed into the Extract dialog); on
         // failure/cancellation, drop a cached password for an encrypted archive so the next read
@@ -1378,7 +1395,7 @@ public partial class MainWindow
             if (requestIsCurrentArchive && !string.IsNullOrEmpty(request.Password))
                 _sessionController.ArchivePassword = request.Password;
         }
-        else if (requestIsCurrentArchive && _sessionController.NeedsPassword)
+        else if (requestIsCurrentArchive && _sessionController.NeedsPassword && !policyLimit)
         {
             _sessionController.ArchivePassword = string.Empty;
         }

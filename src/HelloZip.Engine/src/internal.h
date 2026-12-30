@@ -74,6 +74,15 @@ constexpr uint32_t kMaxRenameChars = 1024;    // overwrite-callback rename buffe
 // denial of service while remaining far above normal desktop archives.
 constexpr uint64_t kMaxArchiveItems = 500000;
 constexpr uint64_t kMaxExtractItems = 500000;
+// A3 default extraction policy limits. These are enforced for real extraction
+// only (not test/validation passes) and can be bypassed by the caller through
+// HZ_SetExtractAllowLarge; disk budget, actual-write hard cap, item limits and
+// Worker memory limits remain in force even when this policy is bypassed.
+constexpr uint64_t kMaxSingleFileExtractBytes = 4294967296ull;   // 4 GiB
+constexpr uint64_t kMaxTotalExtractBytes = 10737418240ull;       // 10 GiB
+constexpr uint64_t kExtractRatioThreshold = 100ull;              // 100:1
+constexpr uint64_t kExtractRatioMinOutputBytes = 67108864ull;    // 64 MiB
+constexpr uint64_t kMaxZeroByteExtractEntries = 20000ull;
 // Directory handles are kept in a bounded LRU cache; evicted directories are
 // reopened component-by-component (validating reparse points) on demand, so
 // large legitimate trees are never rejected by an artificial handle ceiling.
@@ -364,6 +373,10 @@ struct HZ_Backend
     using Func_GetHandlerProperty2 = HRESULT (WINAPI*)(UInt32, PROPID, PROPVARIANT*);
     using Func_GetNumberOfMethods = HRESULT (WINAPI*)(UInt32*);
     using Func_GetMethodProperty = HRESULT (WINAPI*)(UInt32, PROPID, PROPVARIANT*);
+    using Func_CreateDecoder = HRESULT (WINAPI*)(UInt32, const GUID*, void**);
+    using Func_CreateEncoder = HRESULT (WINAPI*)(UInt32, const GUID*, void**);
+    using Func_SetCodecs = HRESULT (WINAPI*)(IUnknown*);
+    using Func_SetHostCodecs = HRESULT (WINAPI*)(IUnknown*);
     using Func_IsArc = UInt32 (WINAPI*)(const unsigned char*, size_t);
     using Func_GetIsArc = HRESULT (WINAPI*)(UInt32, Func_IsArc*);
 
@@ -372,6 +385,10 @@ struct HZ_Backend
     Func_GetHandlerProperty2 getHandlerProperty2 = nullptr;
     Func_GetNumberOfMethods getNumberOfMethods = nullptr;
     Func_GetMethodProperty getMethodProperty = nullptr;
+    Func_CreateDecoder createDecoder = nullptr;
+    Func_CreateEncoder createEncoder = nullptr;
+    Func_SetCodecs setCodecs = nullptr;
+    Func_SetHostCodecs setHostCodecs = nullptr;
     Func_GetIsArc getIsArc = nullptr;
 
     uint32_t formatCount = 0;
@@ -386,10 +403,15 @@ struct HZ_BackendIndex
 
 struct HZ_Engine
 {
-    // Both backends are mandatory. 7-Zip ZS supplies the additional codecs,
-    // while the official upstream build owns all LZX-capable formats (CAB/CHM/HXS/LIT/WIM/SWM/ESD/PPKG) and the standard formats.
+    // Single-kernel architecture: the pinned official 7-Zip 26.06+ DLL owns ALL 60
+    // container/archive formats (including 7z+ZSTD/Brotli/LZ4/LZ5/Lizard and ZIP+ZSTD
+    // decoding via SetCodecs). The `zs` slot holds HelloZip.Codecs.dll, a minimal
+    // self-built plugin providing only the 5 open codecs and 6 single-stream handlers
+    // (zero container parsers, zero legacy ZS 7z.dll).
     HZ_Backend zs;
     HZ_Backend official;
+    IUnknown* codecsBridge = nullptr;
+    IUnknown* hostBridge = nullptr;
     std::vector<HZ_BackendIndex> formats;
     std::vector<HZ_BackendIndex> methods;
     std::atomic<uint64_t> zsOpenAttempts{0};
@@ -418,6 +440,9 @@ struct HZ_Archive
     // (PE stub followed by an embedded 7z payload found within the 1 MiB
     // prefix). Such containers must never be rewritten as plain 7z archives.
     bool pePrefixedContainer = false;
+    // Per-session A3 opt-in set by HZ_SetExtractAllowLarge. Never inherited by
+    // another archive handle; Core sets it before every Extract/Test call.
+    bool allowLargeExtraction = false;
 };
 
 // Zeroes a password copy's characters when the guard leaves scope (including
@@ -605,7 +630,8 @@ HRESULT PasswordFromCallback(
 // ZS-only codecs and therefore must obtain the update handler from the ZS backend.
 extern "C" int32_t HZ_OpenArchiveInternal(
     HZ_Engine* engine, const wchar_t* archivePath,
-    HZ_PasswordCallback pwdCb, void* userData, HZ_Archive** outArchive, bool preferZs);
+    HZ_PasswordCallback pwdCb, void* userData, HZ_Archive** outArchive, bool preferZs,
+    const wchar_t* formatName);
 
 bool SplitAbsolutePathComponents(
     const std::wstring& fullPath, std::wstring* outRoot,

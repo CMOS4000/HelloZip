@@ -164,7 +164,7 @@ foreach ($file in $payloadFiles) {
         throw "Installer payload contains a forbidden file type: $relative"
     }
 }
-foreach ($required in @('HelloZip.exe', 'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json', 'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json', "shell\$Version\HelloZip.ShellExtension.dll", 'icons\7z.ico', 'icons\zip.ico', 'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll', 'engine\7z.sfx', 'engine\7zCon.sfx', 'README-INSTALL.txt', 'THIRD_PARTY_NOTICES.md', 'PROVENANCE.md')) {
+foreach ($required in @('HelloZip.exe', 'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json', 'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json', "shell\$Version\HelloZip.ShellExtension.dll", 'icons\7z.ico', 'icons\zip.ico', 'engine\HelloZip.Engine.dll', 'engine\HelloZip.Codecs.dll', 'engine\7z-official.dll', 'engine\7z.sfx', 'engine\7zCon.sfx', 'README-INSTALL.txt', 'THIRD_PARTY_NOTICES.md', 'PROVENANCE.md')) {
     if (-not (Test-Path -LiteralPath (Join-Path $PayloadDir $required) -PathType Leaf)) {
         throw "Installer payload is missing required file: $required"
     }

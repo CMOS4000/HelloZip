@@ -164,6 +164,9 @@ public sealed class Archive : IDisposable
             controlPointer = &nativeControl;
         }
 
+        var policyHr = NativeMethods.HZ_SetExtractAllowLarge(handle, options.AllowLarge ? 1 : 0);
+        _engine.ThrowIfFailed(policyHr, "Could not configure extraction policy");
+
         var hr = NativeMethods.HZ_ExtractArchiveEx(
             handle,
             indices,

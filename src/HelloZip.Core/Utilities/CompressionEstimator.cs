@@ -46,7 +46,6 @@ public static class CompressionEstimator
             "DEFLATE" or "DEFLATE64" => (0.6, 0.4),
             "BZIP2" => (0.9, 0.5),
             "PPMD" => (1.2, 1.1),
-            "FLZMA2" => (1.9, 1.1),
             _ => (2.5, 1.1),
         };
         var compress = Math.Max(

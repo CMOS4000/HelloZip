@@ -4,6 +4,83 @@ namespace {
 
 using namespace hz_extract;
 
+struct ExtractPolicyLimits
+{
+    uint64_t maxSingleFileBytes = kMaxSingleFileExtractBytes;
+    uint64_t maxTotalBytes = kMaxTotalExtractBytes;
+    uint64_t ratioThreshold = kExtractRatioThreshold;
+    uint64_t ratioMinOutputBytes = kExtractRatioMinOutputBytes;
+    uint64_t maxZeroByteEntries = kMaxZeroByteExtractEntries;
+};
+
+uint64_t SaturatingAdd(uint64_t left, uint64_t right) noexcept
+{
+    return right > UINT64_MAX - left ? UINT64_MAX : left + right;
+}
+
+bool RatioExceeds(uint64_t output, uint64_t input, uint64_t threshold) noexcept
+{
+    if (input == 0)
+        return output > 0;
+    if (threshold == 0)
+        return false;
+    if (input > UINT64_MAX / threshold)
+        return false;
+    return output > input * threshold;
+}
+
+// Test-only: read a decimal override that may only lower a policy limit. Invalid,
+// zero or non-lowering values are ignored so tests can never relax production limits.
+bool ReadTestLowerUInt64(const wchar_t* name, uint64_t upperBound, uint64_t* out)
+{
+    if (!TestHooksEnabled())
+        return false;
+    wchar_t value[32]{};
+    const DWORD length = ::GetEnvironmentVariableW(name, value, _countof(value));
+    if (length == 0 || length >= _countof(value))
+        return false;
+    uint64_t parsed = 0;
+    for (DWORD i = 0; i < length; ++i) {
+        if (value[i] < L'0' || value[i] > L'9')
+            return false;
+        const uint64_t digit = static_cast<uint64_t>(value[i] - L'0');
+        if (parsed > (UINT64_MAX - digit) / 10)
+            return false;
+        parsed = parsed * 10 + digit;
+    }
+    if (parsed == 0 || parsed >= upperBound)
+        return false;
+    *out = parsed;
+    return true;
+}
+
+ExtractPolicyLimits ReadExtractPolicyLimits()
+{
+    ExtractPolicyLimits limits;
+    uint64_t value = 0;
+    if (ReadTestLowerUInt64(
+            L"HELLOZIP_ENGINE_TEST_MAX_SINGLE_FILE_BYTES",
+            limits.maxSingleFileBytes, &value))
+        limits.maxSingleFileBytes = value;
+    if (ReadTestLowerUInt64(
+            L"HELLOZIP_ENGINE_TEST_MAX_TOTAL_BYTES",
+            limits.maxTotalBytes, &value))
+        limits.maxTotalBytes = value;
+    if (ReadTestLowerUInt64(
+            L"HELLOZIP_ENGINE_TEST_MAX_ZERO_ENTRIES",
+            limits.maxZeroByteEntries, &value))
+        limits.maxZeroByteEntries = value;
+    if (ReadTestLowerUInt64(
+            L"HELLOZIP_ENGINE_TEST_RATIO_THRESHOLD",
+            limits.ratioThreshold, &value))
+        limits.ratioThreshold = value;
+    if (ReadTestLowerUInt64(
+            L"HELLOZIP_ENGINE_TEST_RATIO_MIN_OUTPUT_BYTES",
+            limits.ratioMinOutputBytes, &value))
+        limits.ratioMinOutputBytes = value;
+    return limits;
+}
+
 class ExtractCallback final : public hz::IArchiveExtractCallback,
                               public hz::ICryptoGetTextPassword,
                               public WriteBudgetSink
@@ -21,6 +98,107 @@ public:
           progressCb_(progressCb), pwdCb_(pwdCb), overwriteCb_(overwriteCb),
           userData_(userData), fileCommittedCb_(fileCommittedCb),
           fileUserData_(fileUserData), skipPathRules_(skipPathRules) {}
+
+    void InitializePolicy(bool allowLarge, const ExtractPolicyLimits& limits)
+    {
+        allowLarge_ = allowLarge;
+        policyLimits_ = limits;
+    }
+
+    bool PolicyActive() const noexcept
+    {
+        return !allowLarge_ && !testOnly_ && !skipPathRules_;
+    }
+
+    void CaptureArchiveInputBytes()
+    {
+        if (!archive_ || !archive_->stream)
+            return;
+        UInt64 size = 0;
+        if (SUCCEEDED(archive_->stream->Seek(0, 2 /* FILE_END */, &size)) && size > 0) {
+            archiveInputBytes_ = size;
+            archiveInputBytesKnown_ = true;
+        }
+        archive_->stream->Seek(0, 0 /* FILE_BEGIN */, nullptr);
+    }
+
+    HRESULT CheckExtractionPolicyPreflight(const std::vector<uint32_t>& selected)
+    {
+        if (!PolicyActive())
+            return S_OK;
+        uint64_t zeroCount = 0;
+        uint64_t declaredTotal = 0;
+        auto checkIndex = [&](uint32_t index) -> HRESULT {
+            bool isDir = false;
+            hz::PropGuard dirProp;
+            if (SUCCEEDED(archive_->iface->GetProperty(index, kPidIsDir, &dirProp.value)) &&
+                dirProp.value.vt == VT_BOOL &&
+                dirProp.value.boolVal != VARIANT_FALSE) {
+                isDir = true;
+            }
+            uint64_t size = 0;
+            hz::PropGuard sizeProp;
+            const bool sizeKnown =
+                SUCCEEDED(archive_->iface->GetProperty(index, kPidSize, &sizeProp.value)) &&
+                PropVariantToUInt64(sizeProp.value, &size) && size > 0;
+            if (isDir || !sizeKnown) {
+                zeroCount = SaturatingAdd(zeroCount, 1);
+                if (zeroCount > policyLimits_.maxZeroByteEntries) {
+                    return PolicyFailPreflight(
+                        L"Extraction refused by safety policy: more than " +
+                        std::to_wstring(policyLimits_.maxZeroByteEntries) +
+                        L" zero-byte/unknown-size entries");
+                }
+                return S_OK;
+            }
+            if (size > policyLimits_.maxSingleFileBytes) {
+                return PolicyFailPreflight(
+                    L"Extraction refused by safety policy: declared single file size " +
+                    std::to_wstring(size) + L" exceeds the " +
+                    std::to_wstring(policyLimits_.maxSingleFileBytes) + L"-byte limit");
+            }
+            declaredTotal = SaturatingAdd(declaredTotal, size);
+            if (declaredTotal > policyLimits_.maxTotalBytes) {
+                return PolicyFailPreflight(
+                    L"Extraction refused by safety policy: declared total output " +
+                    std::to_wstring(declaredTotal) + L" exceeds the " +
+                    std::to_wstring(policyLimits_.maxTotalBytes) + L"-byte limit");
+            }
+            uint64_t packed = 0;
+            hz::PropGuard packedProp;
+            const bool packedKnown =
+                SUCCEEDED(archive_->iface->GetProperty(index, kPidPackSize, &packedProp.value)) &&
+                PropVariantToUInt64(packedProp.value, &packed) && packed > 0;
+            if (packedKnown && size >= policyLimits_.ratioMinOutputBytes &&
+                RatioExceeds(size, packed, policyLimits_.ratioThreshold)) {
+                return PolicyFailPreflight(
+                    L"Extraction refused by safety policy: declared compression ratio exceeds " +
+                    std::to_wstring(policyLimits_.ratioThreshold) + L":1");
+            }
+            if (archiveInputBytesKnown_ && declaredTotal >= policyLimits_.ratioMinOutputBytes &&
+                RatioExceeds(declaredTotal, archiveInputBytes_, policyLimits_.ratioThreshold)) {
+                return PolicyFailPreflight(
+                    L"Extraction refused by safety policy: cumulative compression ratio exceeds " +
+                    std::to_wstring(policyLimits_.ratioThreshold) + L":1");
+            }
+            return S_OK;
+        };
+
+        if (selected.empty()) {
+            for (uint32_t index = 0; index < archive_->itemCount; ++index) {
+                const HRESULT hr = checkIndex(index);
+                if (FAILED(hr))
+                    return hr;
+            }
+        } else {
+            for (uint32_t index : selected) {
+                const HRESULT hr = checkIndex(index);
+                if (FAILED(hr))
+                    return hr;
+            }
+        }
+        return S_OK;
+    }
 
     ~ExtractCallback()
     {
@@ -494,6 +672,20 @@ public:
         hz::PropGuard sizeProp;
         if (SUCCEEDED(archive_->iface->GetProperty(index, kPidSize, &sizeProp.value)))
             PropVariantToUInt64(sizeProp.value, &newSize);
+        hz::PropGuard packedProp;
+        uint64_t packedSize = 0;
+        if (SUCCEEDED(archive_->iface->GetProperty(index, kPidPackSize, &packedProp.value)) &&
+            PropVariantToUInt64(packedProp.value, &packedSize) && packedSize > 0) {
+            currentPackedSize_ = packedSize;
+            currentPackedSizeKnown_ = true;
+        }
+        if (extract && PolicyActive() && newSize > policyLimits_.maxSingleFileBytes) {
+            return FailItem(
+                HZ_E_EXTRACT_POLICY_LIMIT,
+                L"Extraction refused by safety policy: file size %llu exceeds the %llu-byte single-file limit",
+                static_cast<unsigned long long>(newSize),
+                static_cast<unsigned long long>(policyLimits_.maxSingleFileBytes));
+        }
 
         if (extract && !isDir && newSize > 0) {
             // Each item is written to a temp file before it replaces anything, so its full new
@@ -2045,7 +2237,33 @@ private:
     // (fail-closed, before touching the disk) once the budget is exhausted.
     HRESULT AllowWriteBytes(uint64_t bytes) override
     {
-        if (!currentBudgetCharged_ || bytes == 0)
+        if (bytes == 0)
+            return S_OK;
+        if (PolicyActive()) {
+            const uint64_t itemProjected = SaturatingAdd(currentActualWrittenBytes_, bytes);
+            const uint64_t totalProjected = SaturatingAdd(totalActualWrittenBytes_, bytes);
+            std::wstring violation;
+            if (itemProjected > policyLimits_.maxSingleFileBytes) {
+                violation = L"Extraction refused by safety policy: actual single file output exceeds the " +
+                    std::to_wstring(policyLimits_.maxSingleFileBytes) + L"-byte limit";
+            } else if (totalProjected > policyLimits_.maxTotalBytes) {
+                violation = L"Extraction refused by safety policy: actual total output exceeds the " +
+                    std::to_wstring(policyLimits_.maxTotalBytes) + L"-byte limit";
+            } else if (currentPackedSizeKnown_ && currentPackedSize_ > 0 &&
+                       itemProjected >= policyLimits_.ratioMinOutputBytes &&
+                       RatioExceeds(itemProjected, currentPackedSize_, policyLimits_.ratioThreshold)) {
+                violation = L"Extraction refused by safety policy: actual compression ratio exceeds " +
+                    std::to_wstring(policyLimits_.ratioThreshold) + L":1";
+            } else if (archiveInputBytesKnown_ &&
+                       totalProjected >= policyLimits_.ratioMinOutputBytes &&
+                       RatioExceeds(totalProjected, archiveInputBytes_, policyLimits_.ratioThreshold)) {
+                violation = L"Extraction refused by safety policy: actual cumulative compression ratio exceeds " +
+                    std::to_wstring(policyLimits_.ratioThreshold) + L":1";
+            }
+            if (!violation.empty())
+                return PolicyFailLive(violation);
+        }
+        if (!currentBudgetCharged_)
             return S_OK;
         if (bytes <= UINT64_MAX - currentActualWrittenBytes_) {
             const uint64_t newActual = currentActualWrittenBytes_ + bytes;
@@ -2074,11 +2292,12 @@ private:
     // actually written bytes and deducts any amount beyond the declared reservation.
     void CommitWrittenBytes(uint64_t bytes) override
     {
-        if (!currentBudgetCharged_ || bytes == 0)
+        if (bytes == 0)
             return;
-        currentActualWrittenBytes_ = bytes > UINT64_MAX - currentActualWrittenBytes_
-            ? UINT64_MAX
-            : currentActualWrittenBytes_ + bytes;
+        currentActualWrittenBytes_ = SaturatingAdd(currentActualWrittenBytes_, bytes);
+        totalActualWrittenBytes_ = SaturatingAdd(totalActualWrittenBytes_, bytes);
+        if (!currentBudgetCharged_)
+            return;
         if (currentActualWrittenBytes_ > currentBudgetChargedBytes_) {
             const uint64_t extra = currentActualWrittenBytes_ - currentBudgetChargedBytes_;
             projectedAvailableBytes_ = extra >= projectedAvailableBytes_
@@ -2167,6 +2386,26 @@ private:
         currentHasPendingTemp_ = false;
     }
 
+    HRESULT PolicyFailPreflight(const std::wstring& detail)
+    {
+        RecordFailure(HZ_E_EXTRACT_POLICY_LIMIT, detail, std::wstring());
+        return FailEngine(archive_->engine, HZ_E_EXTRACT_POLICY_LIMIT, L"%s", detail.c_str());
+    }
+
+    HRESULT PolicyFailLive(const std::wstring& detail)
+    {
+        if (!policyFailureRecorded_) {
+            policyFailureRecorded_ = true;
+            std::wstring display;
+            {
+                std::lock_guard<std::mutex> lock(progressMutex_);
+                display = currentDisplayPath_;
+            }
+            RecordFailure(HZ_E_EXTRACT_POLICY_LIMIT, detail, display);
+        }
+        return HZ_E_EXTRACT_POLICY_LIMIT;
+    }
+
     // Records the detailed reason as the first callback error (so it survives
     // the generic "extract failed" wrapper in HZ_ExtractArchiveEx) and also sets
     // it as the engine's last error.
@@ -2215,6 +2454,8 @@ private:
             currentBudgetChargedBytes_ = 0;
             currentBudgetCreditedBytes_ = 0;
             currentActualWrittenBytes_ = 0;
+            currentPackedSize_ = 0;
+            currentPackedSizeKnown_ = false;
             currentBudgetFailureRecorded_ = false;
         }
         // A replaced-target pin is normally released explicitly at commit; this is the
@@ -2274,7 +2515,15 @@ private:
     uint64_t currentBudgetChargedBytes_ = 0;
     uint64_t currentBudgetCreditedBytes_ = 0;
     uint64_t currentActualWrittenBytes_ = 0;
+    uint64_t totalActualWrittenBytes_ = 0;
+    uint64_t currentPackedSize_ = 0;
+    bool currentPackedSizeKnown_ = false;
     bool currentBudgetFailureRecorded_ = false;
+    ExtractPolicyLimits policyLimits_;
+    bool allowLarge_ = false;
+    bool archiveInputBytesKnown_ = false;
+    uint64_t archiveInputBytes_ = 0;
+    bool policyFailureRecorded_ = false;
     uint64_t startedTick_ = 0;
     uint64_t lastTick_ = 0;
     mutable std::mutex progressMutex_;
@@ -2382,7 +2631,12 @@ HZ_EXPORT_TRY
     if (!callback)
         return E_OUTOFMEMORY;
     hz::ComPtr<hz::IArchiveExtractCallback> holder(callback);
+    callback->InitializePolicy(archive->allowLargeExtraction, ReadExtractPolicyLimits());
     if (!testOnly) {
+        callback->CaptureArchiveInputBytes();
+        const HRESULT policyHr = callback->CheckExtractionPolicyPreflight(selected);
+        if (FAILED(policyHr))
+            return policyHr;
         // Create/open the destination chain component by component, each relative
         // to the previously validated directory handle. This also rejects a
         // destination root that is itself a junction/symlink.
@@ -2455,6 +2709,16 @@ HZ_EXPORT_TRY
             testOnly ? L"Testing archive" : L"Extracting archive",
             FormatHResult(extractHr).c_str());
     }
+    return S_OK;
+}
+HZ_EXPORT_CATCH_INT32
+
+int32_t HZ_SetExtractAllowLarge(HZ_Archive* archive, int32_t allowLarge)
+HZ_EXPORT_TRY
+{
+    if (!archive || !archive->iface)
+        return E_INVALIDARG;
+    archive->allowLargeExtraction = allowLarge != 0;
     return S_OK;
 }
 HZ_EXPORT_CATCH_INT32

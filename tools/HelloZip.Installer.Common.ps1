@@ -171,7 +171,7 @@ function Test-HelloZipRuntimePayloadPath {
 
     $exact = @(
         'HelloZip.exe', 'HelloZip.dll', 'HelloZip.deps.json', 'HelloZip.runtimeconfig.json',
-        'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll',
+        'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\HelloZip.Codecs.dll', 'engine\7z-official.dll',
         'engine\7z.sfx', 'engine\7zCon.sfx',
         'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json',
         'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json'
@@ -201,7 +201,7 @@ $script:HelloZipSignablePayloadRelativePaths = @(
     'HelloZip.exe', 'HelloZip.dll', 'HelloZip.Core.dll',
     'hz.exe', 'hz.dll',
     'HelloZip.Worker.exe', 'HelloZip.Worker.dll',
-    'engine\HelloZip.Engine.dll'
+    'engine\HelloZip.Engine.dll', 'engine\HelloZip.Codecs.dll'
 )
 
 function Resolve-HelloZipSignTool {

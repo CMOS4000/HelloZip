@@ -5,11 +5,11 @@
 [简体中文](README.md) | [English](README.en.md) | [下载最新版](https://github.com/CMOS4000/HelloZip/releases/latest) | [更新日志](CHANGELOG.md) | [第三方许可](THIRD_PARTY_NOTICES.md)
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4)
-![Formats](https://img.shields.io/badge/formats-65%20%2F%2036%20codecs-2E8B57)
+![Formats](https://img.shields.io/badge/formats-65%20%2F%2030%20codecs-2E8B57)
 ![Theme](https://img.shields.io/badge/theme-Light%20%2F%20Dark%20%2F%20High%20Contrast-444)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-HelloZip 支持打开与解压常见的 ZIP、7Z、RAR、TAR、GZ、ZST 等 **65 种格式 / 36 种算法**，提供干净的 Windows 11 风格界面（浅色 / 深色 / 系统高对比度）、中英文双语与命令行工具 `hz.exe`，没有广告和多余捆绑。
+HelloZip 支持打开与解压常见的 ZIP、7Z、RAR、TAR、GZ、ZST 等 **65 种格式 / 30 种编解码器**，提供干净的 Windows 11 风格界面（浅色 / 深色 / 系统高对比度）、中英文双语与命令行工具 `hz.exe`，没有广告和多余捆绑。
 
 <p align="center">
   <img src="docs/screenshots/main-window.png" width="49%" alt="HelloZip 浅色主界面">
@@ -42,7 +42,7 @@ HelloZip 支持打开与解压常见的 ZIP、7Z、RAR、TAR、GZ、ZST 等 **65
 - **常用功能一应俱全**：新建/解压/测试/删除与重命名包内文件、分卷压缩与合并、自解压包（SFX）、压缩后自动校验、解压后自动打开目录、排除 `Thumbs.db` 等垃圾文件、复合 `.tar.gz/.tar.zst` 一步解压。
 - **好看也顺手**：浅色 / 深色 / 跟随系统 / 高对比度主题实时切换；可选扩展列（压缩后大小、压缩率、CRC32、加密、属性）；支持 6–32pt 字号调整与 29 种彩色格式图标；按 `Esc` 退出、单根文件夹直达、最近打开记录（默认关闭）。
 - **加密与隐私**：7z 支持 AES-256 与加密文件名，内置 Windows DPAPI 加密密码本；便携版不读写系统注册表；压缩后删源默认送回收站。
-- **默认安全隔离**：底层通过官方 **7-Zip 26.06**（标准格式与全部 LZX 格式）与 **7-Zip ZS 26.05**（Zstd/Brotli/LZ4/LZ5/Lizard）双引擎，运行在独立隔离进程 `HelloZip.Worker.exe` 中，解析异常归档不会拖垮主界面。
+- **默认安全隔离**：唯一官方 **7-Zip 26.06** 容器内核（固定哈希）加自研轻插件 `HelloZip.Codecs.dll`（Zstd/Brotli/LZ4/LZ5/Lizard），运行在独立隔离进程 `HelloZip.Worker.exe` 中，解析异常归档不会拖垮主界面。
 
 ---
 
@@ -82,8 +82,8 @@ hz a out.7z file.txt dir\ -m ZSTD -l 3  # 压缩（.tar.zst/.tar.gz 自动打包
 hz a out.7z extra.txt --append          # 追加
 hz d out.7z 3 5  |  hz rn out.7z 1 a.md # 按索引删除 / 重命名
 hz combine part.001 -o restored.bin     # 合并分卷
-hz h file.bin --algo sha256             # 哈希（CRC32/64、SHA-1/256、BLAKE3、xxHash64）
-hz formats --json                       # 查询格式与双引擎路由
+hz h file.bin --algo sha256             # 哈希（CRC32/64、MD5、SHA-1/256/512、BLAKE3、xxHash64）
+hz formats --json                       # 查询格式与单内核/插件能力
 ```
 
 退出码：`0` 成功 / `1` 操作失败 / `2` 参数错误 / `3` 密码错误或取消；支持 `--lang zh|en`、`--quiet`、`--progress`、`--password-stdin` 与 `HZ_PASSWORD`。完整参考见 [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md)。
@@ -92,10 +92,10 @@ hz formats --json                       # 查询格式与双引擎路由
 
 | 维度 | 实现 |
 |---|---|
-| 双引擎路由 | 官方 7-Zip 26.06 独占处理全部 LZX 格式；ZS 26.05 提供扩展编解码器；加载器固定校验两份 DLL 及 SFX 存根的 SHA-256 |
+| 单内核 + 插件 | 官方 7-Zip 26.06 是唯一容器内核；自研 `HelloZip.Codecs.dll` 提供 Zstd/Brotli/LZ4/LZ5/Lizard；加载器固定校验官方内核哈希并验证插件桥接 |
 | 进程隔离 | GUI 与 CLI 均通过命名管道 + Job Object（内存上限）调用 `HelloZip.Worker.exe`，Worker 强杀可恢复 |
 | 路径与并发 | 句柄相对原生 I/O、路径穿越/ADS/保留名/8.3 别名拒绝、重解析点 fail-closed（含排除暂存）、原子发布与跨进程更新锁 |
-| 自动化质量 | `tools\Verify-HelloZip.ps1 -Clean`（0 警告 0 错误，**424 passed / 0 failed**：Engine 176 / Core 69 / App 134 / CLI 36 / ShellExtension 9 + 可见 WPF 自检 + `%TEMP%` 零新增残留） |
+| 自动化质量 | `tools\Verify-HelloZip.ps1 -Clean -SkipWpfSmoke`（无头）：0 警告 0 错误，**434 passed / 0 failed**（Engine 181 / Core 70 / App 136 / CLI 38 / ShellExtension 9），`%TEMP%` 零新增残留；可见 WPF 自检需前台另行运行 |
 
 详情见 [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md)、[docs/PERFORMANCE.md](docs/PERFORMANCE.md)、[docs/ROADMAP.md](docs/ROADMAP.md) 与 [docs/RELEASE_RECORD_0.2.3.md](docs/RELEASE_RECORD_0.2.3.md)。
 

@@ -16,6 +16,8 @@ public enum HashKind
     Sha256,
     XxHash64,
     Blake3,
+    Md5,
+    Sha512,
 }
 
 public sealed record HashResult(string Algorithm, string Hex);
@@ -184,12 +186,16 @@ public static class FileHasher
         private readonly bool _crc64;
         private readonly bool _sha1;
         private readonly bool _sha256;
+        private readonly bool _md5;
+        private readonly bool _sha512;
         private readonly bool _xxHash64;
         private readonly bool _blake3;
         private uint _crc32Value = 0xFFFFFFFFu;
         private ulong _crc64Value = ulong.MaxValue;
         private readonly IncrementalHash? _sha1Hash;
         private readonly IncrementalHash? _sha256Hash;
+        private readonly IncrementalHash? _md5Hash;
+        private readonly IncrementalHash? _sha512Hash;
         private readonly XxHash64Streaming? _xxHash;
         private readonly Blake3Hasher? _blake3Hasher;
 
@@ -213,6 +219,14 @@ public static class FileHasher
                         _sha256 = true;
                         _sha256Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                         break;
+                    case HashKind.Md5:
+                        _md5 = true;
+                        _md5Hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+                        break;
+                    case HashKind.Sha512:
+                        _sha512 = true;
+                        _sha512Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA512);
+                        break;
                     case HashKind.XxHash64:
                         _xxHash64 = true;
                         _xxHash = new XxHash64Streaming();
@@ -233,6 +247,10 @@ public static class FileHasher
                 _sha1Hash!.AppendData(data);
             if (_sha256)
                 _sha256Hash!.AppendData(data);
+            if (_md5)
+                _md5Hash!.AppendData(data);
+            if (_sha512)
+                _sha512Hash!.AppendData(data);
             if (_crc32)
                 _crc32Value = UpdateCrc32(_crc32Value, data);
             if (_crc64)
@@ -249,6 +267,8 @@ public static class FileHasher
             HashKind.Crc64 => (_crc64Value ^ ulong.MaxValue).ToString("x16", CultureInfo.InvariantCulture),
             HashKind.Sha1 => Convert.ToHexString(_sha1Hash!.GetHashAndReset()).ToLowerInvariant(),
             HashKind.Sha256 => Convert.ToHexString(_sha256Hash!.GetHashAndReset()).ToLowerInvariant(),
+            HashKind.Md5 => Convert.ToHexString(_md5Hash!.GetHashAndReset()).ToLowerInvariant(),
+            HashKind.Sha512 => Convert.ToHexString(_sha512Hash!.GetHashAndReset()).ToLowerInvariant(),
             HashKind.XxHash64 => _xxHash!.Finish().ToString("x16", CultureInfo.InvariantCulture),
             HashKind.Blake3 => Convert.ToHexString(_blake3Hasher!.Finalize(32)).ToLowerInvariant(),
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
@@ -258,6 +278,8 @@ public static class FileHasher
         {
             _sha1Hash?.Dispose();
             _sha256Hash?.Dispose();
+            _md5Hash?.Dispose();
+            _sha512Hash?.Dispose();
         }
     }
 

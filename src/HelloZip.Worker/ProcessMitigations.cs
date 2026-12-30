@@ -11,7 +11,9 @@ internal static class ProcessMitigations
 {
     private const int ProcessDepPolicy = 0;
     private const int ProcessAslrPolicy = 1;
+    private const int ProcessStrictHandleCheckPolicy = 3;
     private const int ProcessControlFlowGuardPolicy = 7;
+    private const int ProcessImageLoadPolicy = 10;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct DepPolicy
@@ -28,6 +30,18 @@ internal static class ProcessMitigations
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ControlFlowGuardPolicy
+    {
+        public uint Flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StrictHandleCheckPolicy
+    {
+        public uint Flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ImageLoadPolicy
     {
         public uint Flags;
     }
@@ -56,6 +70,20 @@ internal static class ProcessMitigations
             _ = SetProcessMitigationPolicy(ProcessControlFlowGuardPolicy, ref cfg, (UIntPtr)Marshal.SizeOf<ControlFlowGuardPolicy>());
         }
         catch { }
+        try
+        {
+            // Raise on invalid handle references and keep the setting permanently enabled.
+            var strict = new StrictHandleCheckPolicy { Flags = 0b11u };
+            _ = SetProcessMitigationPolicy(ProcessStrictHandleCheckPolicy, ref strict, (UIntPtr)Marshal.SizeOf<StrictHandleCheckPolicy>());
+        }
+        catch { }
+        try
+        {
+            // Do not load images from remote shares or from low-integrity labels.
+            var imageLoad = new ImageLoadPolicy { Flags = 0b11u };
+            _ = SetProcessMitigationPolicy(ProcessImageLoadPolicy, ref imageLoad, (UIntPtr)Marshal.SizeOf<ImageLoadPolicy>());
+        }
+        catch { }
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -69,4 +97,12 @@ internal static class ProcessMitigations
     [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "SetProcessMitigationPolicy")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetProcessMitigationPolicy(int mitigationPolicy, ref ControlFlowGuardPolicy policy, UIntPtr length);
+
+    [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "SetProcessMitigationPolicy")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetProcessMitigationPolicy(int mitigationPolicy, ref StrictHandleCheckPolicy policy, UIntPtr length);
+
+    [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "SetProcessMitigationPolicy")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetProcessMitigationPolicy(int mitigationPolicy, ref ImageLoadPolicy policy, UIntPtr length);
 }
