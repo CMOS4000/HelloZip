@@ -1005,7 +1005,8 @@ public partial class MainWindow
 
     private static string DescribeCompressError(int hresult, string message)
         => hresult == ErrorSemantics.HResultCantAccessFile &&
-           message.Contains("reparse point", StringComparison.OrdinalIgnoreCase)
+           (message.Contains("reparse point", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("重解析点", StringComparison.Ordinal))
             ? LocalizationService.T(
                 "Cmd.CompressFailedReparse",
                 "压缩已取消：源文件或文件夹中包含符号链接、联接点或云占位文件（重解析点）。这些内容无法安全写入压缩包，为避免丢失数据，所有源文件均已保留。")

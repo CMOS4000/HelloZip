@@ -74,6 +74,9 @@ internal static class PortableStorageResolver
                     {
                         Directory.CreateDirectory(fallbackDirectory);
                         File.Copy(portableProfile, profile, overwrite: false);
+                        var attrs = File.GetAttributes(profile);
+                        if ((attrs & FileAttributes.ReadOnly) != 0)
+                            File.SetAttributes(profile, attrs & ~FileAttributes.ReadOnly);
                     }
                     catch { /* Best effort; fall back to clean defaults if unreadable. */ }
                 }

@@ -98,8 +98,7 @@ public static class CompressionExclusionRules
         {
             if (isCancelled?.Invoke() == true)
                 throw new OperationCanceledException();
-            if (IsReparsePointStrict(input))
-                continue;
+            EnsureNotReparsePoint(input);
             if (File.Exists(input))
             {
                 if (ShouldExclude(Path.GetFileName(input), excludeThumbsDb, customPatterns))
@@ -136,8 +135,7 @@ public static class CompressionExclusionRules
         {
             if (isCancelled?.Invoke() == true)
                 throw new OperationCanceledException();
-            if (IsReparsePointStrict(input))
-                continue;
+            EnsureNotReparsePoint(input);
             if (File.Exists(input))
             {
                 var leaf = Path.GetFileName(input);
@@ -182,14 +180,12 @@ public static class CompressionExclusionRules
         ref int includedCount,
         ref int includedDirCount)
     {
-        if (IsReparsePointStrict(directory))
-            return;
+        EnsureNotReparsePoint(directory);
         foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
         {
             if (isCancelled?.Invoke() == true)
                 throw new OperationCanceledException();
-            if (IsReparsePointStrict(entry))
-                continue;
+            EnsureNotReparsePoint(entry);
             if (Directory.Exists(entry))
             {
                 includedDirCount++;
@@ -213,14 +209,12 @@ public static class CompressionExclusionRules
         IReadOnlyList<string> customPatterns,
         Func<bool>? isCancelled)
     {
-        if (IsReparsePointStrict(sourceDir))
-            return;
+        EnsureNotReparsePoint(sourceDir);
         foreach (var entry in Directory.EnumerateFileSystemEntries(sourceDir))
         {
             if (isCancelled?.Invoke() == true)
                 throw new OperationCanceledException();
-            if (IsReparsePointStrict(entry))
-                continue;
+            EnsureNotReparsePoint(entry);
             var name = Path.GetFileName(entry);
             var target = Path.Combine(destDir, name);
             if (Directory.Exists(entry))
@@ -235,10 +229,20 @@ public static class CompressionExclusionRules
         }
     }
 
-    private static bool IsReparsePointStrict(string path)
+    private static void EnsureNotReparsePoint(string path)
     {
-        // Fail closed when attributes cannot be queried instead of pretending the entry is regular.
-        return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        // Fail closed when attributes cannot be queried or when a reparse point is encountered
+        // so exclusion staging matches engine_compress.cpp instead of silently skipping links.
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new IOException(
+                CoreText.L(
+                    $"源路径包含重解析点（符号链接或联接），已拒绝操作：\"{path}\"。",
+                    $"Source path contains a reparse point (symbolic link or junction) and was rejected: \"{path}\"."))
+            {
+                HResult = ErrorSemantics.HResultCantAccessFile,
+            };
+        }
     }
 
     private static void LinkOrCopyFile(string source, string destination)

@@ -1714,6 +1714,10 @@ internal static partial class Program
         Expect(0, "extract zstd 7z", "x", archive, "-o", outDir);
         Check(File.Exists(Path.Combine(outDir, "options-input.txt")), "zstd 7z output file exists");
 
+        var copyArchive = PathOf("options-copy.7z");
+        Expect(0, "create 7z Copy with default non-solid", "a", copyArchive, input, "-f", "7z", "-m", "Copy");
+        Expect(0, "test 7z Copy", "t", copyArchive);
+
         var volInput = PathOf("volume-input.bin");
         var volumeBytes = new byte[40_000];
         new Random(42).NextBytes(volumeBytes);

@@ -261,6 +261,16 @@ HRESULT ParseOptions(
                     OptionSpec rawSpec;
                     rawSpec.name = LowerAscii(rawTok.substr(0, eq));
                     const std::wstring rawVal = rawTok.substr(eq + 1);
+                    if (formatLower == L"7z" && (rawSpec.name == L"solid" || rawSpec.name == L"s")) {
+                        if (!ParseSolidSpec(rawVal, &rawSpec)) {
+                            return FailEngine(
+                                engine, E_INVALIDARG,
+                                L"Invalid solid setting '%s' (expected 0/1/on/off or [e][Nf][N{b|k|m|g|t}])",
+                                rawVal.c_str());
+                        }
+                        out->push_back(std::move(rawSpec));
+                        continue;
+                    }
                     bool bVal = false;
                     uint32_t uVal = 0;
                     if (ParseBool(rawVal, &bVal) && (LowerAscii(rawVal) == L"on" || LowerAscii(rawVal) == L"off" || LowerAscii(rawVal) == L"true" || LowerAscii(rawVal) == L"false")) {

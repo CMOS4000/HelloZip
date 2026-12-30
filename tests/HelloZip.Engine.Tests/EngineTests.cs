@@ -8388,6 +8388,10 @@ internal static class EngineTests
             ("solid-off.7z", "level=5;method=LZMA2;solid=off"),
             ("solid-on.7z", "level=5;method=LZMA2;solid=on"),
             ("solid-copy.7z", "level=0;method=Copy;solid=0"),
+            ("solid-raw-s0.7z", "level=5;method=LZMA2;raw=s=0"),
+            ("solid-raw-s1.7z", "level=5;method=LZMA2;raw=s=1"),
+            ("solid-raw-solid-off.7z", "level=5;method=LZMA2;raw=solid=off"),
+            ("solid-raw-e100f64m.7z", "level=5;method=LZMA2;raw=s=e100f64m"),
         };
         foreach (var (name, opts) in cases)
         {
@@ -8400,7 +8404,13 @@ internal static class EngineTests
             using var opened = ctx.Engine.OpenArchive(archive);
             opened.Test();
         }
-        foreach (var bad in new[] { "level=5;method=LZMA2;solid=4x", "level=5;method=LZMA2;solid=0m" })
+        foreach (var bad in new[]
+                 {
+                     "level=5;method=LZMA2;solid=4x",
+                     "level=5;method=LZMA2;solid=0m",
+                     "level=5;method=LZMA2;raw=s=4x",
+                     "level=5;method=LZMA2;raw=solid=0m",
+                 })
         {
             var badPath = ctx.PathOf("solid-bad.7z");
             var threw = false;

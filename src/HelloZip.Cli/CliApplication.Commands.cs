@@ -374,7 +374,8 @@ internal static partial class CliApplication
                 "--he requires a password via -p, --password-stdin, or HZ_PASSWORD."));
 
         var options = ArchiveOptionBuilder.Build(
-            format, levelText, method, dictionary, threads, solid: format == "7z",
+            format, levelText, method, dictionary, threads,
+            solid: ArchiveOptionBuilder.GetDefaultSolid(format, method),
             wordSize: null, encryptionMethod: null, volume: volume, customParameters: null);
         if (append)
             options = AppendOption(options, "append=1");

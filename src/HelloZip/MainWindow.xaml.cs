@@ -594,11 +594,13 @@ public partial class MainWindow : Window, IDisposable
             startDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (waitMilliseconds > 0)
         {
+            CancellationTokenSource? cts = null;
             try
             {
+                var totalSw = System.Diagnostics.Stopwatch.StartNew();
                 var options = CaptureFileSystemListOptions();
                 var showRealIcons = _showRealIcons;
-                using var cts = new CancellationTokenSource(waitMilliseconds);
+                cts = new CancellationTokenSource(waitMilliseconds);
                 var token = cts.Token;
                 var fastTask = Task.Run(() =>
                 {
@@ -608,30 +610,83 @@ public partial class MainWindow : Window, IDisposable
                     var built = BuildFileSystemItems(res.Entries, showRealIcons, token);
                     return (res, (List<FileItemViewModel>?)built);
                 }, token);
-                if (fastTask.Wait(waitMilliseconds) && fastTask.IsCompletedSuccessfully)
+                var completed = false;
+                try
                 {
-                    var (res, builtItems) = fastTask.Result;
-                    if (res.Status == FileSystemListStatus.Success && builtItems is not null)
+                    completed = fastTask.Wait(waitMilliseconds);
+                }
+                catch (AggregateException)
+                {
+                    completed = true;
+                }
+                if (completed)
+                {
+                    cts.Dispose();
+                    cts = null;
+                    if (fastTask.IsCompletedSuccessfully)
                     {
-                        ApplyFileSystemResult(res, builtItems, suppressHistoryRecord: false);
-                        // Pre-resolve icons for the first visible viewport so frame 1 paints
-                        // rows, text and icons together under the native DWM open animation.
-                        var warmCount = Math.Min(_viewItems.Count, 24);
-                        for (var i = 0; i < warmCount; i++)
-                            _ = _viewItems[i].IconImage;
-                        UpdateLayout();
-                        SettleStartupAndDrainExternalArgs();
-                        return;
+                        var (res, builtItems) = fastTask.Result;
+                        if (res.Status == FileSystemListStatus.Success && builtItems is not null)
+                        {
+                            ApplyFileSystemResult(res, builtItems, suppressHistoryRecord: false);
+                            // Pre-resolve icons for the first visible viewport so frame 1 paints
+                            // rows, text and icons together under the native DWM open animation,
+                            // while staying within a bounded startup budget.
+                            var iconBudgetMs = Math.Max(30L, waitMilliseconds - totalSw.ElapsedMilliseconds);
+                            var iconSw = System.Diagnostics.Stopwatch.StartNew();
+                            var warmCount = Math.Min(_viewItems.Count, 24);
+                            for (var i = 0; i < warmCount && iconSw.ElapsedMilliseconds < iconBudgetMs; i++)
+                                _ = _viewItems[i].IconImage;
+                            UpdateLayout();
+                            SettleStartupAndDrainExternalArgs();
+                            return;
+                        }
+                        if (res.Status is FileSystemListStatus.InvalidPath or FileSystemListStatus.NotFound or FileSystemListStatus.Failed)
+                        {
+                            var errorMsg = res.Status switch
+                            {
+                                FileSystemListStatus.InvalidPath => LocalizationService.T("Msg.InvalidFolderPath", "文件夹路径无效。"),
+                                FileSystemListStatus.NotFound => LocalizationService.F("Msg.FolderNotFound", "文件夹不存在：{0}", res.FullPath),
+                                _ => LocalizationService.F("Msg.ReadFolderFailed", "无法读取文件夹：{0}", res.ErrorMessage ?? string.Empty),
+                            };
+                            var errorTitle = LocalizationService.T("Msg.OpenPathTitle", "打开路径");
+                            RestoreAddressText();
+                            UpdateLayout();
+                            _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+                            {
+                                if (!_windowClosed)
+                                    ShowErrorNotice(errorMsg, errorTitle);
+                            }));
+                            SettleStartupAndDrainExternalArgs();
+                            return;
+                        }
                     }
                 }
                 else
                 {
-                    try { cts.Cancel(); } catch { }
+                    // Cancel without disposing while fastTask may still observe the token,
+                    // then observe any terminal exception and dispose cts after completion.
+                    var pendingCts = cts;
+                    cts = null;
+                    try { pendingCts.Cancel(); } catch (ObjectDisposedException) { }
+                    _ = fastTask.ContinueWith(
+                        t =>
+                        {
+                            _ = t.Exception;
+                            pendingCts.Dispose();
+                        },
+                        CancellationToken.None,
+                        TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
                 }
             }
             catch
             {
-                // Fall back to the standard async load path if the fast path times out or fails.
+                // Fall back to the standard async load path if the fast path fails unexpectedly.
+            }
+            finally
+            {
+                cts?.Dispose();
             }
         }
         _ = LoadFileSystemAsync(startDir);

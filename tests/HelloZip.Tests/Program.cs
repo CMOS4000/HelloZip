@@ -12287,8 +12287,19 @@ internal static class Program
             // F-01 / F-08 / SE-01..04: SettingsExchange strict validation.
             Check(!SettingsExchange.ImportFromJson("""{"schemaVersion":1,"workFolderPath":"\\\\evil.invalid\\share"}""", new HelloZipSettings()).Succeeded,
                 "SettingsExchange rejects UNC workFolderPath");
+            Check(!SettingsExchange.ImportFromJson("""{"schemaVersion":1,"workFolderPath":"\\/evil.invalid\\share"}""", new HelloZipSettings()).Succeeded,
+                "SettingsExchange rejects mixed-slash \\/ workFolderPath");
+            Check(!SettingsExchange.ImportFromJson("""{"schemaVersion":1,"defaultCompressFolderPath":"/\\evil.invalid/out"}""", new HelloZipSettings()).Succeeded,
+                "SettingsExchange rejects mixed-slash /\\ defaultCompressFolderPath");
             Check(!SettingsExchange.ImportFromJson("""{"schemaVersion":1,"defaultCompressFolderPath":"\\\\evil.invalid\\out"}""", new HelloZipSettings()).Succeeded,
                 "SettingsExchange rejects UNC defaultCompressFolderPath");
+            var missingSettingsFile = Path.Combine(tempRoot, "missing-settings.json");
+            Check(!SettingsExchange.ImportFromFile(missingSettingsFile, new HelloZipSettings()).Succeeded,
+                "SettingsExchange.ImportFromFile rejects missing file");
+            var oversizedSettingsFile = Path.Combine(tempRoot, "oversized-settings.json");
+            File.WriteAllBytes(oversizedSettingsFile, new byte[SettingsExchange.MaxImportBytes + 1]);
+            Check(!SettingsExchange.ImportFromFile(oversizedSettingsFile, new HelloZipSettings()).Succeeded,
+                "SettingsExchange.ImportFromFile rejects oversized file");
             Check(!SettingsExchange.ImportFromJson("""{"schemaVersion":1,"themeMode":999}""", new HelloZipSettings()).Succeeded,
                 "SettingsExchange rejects invalid themeMode");
             Check(!SettingsExchange.ImportFromJson("""{"schemaVersion":1,"fontSizeTenths":99999}""", new HelloZipSettings()).Succeeded,
@@ -12350,6 +12361,37 @@ internal static class Program
             }
             Check(dupThrew, "Duplicate top-level names under exclusion rules throw instead of silent rename");
 
+            var juncSrc = Path.Combine(tempRoot, "junc_src");
+            var juncTarget = Path.Combine(tempRoot, "junc_target");
+            Directory.CreateDirectory(juncSrc);
+            Directory.CreateDirectory(juncTarget);
+            File.WriteAllText(Path.Combine(juncSrc, "keep.txt"), "ok");
+            File.WriteAllText(Path.Combine(juncSrc, "Thumbs.db"), "skip");
+            File.WriteAllText(Path.Combine(juncTarget, "secret.txt"), "outside");
+            var juncPath = Path.Combine(juncSrc, "link");
+            if (TryCreateJunction(juncPath, juncTarget))
+            {
+                try
+                {
+                    var juncThrew = false;
+                    try
+                    {
+                        using var _ = CompressionExclusionRules.Prepare([juncSrc], true, "", tempRoot);
+                    }
+                    catch (IOException ex) when (ex.HResult == ErrorSemantics.HResultCantAccessFile &&
+                                                 (ex.Message.Contains("reparse point", StringComparison.OrdinalIgnoreCase) ||
+                                                  ex.Message.Contains("重解析点", StringComparison.Ordinal)))
+                    {
+                        juncThrew = true;
+                    }
+                    Check(juncThrew, "CompressionExclusionRules fails closed on reparse point even when exclusions match");
+                }
+                finally
+                {
+                    RemoveJunction(juncPath);
+                }
+            }
+
             // AP-01 / AP-02 / AP-04: ArchivePathSplitter & SmartExtractPolicy.
             var dotTar = new EntryInfo(0, "./pkg.tar", false, false, 0, 0, false, 100, 100, 0);
             Check(ArchivePathSplitter.TryGetSingleInnerTarEntry("a.tgz", [dotTar], 1024 * 1024, out _),
@@ -12410,18 +12452,33 @@ internal static class Program
             var portTmp = Path.Combine(tempRoot, "port_tmp");
             Directory.CreateDirectory(portData);
             Directory.CreateDirectory(portTmp);
-            var origProfile = new SettingsStore(new FileRegistryBackend(Path.Combine(portData, "profile.json")));
+            var origProfilePath = Path.Combine(portData, "profile.json");
+            var origProfile = new SettingsStore(new FileRegistryBackend(origProfilePath));
             var ps = origProfile.Load();
             ps.ThemeMode = 2;
             Check(origProfile.Save(ps), "Seed original portable profile");
-            var resolvedPort = PortableStorageResolver.Resolve(
-                portApp,
-                portTmp,
-                dir => string.Equals(Path.GetFullPath(dir), Path.GetFullPath(portData), StringComparison.OrdinalIgnoreCase)
-                    ? RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, "ro")
-                    : RegistryWriteResult.Ok);
-            Equal(PortableStorageMode.TempFallback, resolvedPort.Mode, "Portable fallback uses TempFallback");
-            Equal(2u, new SettingsStore(resolvedPort.Backend).Load().ThemeMode, "TempFallback keeps readable portable profile settings");
+            File.SetAttributes(origProfilePath, File.GetAttributes(origProfilePath) | FileAttributes.ReadOnly);
+            try
+            {
+                var resolvedPort = PortableStorageResolver.Resolve(
+                    portApp,
+                    portTmp,
+                    dir => string.Equals(Path.GetFullPath(dir), Path.GetFullPath(portData), StringComparison.OrdinalIgnoreCase)
+                        ? RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, "ro")
+                        : RegistryWriteResult.Ok);
+                Equal(PortableStorageMode.TempFallback, resolvedPort.Mode, "Portable fallback uses TempFallback");
+                var fallbackStore = new SettingsStore(resolvedPort.Backend);
+                var loadedFallback = fallbackStore.Load();
+                Equal(2u, loadedFallback.ThemeMode, "TempFallback keeps readable portable profile settings");
+                loadedFallback.ThemeMode = 1;
+                Check(fallbackStore.Save(loadedFallback), "TempFallback copy clears ReadOnly so subsequent Save succeeds");
+                Check((File.GetAttributes(origProfilePath) & FileAttributes.ReadOnly) != 0,
+                    "Original portable profile remains ReadOnly");
+            }
+            finally
+            {
+                try { File.SetAttributes(origProfilePath, FileAttributes.Normal); } catch { }
+            }
 
             // UI-04 / A-04: AppSession.HistoryCleared fires even when RecentFiles was empty; RecordRecentFile doesn't fire SettingsChanged.
             using var session = new AppSession(new InMemoryRegistryBackend());
@@ -12457,10 +12514,48 @@ internal static class Program
             {
                 HelloZip.Services.ThemeService.ApplyVariant(Application.Current.Resources, prevVariant);
             }
+
+            // P2-5: PreloadStartupDirectory fast path completing with Failed within budget must not double-enumerate.
+            var prevCtx = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            using var preloadSession = new AppSession(new InMemoryRegistryBackend());
+            var preloadWindow = new MainWindow(preloadSession, AppOptions.Parse([]), new FakeArchiveEngine());
+            try
+            {
+                preloadWindow.TestUiMode = true;
+                var preloadErrors = new List<(string Message, string Title)>();
+                preloadWindow.ErrorNoticeSink = (m, t) => preloadErrors.Add((m, t));
+                var preloadService = new ImmediateStatusFileSystemListService(FileSystemListStatus.Failed, "simulated-denied");
+                preloadWindow.FileSystemList = preloadService;
+                preloadWindow.PreloadStartupDirectory(waitMilliseconds: 250);
+                Equal(1, preloadService.RequestCount, "PreloadStartupDirectory must not re-enumerate after non-Success fast result");
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Equal(1, preloadErrors.Count, "PreloadStartupDirectory queues one error notice for non-Success fast result");
+            }
+            finally
+            {
+                preloadWindow.Close();
+                SynchronizationContext.SetSynchronizationContext(prevCtx);
+            }
         }
         finally
         {
             StagingDirectoryScope.TryDeleteRecursive(tempRoot);
+        }
+    }
+
+    private sealed class ImmediateStatusFileSystemListService(FileSystemListStatus status, string? errorMessage) : FileSystemListService
+    {
+        private int _requestCount;
+        public int RequestCount => Volatile.Read(ref _requestCount);
+
+        public override Task<FileSystemListResult> EnumerateAsync(
+            string path,
+            FileSystemListOptions options,
+            CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requestCount);
+            return Task.FromResult(new FileSystemListResult(status, path, [], errorMessage));
         }
     }
 }

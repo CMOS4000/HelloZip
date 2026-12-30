@@ -223,6 +223,8 @@ public static class WindowAppearanceHelper
                 state.EraseBrushColorBgr = 0;
                 if (state.AppliedCustomColors)
                 {
+                    var resetDark = 0;
+                    _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMUTABLE_DARK_MODE, ref resetDark, sizeof(int));
                     var dwmDefault = unchecked((int)0xFFFFFFFF);
                     _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref dwmDefault, sizeof(int));
                     _ = DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, ref dwmDefault, sizeof(int));

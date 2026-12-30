@@ -270,16 +270,35 @@ public static class SettingsExchange
     {
         try
         {
-            var info = new FileInfo(filePath);
-            if (!info.Exists)
-                return new SettingsImportResult(false, null, CoreText.L("找不到指定的配置文件。", "Settings file was not found."));
-            if (info.Length > MaxImportBytes)
+            // Single handle, bounded read: existence check, size limit, and decode share one
+            // stream, and FileShare.Read blocks writers while it is held.
+            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length > MaxImportBytes)
                 return new SettingsImportResult(false, null, CoreText.L("配置文件过大（超过 256 KB 限制）。", "Settings file exceeds the 256 KB size limit."));
-            var bytes = File.ReadAllBytes(filePath);
+            var expectedLength = checked((int)stream.Length);
+            var bytes = new byte[expectedLength];
+            var readTotal = 0;
+            while (readTotal < expectedLength)
+            {
+                var read = stream.Read(bytes, readTotal, expectedLength - readTotal);
+                if (read == 0)
+                    break;
+                readTotal += read;
+            }
+            if (readTotal == expectedLength)
+            {
+                var probe = new byte[1];
+                if (stream.Read(probe, 0, 1) > 0)
+                    return new SettingsImportResult(false, null, CoreText.L("配置文件过大（超过 256 KB 限制）。", "Settings file exceeds the 256 KB size limit."));
+            }
             // Strip UTF-8 BOM if present, then decode with strict UTF-8 validation.
-            var start = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
-            var json = StrictUtf8.GetString(bytes, start, bytes.Length - start);
+            var start = readTotal >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+            var json = StrictUtf8.GetString(bytes, start, readTotal - start);
             return ImportFromJson(json, baseline);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new SettingsImportResult(false, null, CoreText.L("找不到指定的配置文件。", "Settings file was not found."));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
         {
@@ -324,7 +343,8 @@ public static class SettingsExchange
         if (string.IsNullOrWhiteSpace(raw))
             return false;
         var trimmed = raw.Trim();
-        return trimmed.StartsWith(@"\\", StringComparison.Ordinal) ||
-               trimmed.StartsWith("//", StringComparison.Ordinal);
+        return trimmed.Length >= 2 &&
+               (trimmed[0] == '\\' || trimmed[0] == '/') &&
+               (trimmed[1] == '\\' || trimmed[1] == '/');
     }
 }
