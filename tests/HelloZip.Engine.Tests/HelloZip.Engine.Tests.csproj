@@ -13,7 +13,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="..\..\artifacts\native\x64\$(Configuration)\HelloZip.Engine.dll" Link="engine\HelloZip.Engine.dll" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="..\..\native\x64\7z.dll" Link="engine\7z.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\artifacts\native\x64\$(Configuration)\HelloZip.Codecs.dll" Link="engine\HelloZip.Codecs.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\native\x64\7z-official.dll" Link="engine\7z-official.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\native\x64\7z.sfx" Link="engine\7z.sfx" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\native\x64\7zCon.sfx" Link="engine\7zCon.sfx" CopyToOutputDirectory="PreserveNewest" />

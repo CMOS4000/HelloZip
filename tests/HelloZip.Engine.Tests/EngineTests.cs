@@ -342,19 +342,19 @@ internal static class EngineTests
         Assert.Equal("中文.txt", SingleName(upCorruptZip, 936), "E11 invalid 0x7075 CRC falls back to GBK");
         Assert.True(SingleName(upCorruptZip, 932) != "中文.txt", "E11 invalid 0x7075 CRC does not win over cp");
 
-        // E15: ZS-routed ZIP handler also accepts the cp property (UTF-8 flag keeps its name).
+        // E15: Official ZIP handler accepts the cp property (UTF-8 flag keeps its name).
         var zsInputDir = ctx.PathOf("legacy-zs-dir");
         TestContext.EnsureDirectory(zsInputDir);
         TestContext.WriteText(Path.Combine(zsInputDir, "中文.txt"),
-            string.Concat(Enumerable.Repeat("zs routing payload 0123456789\r\n", 500)));
+            string.Concat(Enumerable.Repeat("zip cp payload 0123456789\r\n", 500)));
         var zsZip = ctx.PathOf("legacy-zs.zip");
         ctx.Engine.CreateArchive([Path.Combine(zsInputDir, "中文.txt")], zsZip, "zip",
-            new Hz.CreateArchiveOptions { Options = "method=ZSTD;level=3" });
+            new Hz.CreateArchiveOptions { Options = "method=Deflate;level=3" });
         using (var zsOpened = ctx.Engine.OpenArchive(zsZip, null, 936))
         {
-            Assert.Equal("zs", zsOpened.BackendName.ToLowerInvariant(), "E15 ZSTD zip routes to ZS");
+            Assert.Equal("official", zsOpened.BackendName.ToLowerInvariant(), "E15 ZIP routes to official 26.06");
             Assert.True(zsOpened.GetEntries().Any(e => e.RelativePath == "中文.txt"),
-                "E15 ZS handler applies cp without breaking UTF-8-flagged names");
+                "E15 official handler applies cp without breaking UTF-8-flagged names");
         }
 
         // E13 native boundaries.
@@ -1047,7 +1047,7 @@ internal static class EngineTests
     {
         var startup = Assert.Throws<Hz.HelloZipException>(
             () => Hz.Engine.Create(
-                ctx.PathOf("does-not-exist", "7z.dll"),
+                ctx.PathOf("does-not-exist", "HelloZip.Codecs.dll"),
                 Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll")),
             "missing 7z.dll");
         Assert.True(!string.IsNullOrWhiteSpace(startup.Message), "startup error should carry a message");
@@ -2941,7 +2941,7 @@ internal static class EngineTests
         Assert.True(!TestContext.FileExists(zipArchive), "rejected zip option must not create an archive");
     }
 
-    private static string SevenZipDllPath() => Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+    private static string SevenZipDllPath() => Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
     private static string OfficialSevenZipDllPath() => Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
 
     /// <summary>
@@ -4377,7 +4377,7 @@ internal static class EngineTests
         var singleBytes = TestContext.ReadFile(singleFile);
 
         // All 13 primary 7z codecs
-        foreach (var method in new[] { "LZMA2", "FLZMA2", "LZMA", "ZSTD", "BROTLI", "LZ4", "LZ5", "LIZARD", "PPMd", "BZip2", "Deflate", "Deflate64", "Copy" })
+        foreach (var method in new[] { "LZMA2", "LZMA", "ZSTD", "BROTLI", "LZ4", "LZ5", "LIZARD", "PPMd", "BZip2", "Deflate", "Deflate64", "Copy" })
         {
             var arc = ctx.PathOf($"c7z_{method}.7z");
             ctx.Engine.CreateArchive([payload.Directory], arc, "7z", new Hz.CreateArchiveOptions { Options = $"method={method};level=3" });
@@ -4388,8 +4388,8 @@ internal static class EngineTests
             VerifyPayload(ctx, payload, dest);
         }
 
-        // All 8 zip codecs
-        foreach (var method in new[] { "Deflate", "Deflate64", "ZSTD", "BZip2", "LZMA", "PPMd", "XZ", "Copy" })
+        // All 7 supported zip codecs (ZIP+ZSTD write is intentionally omitted in single-kernel Option B)
+        foreach (var method in new[] { "Deflate", "Deflate64", "BZip2", "LZMA", "PPMd", "XZ", "Copy" })
         {
             var arc = ctx.PathOf($"czip_{method}.zip");
             ctx.Engine.CreateArchive([payload.Directory], arc, "zip", new Hz.CreateArchiveOptions { Options = $"method={method};level=3" });
@@ -4452,7 +4452,6 @@ internal static class EngineTests
         {
             ("zstd", "zst", "level=22;dict=1m;fb=64;threads=2"),
             ("7z", "7z", "method=ZSTD;level=22;dict=1m;fb=64;threads=2"),
-            ("zip", "zip", "method=ZSTD;level=22;dict=1m;fb=64;threads=2"),
             ("brotli", "br", "level=11;dict=1m;fb=64"),
             ("lz4", "lz4", "level=12;dict=1m;fb=64"),
             ("lz5", "lz5", "level=15;dict=1m;fb=64"),
@@ -4546,11 +4545,11 @@ internal static class EngineTests
     public static void DualBackendRequirementsAndCapabilities(TestContext ctx)
     {
         Assert.Equal(3u, Hz.Engine.AbiVersion, "dual-engine C ABI version");
-        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         Assert.True(
-            System.Diagnostics.FileVersionInfo.GetVersionInfo(zsPath).FileVersion?.Contains("26.05", StringComparison.Ordinal) == true,
-            "pinned ZS backend must report 26.05");
+            File.Exists(zsPath),
+            "HelloZip.Codecs.dll plugin must exist");
         Assert.True(
             System.Diagnostics.FileVersionInfo.GetVersionInfo(officialPath).FileVersion?.Contains("26.06", StringComparison.Ordinal) == true,
             "official backend must report 26.06");
@@ -4582,7 +4581,7 @@ internal static class EngineTests
         var formats = ctx.Engine.GetFormats();
         var methods = ctx.Engine.GetMethods();
         Assert.Equal(65, formats.Count, "merged format count (60 official + 5 ZS-only)");
-        Assert.Equal(36, methods.Count, "merged codec count");
+        Assert.Equal(30, methods.Count, "merged codec count (25 official + 5 plugin)");
         var formatNames = new HashSet<string>(formats.Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
         foreach (var name in new[]
                  {
@@ -4593,8 +4592,8 @@ internal static class EngineTests
         var methodNames = new HashSet<string>(methods.Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
         foreach (var name in new[]
                  {
-                     "ZSTD", "BROTLI", "LZ4", "LZ5", "LIZARD", "FLZMA2", "LZMA2",
-                     "Deflate", "Bzip2", "7zAES", "XChaCha20",
+                     "ZSTD", "BROTLI", "LZ4", "LZ5", "LIZARD", "LZMA2",
+                     "Deflate", "Bzip2", "7zAES",
                  })
             Assert.True(methodNames.Contains(name), $"merged method table should contain '{name}'");
         Assert.Equal(formats.Count, formats.Select(f => f.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
@@ -4644,25 +4643,27 @@ internal static class EngineTests
             opened.Test();
         }
 
-        // ZS-only stream formats resolve to the ZS backend by extension/content.
-        foreach (var (format, extension) in new[]
+        // Plugin-only single-stream formats open via HelloZip.Codecs.dll; .zst is read
+        // directly by official 7-Zip 26.06+ (and created via HelloZip.Codecs.dll).
+        foreach (var (format, extension, expectedBackend) in new[]
                  {
-                     ("zstd", "zst"), ("brotli", "br"), ("lz4", "lz4"), ("lz5", "lz5"), ("lizard", "liz"),
+                     ("zstd", "zst", "official"), ("brotli", "br", "zs"), ("lz4", "lz4", "zs"),
+                     ("lz5", "lz5", "zs"), ("lizard", "liz", "zs"),
                  })
         {
             var archive = ctx.PathOf("zs-only." + extension);
             ctx.Engine.CreateArchive([sample], archive, format);
             using var opened = ctx.Engine.OpenArchive(archive);
-            Assert.Equal("zs", opened.BackendName, $"ZS stream format {format} should use the ZS backend");
+            Assert.Equal(expectedBackend, opened.BackendName, $"stream format {format} open backend");
             opened.Test();
         }
 
-        // 7z/ZIP containers using ZS-only methods must switch to ZS even though
-        // the official build can open the container headers (and some ZIP codecs).
+        // Single-kernel architecture: 7z containers using plugin codecs (ZSTD/BROTLI/LZ4/
+        // LZ5/LIZARD) are created and opened exclusively by official 7-Zip 26.06+ via SetCodecs.
         foreach (var (format, method, extension) in new[]
                  {
                      ("7z", "ZSTD", "7z"), ("7z", "BROTLI", "7z"), ("7z", "LZ4", "7z"),
-                     ("7z", "LZ5", "7z"), ("7z", "LIZARD", "7z"), ("zip", "ZSTD", "zip"),
+                     ("7z", "LZ5", "7z"), ("7z", "LIZARD", "7z"),
                  })
         {
             var archive = ctx.PathOf($"zs-{format}-{method}.{extension}");
@@ -4670,28 +4671,12 @@ internal static class EngineTests
                 [sample], archive, format,
                 new Hz.CreateArchiveOptions { Options = $"method={method};level=3" });
             using var opened = ctx.Engine.OpenArchive(archive);
-            Assert.Equal("zs", opened.BackendName, $"{format} with {method} must be opened by the ZS backend");
+            Assert.Equal("official", opened.BackendName, $"{format} with {method} must be opened by the official backend via SetCodecs");
             opened.Test();
             var destination = ctx.PathOf($"zs-{format}-{method}-out");
             opened.Extract(destination);
             var extracted = Directory.GetFiles(destination, "sample.txt", SearchOption.AllDirectories).Single();
             TestContext.SequenceEqual(sampleBytes, TestContext.ReadFile(extracted), $"{format}+{method} extracted bytes");
-        }
-
-        // FLZMA2 emits standards-compatible LZMA2 streams. Creation must be
-        // handled by ZS (official 26.06 has no FLZMA2 encoder); opening may be
-        // served by either backend as long as the roundtrip is exact.
-        var flzmaArchive = ctx.PathOf("flzma2.7z");
-        ctx.Engine.CreateArchive(
-            [sample], flzmaArchive, "7z",
-            new Hz.CreateArchiveOptions { Options = "method=FLZMA2;level=5" });
-        using (var opened = ctx.Engine.OpenArchive(flzmaArchive))
-        {
-            opened.Test();
-            var destination = ctx.PathOf("flzma2-out");
-            opened.Extract(destination);
-            var extracted = Directory.GetFiles(destination, "sample.txt", SearchOption.AllDirectories).Single();
-            TestContext.SequenceEqual(sampleBytes, TestContext.ReadFile(extracted), "FLZMA2 roundtrip bytes");
         }
     }
 
@@ -4705,7 +4690,7 @@ internal static class EngineTests
         TestContext.WriteText(second, secondContent);
         foreach (var (format, method) in new[]
                  {
-                     ("7z", "ZSTD"), ("zip", "ZSTD"), ("7z", "FLZMA2"),
+                     ("7z", "ZSTD"),
                  })
         {
             var archive = ctx.PathOf($"append-zs-{format}-{method}.{format}");
@@ -4715,8 +4700,7 @@ internal static class EngineTests
                 new Hz.CreateArchiveOptions { Options = $"append=1;method={method};level=3" });
             using var opened = ctx.Engine.OpenArchive(archive);
             Assert.Equal(2, opened.Count, $"{format} append with {method} should keep old and add new");
-            if (method == "ZSTD")
-                Assert.Equal("zs", opened.BackendName, $"{format}+{method} appended archive should route to ZS");
+            Assert.Equal("official", opened.BackendName, $"{format}+{method} appended archive runs on official 26.06 via SetCodecs");
             opened.Test();
             var destination = ctx.PathOf($"append-zs-{format}-{method}-out");
             opened.Extract(destination);
@@ -4729,7 +4713,7 @@ internal static class EngineTests
 
     public static void BackendPinsAndCabNoFallback(TestContext ctx)
     {
-        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         var renamedZs = ctx.PathOf("7z-renamed-as-official.dll");
         File.Copy(zsPath, renamedZs);
@@ -4772,7 +4756,7 @@ internal static class EngineTests
 
     public static void OfficialOnlyLzxRoutingNoFallback(TestContext ctx)
     {
-        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         using var raw = Hz.Engine.Create(zsPath, officialPath);
 
@@ -4824,7 +4808,7 @@ internal static class EngineTests
 
     public static void AuditRound1EngineHardening(TestContext ctx)
     {
-        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var zsPath = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         using var raw = Hz.Engine.Create(zsPath, officialPath);
 
@@ -4865,8 +4849,8 @@ internal static class EngineTests
         var rightCalls = 0;
         using (var opened = ctx.Engine.OpenArchive(heZstd7z, () => { rightCalls++; return "right"; }))
         {
-            Assert.Equal("zs", opened.BackendName, "he=on 7z+ZSTD must route to ZS");
-            Assert.Equal(1, rightCalls, "right password across official->ZS yield must invoke callback only once");
+            Assert.Equal("official", opened.BackendName, "he=on 7z+ZSTD runs on official 26.06 via SetCodecs");
+            Assert.Equal(1, rightCalls, "right password must invoke callback only once");
         }
 
         // 3. Windows reserved device names and wildcard characters are rejected cleanly by SanitizeEntryPath.
@@ -5800,7 +5784,7 @@ internal static class EngineTests
         // by the engine directly. CON / ADS / wildcard leaves are also checked
         // through ctx.Engine (the transport under test) below.
         using var raw = Hz.Engine.Create(
-            Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll"),
+            Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll"),
             Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll"));
         foreach (var badLeaf in new[] { "CON", "CON.txt", "NUL", "trail.", "trail ", "ads:stream", "wild*.txt", "que?.txt" })
         {

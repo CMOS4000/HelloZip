@@ -305,7 +305,7 @@ Assert-True ($package -match '\$frameworkBuildArgs\.CertificateThumbprint' -and 
 Assert-True ($package -match 'Assert-HelloZipSignedFile -Path \$signedArtifact -Thumbprint \$CertificateThumbprint') 'Package must verify (never re-sign) the MSI/Setup signatures produced by Build-HelloZipInstallers.'
 foreach ($phrase in @('Signed installer containers:', 'Signed project binaries in the portable ZIP',
     'Signed project binaries in the framework-dependent MSI payload', 'Signed project binaries in the self-contained MSI payload',
-    'NOT signed by this certificate', 'engine\7z.dll', 'engine\7z-official.dll', 'engine\7z.sfx', 'engine\7zCon.sfx',
+    'NOT signed by this certificate', 'engine\HelloZip.Codecs.dll', 'engine\7z-official.dll', 'engine\7z.sfx', 'engine\7zCon.sfx',
     'bundled .NET runtime files', 'Authenticode signing status: UNSIGNED', 'Authenticode signing status: SIGNED',
     'IncludeSourceRevisionInInformationalVersion=false', 'working tree $buildSourceState')) {
     Assert-True ($package.Contains($phrase)) "SIGNING.txt disclosure must include: $phrase"
@@ -581,7 +581,7 @@ try {
 
     foreach ($allowedRuntime in @(
         'HelloZip.exe', 'HelloZip.dll', 'HelloZip.deps.json', 'HelloZip.runtimeconfig.json',
-        'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\7z.dll', 'engine\7z-official.dll',
+        'HelloZip.Core.dll', 'engine\HelloZip.Engine.dll', 'engine\HelloZip.Codecs.dll', 'engine\7z-official.dll',
         'engine\7z.sfx', 'engine\7zCon.sfx',
         'hz.exe', 'hz.dll', 'hz.deps.json', 'hz.runtimeconfig.json',
         'HelloZip.Worker.exe', 'HelloZip.Worker.dll', 'HelloZip.Worker.deps.json', 'HelloZip.Worker.runtimeconfig.json',

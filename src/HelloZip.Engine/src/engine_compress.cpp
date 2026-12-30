@@ -1175,10 +1175,9 @@ HZ_EXPORT_TRY
                 L"Appending requires an existing archive at '%s'", outputAbs.c_str());
         }
         HZ_Archive* openedOld = nullptr;
-        // Appending ZS-only codecs must obtain IOutArchive from the ZS backend. The normal
-        // open routing prefers official for standard 7z/zip containers, so force ZS here;
-        // otherwise SetProperties(m=ZSTD/BROTLI/...) is rejected by the official handler.
-        const bool preferZsForUpdate = OptionsRequireZsBackend(options);
+        // Single-kernel architecture: all container updates (including 7z+ZSTD/BROTLI/
+        // LZ4/LZ5/LIZARD) open and update through official 7-Zip 26.06+ via SetCodecs.
+        const bool preferZsForUpdate = false;
         hr = HZ_OpenArchiveInternal(
             engine, outputAbs.c_str(),
             passwordDefined ? StaticPasswordCallback : nullptr,

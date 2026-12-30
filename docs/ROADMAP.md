@@ -52,11 +52,10 @@
 - **前置条件**：保留现有磁盘预算/实时空间/Worker 内存上限，计费在覆盖/跳过决策后执行且失败退款；阈值常量与设置模型可测试；不得误杀正常大归档（覆盖开关可解除）。
 - **验收**：高压缩比全零样本、声明大小偏小样本、大量零字节条目均在超限时立即 E_ABORT 并清理临时文件；`--allow-large`/确认路径有测试；`SECURITY.md` 已知限制条目同步更新。
 
-#### A4. 跟踪上游 ZS 同步 7-Zip 26.06+ LZX 修复（P1，持续项）
-- **范围**：ZS 26.05 仍固定用于 ZS-only 5 格式（brotli/lz4/lz5/lizard/lzip）及含 ZS 编解码器的 7z/zip；持续跟踪 7-Zip ZS 何时合入 26.06 及之后的解析器安全修复。
-- **升级流程**：上游发布新版本后按既有流程升级固定 SHA-256、更新 `engine_loader.cpp` / 测试固定值 / `PROVENANCE.md` / `THIRD_PARTY_NOTICES.md`，并复核共享 handler 回退面（当前 official 失败后共享格式仍可能回退 ZS，建议逐步把安全敏感 handler 纳入 official-only 或仅将 ZS 用于数据流解码）。
-- **前置条件**：新二进制可获取且可核验上游来源与许可；所有固定值引用位置同步（自动化测试必须拦截漏改）；不得破坏当前 65 格式/ABI 3。
-- **验收**：每次 ZS 升级均通过全量测试、Stress、可复现构建与 `Test-ReproducibleBuild.ps1`；`PROVENANCE.md` 记录哈希与来源。
+#### A4. 单官方 7-Zip 26.06+ 内核与 `HelloZip.Codecs.dll` 插件解耦 + 上游同步台账（P1，Done · `feat/single-kernel-codecs`）
+- **已完成（方案 B）**：移除预编译且滞后的 7-Zip ZS `native/x64/7z.dll`（26.05 · v1.5.7 R1），全部 60 种容器格式（含 `7z+ZSTD/BROTLI/LZ4/LZ5/LIZARD` 及 `ZIP` method-93 `ZSTD` 解码）统一走固定官方 `native/x64/7z-official.dll`（26.06+）；新建轻插件 `src/HelloZip.Codecs/`（编译为 `HelloZip.Codecs.dll`，`/W4 /WX /SDL /guard:cf /CETCOMPAT /guard:ehcont /Brepro`），经 `SetCodecs` 挂载 Zstd `1.6.0` / Brotli `1.2.1` / LZ4 `1.11.1` / LZ5 `1.5.1` / Lizard `2.2.0` 及 6 个单流 handler（`lzip` 复用官方 LZMA 解码）。
+- **已退役**：`FLZMA2` 编码器、ZS 私有加密（`XChaCha20`/`AEGIS`/`Ascon`）、`Zip+ZSTD` 写入。能力清单收敛为 **65 格式 / 30 编解码器**，保持 `HZ_ABI_VERSION = 3`。
+- **持续项**：新增 [docs/UPSTREAM_SYNC.md](UPSTREAM_SYNC.md) 上游版本与 CVE 同步台账；官方 7-Zip 发布新版本后按台账升级固定 SHA-256 并通过全量验证。
 
 #### A5. 收紧 `BudgetedOutStream` 的接口级预算计费（P2，Done · 0.2.1，Round 3 F-2）
 - **范围**：让 `BudgetedOutStream` 对 `IOutStream` / `SetSize` / 越界 `Seek` 引发的文件增长同样计入实际写入硬上限（或仅暴露 `ISequentialOutStream`、对 `SetSize` 返回 `E_NOTIMPL`）；当前 7-Zip 解压路径通常只顺序 `Write`，属防御性加固。

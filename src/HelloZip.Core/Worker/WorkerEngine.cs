@@ -37,7 +37,7 @@ public sealed class WorkerEngine : IArchiveEngine, IBackgroundPriorityControl
         _workerPath = Path.GetFullPath(
             workerExecutablePath ?? Path.Combine(AppContext.BaseDirectory, "HelloZip.Worker.exe"));
         var directory = Path.GetDirectoryName(_workerPath) ?? AppContext.BaseDirectory;
-        _zsPath = Path.GetFullPath(zsPath ?? Path.Combine(directory, "engine", "7z.dll"));
+        _zsPath = Path.GetFullPath(zsPath ?? Path.Combine(directory, "engine", "HelloZip.Codecs.dll"));
         _officialPath = Path.GetFullPath(officialPath ?? Path.Combine(directory, "engine", "7z-official.dll"));
         if (eagerStart)
         {

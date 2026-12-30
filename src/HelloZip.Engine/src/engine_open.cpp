@@ -720,9 +720,12 @@ HZ_EXPORT_TRY
         }
     }
 
-    // CAB, CHM, HXS/LIT and WIM/SWM/ESD/PPKG are the LZX-capable formats: when the
-    // extension or the file magic identifies one, only the patched official backend
-    // may touch it (the ZS 26.05 LZX decoder lacks the 26.06 security fixes).
+    // Single-kernel architecture: ALL container formats (7z, zip, tar, rar, rar5, cab,
+    // chm, hxs, wim, iso, udf, gz, bz2, xz, zst, pe, nsis, ...) open exclusively on the
+    // pinned official 7-Zip 26.06+ DLL (with SetCodecs wired for ZSTD/Brotli/LZ4/LZ5/Lizard
+    // and ZIP method-93 ZSTD decoding). Only the 5 plugin-only single-stream extensions
+    // (.br/.lz4/.lz5/.liz/.lz) try HelloZip.Codecs.dll first (and may fall back to official
+    // if a container archive was renamed to one of those extensions).
     const bool officialOnlyLzx =
         hz::routing::IsOfficialOnlyLzxExtension(archiveExtension) ||
         hz::routing::IsOfficialOnlyLzxMagic(prefix.data(), prefixSize);
@@ -734,7 +737,7 @@ HZ_EXPORT_TRY
         order[1] = &engine->official;
     } else {
         order[0] = &engine->official;
-        order[1] = &engine->zs;
+        order[1] = nullptr;
     }
 
     hz::ComPtr<hz::IInArchive> opened;

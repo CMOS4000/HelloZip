@@ -29,7 +29,7 @@ public sealed class AppSession : IDisposable
         // HKCU\Software\HelloZip\PasswordBook\Entries. Migrate them to DPAPI as soon
         // as the session starts, without failing startup when the backend is read-only.
         PasswordMigrationFailed = !PasswordBook.MigrateLegacyPlaintext();
-        EnginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        EnginePath = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         OfficialEnginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
     }
 

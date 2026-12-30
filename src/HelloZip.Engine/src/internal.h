@@ -364,6 +364,10 @@ struct HZ_Backend
     using Func_GetHandlerProperty2 = HRESULT (WINAPI*)(UInt32, PROPID, PROPVARIANT*);
     using Func_GetNumberOfMethods = HRESULT (WINAPI*)(UInt32*);
     using Func_GetMethodProperty = HRESULT (WINAPI*)(UInt32, PROPID, PROPVARIANT*);
+    using Func_CreateDecoder = HRESULT (WINAPI*)(UInt32, const GUID*, void**);
+    using Func_CreateEncoder = HRESULT (WINAPI*)(UInt32, const GUID*, void**);
+    using Func_SetCodecs = HRESULT (WINAPI*)(IUnknown*);
+    using Func_SetHostCodecs = HRESULT (WINAPI*)(IUnknown*);
     using Func_IsArc = UInt32 (WINAPI*)(const unsigned char*, size_t);
     using Func_GetIsArc = HRESULT (WINAPI*)(UInt32, Func_IsArc*);
 
@@ -372,6 +376,10 @@ struct HZ_Backend
     Func_GetHandlerProperty2 getHandlerProperty2 = nullptr;
     Func_GetNumberOfMethods getNumberOfMethods = nullptr;
     Func_GetMethodProperty getMethodProperty = nullptr;
+    Func_CreateDecoder createDecoder = nullptr;
+    Func_CreateEncoder createEncoder = nullptr;
+    Func_SetCodecs setCodecs = nullptr;
+    Func_SetHostCodecs setHostCodecs = nullptr;
     Func_GetIsArc getIsArc = nullptr;
 
     uint32_t formatCount = 0;
@@ -386,10 +394,15 @@ struct HZ_BackendIndex
 
 struct HZ_Engine
 {
-    // Both backends are mandatory. 7-Zip ZS supplies the additional codecs,
-    // while the official upstream build owns all LZX-capable formats (CAB/CHM/HXS/LIT/WIM/SWM/ESD/PPKG) and the standard formats.
+    // Single-kernel architecture: the pinned official 7-Zip 26.06+ DLL owns ALL 60
+    // container/archive formats (including 7z+ZSTD/Brotli/LZ4/LZ5/Lizard and ZIP+ZSTD
+    // decoding via SetCodecs). The `zs` slot holds HelloZip.Codecs.dll, a minimal
+    // self-built plugin providing only the 5 open codecs and 6 single-stream handlers
+    // (zero container parsers, zero legacy ZS 7z.dll).
     HZ_Backend zs;
     HZ_Backend official;
+    IUnknown* codecsBridge = nullptr;
+    IUnknown* hostBridge = nullptr;
     std::vector<HZ_BackendIndex> formats;
     std::vector<HZ_BackendIndex> methods;
     std::atomic<uint64_t> zsOpenAttempts{0};

@@ -2821,10 +2821,11 @@ internal static class Program
             Check(!ArchiveOptionBuilder.SupportsDictionary("7z", unsupported), "7z must not advertise dictionary for " + unsupported);
             Check(!ArchiveOptionBuilder.SupportsDictionary("zip", unsupported), "zip must not advertise dictionary for " + unsupported);
         }
-        foreach (var supported in new[] { "LZMA", "LZMA2", "FLZMA2", "ZSTD", "BZip2", "BROTLI", "LZ4", "LZ5", "LIZARD", "lzma2", "zstd", "bzip2" })
+        foreach (var supported in new[] { "LZMA", "LZMA2", "ZSTD", "BZip2", "BROTLI", "LZ4", "LZ5", "LIZARD", "lzma2", "zstd", "bzip2" })
             Check(ArchiveOptionBuilder.SupportsDictionary("7z", supported), "7z supports dictionary for " + supported);
-        foreach (var supported in new[] { "ZSTD", "BZip2", "LZMA", "XZ", "zstd", "xz" })
+        foreach (var supported in new[] { "BZip2", "LZMA", "XZ", "xz" })
             Check(ArchiveOptionBuilder.SupportsDictionary("zip", supported), "zip supports dictionary for " + supported);
+        Check(!ArchiveOptionBuilder.SupportsDictionary("zip", "ZSTD"), "zip does not advertise dictionary for ZSTD (single-kernel Option B)");
         foreach (var stream in new[] { "bzip2", "xz", "zstd", "brotli", "lz4", "lz5", "lizard" })
             Check(ArchiveOptionBuilder.SupportsDictionary(stream, "anything"), "stream format accepts dictionary: " + stream);
         Check(!ArchiveOptionBuilder.SupportsDictionary("tar", "pax"), "tar has no dictionary option");
@@ -2867,15 +2868,17 @@ internal static class Program
             Check(!built.Contains("dict=", StringComparison.Ordinal), $"Build must not emit dict= for 7z {method}: {built}");
             Check(built.Contains("method=" + method, StringComparison.Ordinal), "method is still forwarded: " + built);
         }
-        foreach (var method in new[] { "LZMA", "LZMA2", "FLZMA2", "ZSTD", "BZip2", "BROTLI", "LZ4", "LZ5", "LIZARD" })
+        foreach (var method in new[] { "LZMA", "LZMA2", "ZSTD", "BZip2", "BROTLI", "LZ4", "LZ5", "LIZARD" })
         {
             var built = ArchiveOptionBuilder.Build("7z", "5", method, "16m", null, true, null, null, null, null);
             Check(built.Contains("dict=16m", StringComparison.Ordinal), $"7z {method} keeps dict=16m: {built}");
         }
         Check(!ArchiveOptionBuilder.Build("zip", "5", "Deflate", "16m", null, false, null, null, null, null)
             .Contains("dict=", StringComparison.Ordinal), "zip Deflate does not emit dict=");
-        Check(ArchiveOptionBuilder.Build("zip", "5", "ZSTD", "16m", null, false, null, null, null, null)
-            .Contains("dict=16m", StringComparison.Ordinal), "zip ZSTD emits dict=16m");
+        Check(!ArchiveOptionBuilder.Build("zip", "5", "ZSTD", "16m", null, false, null, null, null, null)
+            .Contains("dict=", StringComparison.Ordinal), "zip ZSTD does not emit dict= (single-kernel Option B)");
+        Check(ArchiveOptionBuilder.Build("zip", "5", "LZMA", "16m", null, false, null, null, null, null)
+            .Contains("dict=16m", StringComparison.Ordinal), "zip LZMA emits dict=16m");
         Check(ArchiveOptionBuilder.Build("7z", "5", "LZMA2", null, null, true, null, null, "off", null)
             .Contains("volume=off", StringComparison.Ordinal), "volume=off is forwarded");
         Check(ArchiveOptionBuilder.Build("7z", "5", "LZMA2", null, null, true, null, null, "10m", null)
@@ -4275,10 +4278,10 @@ internal static class Program
                     .ToArray();
                 return Convert.ToHexString(bytes).ToLowerInvariant();
             }
-            Equal(DiagnosticsReport.PinnedZsBackendSha256, NativePinHex(loader, "kExpectedZsSha256"),
-                "DiagnosticsReport ZS pin matches engine_loader.cpp");
             Equal(DiagnosticsReport.PinnedOfficialBackendSha256, NativePinHex(loader, "kExpectedOfficialSha256"),
                 "DiagnosticsReport official pin matches engine_loader.cpp");
+            Equal("(self-built)", DiagnosticsReport.PinnedZsBackendSha256,
+                "DiagnosticsReport plugin slot is marked self-built");
         }
         finally
         {
@@ -5252,7 +5255,7 @@ internal static class Program
         Check(ArchiveOptionBuilder.SupportsSolid("7z", "LZMA2"), "7z LZMA2 supports solid");
         Check(ArchiveOptionBuilder.GetDefaultSolid("7z", "LZMA2"), "7z LZMA2 defaults to solid on");
         Equal("4g", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "LZMA2"), "LZMA2 default block size");
-        Equal("4g", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "FLZMA2"), "FLZMA2 default block size");
+        Equal("4g", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "LZMA2"), "LZMA2 default block size");
         Equal("2g", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "LZMA"), "LZMA default block size");
         Equal("512m", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "PPMd"), "PPMd default block size");
         Equal("256m", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "ZSTD"), "ZSTD default block size");

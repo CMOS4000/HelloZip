@@ -989,9 +989,9 @@ internal static class Program
     private static void ArchiveOptionBuilderZip()
     {
         var zip = ArchiveOptionBuilder.Build(
-            "zip", "5", "ZSTD", "16m", "4", true, "32", "ZipCrypto", "100m", "x=1");
-        Equal("level=5;method=ZSTD;dict=16m;fb=32;em=ZipCrypto;threads=4;volume=100m;raw=x=1",
-            zip, "zip ZSTD keeps dict/fb/em/volume/threads and omits solid");
+            "zip", "5", "LZMA", "16m", "4", true, "32", "ZipCrypto", "100m", "x=1");
+        Equal("level=5;method=LZMA;dict=16m;fb=32;em=ZipCrypto;threads=4;volume=100m;raw=x=1",
+            zip, "zip LZMA keeps dict/fb/em/volume/threads and omits solid");
         Equal("level=5;method=Deflate",
             ArchiveOptionBuilder.Build("zip", "5", "Deflate", "16m", "", false, "", "", "", ""),
             "zip Deflate omits unsupported dict");
@@ -1003,8 +1003,8 @@ internal static class Program
     private static void ArchiveOptionBuilderAllWritableFormats()
     {
         Equal(12, ArchiveOptionBuilder.WritableFormats.Count, "all 12 writable formats exposed");
-        Equal(13, ArchiveOptionBuilder.GetSupportedMethods("7z").Count, "7z exposes all 13 verified codecs");
-        Equal(8, ArchiveOptionBuilder.GetSupportedMethods("zip").Count, "zip exposes all 8 verified codecs");
+        Equal(12, ArchiveOptionBuilder.GetSupportedMethods("7z").Count, "7z exposes all 12 verified codecs (FLZMA2 retired)");
+        Equal(7, ArchiveOptionBuilder.GetSupportedMethods("zip").Count, "zip exposes all 7 verified codecs (ZSTD write retired)");
         Check(ArchiveOptionBuilder.GetSupportedLevels("zstd", "ZSTD").Contains(22), "zstd exposes level 22");
         Check(ArchiveOptionBuilder.GetSupportedLevels("7z", "ZSTD").Contains(22), "7z+ZSTD exposes level 22");
         Check(ArchiveOptionBuilder.GetSupportedLevels("zip", "ZSTD").Contains(22), "zip+ZSTD exposes level 22");
@@ -5767,12 +5767,11 @@ internal static class Program
         Equal(Engine.SupportedAbiVersion.ToString(CultureInfo.InvariantCulture), abiMatch.Groups[1].Value,
             "Engine.SupportedAbiVersion must match HZ_ABI_VERSION");
 
-        // The two backend pins are intentionally duplicated (native loader, diagnostics, packaging
-        // and verification scripts, notices). This guard turns "keep them in sync" into a test.
-        var zs = DiagnosticsReport.PinnedZsBackendSha256;
+        // The official backend pin is intentionally duplicated (native loader, diagnostics, packaging
+        // and verification scripts, notices). The codec plugin (HelloZip.Codecs.dll) is self-built.
         var official = DiagnosticsReport.PinnedOfficialBackendSha256;
-        Equal(zs, DiagnosticsReport.ComputeSha256(Path.Combine(root, "native", "x64", "7z.dll")),
-            "the pinned ZS hash must match native/x64/7z.dll");
+        Equal("(self-built)", DiagnosticsReport.PinnedZsBackendSha256,
+            "the plugin slot must be marked self-built instead of a legacy ZS hash");
         Equal(official, DiagnosticsReport.ComputeSha256(Path.Combine(root, "native", "x64", "7z-official.dll")),
             "the pinned official hash must match native/x64/7z-official.dll");
 
@@ -5787,18 +5786,17 @@ internal static class Program
             Equal(32, bytes.Count, symbol + " must pin exactly 32 bytes");
             return string.Concat(bytes.Select(m => m.Groups[1].Value)).ToLowerInvariant();
         }
-        Equal(zs, CppDigest(loader, "kExpectedZsSha256"), "the native loader must pin the same ZS hash as diagnostics");
         Equal(official, CppDigest(loader, "kExpectedOfficialSha256"), "the native loader must pin the same official hash as diagnostics");
 
         foreach (var script in new[] { "Verify-HelloZip.ps1", "Package-HelloZip.ps1" })
         {
             var text = Read("tools", script);
-            Check(text.Contains(zs, StringComparison.Ordinal) && text.Contains(official, StringComparison.Ordinal),
-                script + " must pin the same backend hashes as the native loader and diagnostics");
+            Check(text.Contains(official, StringComparison.Ordinal),
+                script + " must pin the official backend hash");
         }
         var notices = Read("THIRD_PARTY_NOTICES.md");
-        Check(notices.Contains(zs, StringComparison.Ordinal) && notices.Contains(official, StringComparison.Ordinal),
-            "THIRD_PARTY_NOTICES.md must list both pinned backend hashes");
+        Check(notices.Contains(official, StringComparison.Ordinal),
+            "THIRD_PARTY_NOTICES.md must list the pinned official backend hash");
     }
 
     private static void MoreMenuAndShortcutHelpContracts()

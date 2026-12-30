@@ -27,13 +27,14 @@ public sealed record DiagnosticsSnapshot
 }
 
 /// <summary>
-/// Builds and redacts diagnostic text. The pinned backend hashes mirror the constants in
-/// <c>src/HelloZip.Engine/src/engine_loader.cpp</c>; keep both in sync when upgrading a backend.
+/// Builds and redacts diagnostic text. The pinned official backend hash mirrors
+/// <c>kExpectedOfficialSha256</c> in <c>src/HelloZip.Engine/src/engine_loader.cpp</c>;
+/// keep both in sync when upgrading official 7-Zip. The codec plugin
+/// (<c>HelloZip.Codecs.dll</c>) is self-built alongside <c>HelloZip.Engine.dll</c>.
 /// </summary>
 public static class DiagnosticsReport
 {
-    public const string PinnedZsBackendSha256 =
-        "d480e5f7acf03183dc8cd9fe341a06d34e768b3c6606c0db4aec2a7d0eb5098e";
+    public const string PinnedZsBackendSha256 = "(self-built)";
     public const string PinnedOfficialBackendSha256 =
         "500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e";
 

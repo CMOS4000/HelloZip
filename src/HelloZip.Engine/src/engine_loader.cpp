@@ -1,5 +1,6 @@
 #include "internal.h"
 
+#include <algorithm>
 #include <array>
 #include <bcrypt.h>
 #include <cstdio>
@@ -9,6 +10,9 @@
 #include <unordered_set>
 
 namespace {
+
+std::mutex g_liveEnginesMutex;
+std::vector<HZ_Engine*> g_liveEngines;
 
 thread_local std::wstring g_startupError;
 
@@ -31,20 +35,75 @@ struct AncestorDirectoryPins
     }
 };
 
-// These pins are intentionally enforced in the native loader as well as by the
-// packaging/verification scripts. A renamed copy of the ZS DLL must never be
-// accepted into the "official" slot, because all LZX-capable format routing trusts that slot.
-constexpr std::array<unsigned char, 32> kExpectedZsSha256 = {
-    0xd4, 0x80, 0xe5, 0xf7, 0xac, 0xf0, 0x31, 0x83,
-    0xdc, 0x8c, 0xd9, 0xfe, 0x34, 0x1a, 0x06, 0xd3,
-    0x4e, 0x76, 0x8b, 0x3c, 0x66, 0x06, 0xc0, 0xdb,
-    0x4a, 0xec, 0x2a, 0x7d, 0x0e, 0xb5, 0x09, 0x8e,
-};
+// Only the third-party official 7-Zip 26.06 DLL is pinned by SHA-256 here.
+// The plugin slot now loads our own self-built HelloZip.Codecs.dll (verified by
+// ancestor directory pinning + plugin contract check + Package-HelloZip manifests).
 constexpr std::array<unsigned char, 32> kExpectedOfficialSha256 = {
     0x50, 0x0d, 0xb9, 0xeb, 0x17, 0xf3, 0xc2, 0x1b,
     0x72, 0x9b, 0xa4, 0x1d, 0xd0, 0x2e, 0xcf, 0xe1,
     0x82, 0x3d, 0xa0, 0x50, 0x28, 0xc7, 0xe4, 0xba,
     0x12, 0x90, 0x84, 0xcc, 0x74, 0xcc, 0x36, 0x4e,
+};
+
+constexpr GUID kIidICompressCodecsInfo = {
+    0x23170F69, 0x40C1, 0x278A,
+    {0x00, 0x00, 0x00, 0x04, 0x00, 0x60, 0x00, 0x00}};
+
+// Minimal ICompressCodecsInfo bridge exposing a backend's codecs to its peer via SetCodecs.
+struct ICompressCodecsInfoAbi : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetNumMethods(UInt32* numMethods) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetProperty(UInt32 index, PROPID propID, PROPVARIANT* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateDecoder(UInt32 index, const GUID* iid, void** coder) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateEncoder(UInt32 index, const GUID* iid, void** coder) = 0;
+};
+
+class BackendCodecsBridge final : public ICompressCodecsInfoAbi {
+public:
+    explicit BackendCodecsBridge(HZ_Backend* backend) noexcept : backend_(backend) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID r, void** ppv) override
+    {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (hz::IsIid(r, IID_IUnknown) || hz::IsIid(r, kIidICompressCodecsInfo)) {
+            *ppv = static_cast<ICompressCodecsInfoAbi*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return refs_.fetch_add(1, std::memory_order_relaxed) + 1; }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG n = refs_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (n == 0) delete this;
+        return n;
+    }
+    HRESULT STDMETHODCALLTYPE GetNumMethods(UInt32* numMethods) override
+    {
+        if (!numMethods || !backend_) return E_POINTER;
+        *numMethods = backend_->methodCount;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetProperty(UInt32 index, PROPID propID, PROPVARIANT* value) override
+    {
+        if (!backend_ || !backend_->getMethodProperty) return E_FAIL;
+        return backend_->getMethodProperty(index, propID, value);
+    }
+    HRESULT STDMETHODCALLTYPE CreateDecoder(UInt32 index, const GUID* iid, void** coder) override
+    {
+        if (!backend_ || !backend_->createDecoder) return E_NOTIMPL;
+        return backend_->createDecoder(index, iid, coder);
+    }
+    HRESULT STDMETHODCALLTYPE CreateEncoder(UInt32 index, const GUID* iid, void** coder) override
+    {
+        if (!backend_ || !backend_->createEncoder) return E_NOTIMPL;
+        return backend_->createEncoder(index, iid, coder);
+    }
+
+private:
+    HZ_Backend* backend_;
+    std::atomic<ULONG> refs_{1};
 };
 
 bool HashFileHandleSha256(HANDLE file, std::array<unsigned char, 32>* digest)
@@ -217,30 +276,24 @@ HRESULT LoadBackendModule(
         return HRESULT_FROM_WIN32(error);
     }
     std::array<unsigned char, 32> actualHash{};
-    const bool hashed = HashFileHandleSha256(pinnedHandle, &actualHash);
-    if (!hashed) {
-        ::CloseHandle(pinnedHandle);
-        SetStartupError(
-            L"Could not compute the SHA-256 of %s '%s'; refusing to start with an unverified engine",
-            label, absolute.c_str());
-        return HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT);
-    }
-    const auto& expectedHash = isOfficial ? kExpectedOfficialSha256 : kExpectedZsSha256;
-    if (actualHash != expectedHash) {
-        ::CloseHandle(pinnedHandle);
-        if (isOfficial) {
+    if (isOfficial) {
+        const bool hashed = HashFileHandleSha256(pinnedHandle, &actualHash);
+        if (!hashed) {
+            ::CloseHandle(pinnedHandle);
+            SetStartupError(
+                L"Could not compute the SHA-256 of %s '%s'; refusing to start with an unverified engine",
+                label, absolute.c_str());
+            return HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT);
+        }
+        if (actualHash != kExpectedOfficialSha256) {
+            ::CloseHandle(pinnedHandle);
             SetStartupError(
                 L"The official backend '%s' does not match the pinned 7-Zip 26.06 SHA-256 "
-                L"(a renamed or different binary is rejected so LZX-capable formats can never silently run on ZS). "
+                L"(a renamed or different binary is rejected so all container formats stay on official 26.06). "
                 L"Refusing to start.",
                 absolute.c_str());
-        } else {
-            SetStartupError(
-                L"The 7-Zip ZS backend '%s' does not match the pinned 26.05 R1 SHA-256. "
-                L"Refusing to start; update the engine pins together with the verified binary.",
-                absolute.c_str());
+            return HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT);
         }
-        return HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT);
     }
 
     const wchar_t* loadPath = absolute.size() >= MAX_PATH ? extended.c_str() : absolute.c_str();
@@ -283,22 +336,42 @@ HRESULT LoadBackendModule(
         reinterpret_cast<void*>(::GetProcAddress(module, "GetNumberOfMethods")));
     backend->getMethodProperty = reinterpret_cast<HZ_Backend::Func_GetMethodProperty>(
         reinterpret_cast<void*>(::GetProcAddress(module, "GetMethodProperty")));
+    backend->createDecoder = reinterpret_cast<HZ_Backend::Func_CreateDecoder>(
+        reinterpret_cast<void*>(::GetProcAddress(module, "CreateDecoder")));
+    backend->createEncoder = reinterpret_cast<HZ_Backend::Func_CreateEncoder>(
+        reinterpret_cast<void*>(::GetProcAddress(module, "CreateEncoder")));
+    backend->setCodecs = reinterpret_cast<HZ_Backend::Func_SetCodecs>(
+        reinterpret_cast<void*>(::GetProcAddress(module, "SetCodecs")));
+    backend->setHostCodecs = reinterpret_cast<HZ_Backend::Func_SetHostCodecs>(
+        reinterpret_cast<void*>(::GetProcAddress(module, "HZ_Codecs_SetHostCodecs")));
     backend->getIsArc = reinterpret_cast<HZ_Backend::Func_GetIsArc>(
         reinterpret_cast<void*>(::GetProcAddress(module, "GetIsArc")));
 
     if (!backend->createObject || !backend->getNumberOfFormats ||
         !backend->getHandlerProperty2 || !backend->getNumberOfMethods ||
-        !backend->getMethodProperty) {
+        !backend->getMethodProperty || !backend->createDecoder || !backend->createEncoder) {
         SetStartupError(
             L"%s '%s' does not export the required 7-Zip COM entry points "
-            L"(CreateObject/GetNumberOfFormats/GetHandlerProperty2/GetNumberOfMethods/GetMethodProperty)",
+            L"(CreateObject/GetNumberOfFormats/GetHandlerProperty2/GetNumberOfMethods/GetMethodProperty/CreateDecoder/CreateEncoder)",
             label, absolute.c_str());
         return cleanupFailure(HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND));
+    }
+    if (isOfficial && !backend->setCodecs) {
+        SetStartupError(
+            L"%s '%s' does not export SetCodecs required for external codec injection",
+            label, absolute.c_str());
+        return cleanupFailure(HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND));
+    }
+    if (!isOfficial && !backend->setHostCodecs) {
+        SetStartupError(
+            L"%s '%s' is not a valid HelloZip.Codecs plugin (missing HZ_Codecs_SetHostCodecs; legacy ZS 7z.dll is no longer accepted)",
+            label, absolute.c_str());
+        return cleanupFailure(HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT));
     }
 
     uint32_t formatCount = 0;
     HRESULT hr = backend->getNumberOfFormats(&formatCount);
-    if (FAILED(hr) || formatCount == 0) {
+    if (FAILED(hr) || formatCount == 0 || (!isOfficial && formatCount > 16)) {
         SetStartupError(
             L"%s '%s' returned an invalid format list (hr=0x%08X, count=%u)",
             label, absolute.c_str(), static_cast<unsigned int>(hr), formatCount);
@@ -333,49 +406,53 @@ bool BuildCapabilityMaps(HZ_Engine* engine)
     std::unordered_set<std::wstring> seenFormats;
     std::unordered_set<std::wstring> seenMethods;
 
-    // Keep the historical ZS ordering for existing callers, but expose official
-    // metadata and capability flags for every shared handler.
-    for (uint32_t i = 0; i < engine->zs.formatCount; ++i) {
-        std::wstring name;
-        if (!ReadTextProp(&engine->zs, i, 0 /* kName */, &name))
-            return false;
-        uint32_t officialIndex = 0;
-        if (SUCCEEDED(FindBackendFormatIndex(&engine->official, name, &officialIndex))) {
-            bool zsCanUpdate = false;
-            bool officialCanUpdate = false;
-            ReadBoolProp(&engine->zs, i, 4 /* kUpdate */, &zsCanUpdate);
-            ReadBoolProp(&engine->official, officialIndex, 4 /* kUpdate */, &officialCanUpdate);
-            // zstd is writable only in ZS (official 26.06 exposes it read-only).
-            // Keep the writable capability visible while standard handlers use
-            // official metadata and flags.
-            HZ_Backend* owner = (zsCanUpdate && !officialCanUpdate) ? &engine->zs : &engine->official;
-            engine->formats.push_back(HZ_BackendIndex{owner, owner == &engine->zs ? i : officialIndex});
-        } else {
-            engine->formats.push_back(HZ_BackendIndex{&engine->zs, i});
-        }
-        seenFormats.insert(LowerName(name));
-    }
+    // Single-kernel capability maps: official 7-Zip 26.06+ owns all 60 container
+    // formats (except writable zstd metadata comes from HelloZip.Codecs.dll), plus
+    // the 5 plugin-only single-stream formats (brotli/lz4/lz5/lizard/lzip).
     for (uint32_t i = 0; i < engine->official.formatCount; ++i) {
         std::wstring name;
         if (!ReadTextProp(&engine->official, i, 0 /* kName */, &name))
             return false;
-        if (seenFormats.insert(LowerName(name)).second)
+        uint32_t pluginIndex = 0;
+        if (SUCCEEDED(FindBackendFormatIndex(&engine->zs, name, &pluginIndex))) {
+            bool pluginCanUpdate = false;
+            bool officialCanUpdate = false;
+            ReadBoolProp(&engine->zs, pluginIndex, 4 /* kUpdate */, &pluginCanUpdate);
+            ReadBoolProp(&engine->official, i, 4 /* kUpdate */, &officialCanUpdate);
+            HZ_Backend* owner = (pluginCanUpdate && !officialCanUpdate) ? &engine->zs : &engine->official;
+            engine->formats.push_back(HZ_BackendIndex{owner, owner == &engine->zs ? pluginIndex : i});
+        } else {
             engine->formats.push_back(HZ_BackendIndex{&engine->official, i});
+        }
+        seenFormats.insert(LowerName(name));
+    }
+    for (uint32_t i = 0; i < engine->zs.formatCount; ++i) {
+        std::wstring name;
+        if (!ReadTextProp(&engine->zs, i, 0 /* kName */, &name))
+            return false;
+        if (seenFormats.insert(LowerName(name)).second)
+            engine->formats.push_back(HZ_BackendIndex{&engine->zs, i});
     }
 
-    for (uint32_t i = 0; i < engine->zs.methodCount; ++i) {
-        std::wstring name;
-        if (!ReadTextProp(&engine->zs, i, 1 /* kName */, &name))
-            return false;
-        engine->methods.push_back(HZ_BackendIndex{&engine->zs, i});
-        seenMethods.insert(LowerName(name));
-    }
     for (uint32_t i = 0; i < engine->official.methodCount; ++i) {
         std::wstring name;
         if (!ReadTextProp(&engine->official, i, 1 /* kName */, &name))
             return false;
+        engine->methods.push_back(HZ_BackendIndex{&engine->official, i});
+        seenMethods.insert(LowerName(name));
+    }
+    for (uint32_t i = 0; i < engine->zs.methodCount; ++i) {
+        hz::PropGuard desc;
+        if (SUCCEEDED(engine->zs.getMethodProperty(i, 6 /* kDescription */, &desc.value))) {
+            std::wstring descText;
+            if (PropVariantToString(desc.value, &descText) && descText == L"zip-zstd-alias")
+                continue; // Internal compatibility alias for official ZIP method-93 decoding.
+        }
+        std::wstring name;
+        if (!ReadTextProp(&engine->zs, i, 1 /* kName */, &name))
+            return false;
         if (seenMethods.insert(LowerName(name)).second)
-            engine->methods.push_back(HZ_BackendIndex{&engine->official, i});
+            engine->methods.push_back(HZ_BackendIndex{&engine->zs, i});
     }
     return true;
 }
@@ -412,10 +489,39 @@ void EngineRelease(HZ_Engine* engine) noexcept
     if (!engine)
         return;
     if (engine->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        if (engine->official.module)
-            ::FreeLibrary(engine->official.module);
+        // Keep cross-module codec bridges bound as long as ANY HZ_Engine remains live
+        // in this process (7z-official.dll and HelloZip.Codecs.dll store them globally).
+        {
+            std::lock_guard<std::mutex> lock(g_liveEnginesMutex);
+            auto it = std::find(g_liveEngines.begin(), g_liveEngines.end(), engine);
+            if (it != g_liveEngines.end())
+                g_liveEngines.erase(it);
+            if (!g_liveEngines.empty()) {
+                HZ_Engine* survivor = g_liveEngines.back();
+                if (engine->official.setCodecs)
+                    engine->official.setCodecs(survivor->codecsBridge);
+                if (engine->zs.setHostCodecs)
+                    engine->zs.setHostCodecs(survivor->hostBridge);
+            } else {
+                if (engine->official.setCodecs)
+                    engine->official.setCodecs(nullptr);
+                if (engine->zs.setHostCodecs)
+                    engine->zs.setHostCodecs(nullptr);
+            }
+        }
+        if (engine->codecsBridge) {
+            engine->codecsBridge->Release();
+            engine->codecsBridge = nullptr;
+        }
+        if (engine->hostBridge) {
+            engine->hostBridge->Release();
+            engine->hostBridge = nullptr;
+        }
+        // Unload the plugin first so it can never call back into an unloaded official DLL.
         if (engine->zs.module)
             ::FreeLibrary(engine->zs.module);
+        if (engine->official.module)
+            ::FreeLibrary(engine->official.module);
         delete engine;
     }
 }
@@ -703,7 +809,7 @@ int32_t HZ_CreateEngine(
         }
 
         HRESULT hr = LoadBackendModule(
-            &engine->zs, sevenZipDllPath, L"7-Zip ZS 7z.dll", false);
+            &engine->zs, sevenZipDllPath, L"HelloZip.Codecs plugin", false);
         if (FAILED(hr)) {
             EngineRelease(engine);
             return hr;
@@ -715,8 +821,31 @@ int32_t HZ_CreateEngine(
             return hr;
         }
 
+        // Wire external codecs into official 7-Zip 26.06+ (for 7z+ZSTD/Brotli/LZ4/LZ5/Lizard
+        // and ZIP method-93 ZSTD decode) and official LZMA decoder into HelloZip.Codecs (lzip).
+        engine->codecsBridge = new (std::nothrow) BackendCodecsBridge(&engine->zs);
+        engine->hostBridge = new (std::nothrow) BackendCodecsBridge(&engine->official);
+        if (!engine->codecsBridge || !engine->hostBridge) {
+            SetStartupError(L"Out of memory while wiring codec bridges");
+            EngineRelease(engine);
+            return E_OUTOFMEMORY;
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_liveEnginesMutex);
+            hr = engine->official.setCodecs(engine->codecsBridge);
+            if (SUCCEEDED(hr))
+                hr = engine->zs.setHostCodecs(engine->hostBridge);
+            if (SUCCEEDED(hr))
+                g_liveEngines.push_back(engine);
+        }
+        if (FAILED(hr)) {
+            SetStartupError(L"Failed wiring HelloZip.Codecs bridges (hr=0x%08X)", static_cast<unsigned int>(hr));
+            EngineRelease(engine);
+            return hr;
+        }
+
         if (!BuildCapabilityMaps(engine)) {
-            SetStartupError(L"Could not enumerate the capabilities of the two 7-Zip backends");
+            SetStartupError(L"Could not enumerate the capabilities of the official 7-Zip kernel and HelloZip.Codecs plugin");
             EngineRelease(engine);
             return E_FAIL;
         }

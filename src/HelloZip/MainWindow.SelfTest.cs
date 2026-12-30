@@ -154,7 +154,7 @@ public partial class MainWindow
         report.AppendLine($"window_width={ActualWidth:F0}");
         report.AppendLine($"window_height={ActualHeight:F0}");
         report.AppendLine($"abi={Engine.SupportedAbiVersion}");
-        report.AppendLine($"backend_path={Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll")}");
+        report.AppendLine($"backend_path={Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll")}");
         report.AppendLine($"official_backend_path={Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll")}");
         report.AppendLine($"format_count={formats.Count}");
         report.AppendLine($"method_count={methods.Count}");

@@ -380,7 +380,7 @@ internal static class WorkerEngineTests
     public static void AuditRound1WorkerHardening(TestContext ctx)
     {
         var workerExe = Program.FindWorkerExecutable();
-        var zsDll = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var zsDll = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialDll = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
 
         // 1. Disposing a pre-crash session must not swallow pendingFault or spawn a fresh worker.
@@ -933,7 +933,7 @@ internal static class WorkerEngineTests
     public static void HostIgnoresMalformedWorkerFrames(TestContext ctx)
     {
         var previous = Environment.GetEnvironmentVariable("HELLOZIP_TEST_MALFORMED_FRAMES");
-        var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         Hz.Worker.WorkerEngine? fake = null;
         try
@@ -959,7 +959,7 @@ internal static class WorkerEngineTests
     public static void WorkerTransportCloseCancelsLocalControl(TestContext ctx)
     {
         var workerExe = Program.FindWorkerExecutable();
-        var zsDll = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var zsDll = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialDll = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         var input = ctx.PathOf("close-cancel-input.bin");
         var bytes = new byte[32 * 1024 * 1024];
@@ -1047,7 +1047,7 @@ internal static class WorkerEngineTests
     {
         var originalTimeout = Hz.Worker.WorkerConnection.SilentRequestTimeout;
         var originalFlag = Environment.GetEnvironmentVariable("HELLOZIP_TEST_STALL_SILENT_REQUEST");
-        var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialPath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         var input = ctx.PathOf("stall-silent-input.bin");
         TestContext.WriteFile(input, new byte[64 * 1024]);

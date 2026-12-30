@@ -34,12 +34,12 @@ internal static class Program
             Environment.GetEnvironmentVariable("HELLOZIP_TEST_MALFORMED_FRAMES") == "1")
             return MalformedFrameWorker(args[1]);
 
-        var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z.dll");
+        var enginePath = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
         var officialEnginePath = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
         if (!File.Exists(enginePath) || !File.Exists(officialEnginePath))
         {
             Console.Error.WriteLine(
-                $"Both 7z.dll backends are required at '{enginePath}' and '{officialEnginePath}'. Build HelloZip.Engine and copy native assets first.");
+                $"Both HelloZip.Codecs.dll and 7z-official.dll are required at '{enginePath}' and '{officialEnginePath}'. Build HelloZip.Engine/Codecs and copy native assets first.");
             return 2;
         }
 

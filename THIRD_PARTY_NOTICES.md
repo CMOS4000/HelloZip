@@ -29,7 +29,21 @@ Upstream license and documentation are preserved verbatim under [`third_party/7z
 
 Release packages include the corresponding copies under `licenses/7z-LICENSE-official.txt`, `licenses/7z-README-official.txt`, and `licenses/7z-History-official.txt`. The official source archive is available from <https://www.7-zip.org/sdk.html> and the release page above.
 
-## 7-Zip ZS 26.05 · v1.5.7 R1 (x64)
+## HelloZip.Codecs.dll (Embedded Open Codecs; replaces prebuilt 7-Zip ZS `7z.dll`)
+
+自方案 B（单官方内核升级）起，HelloZip 已移除预编译的 7-Zip ZS `native/x64/7z.dll`（`26.05 · v1.5.7 R1`），全部 60 种容器格式均由上方官方 `7z-official.dll` `26.06` 负责；`src/HelloZip.Codecs/` 仅打包以下 MIT / BSD 许可的纯压缩编解码器库（无 7-Zip 容器解析器、无 `FLZMA2`、无非标加密），经 `SetCodecs` 挂载至官方 `7z-official.dll`：
+
+- **Zstandard `1.6.0`**（BSD-3-Clause，`src/HelloZip.Codecs/third_party/zstd/`，未包含 `legacy/` 解码器）
+- **Brotli `1.2.1`**（MIT，`src/HelloZip.Codecs/third_party/brotli/`）
+- **LZ4 `1.11.1`**（BSD-2-Clause，`src/HelloZip.Codecs/third_party/lz4/`）
+- **LZ5 `1.5.1`**（BSD-2-Clause，`src/HelloZip.Codecs/third_party/lz5/`）
+- **Lizard `2.2.0`**（BSD-2-Clause，`src/HelloZip.Codecs/third_party/lizard/`）
+- **xxHash `0.8.4`**（BSD-2-Clause，`src/HelloZip.Codecs/third_party/xxhash/`，供 `lz4frame.c`/`lz5frame.c` 使用）
+- **zstdmt**（BSD-style，`src/HelloZip.Codecs/third_party/zstdmt/`，来自 NanaZip `4dde0560` 中的 `brotli-mt` / `lz4-mt` / `lz5-mt` / `lizard-mt` 封装）
+
+完整版本与同步流程见 [docs/UPSTREAM_SYNC.md](docs/UPSTREAM_SYNC.md)。历史 `v0.2.3` 及更早发布包所携带的 7-Zip ZS `26.05 · v1.5.7 R1` 上游许可与文档仍按历史记录保留在 [`third_party/7zip-zstd/`](third_party/7zip-zstd/)。
+
+## Historical: 7-Zip ZS 26.05 · v1.5.7 R1 (x64, retired after v0.2.3)
 
 - Project: <https://github.com/mcmilk/7-Zip-zstd>
 - Release tag: `v26.05-v1.5.7-R1`

@@ -670,7 +670,7 @@ internal static partial class CliApplication
     private static void PrintDiagnostics()
     {
         var engineDirectory = Path.Combine(AppContext.BaseDirectory, "engine");
-        var zsPath = Path.Combine(engineDirectory, "7z.dll");
+        var zsPath = Path.Combine(engineDirectory, "HelloZip.Codecs.dll");
         var officialPath = Path.Combine(engineDirectory, "7z-official.dll");
         var zsSha = DiagnosticsReport.ComputeSha256(zsPath);
         var officialSha = DiagnosticsReport.ComputeSha256(officialPath);
@@ -682,9 +682,7 @@ internal static partial class CliApplication
             OperatingSystem = RuntimeInformation.OSDescription,
             ZsBackendPath = zsPath,
             ZsBackendSha256 = zsSha ?? "(missing)",
-            ZsBackendMatchesPin = zsSha is null
-                ? null
-                : string.Equals(zsSha, DiagnosticsReport.PinnedZsBackendSha256, StringComparison.OrdinalIgnoreCase),
+            ZsBackendMatchesPin = null,
             OfficialBackendPath = officialPath,
             OfficialBackendSha256 = officialSha ?? "(missing)",
             OfficialBackendMatchesPin = officialSha is null

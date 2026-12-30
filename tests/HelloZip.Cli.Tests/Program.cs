@@ -1249,7 +1249,7 @@ internal static partial class Program
     private static void FormatsCapabilities()
     {
         var text = Expect(0, "formats", "formats");
-        Check(text.StandardOutput.Contains("65 种格式 / 36 种编解码器", StringComparison.Ordinal), "merged capability totals");
+        Check(text.StandardOutput.Contains("65 种格式 / 30 种编解码器", StringComparison.Ordinal), "merged capability totals");
         Check(text.StandardOutput.Contains("ZSTD", StringComparison.Ordinal), "ZS codec exposed");
         Check(text.StandardOutput.Contains("Cab", StringComparison.Ordinal), "official CAB handler exposed");
         Check(text.StandardOutput.Contains("(zip z01 zipx jar xpi odt ods docx xlsx epub ipa apk appx)", StringComparison.Ordinal),
@@ -1261,9 +1261,9 @@ internal static partial class Program
         Equal(1, root.GetProperty("schemaVersion").GetInt32(), "formats --json must expose schemaVersion=1");
         Equal(3, root.GetProperty("abi").GetInt32(), "formats --json must keep the abi field");
         Equal(65, root.GetProperty("formatCount").GetInt32(), "formatCount");
-        Equal(36, root.GetProperty("methodCount").GetInt32(), "methodCount");
+        Equal(30, root.GetProperty("methodCount").GetInt32(), "methodCount");
         Equal(65, root.GetProperty("formats").GetArrayLength(), "formats array length");
-        Equal(36, root.GetProperty("methods").GetArrayLength(), "methods array length");
+        Equal(30, root.GetProperty("methods").GetArrayLength(), "methods array length");
         var formatItem = root.GetProperty("formats")[0];
         Equal(JsonValueKind.Number, formatItem.GetProperty("index").ValueKind, "formats[].index must stay a number");
         Equal(JsonValueKind.String, formatItem.GetProperty("name").ValueKind, "formats[].name must stay a string");
@@ -1390,7 +1390,7 @@ internal static partial class Program
         using (var listing = Json(Expect(0, "list zstd wrap", "l", zst, "--json")))
         {
             Equal("zstd", listing.RootElement.GetProperty("format").GetString(), "stream format");
-            Equal("zs", listing.RootElement.GetProperty("backend").GetString(), "zstd stream must use ZS backend");
+            Equal("official", listing.RootElement.GetProperty("backend").GetString(), "zstd stream opens on official 26.06");
             var entries = listing.RootElement.GetProperty("entries");
             Equal(1, entries.GetArrayLength(), "stream archive has one inner tar entry");
             Equal("bundle.tar", entries[0].GetProperty("path").GetString(), "inner tar name derived from output stem");
@@ -1708,7 +1708,7 @@ internal static partial class Program
         var archive = PathOf("options.7z");
         Expect(0, "create 7z+ZSTD with options", "a", archive, input, "-f", "7z", "-m", "ZSTD", "-l", "5", "-d", "1m", "-t", "2");
         using (var listing = Json(Expect(0, "list zstd 7z", "l", archive, "--json")))
-            Equal("zs", listing.RootElement.GetProperty("backend").GetString(), "7z+ZSTD should route to ZS");
+            Equal("official", listing.RootElement.GetProperty("backend").GetString(), "7z+ZSTD runs on official 26.06 via SetCodecs");
         Expect(0, "test zstd 7z", "t", archive);
         var outDir = PathOf("options-out");
         Expect(0, "extract zstd 7z", "x", archive, "-o", outDir);
@@ -2596,11 +2596,11 @@ internal static partial class Program
         Check(equalsForm.StandardOutput.Contains("Usage:", StringComparison.Ordinal), "--lang=en must be accepted");
 
         var englishFormats = Expect(0, "english formats", "--lang", "en", "formats");
-        Check(englishFormats.StandardOutput.Contains("Dual-engine capabilities: 65 formats / 36 codecs", StringComparison.Ordinal),
+        Check(englishFormats.StandardOutput.Contains("Dual-engine capabilities: 65 formats / 30 codecs", StringComparison.Ordinal),
             "--lang en formats must localize capability summary: " + englishFormats.StandardOutput);
         Check(!englishFormats.StandardOutput.Contains("双引擎能力", StringComparison.Ordinal), "English output must not contain Chinese summary");
         var chineseFormats = Expect(0, "chinese formats", "formats");
-        Check(chineseFormats.StandardOutput.Contains("双引擎能力: 65 种格式 / 36 种编解码器", StringComparison.Ordinal),
+        Check(chineseFormats.StandardOutput.Contains("双引擎能力: 65 种格式 / 30 种编解码器", StringComparison.Ordinal),
             "default formats output must remain Chinese");
         Expect(0, "english formats json", "--lang", "en", "formats", "--json");
 
@@ -2667,12 +2667,12 @@ internal static partial class Program
             "verbose version output starts with the version line");
         Check(verbose.StandardOutput.Contains("HelloZip diagnostics", StringComparison.Ordinal), "verbose output includes diagnostics header");
         Check(verbose.StandardOutput.Contains("abi=3", StringComparison.Ordinal), "verbose output includes ABI");
-        Check(verbose.StandardOutput.Contains("backend_zs_pin_match=yes", StringComparison.Ordinal),
-            "staged ZS backend matches its pin: " + verbose.StandardOutput);
+        Check(verbose.StandardOutput.Contains("backend_zs_sha256_pinned=(self-built)", StringComparison.Ordinal),
+            "staged codecs plugin is reported as self-built: " + verbose.StandardOutput);
         Check(verbose.StandardOutput.Contains("backend_official_pin_match=yes", StringComparison.Ordinal),
             "staged official backend matches its pin");
-        Check(verbose.StandardOutput.Contains("d480e5f7acf03183dc8cd9fe341a06d34e768b3c6606c0db4aec2a7d0eb5098e", StringComparison.Ordinal),
-            "diagnostics includes the ZS SHA-256");
+        Check(verbose.StandardOutput.Contains("HelloZip.Codecs.dll", StringComparison.Ordinal),
+            "diagnostics includes the HelloZip.Codecs.dll path");
         Check(verbose.StandardOutput.Contains("500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e", StringComparison.Ordinal),
             "diagnostics includes the official SHA-256");
         Check(!verbose.StandardError.Contains("Unhandled", StringComparison.OrdinalIgnoreCase), "diagnostics must not fail");

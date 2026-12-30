@@ -1,0 +1,13 @@
+EXPORTS
+  CreateObject PRIVATE
+
+  GetNumberOfFormats PRIVATE
+  GetHandlerProperty2 PRIVATE
+  GetIsArc PRIVATE
+
+  GetNumberOfMethods PRIVATE
+  GetMethodProperty PRIVATE
+  CreateDecoder PRIVATE
+  CreateEncoder PRIVATE
+
+  HZ_Codecs_SetHostCodecs PRIVATE

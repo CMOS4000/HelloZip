@@ -134,9 +134,7 @@ internal static class DiagnosticsService
             OperatingSystem = state.OperatingSystem,
             ZsBackendPath = state.ZsPath,
             ZsBackendSha256 = zsSha ?? "(missing)",
-            ZsBackendMatchesPin = zsSha is null
-                ? null
-                : string.Equals(zsSha, DiagnosticsReport.PinnedZsBackendSha256, StringComparison.OrdinalIgnoreCase),
+            ZsBackendMatchesPin = null,
             OfficialBackendPath = state.OfficialPath,
             OfficialBackendSha256 = officialSha ?? "(missing)",
             OfficialBackendMatchesPin = officialSha is null
