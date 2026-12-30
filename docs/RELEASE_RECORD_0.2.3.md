@@ -14,6 +14,7 @@
 3. **体验、固实块大小与启动优化**：7z 固实块大小下拉框（13 种算法推荐默认，`Copy` 默认关闭并禁用）、`GridViewScrollViewerStyleKey` 边线移除、英文单行复选框、默认单位 `KB`、统一内联说明、延迟 `WorkerEngine.WarmUp()` 与限时 250 ms 启动预加载。
 4. **结构拆分与去重**：拆出 `engine_extract_helpers.h`、`WorkerStderrBuffer.cs`、`WorkerConnection.Lifecycle.cs`、`MainWindow.Commands.Tools.cs`、`MainWindow.FileList.cs`、`CliApplication.Commands.cs` / `Help.cs` 与 `CreateSingleArchiveCore`。
 5. **发布前严格审计与 P2-1 ~ P2-7 修复**：`raw=solid=` / `raw=s=` 统一经 `ParseSolidSpec` 校验；排除规则重解析点 fail-closed（兼容中文 `"重解析点"`）；`TempFallback` 复制后清除副本只读位；`SettingsExchange` 拒绝混用斜杠 UNC 并单句柄有界读取；`PreloadStartupDirectory` 修复 CTS 生命周期、非 `Success` 单次枚举与图标预热预算；CLI `hz a -m Copy` 对齐 GUI 非固实默认；高对比度切换重置 `DWMWA_USE_IMMUTABLE_DARK_MODE`。
+6. **开窗闪黑修复**：`WindowAppearanceHelper.ApplyChrome` 每次同步设置 `HwndSource.CompositionTarget.BackgroundColor` 为当前调色板 `WindowChromeCaptionColor`（高对比度还原 `SystemColors.WindowColor`），消除 WPF `HwndTarget` 默认 `#000000` 清屏导致的开窗/缩放闪烁。
 
 ## 验证摘要
 

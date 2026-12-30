@@ -186,11 +186,9 @@ public static class WindowAppearanceHelper
             window.Closed += (_, _) =>
             {
                 if (state.Source is not null && state.EraseHook is not null)
-                {
                     state.Source.RemoveHook(state.EraseHook);
-                    state.Source = null;
-                    state.EraseHook = null;
-                }
+                state.Source = null;
+                state.EraseHook = null;
             };
         }
 
@@ -216,11 +214,19 @@ public static class WindowAppearanceHelper
             return;
         try
         {
+            var hwndSource = state.Source ?? HwndSource.FromHwnd(hwnd);
+            if (hwndSource is { IsDisposed: false })
+                state.Source = hwndSource;
+            else
+                hwndSource = null;
+
             if (state.SkipDwmOverride)
             {
                 // Under Windows High Contrast, let the OS own title bar, border and erase colors.
                 state.EraseBrush = 0;
                 state.EraseBrushColorBgr = 0;
+                if (hwndSource?.CompositionTarget is { } hcTarget)
+                    hcTarget.BackgroundColor = SystemColors.WindowColor;
                 if (state.AppliedCustomColors)
                 {
                     var resetDark = 0;
@@ -246,6 +252,12 @@ public static class WindowAppearanceHelper
                 var caption = unchecked((int)captionBgr);
                 _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref caption, sizeof(int));
 
+                // Sync WPF's MIL/DirectX redirection surface clear color (defaults to black)
+                // with the palette caption color on every theme application so opening or
+                // resizing windows never flashes a black frame before the first visual commit.
+                if (hwndSource?.CompositionTarget is { } target)
+                    target.BackgroundColor = captionColor;
+
                 // Paint the underlying client background with the exact chrome color so the
                 // native Windows open animation and resize frames never flash stark white.
                 if (state.EraseBrushColorBgr != captionBgr || state.EraseBrush == 0)
@@ -261,24 +273,19 @@ public static class WindowAppearanceHelper
                 _ = DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, ref text, sizeof(int));
             }
 
-            if (state.EraseHook is null && state.EraseBrush != 0)
+            if (state.EraseHook is null && state.EraseBrush != 0 && hwndSource is not null)
             {
-                var hwndSource = HwndSource.FromHwnd(hwnd);
-                if (hwndSource is not null)
+                state.EraseHook = (nint h, int msg, nint wParam, nint lParam, ref bool handled) =>
                 {
-                    state.Source = hwndSource;
-                    state.EraseHook = (nint h, int msg, nint wParam, nint lParam, ref bool handled) =>
+                    if (msg == WM_ERASEBKGND && wParam != 0 && state.EraseBrush != 0 && GetClientRect(h, out var rect))
                     {
-                        if (msg == WM_ERASEBKGND && wParam != 0 && state.EraseBrush != 0 && GetClientRect(h, out var rect))
-                        {
-                            _ = FillRect(wParam, in rect, state.EraseBrush);
-                            handled = true;
-                            return 1;
-                        }
-                        return 0;
-                    };
-                    hwndSource.AddHook(state.EraseHook);
-                }
+                        _ = FillRect(wParam, in rect, state.EraseBrush);
+                        handled = true;
+                        return 1;
+                    }
+                    return 0;
+                };
+                hwndSource.AddHook(state.EraseHook);
             }
         }
         catch
