@@ -7696,8 +7696,9 @@ internal static class Program
             {
                 var banner = readFailWindow.ReadOnlyBannerText.Text;
                 Check((banner.Contains("无法读取密码本配置", StringComparison.Ordinal) ||
-                       banner.Contains("could not be read", StringComparison.OrdinalIgnoreCase)) &&
+                       banner.Contains("Could not read the password book configuration", StringComparison.OrdinalIgnoreCase)) &&
                       !banner.Contains("只显示旧版明文", StringComparison.Ordinal) &&
+                      !banner.Contains("legacy plaintext", StringComparison.OrdinalIgnoreCase) &&
                       banner.Contains("simulated read failure", StringComparison.Ordinal),
                     "read-failure banner uses read-failure wording and includes the backend reason: " + banner);
                 var readLegacyBefore = readFailInner.GetString("Software\\HelloZip\\PasswordBook", "Entries");
@@ -10580,13 +10581,20 @@ internal static class Program
                 try
                 {
                     var banner = window.ReadOnlyBannerText.Text;
+                    var isEn = decryptSession.Localization.IsEnglish;
                     Equal(1, Occurrences(banner, reason), "decrypt banner shows the full stored reason exactly once");
-                    Equal(1, Occurrences(banner, "无法解密"), "decrypt banner states 'cannot decrypt' once");
-                    Check(banner.Contains("只读模式", StringComparison.Ordinal) &&
-                          banner.Contains("原密文不会被覆盖", StringComparison.Ordinal),
+                    Equal(1, Occurrences(banner, isEn ? "could not be decrypted" : "无法解密"), "decrypt banner states 'cannot decrypt' once");
+                    Check(isEn
+                            ? banner.Contains("read-only", StringComparison.OrdinalIgnoreCase) &&
+                              banner.Contains("original ciphertext will not be overwritten", StringComparison.OrdinalIgnoreCase)
+                            : banner.Contains("只读模式", StringComparison.Ordinal) &&
+                              banner.Contains("原密文不会被覆盖", StringComparison.Ordinal),
                         "decrypt banner keeps the read-only and original-ciphertext retention notice: " + banner);
-                    Check(!banner.Contains("原有数据不会被覆盖", StringComparison.Ordinal) &&
-                          !banner.Contains("无法读取密码本配置", StringComparison.Ordinal),
+                    Check(isEn
+                            ? !banner.Contains("existing data will not be overwritten", StringComparison.OrdinalIgnoreCase) &&
+                              !banner.Contains("Could not read the password book configuration", StringComparison.OrdinalIgnoreCase)
+                            : !banner.Contains("原有数据不会被覆盖", StringComparison.Ordinal) &&
+                              !banner.Contains("无法读取密码本配置", StringComparison.Ordinal),
                         "decrypt banner does not reuse the read-failure wording");
                     Check(!window.AddButton.IsEnabled && !window.EditButton.IsEnabled && !window.DeleteButton.IsEnabled &&
                           !window.MoveUpButton.IsEnabled && !window.MoveDownButton.IsEnabled,
@@ -10632,15 +10640,22 @@ internal static class Program
                 try
                 {
                     var banner = window.ReadOnlyBannerText.Text;
+                    var isEn = readSession.Localization.IsEnglish;
                     Equal(1, Occurrences(banner, reason), "read-failure banner shows the full stored reason exactly once");
                     Check(banner.Contains(longDetail, StringComparison.Ordinal),
                         "read-failure banner keeps the complete long detail untruncated");
-                    Equal(1, Occurrences(banner, "无法读取密码本配置"), "read-failure banner states the read failure once");
-                    Check(banner.Contains("只读模式", StringComparison.Ordinal) &&
-                          banner.Contains("原有数据不会被覆盖", StringComparison.Ordinal),
+                    Equal(1, Occurrences(banner, isEn ? "Could not read the password book configuration" : "无法读取密码本配置"), "read-failure banner states the read failure once");
+                    Check(isEn
+                            ? banner.Contains("read-only", StringComparison.OrdinalIgnoreCase) &&
+                              banner.Contains("existing data will not be overwritten", StringComparison.OrdinalIgnoreCase)
+                            : banner.Contains("只读模式", StringComparison.Ordinal) &&
+                              banner.Contains("原有数据不会被覆盖", StringComparison.Ordinal),
                         "read-failure banner keeps the read-only and existing-data retention notice: " + banner);
-                    Check(!banner.Contains("原密文不会被覆盖", StringComparison.Ordinal) &&
-                          !banner.Contains("无法解密", StringComparison.Ordinal),
+                    Check(isEn
+                            ? !banner.Contains("original ciphertext will not be overwritten", StringComparison.OrdinalIgnoreCase) &&
+                              !banner.Contains("could not be decrypted", StringComparison.OrdinalIgnoreCase)
+                            : !banner.Contains("原密文不会被覆盖", StringComparison.Ordinal) &&
+                              !banner.Contains("无法解密", StringComparison.Ordinal),
                         "read-failure banner is distinguishable from the decrypt-failure wording");
                     Check(!window.AddButton.IsEnabled && !window.EditButton.IsEnabled && !window.DeleteButton.IsEnabled &&
                           !window.MoveUpButton.IsEnabled && !window.MoveDownButton.IsEnabled,

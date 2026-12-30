@@ -446,18 +446,12 @@ Assert-True ($packageJobText -match 'extension add WixToolset\.UI\.wixext/5\.0\.
 Assert-True ($packageJobText -match 'artifacts/package') 'CI package job must upload the produced package artifacts.'
 
 # GitHub Actions supply-chain pinning (all jobs, every action) and weekly Dependabot updates.
-$actionRefs = @([regex]::Matches($workflowText, '(?m)^\s*uses:\s*([^\s#]+)') | ForEach-Object { $_.Groups[1].Value })
-Assert-True ($actionRefs.Count -ge 10) "Workflow should reference the pinned actions in all jobs (found $($actionRefs.Count))."
-foreach ($actionRef in $actionRefs) {
-    Assert-True ($actionRef -match '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+@[0-9a-f]{40}$') "Every workflow uses: must be pinned to a full 40-character commit SHA (found '$actionRef')."
-}
-foreach ($pin in @(
-    'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', 'actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9',
-    'actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065', 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02')) {
-    Assert-True ($workflowText.Contains($pin)) "Workflow must pin $pin."
-}
-foreach ($versionComment in @('# v4.4.0', '# v4.3.1', '# v5.6.0', '# v4.6.2')) {
-    Assert-True ($workflowText.Contains($versionComment)) "Workflow pins must keep human-readable version comment $versionComment."
+# Do not hardcode specific commit SHAs or version numbers here so Dependabot pin-bump PRs
+# continue to pass while every uses: stays strictly pinned to a 40-char SHA + version comment.
+$usesLines = @([regex]::Matches($workflowText, '(?m)^\s*uses:\s*([^\r\n]+)') | ForEach-Object { $_.Groups[1].Value.Trim() })
+Assert-True ($usesLines.Count -ge 10) "Workflow should reference the pinned actions in all jobs (found $($usesLines.Count))."
+foreach ($usesLine in $usesLines) {
+    Assert-True ($usesLine -match '^([A-Za-z0-9._-]+/[A-Za-z0-9._-]+@[0-9a-f]{40})\s+#\s*v\d+\.\d+\.\d+\b') "Every workflow uses: must be pinned to a full 40-character commit SHA with a '# vX.Y.Z' comment (found '$usesLine')."
 }
 Assert-True ($workflowText -match "python-version:\s*'3\.13'") "Workflow setup-python must pin a concrete Python version ('3.13')."
 Assert-True ($workflowText -notmatch "python-version:\s*'3\.x'") 'Workflow must not use the moving 3.x Python version.'

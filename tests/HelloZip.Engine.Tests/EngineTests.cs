@@ -932,7 +932,9 @@ internal static class EngineTests
             });
             writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "oldmeta/big.bin")
             {
-                DataStream = new MemoryStream(new byte[48 * 1024 * 1024]),
+                // Use a larger zero-filled stream (no heap allocation) so the worker IPC cancel
+                // frame reliably lands before extraction completes on fast CI SSDs.
+                DataStream = new ZeroReadStream(192L * 1024 * 1024),
             });
         }
         var metaControlDest = ctx.PathOf("cancel-metadata-control-out");
@@ -8428,6 +8430,39 @@ internal static class EngineTests
             }
             Assert.True(threw, $"invalid solid spec should throw E_INVALIDARG: {bad}");
         }
+    }
+
+    private sealed class ZeroReadStream(long length) : Stream
+    {
+        private long _position;
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => length;
+        public override long Position
+        {
+            get => _position;
+            set => _position = Math.Clamp(value, 0, length);
+        }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var remaining = length - _position;
+            if (remaining <= 0 || count <= 0) return 0;
+            var take = (int)Math.Min(count, remaining);
+            Array.Clear(buffer, offset, take);
+            _position += take;
+            return take;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => Position = origin switch
+        {
+            SeekOrigin.Begin => offset,
+            SeekOrigin.Current => _position + offset,
+            SeekOrigin.End => length + offset,
+            _ => throw new ArgumentOutOfRangeException(nameof(origin)),
+        };
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private static int ReplaceBytes(byte[] buffer, byte[] find, byte[] replacement)
