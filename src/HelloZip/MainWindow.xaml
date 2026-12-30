@@ -89,6 +89,47 @@
                        Typography.NumeralAlignment="Tabular" />
         </DataTemplate>
 
+        <DataTemplate x:Key="PackedSizeCellTemplate">
+            <TextBlock Text="{Binding PackedSizeText}"
+                       TextAlignment="Right"
+                       HorizontalAlignment="Stretch"
+                       Margin="0,0,6,0"
+                       VerticalAlignment="Center"
+                       Typography.NumeralAlignment="Tabular" />
+        </DataTemplate>
+
+        <DataTemplate x:Key="RatioCellTemplate">
+            <TextBlock Text="{Binding RatioText}"
+                       TextAlignment="Right"
+                       HorizontalAlignment="Stretch"
+                       Margin="0,0,6,0"
+                       VerticalAlignment="Center"
+                       Typography.NumeralAlignment="Tabular" />
+        </DataTemplate>
+
+        <DataTemplate x:Key="CrcCellTemplate">
+            <TextBlock Text="{Binding CrcText}"
+                       Margin="6,0,10,0"
+                       VerticalAlignment="Center"
+                       Foreground="{StaticResource TextSecondaryBrush}"
+                       Typography.NumeralAlignment="Tabular" />
+        </DataTemplate>
+
+        <DataTemplate x:Key="EncryptedCellTemplate">
+            <TextBlock Text="{Binding EncryptedText}"
+                       HorizontalAlignment="Center"
+                       Margin="4,0,6,0"
+                       VerticalAlignment="Center"
+                       Foreground="{StaticResource TextSecondaryBrush}" />
+        </DataTemplate>
+
+        <DataTemplate x:Key="AttributesCellTemplate">
+            <TextBlock Text="{Binding AttributesText}"
+                       Margin="6,0,10,0"
+                       VerticalAlignment="Center"
+                       Foreground="{StaticResource TextSecondaryBrush}" />
+        </DataTemplate>
+
         <!-- Non-details view templates (Large Icon / Small Icon / List) -->
         <DataTemplate x:Key="LargeIconItemTemplate">
             <Grid Width="86" Height="78" Margin="6,8" Background="Transparent">
@@ -422,6 +463,11 @@
                                 <GridViewColumn x:Name="SizeColumn" Header="{DynamicResource Loc.FileList.SizeHeader}" Width="136" HeaderContainerStyle="{StaticResource RightAlignedHeaderStyle}" CellTemplate="{StaticResource SizeCellTemplate}" />
                                 <GridViewColumn x:Name="TypeColumn" Header="{DynamicResource Loc.FileList.TypeHeader}" Width="130" CellTemplate="{StaticResource TypeCellTemplate}" />
                                 <GridViewColumn x:Name="ModifiedColumn" Header="{DynamicResource Loc.FileList.ModifiedHeader}" Width="210" CellTemplate="{StaticResource ModifiedCellTemplate}" />
+                                <GridViewColumn x:Name="PackedSizeColumn" Header="{DynamicResource Loc.FileList.PackedSizeHeader}" Width="120" HeaderContainerStyle="{StaticResource RightAlignedHeaderStyle}" CellTemplate="{StaticResource PackedSizeCellTemplate}" />
+                                <GridViewColumn x:Name="RatioColumn" Header="{DynamicResource Loc.FileList.RatioHeader}" Width="84" HeaderContainerStyle="{StaticResource RightAlignedHeaderStyle}" CellTemplate="{StaticResource RatioCellTemplate}" />
+                                <GridViewColumn x:Name="CrcColumn" Header="{DynamicResource Loc.FileList.CrcHeader}" Width="104" CellTemplate="{StaticResource CrcCellTemplate}" />
+                                <GridViewColumn x:Name="EncryptedColumn" Header="{DynamicResource Loc.FileList.EncryptedHeader}" Width="72" CellTemplate="{StaticResource EncryptedCellTemplate}" />
+                                <GridViewColumn x:Name="AttributesColumn" Header="{DynamicResource Loc.FileList.AttributesHeader}" Width="84" CellTemplate="{StaticResource AttributesCellTemplate}" />
                             </GridView>
                         </ListView.View>
                     </ListView>

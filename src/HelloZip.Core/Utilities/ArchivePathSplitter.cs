@@ -60,6 +60,34 @@ public static class ArchivePathSplitter
         return TryGetCompoundFormat(name) is not null;
     }
 
+    /// <summary>
+    /// True when <paramref name="entries"/> contains exactly one non-directory <c>.tar</c> entry
+    /// whose declared size is within <paramref name="maxBytes"/> (0 disables the extra size cap),
+    /// making it eligible for safe two-stage one-step TAR extraction.
+    /// </summary>
+    public static bool TryGetSingleInnerTarEntry(
+        string? archivePath,
+        IReadOnlyList<EntryInfo> entries,
+        ulong maxBytes,
+        out EntryInfo? innerTar)
+    {
+        innerTar = null;
+        if (TryGetCompoundFormat(archivePath) is null)
+            return false;
+        if (entries.Count != 1)
+            return false;
+        var candidate = entries[0];
+        if (candidate.IsDirectory)
+            return false;
+        var ext = Path.GetExtension(candidate.RelativePath.TrimEnd('.', ' '));
+        if (!string.Equals(ext, ".tar", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (maxBytes > 0 && candidate.Size > maxBytes)
+            return false;
+        innerTar = candidate;
+        return true;
+    }
+
     public static (string Stem, string Suffix) Split(string fileName, string defaultSuffix = ".7z")
     {
         var name = Path.GetFileName(fileName ?? string.Empty);

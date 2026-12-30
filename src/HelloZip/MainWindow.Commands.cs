@@ -364,6 +364,7 @@ public partial class MainWindow
         var archiveTarget = tempSfxSource ?? request.OutputArchivePath;
         var inputFolderCount = 0;
         var inputFileCount = 0;
+        var excludedFileCount = 0;
         var dialog = CreateEngineProgressWindow(
             DialogOwner,
             LocalizationService.T("Cmd.CompressingTitle", "正在压缩"),
@@ -380,10 +381,22 @@ public partial class MainWindow
                     ctx.SetStatus(LocalizationService.T("Cmd.PackingTar", "正在打包为 TAR…"));
                 try
                 {
-                    (inputFolderCount, inputFileCount) = FileTreeStats.Count(request.InputPaths, ctx.Control);
+                    using var exclusionPlan = CompressionExclusionRules.Prepare(
+                        request.InputPaths,
+                        _session.Settings.ExcludeThumbsDbOnCompress,
+                        _session.Settings.CompressExcludePatterns,
+                        Path.GetDirectoryName(request.OutputArchivePath) ?? Path.GetTempPath(),
+                        () => ctx.Control.IsCancellationRequested);
+                    excludedFileCount = exclusionPlan.ExcludedFileCount;
+                    if (exclusionPlan.ExcludedFileCount > 0 && exclusionPlan.IncludedFileCount == 0)
+                        throw new InvalidOperationException(LocalizationService.T(
+                            "Cmd.CompressAllExcluded",
+                            "所有待压缩项目均被排除规则过滤，未创建空压缩包。"));
+                    var effectiveInputs = exclusionPlan.EffectiveInputs;
+                    (inputFolderCount, inputFileCount) = FileTreeStats.Count(effectiveInputs, ctx.Control);
                     ArchiveWorkflowHelper.RunWithOptionalTarWrap(
                         engine,
-                        request.InputPaths,
+                        effectiveInputs,
                         request.OutputArchivePath,
                         wrapWithTar,
                         Path.GetDirectoryName(request.OutputArchivePath) ?? Path.GetTempPath(),
@@ -459,6 +472,13 @@ public partial class MainWindow
                                 verifyError ?? string.Empty);
                     }
                 }
+            }
+            if (excludedFileCount > 0 && request.DeleteAfterToRecycleBin && !request.AppendExisting && deleteAfterBlockedMessage is null)
+            {
+                deleteAfterBlockedMessage = LocalizationService.F(
+                    "Cmd.CompressExcludedSkippedDeleteFmt",
+                    "本次压缩按排除规则跳过了 {0} 个文件，已跳过“压缩后删除源文件”并将所有源文件保留。",
+                    excludedFileCount);
             }
             if (request.DeleteAfterToRecycleBin && !request.AppendExisting && deleteAfterBlockedMessage is null)
             {
@@ -636,6 +656,7 @@ public partial class MainWindow
         }
         var engine = _engine;
         var succeeded = new List<(string Input, string Output)>();
+        var excludedBySource = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var errors = new List<string>();
         var totalFolders = 0;
         var totalFiles = 0;
@@ -675,9 +696,21 @@ public partial class MainWindow
                     ctx.SetStatus($"[{i + 1}/{targets.Count}] {Path.GetFileName(dst)}");
                     try
                     {
+                        using var exclusionPlan = CompressionExclusionRules.Prepare(
+                            [src],
+                            _session.Settings.ExcludeThumbsDbOnCompress,
+                            _session.Settings.CompressExcludePatterns,
+                            outDir,
+                            () => ctx.Control.IsCancellationRequested);
+                        if (exclusionPlan.ExcludedFileCount > 0 && exclusionPlan.IncludedFileCount == 0)
+                            throw new InvalidOperationException(LocalizationService.T(
+                                "Cmd.CompressAllExcluded",
+                                "所有待压缩项目均被排除规则过滤，未创建空压缩包。"));
+                        if (exclusionPlan.ExcludedFileCount > 0)
+                            excludedBySource[src] = exclusionPlan.ExcludedFileCount;
                         ArchiveWorkflowHelper.RunWithOptionalTarWrap(
                             engine,
-                            [src],
+                            exclusionPlan.EffectiveInputs,
                             dst,
                             wrapTar,
                             outDir,
@@ -797,6 +830,15 @@ public partial class MainWindow
                 if (DeleteSourcePolicy.IsOutputInsideInput(src, dst))
                 {
                     skippedRecycle.Add(LocalizationService.F("Cmd.EachRecycleInside", "{0}（输出压缩包位于其目录树内或与其相同）", Path.GetFileName(src)));
+                    continue;
+                }
+                if (excludedBySource.TryGetValue(src, out var excludedHere) && excludedHere > 0)
+                {
+                    skippedRecycle.Add(LocalizationService.F(
+                        "Cmd.EachExcludedSkippedDeleteFmt",
+                        "{0}（按排除规则跳过 {1} 个文件，已保留源）",
+                        Path.GetFileName(src),
+                        excludedHere));
                     continue;
                 }
                 var deletion = SourceDeletionService.Delete([src], deleteToRecycleBin);
@@ -1211,17 +1253,76 @@ public partial class MainWindow
                 var archive = engine.OpenArchive(request.ArchivePath, passwordProvider, request.CodePage);
                 using (archive)
                 {
-                    ctx.SetStatus(LocalizationService.T("Cmd.WritingExtracted", "正在写入解压结果…"));
-                    archive.Extract(request.DestinationDirectory, new ExtractOptions
+                    var maxInnerTarBytes = (ulong)_session.Settings.OneStepExtractMaxSizeMb * 1024UL * 1024UL;
+                    if (request.Indices is null &&
+                        _session.Settings.OneStepExtractCompoundTar &&
+                        ArchivePathSplitter.TryGetSingleInnerTarEntry(
+                            request.ArchivePath,
+                            archive.GetEntries(),
+                            maxInnerTarBytes,
+                            out _))
                     {
-                        Indices = request.Indices,
-                        StripSingleTopFolder = request.StripSingleTopFolder,
-                        Control = ctx.Control,
-                        Callbacks = callbacks,
-                        // Only an active zone propagator needs the synchronous per-file callback
-                        // (while engine handles are pinned); path collection can be batched.
-                        FileCommittedSynchronous = zonePropagator.IsActive,
-                    });
+                        var stageDir = Path.Combine(
+                            Path.GetTempPath(),
+                            "HelloZip",
+                            "TarExtract",
+                            $".hz-tar-stage-{Environment.ProcessId}-{Guid.NewGuid():N}");
+                        Directory.CreateDirectory(stageDir);
+                        try
+                        {
+                            ctx.SetStatus(LocalizationService.T("Cmd.ExtractingOuterTar", "正在展开外层压缩包…"));
+                            archive.Extract(stageDir, new ExtractOptions
+                            {
+                                Control = ctx.Control,
+                                Callbacks = new ArchiveCallbacks
+                                {
+                                    Progress = progress => ctx.Report(progress),
+                                    PasswordProvider = passwordProvider,
+                                },
+                            });
+                            var stagedFiles = Directory.GetFiles(stageDir, "*.tar", SearchOption.TopDirectoryOnly);
+                            if (stagedFiles.Length != 1 ||
+                                (File.GetAttributes(stagedFiles[0]) & FileAttributes.ReparsePoint) != 0)
+                            {
+                                throw new IOException(LocalizationService.T("Cmd.ExtractingInnerTar", "正在解压内层 TAR…"));
+                            }
+                            using var innerTar = engine.OpenArchive(stagedFiles[0], passwordProvider: null, codePage: 0);
+                            ctx.SetStatus(LocalizationService.T("Cmd.ExtractingInnerTar", "正在解压内层 TAR…"));
+                            innerTar.Extract(request.DestinationDirectory, new ExtractOptions
+                            {
+                                StripSingleTopFolder = request.StripSingleTopFolder,
+                                Control = ctx.Control,
+                                Callbacks = callbacks,
+                                FileCommittedSynchronous = zonePropagator.IsActive,
+                            });
+                        }
+                        finally
+                        {
+                            try
+                            {
+                                if (Directory.Exists(stageDir))
+                                    Directory.Delete(stageDir, recursive: true);
+                            }
+                            catch
+                            {
+                                // Best-effort cleanup of our private tar staging directory.
+                            }
+                        }
+                    }
+                    else
+                    {
+                        ctx.SetStatus(LocalizationService.T("Cmd.WritingExtracted", "正在写入解压结果…"));
+                        archive.Extract(request.DestinationDirectory, new ExtractOptions
+                        {
+                            Indices = request.Indices,
+                            StripSingleTopFolder = request.StripSingleTopFolder,
+                            Control = ctx.Control,
+                            Callbacks = callbacks,
+                            // Only an active zone propagator needs the synchronous per-file callback
+                            // (while engine handles are pinned); path collection can be batched.
+                            FileCommittedSynchronous = zonePropagator.IsActive,
+                        });
+                    }
                 }
                 ctx.SetStatus(LocalizationService.T("Cmd.ExtractDoneTitle", "解压完成"));
                 return Task.CompletedTask;

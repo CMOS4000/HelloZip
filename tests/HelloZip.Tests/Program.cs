@@ -125,6 +125,7 @@ internal static class Program
         Run("Settings window exposes seven pages in order", SettingsWindowSevenPagesContract);
         Run("Default file association catalog matches ArchiveTypes and Registry.wxi", FileAssociationCatalogAndRegistryContract);
         Run("Phase 1 Batch 1 settings, presets and helpers work without regressions", Phase1Batch1SettingsAndHelpersContract);
+        Run("Phase 1 Batch 2 columns, exclusion rules and one-step TAR extract", Phase1Batch2ColumnsExclusionsAndOneStepTarContract);
         Run("Settings removable-only option follows the work folder mode", SettingsWorkRemovableCheckFollowsWorkFolderMode);
         Run("zh-Hans UI terminology follows the unified glossary", TerminologyForbiddenWordsGuard);
         Run("Main window settings persistence failures are reported", MainWindowSettingsSaveFailuresAreReported);
@@ -11175,6 +11176,148 @@ internal static class Program
         finally
         {
             try { ew?.Close(); } catch { }
+            try { sw?.Close(); } catch { }
+            SynchronizationContext.SetSynchronizationContext(prevCtx);
+        }
+    }
+
+    private static void Phase1Batch2ColumnsExclusionsAndOneStepTarContract()
+    {
+        // 1. ArchiveEntryFormatter pure helpers.
+        Equal("50.0%", ArchiveEntryFormatter.FormatRatio(200, 100, isDirectory: false), "50% compression ratio");
+        Equal(string.Empty, ArchiveEntryFormatter.FormatRatio(200, 0, isDirectory: false), "solid entry with 0 packed size hides ratio");
+        Equal(string.Empty, ArchiveEntryFormatter.FormatRatio(0, 0, isDirectory: false), "zero-byte file hides ratio");
+        Equal(string.Empty, ArchiveEntryFormatter.FormatRatio(200, 100, isDirectory: true), "directory hides ratio");
+        Equal("999.9%", ArchiveEntryFormatter.FormatRatio(10, 5000, isDirectory: false), "ratio clamps upper bound");
+        Equal("0A1B2C3D", ArchiveEntryFormatter.FormatCrc32(0x0A1B2C3D, true), "CRC32 formats uppercase hex");
+        Equal(string.Empty, ArchiveEntryFormatter.FormatCrc32(0x0A1B2C3D, false), "undefined CRC32 formats empty");
+        Equal("DRHSA", ArchiveEntryFormatter.FormatAttributes(0x01 | 0x02 | 0x04 | 0x10 | 0x20, true), "all DOS flags format cleanly");
+        Equal("D", ArchiveEntryFormatter.FormatAttributes(0, true), "directory sets D flag");
+        Equal(string.Empty, ArchiveEntryFormatter.FormatAttributes(0, false), "zero file attributes format empty");
+
+        // 2. CompressionExclusionRules parsing, matching and real temp-dir staging.
+        var patterns = CompressionExclusionRules.ParsePatterns("*.bak; *.tmp\r\n..\\evil; a/b; ; *.bak");
+        Equal(2, patterns.Count, "ParsePatterns deduplicates and rejects traversal/separators");
+        Check(CompressionExclusionRules.ShouldExclude("thumbs.db", true, []), "Thumbs.db matches case-insensitively");
+        Check(!CompressionExclusionRules.ShouldExclude("thumbs.db", false, []), "Thumbs.db ignored when disabled");
+        Check(CompressionExclusionRules.ShouldExclude("note.TMP", false, patterns), "wildcard matches case-insensitively");
+        Check(!CompressionExclusionRules.ShouldExclude("keep.txt", true, patterns), "non-matching file kept");
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), "HelloZip.Tests.Excl." + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var srcDir = Path.Combine(tempRoot, "src");
+            var subDir = Path.Combine(srcDir, "sub");
+            Directory.CreateDirectory(subDir);
+            File.WriteAllText(Path.Combine(srcDir, "keep.txt"), "hello");
+            File.WriteAllText(Path.Combine(srcDir, "Thumbs.db"), "thumb");
+            File.WriteAllText(Path.Combine(subDir, "cache.tmp"), "tmp");
+            File.WriteAllText(Path.Combine(subDir, "doc.md"), "doc");
+
+            using (var noMatch = CompressionExclusionRules.Prepare([srcDir], false, "*.xyz", tempRoot))
+            {
+                Check(!noMatch.UsedStaging && noMatch.ExcludedFileCount == 0, "no matches skips staging completely");
+                Equal(srcDir, noMatch.EffectiveInputs[0], "original input path preserved when nothing excluded");
+            }
+
+            string? stagedDir;
+            using (var plan = CompressionExclusionRules.Prepare([srcDir], true, "*.tmp", tempRoot))
+            {
+                stagedDir = plan.StagingDirectory;
+                Check(plan.UsedStaging, "matching exclusions trigger private staging");
+                Equal(2, plan.ExcludedFileCount, "Thumbs.db and cache.tmp excluded");
+                Equal(2, plan.IncludedFileCount, "keep.txt and doc.md kept");
+                var stagedFiles = Directory.GetFiles(plan.EffectiveInputs[0], "*", SearchOption.AllDirectories)
+                    .Select(Path.GetFileName)
+                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                Check(stagedFiles.SequenceEqual(["doc.md", "keep.txt"], StringComparer.OrdinalIgnoreCase),
+                    "staged tree contains only non-excluded files");
+            }
+            Check(stagedDir is not null && !Directory.Exists(stagedDir), "disposing plan deletes staging directory");
+            Check(File.Exists(Path.Combine(srcDir, "Thumbs.db")) && File.Exists(Path.Combine(subDir, "cache.tmp")),
+                "source directory remains untouched");
+
+            using (var allExcluded = CompressionExclusionRules.Prepare([Path.Combine(srcDir, "Thumbs.db")], true, "", tempRoot))
+            {
+                Equal(0, allExcluded.EffectiveInputs.Count, "all-excluded input yields empty effective list");
+                Equal(1, allExcluded.ExcludedFileCount, "excluded count reported");
+                Equal(0, allExcluded.IncludedFileCount, "included count zero");
+            }
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+
+        // 3. ArchivePathSplitter.TryGetSingleInnerTarEntry guard rules.
+        static EntryInfo MakeTarEntry(uint index, string path, bool isDir, ulong size)
+            => new(index, path, isDir, false, 0, 0, false, size, 0, 0);
+
+        Check(ArchivePathSplitter.TryGetSingleInnerTarEntry("a.tgz", [MakeTarEntry(0, "a.tar", false, 1024)], 1024 * 1024, out var inner) && inner is not null,
+            ".tgz with single .tar within limit is eligible");
+        Check(ArchivePathSplitter.TryGetSingleInnerTarEntry("a.tar.zst", [MakeTarEntry(0, "payload.tar", false, 4096)], 0, out _),
+            ".tar.zst with maxBytes=0 disables extra cap");
+        Check(!ArchivePathSplitter.TryGetSingleInnerTarEntry("a.tbz2", [MakeTarEntry(0, "a.tar", false, 2048)], 1024, out _),
+            "inner .tar exceeding maxBytes is rejected");
+        Check(!ArchivePathSplitter.TryGetSingleInnerTarEntry("a.zip", [MakeTarEntry(0, "a.tar", false, 100)], 0, out _),
+            "non-compound .zip is rejected");
+        Check(!ArchivePathSplitter.TryGetSingleInnerTarEntry("a.tgz", [MakeTarEntry(0, "a.tar", false, 100), MakeTarEntry(1, "b.txt", false, 10)], 0, out _),
+            "multi-entry outer archive is rejected");
+        Check(!ArchivePathSplitter.TryGetSingleInnerTarEntry("a.txz", [MakeTarEntry(0, "readme.txt", false, 100)], 0, out _),
+            "non-.tar inner entry is rejected");
+
+        // 4. SettingsStore defaults, round-trip and clamping for all 9 Batch 2 settings.
+        var backend = new InMemoryRegistryBackend();
+        var store = new SettingsStore(backend);
+        var s0 = store.Load();
+        Check(!s0.ShowPackedSizeColumn && !s0.ShowRatioColumn && !s0.ShowCrcColumn &&
+              !s0.ShowEncryptedColumn && !s0.ShowAttributesColumn &&
+              !s0.ExcludeThumbsDbOnCompress && s0.CompressExcludePatterns.Length == 0 &&
+              !s0.OneStepExtractCompoundTar && s0.OneStepExtractMaxSizeMb == 512,
+            "Batch 2 settings default safely to preserve v0.2.2 behavior");
+
+        var s1 = s0.Clone();
+        s1.ShowPackedSizeColumn = true;
+        s1.ShowRatioColumn = true;
+        s1.ShowCrcColumn = true;
+        s1.ShowEncryptedColumn = true;
+        s1.ShowAttributesColumn = true;
+        s1.ExcludeThumbsDbOnCompress = true;
+        s1.CompressExcludePatterns = "*.bak; *.tmp;";
+        s1.OneStepExtractCompoundTar = true;
+        s1.OneStepExtractMaxSizeMb = 1024;
+        Check(store.Save(s1), "SettingsStore saves Batch 2 settings");
+
+        var reloaded = new SettingsStore(backend).Load();
+        Check(reloaded.ShowPackedSizeColumn && reloaded.ShowRatioColumn && reloaded.ShowCrcColumn &&
+              reloaded.ShowEncryptedColumn && reloaded.ShowAttributesColumn &&
+              reloaded.ExcludeThumbsDbOnCompress && reloaded.CompressExcludePatterns == "*.bak; *.tmp;" &&
+              reloaded.OneStepExtractCompoundTar && reloaded.OneStepExtractMaxSizeMb == 1024,
+            "Batch 2 settings round-trip cleanly");
+
+        backend.SetDWord(HelloZipDefaults.RegistryRoot + "\\Options", "OneStepExtractMaxSizeMb", 999999u);
+        Equal(512u, new SettingsStore(backend).Load().OneStepExtractMaxSizeMb,
+            "out-of-range OneStepExtractMaxSizeMb normalizes to safe default 512 MB");
+
+        // 5. SettingsWindow binds the new Batch 2 controls properly.
+        EnsureWpfApplication();
+        var prevCtx = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        SettingsWindow? sw = null;
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            sw = new SettingsWindow(null, session);
+            Check(!sw.OneStepMaxSizeBox.IsEnabled, "OneStepMaxSizeBox disabled when OneStepExtractCheck is unchecked");
+            sw.OneStepExtractCheck.IsChecked = true;
+            Check(sw.OneStepMaxSizeBox.IsEnabled && session.Settings.OneStepExtractCompoundTar,
+                "checking OneStepExtractCheck enables limit box and persists immediately");
+            sw.ExcludeThumbsDbCheck.IsChecked = true;
+            Check(session.Settings.ExcludeThumbsDbOnCompress, "checking ExcludeThumbsDbCheck persists immediately");
+        }
+        finally
+        {
             try { sw?.Close(); } catch { }
             SynchronizationContext.SetSynchronizationContext(prevCtx);
         }

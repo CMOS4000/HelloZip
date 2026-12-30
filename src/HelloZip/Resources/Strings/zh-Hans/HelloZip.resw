@@ -731,4 +731,28 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Cmd.CompressTestFailedSkippedDeleteFmt" xml:space="preserve"><value>压缩包校验失败：{0}。已跳过“压缩后删除源文件”并将所有源文件保留。</value></data>
   <data name="Cmd.CompressTestMissingWarning" xml:space="preserve"><value>未找到刚生成的输出压缩包，无法执行自动校验；已保留所有源文件。</value></data>
   <data name="Cmd.EachTestFailedItem" xml:space="preserve"><value>{0}（校验失败：{1}）</value></data>
+
+  <!-- Phase 1 Batch 2 -->
+  <data name="FileList.PackedSizeHeader" xml:space="preserve"><value>压缩后大小</value></data>
+  <data name="FileList.RatioHeader" xml:space="preserve"><value>压缩率</value></data>
+  <data name="FileList.CrcHeader" xml:space="preserve"><value>CRC32</value></data>
+  <data name="FileList.EncryptedHeader" xml:space="preserve"><value>加密</value></data>
+  <data name="FileList.AttributesHeader" xml:space="preserve"><value>属性</value></data>
+  <data name="Main.ShowPackedSizeColumn" xml:space="preserve"><value>显示“压缩后大小”列</value></data>
+  <data name="Main.ShowRatioColumn" xml:space="preserve"><value>显示“压缩率”列</value></data>
+  <data name="Main.ShowCrcColumn" xml:space="preserve"><value>显示“CRC32”列</value></data>
+  <data name="Main.ShowEncryptedColumn" xml:space="preserve"><value>显示“加密”列</value></data>
+  <data name="Main.ShowAttributesColumn" xml:space="preserve"><value>显示“属性”列</value></data>
+  <data name="Main.EncryptedYes" xml:space="preserve"><value>是</value></data>
+  <data name="Settings.CompressExcludeTitle" xml:space="preserve"><value>压缩排除规则</value></data>
+  <data name="Settings.ExcludeThumbsDb" xml:space="preserve"><value>压缩时排除 Thumbs.db 文件</value></data>
+  <data name="Settings.ExcludePatternsLabel" xml:space="preserve"><value>排除的文件名通配符（分号分隔）：</value></data>
+  <data name="Settings.ExcludePatternsPlaceholder" xml:space="preserve"><value>*.bak; *.tmp;</value></data>
+  <data name="Settings.OneStepExtract" xml:space="preserve"><value>一次性解压 TGZ、TBZ、TBZ2、TXZ、TZST 复合压缩包</value></data>
+  <data name="Settings.OneStepExtractMaxMbLabel" xml:space="preserve"><value>内层 TAR 最大自动解包体积（MB，0 表示不额外限制）：</value></data>
+  <data name="Cmd.CompressAllExcluded" xml:space="preserve"><value>所有待压缩项目均被排除规则过滤，未创建空压缩包。</value></data>
+  <data name="Cmd.CompressExcludedSkippedDeleteFmt" xml:space="preserve"><value>本次压缩按排除规则跳过了 {0} 个文件，已跳过“压缩后删除源文件”并将所有源文件保留。</value></data>
+  <data name="Cmd.ExtractingOuterTar" xml:space="preserve"><value>正在展开外层压缩包…</value></data>
+  <data name="Cmd.ExtractingInnerTar" xml:space="preserve"><value>正在解压内层 TAR…</value></data>
+  <data name="Cmd.EachExcludedSkippedDeleteFmt" xml:space="preserve"><value>{0}（按排除规则跳过 {1} 个文件，已保留源）</value></data>
 </root>

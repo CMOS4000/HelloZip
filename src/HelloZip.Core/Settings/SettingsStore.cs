@@ -54,6 +54,11 @@ public sealed class SettingsStore
 
             ShowRealFileIcons = (_backend.GetDWord(fm, "ShowRealFileIcons") ?? 1) != 0,
             ShowTypeColumn = (_backend.GetDWord(fm, "ShowTypeColumn") ?? 0) != 0,
+            ShowPackedSizeColumn = (_backend.GetDWord(fm, "ShowPackedSizeColumn") ?? 0) != 0,
+            ShowRatioColumn = (_backend.GetDWord(fm, "ShowRatioColumn") ?? 0) != 0,
+            ShowCrcColumn = (_backend.GetDWord(fm, "ShowCrcColumn") ?? 0) != 0,
+            ShowEncryptedColumn = (_backend.GetDWord(fm, "ShowEncryptedColumn") ?? 0) != 0,
+            ShowAttributesColumn = (_backend.GetDWord(fm, "ShowAttributesColumn") ?? 0) != 0,
             ColumnOrder = NormalizeColumnOrder(_backend.GetString(fm, "XamlColumnOrder")),
             ColumnNameWidth = NormalizeColumnWidth(_backend.GetDWord(fm, "XamlColumnNameWidth"), 560, 120),
             ColumnSizeWidth = NormalizeColumnWidth(_backend.GetDWord(fm, "XamlColumnSizeWidth"), 136, 72),
@@ -66,6 +71,10 @@ public sealed class SettingsStore
             SuppressExtractCompletePrompt = (_backend.GetDWord(opt, "SuppressExtractCompletePrompt") ?? 1) != 0,
             OpenFolderAfterExtract = (_backend.GetDWord(opt, "OpenFolderAfterExtract") ?? 0) != 0,
             TestArchiveAfterCompress = (_backend.GetDWord(opt, "TestArchiveAfterCompress") ?? 0) != 0,
+            ExcludeThumbsDbOnCompress = (_backend.GetDWord(opt, "ExcludeThumbsDbOnCompress") ?? 0) != 0,
+            CompressExcludePatterns = _backend.GetString(opt, "CompressExcludePatterns") ?? string.Empty,
+            OneStepExtractCompoundTar = (_backend.GetDWord(opt, "OneStepExtractCompoundTar") ?? 0) != 0,
+            OneStepExtractMaxSizeMb = NormalizeOneStepMaxSizeMb(_backend.GetDWord(opt, "OneStepExtractMaxSizeMb")),
             AutoEnterSingleRootFolder = (_backend.GetDWord(opt, "AutoEnterSingleRootFolder") ?? 0) != 0,
             ExitOnEsc = (_backend.GetDWord(opt, "ExitOnEsc") ?? 0) != 0,
             ShowFullPathInTitle = (_backend.GetDWord(opt, "ShowFullPathInTitle") ?? 0) != 0,
@@ -166,6 +175,11 @@ public sealed class SettingsStore
             ApplyDWord(s.ContextMenuMask != baseline.ContextMenuMask, fm, "XamlContextMenuMask", s.ContextMenuMask, v => next.ContextMenuMask = v);
             ApplyDWord(s.ShowRealFileIcons != baseline.ShowRealFileIcons, fm, "ShowRealFileIcons", s.ShowRealFileIcons ? 1u : 0u, v => next.ShowRealFileIcons = v != 0);
             ApplyDWord(s.ShowTypeColumn != baseline.ShowTypeColumn, fm, "ShowTypeColumn", s.ShowTypeColumn ? 1u : 0u, v => next.ShowTypeColumn = v != 0);
+            ApplyDWord(s.ShowPackedSizeColumn != baseline.ShowPackedSizeColumn, fm, "ShowPackedSizeColumn", s.ShowPackedSizeColumn ? 1u : 0u, v => next.ShowPackedSizeColumn = v != 0);
+            ApplyDWord(s.ShowRatioColumn != baseline.ShowRatioColumn, fm, "ShowRatioColumn", s.ShowRatioColumn ? 1u : 0u, v => next.ShowRatioColumn = v != 0);
+            ApplyDWord(s.ShowCrcColumn != baseline.ShowCrcColumn, fm, "ShowCrcColumn", s.ShowCrcColumn ? 1u : 0u, v => next.ShowCrcColumn = v != 0);
+            ApplyDWord(s.ShowEncryptedColumn != baseline.ShowEncryptedColumn, fm, "ShowEncryptedColumn", s.ShowEncryptedColumn ? 1u : 0u, v => next.ShowEncryptedColumn = v != 0);
+            ApplyDWord(s.ShowAttributesColumn != baseline.ShowAttributesColumn, fm, "ShowAttributesColumn", s.ShowAttributesColumn ? 1u : 0u, v => next.ShowAttributesColumn = v != 0);
             ApplyString(!string.Equals(s.ColumnOrder, baseline.ColumnOrder, StringComparison.Ordinal), fm, "XamlColumnOrder", s.ColumnOrder, v => next.ColumnOrder = v);
             ApplyDWord(s.ColumnNameWidth != baseline.ColumnNameWidth, fm, "XamlColumnNameWidth", s.ColumnNameWidth, v => next.ColumnNameWidth = v);
             ApplyDWord(s.ColumnSizeWidth != baseline.ColumnSizeWidth, fm, "XamlColumnSizeWidth", s.ColumnSizeWidth, v => next.ColumnSizeWidth = v);
@@ -184,6 +198,10 @@ public sealed class SettingsStore
             ApplyDWord(s.SuppressExtractCompletePrompt != baseline.SuppressExtractCompletePrompt, opt, "SuppressExtractCompletePrompt", s.SuppressExtractCompletePrompt ? 1u : 0u, v => next.SuppressExtractCompletePrompt = v != 0);
             ApplyDWord(s.OpenFolderAfterExtract != baseline.OpenFolderAfterExtract, opt, "OpenFolderAfterExtract", s.OpenFolderAfterExtract ? 1u : 0u, v => next.OpenFolderAfterExtract = v != 0);
             ApplyDWord(s.TestArchiveAfterCompress != baseline.TestArchiveAfterCompress, opt, "TestArchiveAfterCompress", s.TestArchiveAfterCompress ? 1u : 0u, v => next.TestArchiveAfterCompress = v != 0);
+            ApplyDWord(s.ExcludeThumbsDbOnCompress != baseline.ExcludeThumbsDbOnCompress, opt, "ExcludeThumbsDbOnCompress", s.ExcludeThumbsDbOnCompress ? 1u : 0u, v => next.ExcludeThumbsDbOnCompress = v != 0);
+            ApplyString(!string.Equals(s.CompressExcludePatterns, baseline.CompressExcludePatterns, StringComparison.Ordinal), opt, "CompressExcludePatterns", s.CompressExcludePatterns, v => next.CompressExcludePatterns = v);
+            ApplyDWord(s.OneStepExtractCompoundTar != baseline.OneStepExtractCompoundTar, opt, "OneStepExtractCompoundTar", s.OneStepExtractCompoundTar ? 1u : 0u, v => next.OneStepExtractCompoundTar = v != 0);
+            ApplyDWord(s.OneStepExtractMaxSizeMb != baseline.OneStepExtractMaxSizeMb, opt, "OneStepExtractMaxSizeMb", s.OneStepExtractMaxSizeMb, v => next.OneStepExtractMaxSizeMb = v);
             ApplyDWord(s.AutoEnterSingleRootFolder != baseline.AutoEnterSingleRootFolder, opt, "AutoEnterSingleRootFolder", s.AutoEnterSingleRootFolder ? 1u : 0u, v => next.AutoEnterSingleRootFolder = v != 0);
             ApplyDWord(s.ExitOnEsc != baseline.ExitOnEsc, opt, "ExitOnEsc", s.ExitOnEsc ? 1u : 0u, v => next.ExitOnEsc = v != 0);
             ApplyDWord(s.ShowFullPathInTitle != baseline.ShowFullPathInTitle, opt, "ShowFullPathInTitle", s.ShowFullPathInTitle ? 1u : 0u, v => next.ShowFullPathInTitle = v != 0);
@@ -257,6 +275,8 @@ public sealed class SettingsStore
         r.ColumnSizeWidth = NormalizeColumnWidth(r.ColumnSizeWidth, 136, 72);
         r.ColumnModifiedWidth = NormalizeColumnWidth(r.ColumnModifiedWidth, 180, 100);
         r.ExplorerMenuMask &= (uint)ExplorerMenuCommands.All;
+        r.CompressExcludePatterns = (r.CompressExcludePatterns ?? string.Empty).Trim();
+        r.OneStepExtractMaxSizeMb = NormalizeOneStepMaxSizeMb(r.OneStepExtractMaxSizeMb);
         r.PropagateZoneId = NormalizeZoneId(r.PropagateZoneId);
         r.WorkFolderMode = NormalizeWorkFolderMode(r.WorkFolderMode);
         r.WorkFolderPath ??= string.Empty;
@@ -315,6 +335,7 @@ public sealed class SettingsStore
     private static uint NormalizeSingleMode(uint? mode) => mode is <= 1 ? mode.Value : 0;
     private static uint NormalizeMultiMode(uint? mode) => mode is <= 2 ? mode.Value : 1;
     private static uint NormalizeZoneId(uint? mode) => mode is <= 2 ? mode.Value : 1;
+    private static uint NormalizeOneStepMaxSizeMb(uint? mb) => mb is <= 65536u ? mb.Value : 512u;
     private static uint NormalizeWorkFolderMode(uint? mode) => mode is <= 2 ? mode.Value : 0;
 
     private uint? ReadDWordWithFallback(string subKey, string valueName, string legacySubKey, string legacyValueName)

@@ -94,6 +94,11 @@ public sealed class HelloZipSettings
     // Display and column layout values persisted under HKCU\Software\HelloZip\FM
     public bool ShowRealFileIcons { get; set; } = true;
     public bool ShowTypeColumn { get; set; }
+    public bool ShowPackedSizeColumn { get; set; }
+    public bool ShowRatioColumn { get; set; }
+    public bool ShowCrcColumn { get; set; }
+    public bool ShowEncryptedColumn { get; set; }
+    public bool ShowAttributesColumn { get; set; }
     public string ColumnOrder { get; set; } = "0,1,2";
     public uint ColumnNameWidth { get; set; } = 560;
     public uint ColumnSizeWidth { get; set; } = 136;
@@ -107,6 +112,10 @@ public sealed class HelloZipSettings
     public bool SuppressExtractCompletePrompt { get; set; } = true;
     public bool OpenFolderAfterExtract { get; set; }
     public bool TestArchiveAfterCompress { get; set; }
+    public bool ExcludeThumbsDbOnCompress { get; set; }
+    public string CompressExcludePatterns { get; set; } = string.Empty;
+    public bool OneStepExtractCompoundTar { get; set; }
+    public uint OneStepExtractMaxSizeMb { get; set; } = 512;
     public bool AutoEnterSingleRootFolder { get; set; }
     public bool ExitOnEsc { get; set; }
     public bool ShowFullPathInTitle { get; set; }

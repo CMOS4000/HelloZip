@@ -1034,6 +1034,11 @@ public partial class MainWindow
         if (ReferenceEquals(column, SizeColumn)) return 1;
         if (ReferenceEquals(column, ModifiedColumn)) return 2;
         if (ReferenceEquals(column, TypeColumn)) return 3;
+        if (ReferenceEquals(column, PackedSizeColumn)) return 4;
+        if (ReferenceEquals(column, RatioColumn)) return 5;
+        if (ReferenceEquals(column, CrcColumn)) return 6;
+        if (ReferenceEquals(column, EncryptedColumn)) return 7;
+        if (ReferenceEquals(column, AttributesColumn)) return 8;
         return -1;
     }
 
@@ -1054,6 +1059,11 @@ public partial class MainWindow
         if (DetailsGridView is null)
             return;
         var desired = NormalizeColumnIds(_session.Settings.ColumnOrder, _showTypeColumn);
+        if (_showPackedSizeColumn) desired.Add(4);
+        if (_showRatioColumn) desired.Add(5);
+        if (_showCrcColumn) desired.Add(6);
+        if (_showEncryptedColumn) desired.Add(7);
+        if (_showAttributesColumn) desired.Add(8);
         if (ColumnsMatchDesired(desired))
             return; // Unrelated settings or persisted column drags: exact sequence already matches.
         _applyingColumnOrder = true;
@@ -1067,6 +1077,11 @@ public partial class MainWindow
                     1 => SizeColumn,
                     2 => ModifiedColumn,
                     3 => TypeColumn,
+                    4 => PackedSizeColumn,
+                    5 => RatioColumn,
+                    6 => CrcColumn,
+                    7 => EncryptedColumn,
+                    8 => AttributesColumn,
                     _ => NameColumn,
                 });
             }

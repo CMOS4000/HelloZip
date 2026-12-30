@@ -55,6 +55,11 @@ public partial class MainWindow : Window, IDisposable
         public string SizeText { get; init; } = string.Empty;
         public string TypeText { get; init; } = string.Empty;
         public string ModifiedText { get; init; } = string.Empty;
+        public string PackedSizeText { get; init; } = string.Empty;
+        public string RatioText { get; init; } = string.Empty;
+        public string CrcText { get; init; } = string.Empty;
+        public string EncryptedText { get; init; } = string.Empty;
+        public string AttributesText { get; init; } = string.Empty;
         public long ModifiedSortTicks { get; init; }
         // Icons are resolved lazily when the list realizes an item, so a directory with tens of
         // thousands of entries never blocks the UI thread fetching every shell icon up front.
@@ -130,6 +135,11 @@ public partial class MainWindow : Window, IDisposable
     private string _sortKey = "Name";
     private bool _sortAscending = true;
     private bool _showTypeColumn;
+    private bool _showPackedSizeColumn;
+    private bool _showRatioColumn;
+    private bool _showCrcColumn;
+    private bool _showEncryptedColumn;
+    private bool _showAttributesColumn;
     private bool _showRealIcons = true;
     private double _savedNameWidth = 560;
     private double _savedSizeWidth = 136;
@@ -694,6 +704,11 @@ public partial class MainWindow : Window, IDisposable
         var localeChanged = !string.Equals(_appliedLocale, _session.Localization.ActiveLocale, StringComparison.OrdinalIgnoreCase);
         _showRealIcons = _session.Settings.ShowRealFileIcons;
         _showTypeColumn = _session.Settings.ShowTypeColumn;
+        _showPackedSizeColumn = _session.Settings.ShowPackedSizeColumn;
+        _showRatioColumn = _session.Settings.ShowRatioColumn;
+        _showCrcColumn = _session.Settings.ShowCrcColumn;
+        _showEncryptedColumn = _session.Settings.ShowEncryptedColumn;
+        _showAttributesColumn = _session.Settings.ShowAttributesColumn;
         _appliedShowRealIcons = _showRealIcons;
         _appliedShowFullPathInTitle = _session.Settings.ShowFullPathInTitle;
         _appliedFileSizeUnit = _session.Settings.FileSizeUnit;
@@ -901,7 +916,8 @@ public partial class MainWindow : Window, IDisposable
         uint FileSizeUnit,
         string FolderTypeText,
         string EntryTypeExtFormat,
-        string FileTypeText);
+        string FileTypeText,
+        string EncryptedYesText);
 
     private (int Version, CancellationToken Token) BeginViewRequest()
     {
@@ -1000,7 +1016,8 @@ public partial class MainWindow : Window, IDisposable
             _session.Settings.FileSizeUnit,
             LocalizationService.T("Main.TypeFolder", "文件夹"),
             LocalizationService.T("Main.TypeEntryExt", "{0} 条目"),
-            LocalizationService.T("Main.TypeFile", "文件"));
+            LocalizationService.T("Main.TypeFile", "文件"),
+            LocalizationService.T("Main.EncryptedYes", "是"));
 
     private static List<FileItemViewModel> BuildFileSystemItems(
         IReadOnlyList<FileSystemListEntry> entries,
@@ -1087,6 +1104,11 @@ public partial class MainWindow : Window, IDisposable
                         ? string.Format(CultureInfo.CurrentCulture, formatting.EntryTypeExtFormat, extension.ToUpperInvariant())
                         : formatting.FileTypeText,
                     ModifiedText = modifiedText,
+                    PackedSizeText = entry.PackedSize > 0 ? FileSizeFormatter.Format(entry.PackedSize, formatting.FileSizeUnit) : string.Empty,
+                    RatioText = ArchiveEntryFormatter.FormatRatio(size, entry.PackedSize, isDirectory: false),
+                    CrcText = ArchiveEntryFormatter.FormatCrc32(entry.Crc32, entry.CrcDefined),
+                    EncryptedText = entry.IsEncrypted ? formatting.EncryptedYesText : string.Empty,
+                    AttributesText = ArchiveEntryFormatter.FormatAttributes(entry.Attributes, isDirectory: false),
                     ModifiedSortTicks = modified.Ticks,
                     SmallIconProvider = showRealIcons
                         ? () => ShellIconService.GetIconForPath(name, isDirectory: false, isRealPath: false, large: false)
@@ -1107,6 +1129,7 @@ public partial class MainWindow : Window, IDisposable
                     IsDirectory = true,
                     TypeText = formatting.FolderTypeText,
                     ModifiedText = modifiedText,
+                    AttributesText = ArchiveEntryFormatter.FormatAttributes(entry.Attributes, isDirectory: true),
                     ModifiedSortTicks = modified.Ticks,
                     SmallIconProvider = showRealIcons ? () => ShellIconService.GetFolderIcon(large: false) : null,
                     LargeIconProvider = showRealIcons ? () => ShellIconService.GetFolderIcon(large: true) : null,
@@ -1402,17 +1425,15 @@ public partial class MainWindow : Window, IDisposable
         var sizeW = Math.Clamp(_savedSizeWidth, sizeMin, Math.Max(sizeMin, 420.0));
         var modW = Math.Clamp(_savedModifiedWidth, modMin, Math.Max(modMin, 420.0));
         var typeW = _showTypeColumn ? Math.Clamp(132.0, typeMin, Math.Max(typeMin, 320.0)) : 0.0;
-        if (_showTypeColumn)
-        {
-            if (!DetailsGridView.Columns.Contains(TypeColumn))
-                ApplyColumnOrder();
-        }
-        else if (DetailsGridView.Columns.Contains(TypeColumn))
-        {
+        if (HasExtendedColumnsChanged())
             ApplyColumnOrder();
-        }
+        var packedW = _showPackedSizeColumn ? Math.Max(MinWidthForColumn(PackedSizeColumn), 120.0) : 0.0;
+        var ratioW = _showRatioColumn ? Math.Max(MinWidthForColumn(RatioColumn), 84.0) : 0.0;
+        var crcW = _showCrcColumn ? Math.Max(MinWidthForColumn(CrcColumn), 104.0) : 0.0;
+        var encW = _showEncryptedColumn ? Math.Max(MinWidthForColumn(EncryptedColumn), 72.0) : 0.0;
+        var attrW = _showAttributesColumn ? Math.Max(MinWidthForColumn(AttributesColumn), 84.0) : 0.0;
         var nameW = Math.Max(nameMin, _savedNameWidth);
-        var deficit = nameW + sizeW + typeW + modW - available;
+        var deficit = nameW + sizeW + typeW + modW + packedW + ratioW + crcW + encW + attrW - available;
         if (deficit > 0)
         {
             // Shrink the displayed Name width first (down to its minimum), then the other
@@ -1435,6 +1456,27 @@ public partial class MainWindow : Window, IDisposable
         ModifiedColumn.Width = modW;
         if (_showTypeColumn)
             TypeColumn.Width = typeW;
+        if (_showPackedSizeColumn)
+            PackedSizeColumn.Width = packedW;
+        if (_showRatioColumn)
+            RatioColumn.Width = ratioW;
+        if (_showCrcColumn)
+            CrcColumn.Width = crcW;
+        if (_showEncryptedColumn)
+            EncryptedColumn.Width = encW;
+        if (_showAttributesColumn)
+            AttributesColumn.Width = attrW;
+    }
+
+    private bool HasExtendedColumnsChanged()
+    {
+        if (_showTypeColumn != DetailsGridView.Columns.Contains(TypeColumn)) return true;
+        if (_showPackedSizeColumn != DetailsGridView.Columns.Contains(PackedSizeColumn)) return true;
+        if (_showRatioColumn != DetailsGridView.Columns.Contains(RatioColumn)) return true;
+        if (_showCrcColumn != DetailsGridView.Columns.Contains(CrcColumn)) return true;
+        if (_showEncryptedColumn != DetailsGridView.Columns.Contains(EncryptedColumn)) return true;
+        if (_showAttributesColumn != DetailsGridView.Columns.Contains(AttributesColumn)) return true;
+        return false;
     }
 
     private static T? FindDescendant<T>(DependencyObject? root) where T : DependencyObject
@@ -1577,6 +1619,22 @@ public partial class MainWindow : Window, IDisposable
                 typeToggle.IsChecked = _showTypeColumn;
         };
         menu.Items.Add(typeToggle);
+        MenuItem MakeExtraColToggle(string locKey, string fallback, bool current, Action<HelloZip.Core.Settings.HelloZipSettings, bool> assign)
+        {
+            var mi = new MenuItem { Header = LocalizationService.T(locKey, fallback), IsCheckable = true, IsChecked = current };
+            mi.Click += (_, _) =>
+            {
+                if (!TrySetExtraColumn(assign, !current))
+                    mi.IsChecked = current;
+            };
+            return mi;
+        }
+        menu.Items.Add(MakeExtraColToggle("Main.ShowPackedSizeColumn", "显示“压缩后大小”列", _showPackedSizeColumn, (s, v) => s.ShowPackedSizeColumn = v));
+        menu.Items.Add(MakeExtraColToggle("Main.ShowRatioColumn", "显示“压缩率”列", _showRatioColumn, (s, v) => s.ShowRatioColumn = v));
+        menu.Items.Add(MakeExtraColToggle("Main.ShowCrcColumn", "显示“CRC32”列", _showCrcColumn, (s, v) => s.ShowCrcColumn = v));
+        menu.Items.Add(MakeExtraColToggle("Main.ShowEncryptedColumn", "显示“加密”列", _showEncryptedColumn, (s, v) => s.ShowEncryptedColumn = v));
+        menu.Items.Add(MakeExtraColToggle("Main.ShowAttributesColumn", "显示“属性”列", _showAttributesColumn, (s, v) => s.ShowAttributesColumn = v));
+        menu.Items.Add(new Separator());
         var realIconToggle = new MenuItem { Header = LocalizationService.T("Main.ShowRealIcons", "显示真实文件图标"), IsCheckable = true, IsChecked = _showRealIcons };
         realIconToggle.Click += (_, _) =>
         {
@@ -1600,6 +1658,18 @@ public partial class MainWindow : Window, IDisposable
             return false;
         }
         _showTypeColumn = _session.Settings.ShowTypeColumn;
+        return true;
+    }
+
+    private bool TrySetExtraColumn(Action<HelloZip.Core.Settings.HelloZipSettings, bool> assign, bool value)
+    {
+        var updated = _session.Settings.Clone();
+        assign(updated, value);
+        if (!_session.PersistSettings(updated))
+        {
+            ShowSettingsSaveFailed();
+            return false;
+        }
         return true;
     }
 

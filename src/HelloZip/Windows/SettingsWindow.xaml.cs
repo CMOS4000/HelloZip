@@ -311,6 +311,11 @@ public partial class SettingsWindow : Window
             SuppressExtractPromptCheck.IsChecked = _working.SuppressExtractCompletePrompt;
             OpenFolderAfterExtractCheck.IsChecked = _working.OpenFolderAfterExtract;
             TestAfterCompressCheck.IsChecked = _working.TestArchiveAfterCompress;
+            OneStepExtractCheck.IsChecked = _working.OneStepExtractCompoundTar;
+            OneStepMaxSizeBox.Text = _working.OneStepExtractMaxSizeMb.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            OneStepMaxSizeBox.IsEnabled = _working.OneStepExtractCompoundTar;
+            ExcludeThumbsDbCheck.IsChecked = _working.ExcludeThumbsDbOnCompress;
+            ExcludePatternsBox.Text = _working.CompressExcludePatterns;
             DeleteSourceToRecycleBinCheck.IsChecked = _working.DeleteSourceToRecycleBin;
 
             // 5: 工具与高级
@@ -398,6 +403,14 @@ public partial class SettingsWindow : Window
             return true;
         _debouncedCommitTimer.Stop();
         return CommitSettings();
+    }
+
+    private void OneStepExtractCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (OneStepMaxSizeBox is not null)
+            OneStepMaxSizeBox.IsEnabled = OneStepExtractCheck.IsChecked == true;
+        if (!_initializing)
+            CommitSettings();
     }
 
     private void ImmediateSetting_Changed(object sender, RoutedEventArgs e)
@@ -965,6 +978,12 @@ public partial class SettingsWindow : Window
         updated.SuppressExtractCompletePrompt = SuppressExtractPromptCheck.IsChecked == true;
         updated.OpenFolderAfterExtract = OpenFolderAfterExtractCheck.IsChecked == true;
         updated.TestArchiveAfterCompress = TestAfterCompressCheck.IsChecked == true;
+        updated.OneStepExtractCompoundTar = OneStepExtractCheck.IsChecked == true;
+        updated.OneStepExtractMaxSizeMb = uint.TryParse(OneStepMaxSizeBox.Text.Trim(), out var maxMb)
+            ? Math.Clamp(maxMb, 0u, 65536u)
+            : _session.Settings.OneStepExtractMaxSizeMb;
+        updated.ExcludeThumbsDbOnCompress = ExcludeThumbsDbCheck.IsChecked == true;
+        updated.CompressExcludePatterns = ExcludePatternsBox.Text.Trim();
         updated.AutoEnterSingleRootFolder = AutoEnterSingleRootCheck.IsChecked == true;
         updated.ExitOnEsc = ExitOnEscCheck.IsChecked == true;
         updated.ShowFullPathInTitle = ShowFullPathInTitleCheck.IsChecked == true;

@@ -350,10 +350,60 @@
                                               Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed">
                                         <TextBlock Text="{DynamicResource Loc.Settings.TestAfterCompress}" TextWrapping="Wrap" />
                                     </CheckBox>
+                                    <CheckBox x:Name="OneStepExtractCheck"
+                                              Style="{StaticResource SettingsCheckBoxStyle}"
+                                              AutomationProperties.Name="{DynamicResource Loc.Settings.OneStepExtract}"
+                                              Checked="OneStepExtractCheck_Changed" Unchecked="OneStepExtractCheck_Changed">
+                                        <TextBlock Text="{DynamicResource Loc.Settings.OneStepExtract}" TextWrapping="Wrap" />
+                                    </CheckBox>
+                                    <Grid Margin="26,2,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="OneStepMaxSizeLabel"
+                                                   Grid.Column="0"
+                                                   Text="{DynamicResource Loc.Settings.OneStepExtractMaxMbLabel}"
+                                                   Style="{StaticResource CaptionTextStyle}"
+                                                   TextWrapping="Wrap"
+                                                   VerticalAlignment="Center"
+                                                   Margin="0,0,12,0" />
+                                        <TextBox x:Name="OneStepMaxSizeBox"
+                                                 Grid.Column="1"
+                                                 Width="84"
+                                                 Style="{StaticResource FlatTextBoxStyle}"
+                                                 AutomationProperties.LabeledBy="{Binding ElementName=OneStepMaxSizeLabel}"
+                                                 TextChanged="PathBox_TextChanged"
+                                                 LostFocus="PathBox_LostFocus" />
+                                    </Grid>
                                     <CheckBox x:Name="DeleteSourceToRecycleBinCheck" Content="{DynamicResource Loc.Settings.DeleteSourceToRecycleBin}" Style="{StaticResource SettingsCheckBoxStyle}"
                                               Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
                                     <TextBlock Text="{DynamicResource Loc.Settings.DeleteSourceToRecycleBinNote}"
                                                Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" Margin="26,0,0,4" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <StackPanel>
+                                    <TextBlock Text="{DynamicResource Loc.Settings.CompressExcludeTitle}" Style="{StaticResource SettingsCardTitleStyle}" />
+                                    <CheckBox x:Name="ExcludeThumbsDbCheck"
+                                              Style="{StaticResource SettingsCheckBoxStyle}"
+                                              AutomationProperties.Name="{DynamicResource Loc.Settings.ExcludeThumbsDb}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed">
+                                        <TextBlock Text="{DynamicResource Loc.Settings.ExcludeThumbsDb}" TextWrapping="Wrap" />
+                                    </CheckBox>
+                                    <TextBlock x:Name="ExcludePatternsLabelText"
+                                               Text="{DynamicResource Loc.Settings.ExcludePatternsLabel}"
+                                               Style="{StaticResource FieldLabelStyle}"
+                                               Margin="0,6,0,4"
+                                               TextWrapping="Wrap" />
+                                    <TextBox x:Name="ExcludePatternsBox"
+                                             Style="{StaticResource FlatTextBoxStyle}"
+                                             AutomationProperties.LabeledBy="{Binding ElementName=ExcludePatternsLabelText}"
+                                             svc:InputAssist.Placeholder="{DynamicResource Loc.Settings.ExcludePatternsPlaceholder}"
+                                             svc:InputAssist.ShowClearButton="True"
+                                             TextChanged="PathBox_TextChanged"
+                                             LostFocus="PathBox_LostFocus" />
                                 </StackPanel>
                             </Border>
 

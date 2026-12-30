@@ -18,7 +18,12 @@ internal sealed record ArchiveViewEntry(
     bool IsArchive,
     uint? ArchiveIndex,
     ulong? Size,
-    long ModifiedFileTime);
+    long ModifiedFileTime,
+    ulong PackedSize = 0,
+    uint Crc32 = 0,
+    bool CrcDefined = false,
+    bool IsEncrypted = false,
+    uint Attributes = 0);
 
 internal sealed record ArchiveOpenResult(bool Success, bool RestoreAddress);
 
@@ -63,7 +68,12 @@ internal sealed class ArchiveEntryIndex
                             IsArchive: ArchiveTypes.IsArchiveFileName(name),
                             entry.Index,
                             entry.Size,
-                            entry.MTimeUtcFileTime));
+                            entry.MTimeUtcFileTime,
+                            entry.PackedSize,
+                            entry.Crc32,
+                            entry.CrcDefined,
+                            entry.IsEncrypted,
+                            entry.Attributes));
                     }
                 }
                 else
@@ -77,7 +87,8 @@ internal sealed class ArchiveEntryIndex
                             IsArchive: false,
                             ArchiveIndex: null,
                             Size: null,
-                            entry.MTimeUtcFileTime));
+                            entry.MTimeUtcFileTime,
+                            Attributes: entry.Attributes));
                     }
                 }
                 prefix += name + "/";
