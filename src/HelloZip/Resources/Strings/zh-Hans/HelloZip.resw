@@ -783,7 +783,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
 
   <!-- v0.3.0 Dark Mode -->
   <data name="Settings.ThemeTitle" xml:space="preserve"><value>主题</value></data>
-  <data name="Settings.ThemeModeLabel" xml:space="preserve"><value>界面主题：</value></data>
+  <data name="Settings.ThemeModeLabel" xml:space="preserve"><value>界面主题</value></data>
   <data name="Settings.ThemeLight" xml:space="preserve"><value>浅色</value></data>
   <data name="Settings.ThemeDark" xml:space="preserve"><value>深色</value></data>
   <data name="Settings.ThemeHighContrastNote" xml:space="preserve"><value>当前系统已开启高对比度模式，界面颜色由 Windows 高对比度主题接管。</value></data>

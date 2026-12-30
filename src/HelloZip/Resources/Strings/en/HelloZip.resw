@@ -783,7 +783,7 @@ This session is read-only: changes will not be saved and the existing data will 
 
   <!-- v0.3.0 Dark Mode -->
   <data name="Settings.ThemeTitle" xml:space="preserve"><value>Theme</value></data>
-  <data name="Settings.ThemeModeLabel" xml:space="preserve"><value>Color mode:</value></data>
+  <data name="Settings.ThemeModeLabel" xml:space="preserve"><value>Color mode</value></data>
   <data name="Settings.ThemeLight" xml:space="preserve"><value>Light</value></data>
   <data name="Settings.ThemeDark" xml:space="preserve"><value>Dark</value></data>
   <data name="Settings.ThemeHighContrastNote" xml:space="preserve"><value>Windows High Contrast is currently enabled and overrides the app color theme.</value></data>
