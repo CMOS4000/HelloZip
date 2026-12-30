@@ -84,6 +84,7 @@ public partial class SettingsWindow : Window
     private readonly List<(string Extension, CheckBox Box)> _assocBoxes = [];
     private bool _updatingAssociations;
     private readonly MutableChoice[] _languageChoices;
+    private readonly MutableChoice[] _themeModeChoices;
     private readonly MutableChoice[] _zoneIdChoices;
     private readonly MutableChoice[] _defaultCompressLevelChoices;
     private readonly CancellationTokenSource _diagnosticsCts = new();
@@ -153,6 +154,14 @@ public partial class SettingsWindow : Window
                 l.Code))
             .ToArray();
         LanguageCombo.ItemsSource = _languageChoices;
+
+        _themeModeChoices =
+        [
+            new(LocalizationService.T("Common.FollowSystem", "跟随系统"), "0"),
+            new(LocalizationService.T("Settings.ThemeLight", "浅色"), "1"),
+            new(LocalizationService.T("Settings.ThemeDark", "深色"), "2"),
+        ];
+        ThemeModeCombo.ItemsSource = _themeModeChoices;
 
         _zoneIdChoices =
         [
@@ -244,6 +253,14 @@ public partial class SettingsWindow : Window
             if (!ReferenceEquals(LanguageCombo.SelectedItem, targetLangItem))
                 LanguageCombo.SelectedItem = targetLangItem;
 
+            _themeModeChoices[0].Label = LocalizationService.T("Common.FollowSystem", "跟随系统");
+            _themeModeChoices[1].Label = LocalizationService.T("Settings.ThemeLight", "浅色");
+            _themeModeChoices[2].Label = LocalizationService.T("Settings.ThemeDark", "深色");
+            var targetTheme = _session.Settings.ThemeMode.ToString();
+            var targetThemeItem = _themeModeChoices.FirstOrDefault(c => c.Value == targetTheme) ?? _themeModeChoices[0];
+            if (!ReferenceEquals(ThemeModeCombo.SelectedItem, targetThemeItem))
+                ThemeModeCombo.SelectedItem = targetThemeItem;
+
             _zoneIdChoices[0].Label = LocalizationService.T("Settings.ZoneNo", "否");
             _zoneIdChoices[1].Label = LocalizationService.T("Settings.ZoneYes", "是");
             _zoneIdChoices[2].Label = LocalizationService.T("Settings.ZoneOfficeExe", "仅办公与可执行文件");
@@ -315,6 +332,8 @@ public partial class SettingsWindow : Window
             RememberRecentFilesCheck.IsChecked = _working.RememberRecentFiles;
 
             // 1: 外观
+            ThemeModeCombo.SelectedItem = _themeModeChoices.FirstOrDefault(c => c.Value == _working.ThemeMode.ToString())
+                                          ?? _themeModeChoices[0];
             SizeUnitCombo.SelectedItem = SizeUnitCombo.ItemsSource.Cast<Choice>().FirstOrDefault(c => c.Value == _working.FileSizeUnit.ToString())
                                          ?? SizeUnitCombo.ItemsSource.Cast<Choice>().First();
 
@@ -1113,6 +1132,7 @@ public partial class SettingsWindow : Window
         updated.ContextMenuMask = _contextMenuMask;
 
         updated.FileSizeUnit = uint.TryParse((SizeUnitCombo.SelectedItem as Choice)?.Value, out var unit) ? unit : 0;
+        updated.ThemeMode = uint.TryParse((ThemeModeCombo.SelectedItem as MutableChoice)?.Value, out var tm) ? tm : 0u;
         updated.Language = (LanguageCombo.SelectedItem as MutableChoice)?.Value ?? string.Empty;
         updated.FontFamily = GetSelectedFontFamilySpec();
         updated.FontSizeTenths = GetSelectedFontSizeTenths();

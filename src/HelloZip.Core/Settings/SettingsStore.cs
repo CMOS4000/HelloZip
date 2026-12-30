@@ -97,6 +97,7 @@ public sealed class SettingsStore
             DiffPath = ReadStringWithFallback(opt, "DiffPath", fm, "Diff") ?? string.Empty,
             Language = NormalizeLanguage(
                 ReadStringWithFallback(opt, "Language", _root, "Lang")),
+            ThemeMode = NormalizeThemeMode(_backend.GetDWord(opt, "ThemeMode")),
             MainWindowLeft = ParsePlacementNumber(_backend.GetString(fm, "MainWindowLeft")),
             MainWindowTop = ParsePlacementNumber(_backend.GetString(fm, "MainWindowTop")),
             MainWindowWidth = ParsePlacementNumber(_backend.GetString(fm, "MainWindowWidth")),
@@ -226,6 +227,7 @@ public sealed class SettingsStore
             ApplyString(!string.Equals(s.EditorPath, baseline.EditorPath, StringComparison.Ordinal), opt, "EditorPath", s.EditorPath, v => next.EditorPath = v);
             ApplyString(!string.Equals(s.DiffPath, baseline.DiffPath, StringComparison.Ordinal), opt, "DiffPath", s.DiffPath, v => next.DiffPath = v);
             ApplyString(!string.Equals(s.Language, baseline.Language, StringComparison.Ordinal), opt, "Language", s.Language, v => next.Language = v);
+            ApplyDWord(s.ThemeMode != baseline.ThemeMode, opt, "ThemeMode", s.ThemeMode, v => next.ThemeMode = v);
 
             ApplyDouble(s.MainWindowLeft != baseline.MainWindowLeft, fm, "MainWindowLeft", s.MainWindowLeft, v => next.MainWindowLeft = v);
             ApplyDouble(s.MainWindowTop != baseline.MainWindowTop, fm, "MainWindowTop", s.MainWindowTop, v => next.MainWindowTop = v);
@@ -301,6 +303,7 @@ public sealed class SettingsStore
         r.EditorPath ??= string.Empty;
         r.DiffPath ??= string.Empty;
         r.Language = NormalizeLanguage(r.Language);
+        r.ThemeMode = NormalizeThemeMode(r.ThemeMode);
         r.MainWindowLeft = double.IsFinite(r.MainWindowLeft) ? r.MainWindowLeft : 0;
         r.MainWindowTop = double.IsFinite(r.MainWindowTop) ? r.MainWindowTop : 0;
         r.MainWindowWidth = double.IsFinite(r.MainWindowWidth) && r.MainWindowWidth > 0 && r.MainWindowWidth <= 1_000_000
@@ -395,6 +398,7 @@ public sealed class SettingsStore
     private static uint NormalizeZoneId(uint? mode) => mode is <= 2 ? mode.Value : 1;
     private static uint NormalizeOneStepMaxSizeMb(uint? mb) => mb is <= 65536u ? mb.Value : 512u;
     private static uint NormalizeWorkFolderMode(uint? mode) => mode is <= 2 ? mode.Value : 0;
+    private static uint NormalizeThemeMode(uint? mode) => mode is <= 2 ? mode.Value : 0;
 
     private uint? ReadDWordWithFallback(string subKey, string valueName, string legacySubKey, string legacyValueName)
         => _backend.GetDWord(subKey, valueName) ?? _backend.GetDWord(legacySubKey, legacyValueName);

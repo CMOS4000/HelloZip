@@ -294,6 +294,7 @@ public partial class Program : Application, IDisposable
             }
         }
         Session.ApplyResources();
+        ThemeService.SubscribeSystemEvents(Session);
         var mainWindow = new MainWindow(Session, Options);
         if (portableResolution is { Mode: not PortableStorageMode.Portable })
             mainWindow.ShowPortableFallbackNotice(portableResolution);
@@ -370,6 +371,7 @@ public partial class Program : Application, IDisposable
 
     protected override void OnExit(ExitEventArgs e)
     {
+        ThemeService.UnsubscribeSystemEvents();
         Session?.Dispose();
         Dispose();
         base.OnExit(e);

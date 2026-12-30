@@ -268,8 +268,25 @@
                             </Border>
                         </StackPanel>
 
-                        <!-- ==================== 1: 外观 (文件列表 + 字体) ==================== -->
+                        <!-- ==================== 1: 外观 (主题 + 文件列表 + 字体) ==================== -->
                         <StackPanel x:Name="AppearancePanel" Visibility="Collapsed">
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <StackPanel>
+                                    <TextBlock Text="{DynamicResource Loc.Settings.ThemeTitle}" Style="{StaticResource SettingsCardTitleStyle}" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="ThemeModeLabel" Grid.Column="0" Text="{DynamicResource Loc.Settings.ThemeModeLabel}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,16,0" />
+                                        <ComboBox x:Name="ThemeModeCombo" Grid.Column="1" DisplayMemberPath="Label"
+                                                  Style="{StaticResource SettingsDropdownStyle}"
+                                                  AutomationProperties.LabeledBy="{Binding ElementName=ThemeModeLabel}"
+                                                  SelectionChanged="ImmediateSetting_Changed" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
                             <Border Style="{StaticResource SettingsCardStyle}">
                                 <StackPanel>
                                     <TextBlock Text="{DynamicResource Loc.Settings.FileListTitle}" Style="{StaticResource SettingsCardTitleStyle}" />

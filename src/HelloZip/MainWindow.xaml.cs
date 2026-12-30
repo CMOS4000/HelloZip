@@ -38,8 +38,12 @@ public partial class MainWindow : Window, IDisposable
         List,
     }
 
-    private sealed class FileItemViewModel
+    private sealed class FileItemViewModel : INotifyPropertyChanged
     {
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        public void NotifyThemeChanged()
+            => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IconBrush)));
         private ImageSource? _iconImage;
         private ImageSource? _largeIconImage;
         private bool _smallIconResolved;
@@ -94,7 +98,7 @@ public partial class MainWindow : Window, IDisposable
         public Visibility LargeImageVisibility => LargeIconImage is not null ? Visibility.Visible : Visibility.Collapsed;
         public Visibility LargeGlyphVisibility => LargeIconImage is null ? Visibility.Visible : Visibility.Collapsed;
         public string IconGlyph { get; init; } = "\uE8A5";
-        public Brush IconBrush { get; init; } = FileIconBrush;
+        public Brush IconBrush => IsDirectory ? FolderIconBrush : (IsArchive ? ArchiveIconBrush : FileIconBrush);
     }
 
     private static Brush PaletteBrush(string key) => (Brush)Application.Current.FindResource(key);
@@ -433,6 +437,7 @@ public partial class MainWindow : Window, IDisposable
         if (!options.IsHeadlessCommand)
             EnsureInteractiveUiInitialized();
         _session.SettingsChanged += Session_SettingsChanged;
+        ThemeService.ThemeChanged += OnThemeChanged;
         // Initial keyboard focus belongs to the file list (not the first toolbar button), so
         // keyboard and screen-reader users land on the content and F2/Delete/Enter work directly.
         FocusManager.SetFocusedElement(this, FileList);
@@ -450,6 +455,7 @@ public partial class MainWindow : Window, IDisposable
             // headless instance waiting in the queue) cannot hang forever.
             _operationGate.Close();
             _session.SettingsChanged -= Session_SettingsChanged;
+            ThemeService.ThemeChanged -= OnThemeChanged;
             _sessionController.Reset();
         };
         if (_engine is null)
@@ -672,6 +678,17 @@ public partial class MainWindow : Window, IDisposable
         // EnableHeadlessMode, so the UI initializes and loads the directory but nothing replays (R2-04).
         if (TryConsumeStartupCommand())
             ScheduleStartupCommand();
+    }
+
+    private void OnThemeChanged(object? sender, EventArgs e)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => OnThemeChanged(sender, e)));
+            return;
+        }
+        foreach (var item in _allItems)
+            item.NotifyThemeChanged();
     }
 
     private void Session_SettingsChanged(object? sender, EventArgs e)
@@ -1040,7 +1057,6 @@ public partial class MainWindow : Window, IDisposable
                     SmallIconProvider = showRealIcons ? () => ShellIconService.GetFolderIcon(large: false) : null,
                     LargeIconProvider = showRealIcons ? () => ShellIconService.GetFolderIcon(large: true) : null,
                     IconGlyph = "\uE8D5",
-                    IconBrush = FolderIconBrush,
                 });
             }
             else
@@ -1065,7 +1081,6 @@ public partial class MainWindow : Window, IDisposable
                         ? () => ShellIconService.GetIconForPath(fullPath, isDirectory: false, isRealPath: true, large: true)
                         : null,
                     IconGlyph = isArchive ? "\uE7B8" : "\uE8A5",
-                    IconBrush = isArchive ? ArchiveIconBrush : FileIconBrush,
                 });
             }
         }
@@ -1116,7 +1131,6 @@ public partial class MainWindow : Window, IDisposable
                         ? () => ShellIconService.GetIconForPath(name, isDirectory: false, isRealPath: false, large: true)
                         : null,
                     IconGlyph = isArchive ? "\uE7B8" : "\uE8A5",
-                    IconBrush = isArchive ? ArchiveIconBrush : FileIconBrush,
                 });
             }
             else
@@ -1133,7 +1147,6 @@ public partial class MainWindow : Window, IDisposable
                     SmallIconProvider = showRealIcons ? () => ShellIconService.GetFolderIcon(large: false) : null,
                     LargeIconProvider = showRealIcons ? () => ShellIconService.GetFolderIcon(large: true) : null,
                     IconGlyph = "\uE8D5",
-                    IconBrush = FolderIconBrush,
                 });
             }
         }

@@ -116,6 +116,7 @@ internal static class Program
         Run("Theme: every palette key reference uses DynamicResource and resolves", ThemePaletteReferencesDynamicContracts);
         Run("Theme: chrome and icon colors are sourced from palette resources", ThemeCodeColorSourceContracts);
         Run("Theme: Palette key/type symmetry holds across all theme palettes", ThemePaletteSymmetryContracts);
+        Run("Theme Phase 1: ThemeMode resolution, settings roundtrip, exchange and live Light/Dark switch", ThemePhase1DarkModeContracts);
         Run("Accessibility actual localized names, label objects and focus templates (S12)", AccessibilityActualNamesLabelsFocusAndLocalization);
         Run("Accessibility labeled forms, list row names and keyboard focus states (D1)", AccessibilityLabeledFormsListNamesAndFocusStatesD1);
         Run("Dynamic font resources follow 6/10/13/32pt without losing accessible names (D2)", DynamicFontResourcesPreserveAccessibleNamesD2);
@@ -12088,6 +12089,104 @@ internal static class Program
                 Check(m.Value.Contains("po:Freeze=\"True\"", StringComparison.Ordinal) ||
                       m.Value.Contains("SystemColors.", StringComparison.Ordinal),
                     $"{name} static resource must be frozen: {m.Value}");
+        }
+    }
+
+    private static void ThemePhase1DarkModeContracts()
+    {
+        // Pure truth table.
+        Check(!HelloZip.Services.ThemeService.ResolveIsDark(HelloZip.Services.ThemeService.ModeFollowSystem, false), "FollowSystem + light => light");
+        Check(HelloZip.Services.ThemeService.ResolveIsDark(HelloZip.Services.ThemeService.ModeFollowSystem, true), "FollowSystem + dark => dark");
+        Check(!HelloZip.Services.ThemeService.ResolveIsDark(HelloZip.Services.ThemeService.ModeLight, true), "Light overrides dark system");
+        Check(HelloZip.Services.ThemeService.ResolveIsDark(HelloZip.Services.ThemeService.ModeDark, false), "Dark overrides light system");
+        Check(HelloZip.Services.ThemeService.ResolveIsDark(99u, true), "Unknown mode falls back to system dark");
+        Check(!HelloZip.Services.ThemeService.ResolveIsDark(99u, false), "Unknown mode falls back to system light");
+
+        // SettingsStore + SettingsExchange roundtrip & normalization.
+        var backend = new InMemoryRegistryBackend();
+        var store = new SettingsStore(backend);
+        var s = store.Load();
+        Equal(0u, s.ThemeMode, "Default ThemeMode is 0 (FollowSystem)");
+        s.ThemeMode = 2u;
+        Check(store.Save(s), "Save ThemeMode=2");
+        Equal(2u, store.Load().ThemeMode, "Reload ThemeMode=2");
+
+        var json = SettingsExchange.ExportToJson(s);
+        Check(json.Contains("\"themeMode\": 2", StringComparison.Ordinal), "Export JSON includes themeMode");
+        var imported = SettingsExchange.ImportFromJson(json, new HelloZipSettings());
+        Check(imported.Succeeded && imported.Settings is not null, "Import JSON succeeds");
+        Equal(2u, imported.Settings!.ThemeMode, "Imported ThemeMode preserved");
+
+        var bad = store.Load();
+        bad.ThemeMode = 7u;
+        Check(store.Save(bad), "Save invalid ThemeMode");
+        Equal(0u, store.Load().ThemeMode, "Invalid ThemeMode normalizes to FollowSystem (0)");
+
+        // Live runtime dictionary swap Light -> Dark -> Light (STA, headless).
+        EnsureWpfApplication();
+        var resources = Application.Current.Resources;
+        var prevDark = HelloZip.Services.ThemeService.CurrentIsDark;
+        var prevSource = HelloZip.Services.ThemeService.ActivePaletteSource;
+        var changeCount = 0;
+        void OnChanged(object? sender, EventArgs e) => changeCount++;
+        HelloZip.Services.ThemeService.ThemeChanged += OnChanged;
+        try
+        {
+            HelloZip.Services.ThemeService.ApplyTheme(resources, HelloZip.Services.ThemeService.ModeLight);
+            var lightBg = (SolidColorBrush)resources["WindowBackgroundBrush"];
+            var lightCap = (Color)resources["WindowChromeCaptionColor"];
+            Equal(Color.FromRgb(0xF3, 0xF3, 0xF3), lightBg.Color, "Light WindowBackgroundBrush");
+            Equal(Color.FromRgb(0xF3, 0xF3, 0xF3), lightCap, "Light WindowChromeCaptionColor");
+
+            changeCount = 0;
+            HelloZip.Services.ThemeService.ApplyTheme(resources, HelloZip.Services.ThemeService.ModeDark);
+            Check(HelloZip.Services.ThemeService.CurrentIsDark, "Dark mode active");
+            Equal(1, changeCount, "Switching Light->Dark raises ThemeChanged once");
+            var darkBg = (SolidColorBrush)resources["WindowBackgroundBrush"];
+            var darkCap = (Color)resources["WindowChromeCaptionColor"];
+            var darkIcon = (SolidColorBrush)resources["IconFolderBrush"];
+            Check(darkBg.Color != lightBg.Color, "Dark background differs from Light");
+            Equal(Color.FromRgb(0x20, 0x20, 0x20), darkBg.Color, "Dark WindowBackgroundBrush");
+            Equal(Color.FromRgb(0x20, 0x20, 0x20), darkCap, "Dark WindowChromeCaptionColor");
+            Check(darkIcon.Color.A == 255, "Dark IconFolderBrush resolved");
+
+            // Idempotent re-apply does not fire redundant ThemeChanged.
+            HelloZip.Services.ThemeService.ApplyTheme(resources, HelloZip.Services.ThemeService.ModeDark);
+            Equal(1, changeCount, "Re-applying Dark is idempotent");
+
+            // Verify every key in Palette.Light.xaml still resolves in Dark mode.
+            var lightXml = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "HelloZip", "Themes", "Palette.Light.xaml"));
+            foreach (var key in ParsePaletteKeyTypes(lightXml).Keys)
+                Check(resources[key] is not null, $"Dark palette key '{key}' must resolve at runtime");
+
+            // Verify SettingsWindow exposes ThemeModeCombo with 3 items and reacts cleanly.
+            var sessionBackend = new InMemoryRegistryBackend();
+            using var session = new AppSession(sessionBackend);
+            var settingsWin = new HelloZip.Windows.SettingsWindow(null, session);
+            try
+            {
+                var themeCombo = settingsWin.FindName("ThemeModeCombo") as ComboBox;
+                Check(themeCombo is not null, "SettingsWindow must expose ThemeModeCombo");
+                Equal(3, themeCombo!.Items.Count, "ThemeModeCombo has FollowSystem/Light/Dark");
+                themeCombo.SelectedIndex = 1;
+                settingsWin.UpdateLayout();
+            }
+            finally
+            {
+                settingsWin.Close();
+            }
+
+            HelloZip.Services.ThemeService.ApplyTheme(resources, HelloZip.Services.ThemeService.ModeLight);
+            Check(!HelloZip.Services.ThemeService.CurrentIsDark, "Light mode restored");
+            Equal(Color.FromRgb(0xF3, 0xF3, 0xF3), ((SolidColorBrush)resources["WindowBackgroundBrush"]).Color, "Light background restored");
+        }
+        finally
+        {
+            HelloZip.Services.ThemeService.ThemeChanged -= OnChanged;
+            if (prevDark)
+                HelloZip.Services.ThemeService.ApplyTheme(resources, HelloZip.Services.ThemeService.ModeDark);
+            else if (prevSource.Contains("Light", StringComparison.OrdinalIgnoreCase))
+                HelloZip.Services.ThemeService.ApplyTheme(resources, HelloZip.Services.ThemeService.ModeLight);
         }
     }
 }

@@ -780,4 +780,10 @@ This session is read-only: changes will not be saved and the existing data will 
   <data name="Settings.LevelFormatDefault" xml:space="preserve"><value>Format default</value></data>
   <data name="Cmd.OneStepTarInvalidInner" xml:space="preserve"><value>Could not find a single valid inner TAR file for one-step extraction.</value></data>
   <data name="Cmd.OneStepTarTooLargeFmt" xml:space="preserve"><value>The unpacked inner TAR exceeds the configured limit ({0} MB). One-step extraction was aborted.</value></data>
+
+  <!-- v0.3.0 Dark Mode -->
+  <data name="Settings.ThemeTitle" xml:space="preserve"><value>Theme</value></data>
+  <data name="Settings.ThemeModeLabel" xml:space="preserve"><value>Color mode:</value></data>
+  <data name="Settings.ThemeLight" xml:space="preserve"><value>Light</value></data>
+  <data name="Settings.ThemeDark" xml:space="preserve"><value>Dark</value></data>
 </root>

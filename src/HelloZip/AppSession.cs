@@ -85,6 +85,7 @@ public sealed class AppSession : IDisposable
         HelloZip.Core.CoreText.IsEnglish = Localization.IsEnglish;
         Localization.ApplyToResources(Application.Current.Resources);
         FontHelper.ApplyToResources(Application.Current.Resources, Settings.FontFamily, Settings.FontSizeTenths);
+        ThemeService.ApplyTheme(Application.Current.Resources, Settings.ThemeMode);
     }
 
     /// <summary>Structured outcome of the most recent settings save (permission denied, read-only, I/O failure, ...).</summary>

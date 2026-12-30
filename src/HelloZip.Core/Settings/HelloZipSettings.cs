@@ -134,6 +134,7 @@ public sealed class HelloZipSettings
     public string EditorPath { get; set; } = string.Empty;
     public string DiffPath { get; set; } = string.Empty;
     public string Language { get; set; } = string.Empty; // "" = auto (system UI culture / zh-Hans fallback)
+    public uint ThemeMode { get; set; }                  // 0=FollowSystem, 1=Light, 2=Dark
 
     // Main window restore placement persisted under HKCU\Software\HelloZip\FM.
     // Width/Height <= 0 (including missing values from older configurations) means no saved placement.

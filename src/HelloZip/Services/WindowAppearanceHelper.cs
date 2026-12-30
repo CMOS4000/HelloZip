@@ -175,7 +175,7 @@ public static class WindowAppearanceHelper
     public static void ApplyModernChrome(Window window, bool dark = false)
     {
         var state = ChromeStates.GetOrCreateValue(window);
-        state.Dark = dark;
+        state.Dark = dark || ThemeService.CurrentIsDark;
 
         if (!state.Attached)
         {

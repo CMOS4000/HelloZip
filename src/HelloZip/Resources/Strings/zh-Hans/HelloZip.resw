@@ -780,4 +780,10 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.LevelFormatDefault" xml:space="preserve"><value>跟随格式默认</value></data>
   <data name="Cmd.OneStepTarInvalidInner" xml:space="preserve"><value>未找到唯一有效的内层 TAR 文件，无法执行一次性解压。</value></data>
   <data name="Cmd.OneStepTarTooLargeFmt" xml:space="preserve"><value>展开后的内层 TAR 超过设定上限（{0} MB），已中止一次性解压。</value></data>
+
+  <!-- v0.3.0 Dark Mode -->
+  <data name="Settings.ThemeTitle" xml:space="preserve"><value>主题</value></data>
+  <data name="Settings.ThemeModeLabel" xml:space="preserve"><value>界面主题：</value></data>
+  <data name="Settings.ThemeLight" xml:space="preserve"><value>浅色</value></data>
+  <data name="Settings.ThemeDark" xml:space="preserve"><value>深色</value></data>
 </root>

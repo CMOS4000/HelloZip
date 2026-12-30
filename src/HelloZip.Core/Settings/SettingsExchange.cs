@@ -33,6 +33,7 @@ public static class SettingsExchange
     {
         public int SchemaVersion { get; set; } = SettingsExchange.SchemaVersion;
         public string? Language { get; set; }
+        public uint? ThemeMode { get; set; }
         public string? FontFamily { get; set; }
         public uint? FontSizeTenths { get; set; }
         public uint? FileSizeUnit { get; set; }
@@ -86,6 +87,7 @@ public static class SettingsExchange
         {
             SchemaVersion = SchemaVersion,
             Language = s.Language,
+            ThemeMode = s.ThemeMode,
             FontFamily = s.FontFamily,
             FontSizeTenths = s.FontSizeTenths,
             FileSizeUnit = s.FileSizeUnit,
@@ -170,6 +172,7 @@ public static class SettingsExchange
 
         var merged = baseline.Clone();
         if (envelope.Language is not null) merged.Language = envelope.Language;
+        if (envelope.ThemeMode is { } tm) merged.ThemeMode = tm;
         if (envelope.FontFamily is not null) merged.FontFamily = envelope.FontFamily;
         if (envelope.FontSizeTenths is { } fs) merged.FontSizeTenths = fs;
         if (envelope.FileSizeUnit is { } fsu) merged.FileSizeUnit = fsu;
