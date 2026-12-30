@@ -6,8 +6,8 @@ HelloZip 是一个离线运行的 Windows 桌面压缩工具，会处理不可�
 
 | 版本 | 是否接收安全修复 |
 |---|---|
-| 最新发布版 `0.2.x`（当前为 `0.2.0`） | 是 |
-| 更早的 `0.1.x` / `0.2.x` 历史版本 | 否，请升级到最新版本 |
+| 最新发布版 `0.2.x`（当前为 `0.2.3`；下一正式公开版为 `0.3.0`） | 是 |
+| 更早的历史版本 | 否，请升级到最新版本 |
 | 预发布版 / 从源码构建的非发布提交 | 尽力而为，建议先在最新 `main` 或最新发布版上复现 |
 
 项目尚处于 `1.0` 之前的阶段，安全修复可能以补丁版本发布，不承诺长期支持分支或固定响应时限。
@@ -51,7 +51,7 @@ HelloZip 是一个离线运行的 Windows 桌面压缩工具，会处理不可�
 
 - **未签名发布产物的身份问题**：当前发布不做 Authenticode 签名，SmartScreen 可能提示“未知发布者”。这属于已披露的已知限制，不是漏洞；请通过 `SHA256SUMS.txt`/`SIGNING.txt` 校验完整性。
 - 需要物理访问、已攻陷的同用户桌面会话、管理员权限或恶意本地程序的场景（见下方“信任边界与已知限制”）。
-- 第三方引擎（官方 7-Zip 26.06、7-Zip ZS 26.05 等上游组件）未修改的上游漏洞：请同时报告给上游项目；HelloZip 会对内置后端的固定哈希与升级进行评估。例如通过恶意归档触发上游解析器缺陷仍欢迎通知我们，以便协调升级。
+- 第三方引擎（官方 7-Zip `26.06` 与自研编解码插件 `HelloZip.Codecs.dll` 内嵌的上游编解码库）未修改的上游漏洞：请同时报告给上游项目；HelloZip 会对内置官方内核固定哈希与编解码库版本进行跟踪升级（见 [docs/UPSTREAM_SYNC.md](docs/UPSTREAM_SYNC.md)）。通过恶意归档触发上游解析器缺陷仍欢迎通知我们，以便协调升级。
 - 社会工程、钓鱼、对已声明已知限制的重复报告，或没有实际安全影响的普通 Bug（普通 Bug 请使用 Issue 模板反馈）。
 
 ## 现有安全边界
@@ -95,7 +95,7 @@ TAR 中的符号链接/硬链接还原为真实 NTFS 重解析点/硬链接，�
 - Worker 为同用户独立进程，使用随机私有命名管道与 64 位十六进制握手令牌；令牌与父进程环境信息在 Worker 启动后被清除。
 - 宿主通过 Job Object 设置 kill-on-close、子进程限制与内存上限（系统内存的 75%，限制在 2–16 GiB），Worker 启用尽力而为的 DEP/ASLR/CFG 缓解；启动握手设有 30 秒整体期限。
 - Worker 对畸形帧、异常响应、连接关闭后的回调等做防护；无帧超时仅在明确请求进度通知时启用，避免等待用户交互、暂停等场景被误杀；Worker 崩溃时宿主报告退出码并可启动新的工作进程。
-- **信任边界**：Worker 隔离用于限制不可信归档/原生引擎故障对主进程的影响，**不是**防御恶意本地同用户进程的安全沙箱（同用户进程可访问同一用户资源与管道边界）。Worker 出站队列与宿主未完成请求表未设上限，属于已知资源限制。
+- **信任边界**：Worker 隔离用于限制不可信归档/原生引擎故障对主进程的影响，**不是**防御恶意本地同用户进程的安全沙箱（同用户进程可访问同一用户资源与管道边界）。Worker 请求队列（256）、宿主未完成请求表（256）、Worker 出站队列（1024）与尽力而为的进度帧队列（64）均已设置上限并支持有界背压/超限快速失败。
 
 ### 7. 密码、凭据与隐私
 
@@ -115,12 +115,12 @@ TAR 中的符号链接/硬链接还原为真实 NTFS 重解析点/硬链接，�
 
 以下限制已在项目文档中公开披露；除非发现了绕过方式或新影响，否则不作为安全漏洞处理：
 
-- **未签名产物与 SmartScreen 提示**：当前发布未做 Authenticode 签名，详见 [README.md](README.md) / [README.en.md](README.en.md)。
+- **未签名产物与 SmartScreen 提示**：当前公开构建未做商业 CA Authenticode 签名（个人自签 `CN=HelloZip` 仅用于发布者连续性与防篡改校验，非 CA 签发，其他机器仍可能提示不受信任 / SmartScreen），详见 [README.md](README.md) / [README.en.md](README.en.md)。
 - **同用户边界**：同用户恶意进程可抢注单实例命名管道（客户端只校验服务端属于当前用户 SID）；更新锁使用绝对路径 sidecar，subst/8.3 别名可能不共享锁；真实远端 SMB/DFS/ReFS 的锁语义未验证。
 - **哈希一致性检查**：文件哈希在读取前后比较大小与创建/修改时间（尽力而为，不强制独占打开），无法检测保持大小并恢复时间戳的并发改写。
 - **`hz t` 与 8.3 别名**：`hz t` 不模拟依赖目标目录的 8.3 短名别名。
 - **临时文件残留**：进程被强杀或断电可能留下 `.hz-tmp-*`、`.hz-vol-*`、`hz-ext-*`、`.hz-merge-*` 等非最终名文件或缺少 `.001` 的分卷片段；重试前需清理。
-- **资源上限**：真实解压默认执行 A3 安全策略：单文件 4 GiB、单次总量 10 GiB、输出 ≥64 MiB 时压缩比 100:1、零字节/未知大小条目 20,000 个；可通过 GUI 二次确认或 CLI `--allow-large` 显式放行。策略放行后仍受 500,000 条目上限、初始可用空间磁盘预算、实际写入硬上限、目录句柄 LRU 1024 与 Worker 内存上限（75% RAM，2–16 GiB）约束；`--allow-large` 下不再有硬性单文件/压缩比上限。Worker 出站队列与宿主未完成请求表无界。若能在不绕过上述上限的前提下造成普通的高资源消耗，通常按已知限制评估；若可绕过上限、路径规则、隔离，或导致宿主永久阻塞/崩溃，请报告。
+- **资源上限**：真实解压默认执行 A3 安全策略：单文件 4 GiB、单次总量 10 GiB、输出 ≥64 MiB 时压缩比 100:1、零字节/未知大小条目 20,000 个；可通过 GUI 二次确认或 CLI `--allow-large` 显式放行。策略放行后仍受 500,000 条目上限、初始可用空间磁盘预算、实际写入硬上限、目录句柄 LRU 1024 与 Worker 内存上限（75% RAM，2–16 GiB）约束；`--allow-large` 下不再有硬性单文件/压缩比上限。Worker 请求队列（256）、宿主未完成请求表（256）与 Worker 出站队列（1024，其中进度/心跳帧上限 64）均有上限；出站队列持续饱和超过背压超时（默认 30 秒）时 fail-closed 终止传输。若能在不绕过上述上限的前提下造成普通的高资源消耗，通常按已知限制评估；若可绕过上限、路径规则、隔离，或导致宿主永久阻塞/崩溃，请报告。
 - **外部编辑器/查看器**：只操作临时副本，不回写归档。
 - **第三方引擎**：唯一官方 `7z-official.dll` 26.06 经过固定哈希与路由，自研 `HelloZip.Codecs.dll` 承载 Zstd/Brotli/LZ4/LZ5/Lizard 编解码器及 6 个单流 handler；两者均未做源码/内存级审计。第三方许可与 LGPL 相关事项见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [PROVENANCE.md](PROVENANCE.md)，不属于安全漏洞报告范围。
 - **桌面环境矩阵**：右键菜单在不同 Windows 版本、高 DPI、多显示器下的可见性以及安装版 GUI 的交互仍依赖真实环境确认；App/Engine 测试覆盖服务、流程集成与静态契约，不覆盖真实鼠标键盘自动化。
@@ -129,8 +129,8 @@ TAR 中的符号链接/硬链接还原为真实 NTFS 重解析点/硬链接，�
 
 ## English summary
 
-HelloZip is an offline Windows archive manager that parses untrusted archives through an isolated `HelloZip.Worker.exe` process. Please report security vulnerabilities **privately** via this repository's GitHub **Security → Report a vulnerability** (Security Advisories) entry, not in public issues. Include the HelloZip version, package form (standard installer, self-contained installer, or portable), Windows version, minimal reproduction details, and impact; never include real passwords, private archives, or personal data. Only the latest `0.1.x` release receives security fixes. There is no bug bounty, and fixes are provided on a best-effort basis with coordinated disclosure.
+HelloZip is an offline Windows archive manager that parses untrusted archives through an isolated `HelloZip.Worker.exe` process. Please report security vulnerabilities **privately** via this repository's GitHub **Security → Report a vulnerability** (Security Advisories) entry, not in public issues. Include the HelloZip version, package form (standard installer, self-contained installer, or portable), Windows version, minimal reproduction details, and impact; never include real passwords, private archives, or personal data. Only the latest `0.2.x` release (and `0.3.0` once published) receives security fixes. There is no bug bounty, and fixes are provided on a best-effort basis with coordinated disclosure.
 
-Key security boundaries include: shared archive path validation (rejecting traversal, absolute/UNC paths, reserved device names, ADS, trailing dots/spaces, wildcards and control characters), Smart Extract root containment, handle-relative I/O with pinned directory ancestor chains and reparse-point rejection, no clobbering of later-arriving files, confined TAR link restoration, atomic publish with cross-process update locks and split-volume manifest verification, isolated same-user worker with private pipe/token handshake and Job Object limits, DPAPI (CurrentUser) password book, redacted diagnostics, a SHA-256-pinned official 7-Zip kernel with a self-built codec plugin, and default extraction policy limits (single file 4 GiB, total 10 GiB, ratio 100:1 above 64 MiB, 20,000 zero-byte/unknown entries) that require explicit GUI confirmation or `--allow-large`.
+Key security boundaries include: shared archive path validation (rejecting traversal, absolute/UNC paths, reserved device names, ADS, trailing dots/spaces, wildcards and control characters), Smart Extract root containment, handle-relative I/O with pinned directory ancestor chains and reparse-point rejection, no clobbering of later-arriving files, confined TAR link restoration, atomic publish with cross-process update locks and split-volume manifest verification, isolated same-user worker with private pipe/token handshake, Job Object limits, bounded request/pending/outbound IPC queues (256 / 256 / 1024; progress cap 64), DPAPI (CurrentUser) password book, redacted diagnostics, a SHA-256-pinned official 7-Zip 26.06 kernel with a self-built codec plugin (`HelloZip.Codecs.dll`), automatic content-probe allowlist (29 safe handlers, 36 opt-in via `--format`), and default extraction policy limits (single file 4 GiB, total 10 GiB, ratio 100:1 above 64 MiB, 20,000 zero-byte/unknown entries) that require explicit GUI confirmation or `--allow-large`.
 
-Out of scope: complaints about unsigned builds/SmartScreen (a disclosed limitation), attacks requiring physical access or an already-compromised same-user session, unmodified upstream 7-Zip vulnerabilities (report upstream as well), and documented known limitations without a new bypass. See the Chinese sections above for the full boundary definitions and known limitations.
+Out of scope: complaints about unsigned or personal self-signed builds/SmartScreen (a disclosed limitation), attacks requiring physical access or an already-compromised same-user session, unmodified upstream 7-Zip or codec-library vulnerabilities (report upstream as well), and documented known limitations without a new bypass. See the Chinese sections above for the full boundary definitions and known limitations.

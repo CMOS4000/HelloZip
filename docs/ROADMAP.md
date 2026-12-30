@@ -16,10 +16,10 @@ HelloZip 已经完成“从可用工具到单内核安全归档工具”的第�
 
 | 阶段 | 建议版本 | 主题 | 目标 |
 |---|---|---|---|
-| Phase 0 | `0.2.4` | 收口与可发布 | 当前安全/哈希/文档改动完成真实环境验收，不新增功能 |
-| Phase 1 | `0.3.x` | 可信分发 | 安装器确定性身份、安装选项、包管理器与签名准备 |
-| Phase 2 | `0.4.x` | 轻量高频体验 | 少量 Shell/双击/命名模板类增强，按数据决定取舍 |
-| Phase 3 | `1.0` 及以后 | 长期维护 | 上游同步、CVE 回归、ASan/性能与文档维护，保持架构简单 |
+| Phase 0（合并进 `0.3.0` 前收口） | `0.2.x` 本地测试 → `0.3.0` 公开 | 收口与分发地基 | 完成 C1/C2/C4、个人签名指南、右键快捷动词、Worker 有界化与全文档清零，随后冻结功能 |
+| Phase 1 | `0.3.0` | 首次大收口与可信分发发布 | 修复新改动引入的问题，完成真实环境 WPF/安装升级矩阵验收，升版 `0.3.0` 推送发布 |
+| Phase 2 | `0.4.0` | 轻量维护与体验 | 按真实用户反馈决定，不再主动追竞品特性 |
+| Phase 3 | `1.0.0` 及以后 | 长期维护 | 上游同步、CVE 回归、ASan/性能与文档维护，保持架构简单 |
 
 ## 1. 产品定位与不可动摇的约束
 
@@ -43,15 +43,18 @@ HelloZip 已经完成“从可用工具到单内核安全归档工具”的第�
 ## 2. 当前基线（2026-12-30）
 
 - 已发布 `v0.2.3`（`35055844`）：核心功能、深色/高对比度、多种压缩/解压工作流、安装器与发布流程。
-- 当前分支 `feat/single-kernel-codecs`（未合并、未 push、版本仍 `0.2.3`）已包含：
+- 当前分支 `main`（合并 `feat/single-kernel-codecs@6763b74` 至 `main@230b6e0`，版本仍 `0.2.3`，领先 `origin/main` 8 个提交，未 push）已包含：
   - **A4**：单官方 7-Zip 26.06 内核 + `HelloZip.Codecs.dll`；65 格式 / 30 编解码器。
   - **A2**：自动探测 29 个安全归档/压缩流 handler，36 个高危/非归档 handler 显式 opt-in；CLI `--format`、GUI 高级打开。
   - **A3**：默认解压策略（单文件 4 GiB、总量 10 GiB、≥64 MiB 时 100:1、20,000 个零字节/未知条目）；`--allow-large` 与 GUI 二次确认。
   - **P1-1**：Engine/ShellExtension 启用 CET/EHCONT/Qspectre；Worker 启用 StrictHandleCheck 与 ImageLoadPolicy；可选 ASan 脚本。
   - **P1-2**：FileHasher/CLI/HashWindow 新增 MD5、SHA-512（共 8 种常用哈希）。
   - 文档整合：`docs/borrowing/` 集中 Bandizip/NanaZip 借鉴资料。
-- 质量基线：Clean Verify 434 passed / 0 failed（0 warnings / 0 errors）、Stress 8/8、fuzz 0 anomalies；真实 WPF 自检、读屏/多屏与当前分支的安装升级矩阵仍待授权复验。
-- 已有 CI：`.github/workflows/verify.yml`（PR Verify、手工打包、Nightly）与 `release.yml`；C3 的基础工作流已具备，剩余是真实标签发布演练、签名与可复现性收口。
+  - **`0.3.0` 冻结前工程收口（2026-12-30 用户拍板）**：C1 确定性 `ProductCode`/`ProviderKey`、C2 Setup `InstallFolder` 透传、C4 `New-PackageManifests.ps1`（Winget/Scoop）、个人自签 `CN=HelloZip` 证书辅助脚本与文档、右键“解压到此处 / 解压到文件夹”与“压缩为 .zip / .7z”（默认关闭 opt-in）、Worker 出站队列（1024，进度上限 64）与宿主未完成请求表（256）有界化、全工作区文档清零、可选 ASan CI 任务。
+- **发布版本规则（2026-12-30 生效）**：对外发布到 GitHub 的版本**必须为 `x.x.0`**（如 `0.3.0`）；在功能冻结与推送前，每次本地测试或重建**仅递增末位**（如 `0.2.4` → `0.2.5`），确保确定性 MSI `ProductCode` 不发生同版本不同字节冲突。一旦前两位版本号改变，即表示本地功能冻结并准备推送发布。
+- **外部借鉴已冻结**：自 `0.3.0` 规划拍板起冻结 NanaZip / Bandizip 其余候选特性；双击默认动作、自定义压缩文件名模板、BLAKE2b/XXH3、ADMX/ADML、更多只读格式等均不进入 `0.3.0`。
+- 质量基线：Clean Verify 434+ passed / 0 failed（0 warnings / 0 errors）、Stress 8/8、fuzz 0 anomalies；真实 WPF 自检、读屏/多屏、32pt `SettingsWindow` 与干净环境安装升级矩阵仍待前台/授权复验。
+- 已有 CI：`.github/workflows/verify.yml`（PR Verify、手工打包、Nightly、可选 ASan）与 `release.yml`。
 
 ## 3. 对外部经验的取舍（NanaZip / Bandizip）
 
@@ -91,7 +94,7 @@ HelloZip 已经完成“从可用工具到单内核安全归档工具”的第�
 
 **目标**：让当前分支的安全/哈希/文档改进达到可发布状态，不加入新功能。
 
-- 复核当前分支与基线，保持 `feat/single-kernel-codecs` 单写范围；完成 Clean Verify、Stress、fuzz 与 `%TEMP%` 审计。
+- 复核 `main` 基线，保持单写租约；完成 Clean Verify、Stress、fuzz 与 `%TEMP%` 审计。
 - 在授权前台环境完成可见 WPF 自检、32pt `SettingsWindow`/关键窗布局、真实读屏与多屏/高 DPI 验收；未完成项如实记录，不宣称通过。
 - 在干净环境执行当前分支的安装、升级、卸载、配置保留与文件关联回归；真实安装/卸载必须先获用户授权。
 - 在安装 x64 ASan 组件的环境运行 `tools\Invoke-ASanBuild.ps1` + `archive-bytes` fuzz；记录结果，不阻塞普通 Verify。
@@ -127,13 +130,19 @@ HelloZip 已经完成“从可用工具到单内核安全归档工具”的第�
 - 每年复核性能基线、支持 Windows 版本、测试规模、文档真源与本计划 Non-Goals。
 - 仅在有明确用户需求时重新评估 BLAKE2b/XXH3、ADMX、更多只读格式或双击动作；重新评估也必须先更新本文件。
 
-## 5. 待用户决策
+## 5. `0.3.0` 前已拍板决策与待办
 
-1. **Phase 0 收口与发布**：是否升 `0.2.4`、何时授权合并/Tag/push/打包、是否安排前台 WPF 与真实安装验收。
-2. **C1 语义**：是否接受“任何重建必须升版本”，以及同版本重装/变体切换的目标行为。
-3. **代码签名**：是否/何时采购或使用证书；在签名前继续维持未签名披露，不启用 MSIX/Store。
-4. **Phase 2 取舍**：双击动作、快速压缩子项、自定义文件名模板是否确有需求；未确认前不实现。
-5. **可选扩展**：BLAKE2b/XXH3、ADMX/ADML、更多只读格式是否出现明确需求；默认不做。
+**已拍板（2026-12-30）**：
+1. **版本规则**：所有公开到 GitHub 的版本必须是 `x.x.0`（下一公开版直接为 `0.3.0`）；发布前每次本地测试/重建只递增末位（`0.2.4`、`0.2.5`…）。
+2. **C1 语义**：接受确定性 `ProductCode` / `ProviderKey` 与“任何重建必须递增版本号”的规则。
+3. **签名策略**：暂不采购商业 CA 证书；提供个人自签 `CN=HelloZip` 证书辅助脚本与文档（如实披露自签证书链不受信任与 SmartScreen 提示）。
+4. **范围冻结**：纳入 C1/C2/C4、个人签名准备、右键“解压到此处 / 解压到文件夹”与“压缩为 .zip / .7z”（默认关闭 opt-in）、Worker 出站队列/请求表有界化、全文档清零与可选 ASan CI 任务；**明确不做**双击默认动作、自定义文件名模板，并冻结其余 NanaZip / Bandizip 候选特性。
+
+**仍待用户授权/环境**：
+1. 前台 WPF 自检（含 32pt `SettingsWindow`）、读屏、多屏/高 DPI 实机验收。
+2. 干净环境安装 / 升级 / 变体切换 / 卸载矩阵验收（`Test-InstallFlow.ps1`）。
+3. 本地补装 x64 ASan 组件或通过 GitHub Actions 手动运行可选 ASan job。
+4. 重要改动稳定并修完回归后，授权升版 `0.3.0`、打包、`git push`、打附注 Tag `v0.3.0` 与创建 Release。
 
 ## 6. 维护约定
 

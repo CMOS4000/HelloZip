@@ -1911,7 +1911,21 @@ internal static class Program
         Equal(hash, Map(1u << 31), "old CRC -> Hash");
         Equal(hash, Map(1u << 30), "old CascadedCRC -> Hash");
         Equal(0u, Map(1u << 9), "unsupported old CompressTo7z bit is ignored");
-        Equal((uint)ExplorerMenuCommands.All, Map(uint.MaxValue), "legacy all-ones default maps to all new commands");
+        Equal(HelloZipDefaults.DefaultExplorerMenuMask, Map(uint.MaxValue), "legacy all-ones maps to the six legacy commands (new verbs stay opt-in)");
+        Equal(0x3Fu, HelloZipDefaults.DefaultExplorerMenuMask, "default explorer mask keeps existing six verbs");
+        Equal(0x3FFu, (uint)ExplorerMenuCommands.All, "all explorer mask includes four new opt-in verbs");
+        var backend = new InMemoryRegistryBackend();
+        var store = new SettingsStore(backend);
+        var optIn = store.Load();
+        optIn.ExplorerMenuMask |= (uint)(ExplorerMenuCommands.ExtractHere | ExplorerMenuCommands.ExtractToFolder |
+            ExplorerMenuCommands.QuickCompressZip | ExplorerMenuCommands.QuickCompress7z);
+        Check(store.Save(optIn), "save opt-in explorer menu bits");
+        Equal(optIn.ExplorerMenuMask, store.Load().ExplorerMenuMask, "new opt-in explorer menu bits round-trip");
+        Check(HelloZip.Core.Worker.WorkerProtocol.MaxPendingRequests >= 64, "worker host pending request limit is bounded and positive");
+        Check(HelloZip.Core.Worker.WorkerProtocol.MaxOutboundItems >= 256, "worker outbound queue limit is bounded and positive");
+        Check(HelloZip.Core.Worker.WorkerProtocol.MaxOutboundProgressItems > 0 &&
+              HelloZip.Core.Worker.WorkerProtocol.MaxOutboundProgressItems < HelloZip.Core.Worker.WorkerProtocol.MaxOutboundItems,
+              "worker progress queue cap stays strictly below total outbound cap");
     }
 
     private static void FileRegistryBackendFailsClosed()

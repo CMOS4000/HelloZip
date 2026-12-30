@@ -106,6 +106,17 @@ Assert-True ($buildInstallers -match 'selfcontained') 'Build-HelloZipInstallers.
 Assert-True ($buildInstallers -match 'WixToolset\.Netfx\.wixext') 'Build-HelloZipInstallers.ps1 must use the WiX Netfx extension.'
 Assert-True ($installFlow -match 'OldMsiPath') 'Test-InstallFlow.ps1 must support cross-version upgrade testing via -OldMsiPath.'
 Assert-True ($helloZipWxs -match 'Scope="perUser"') 'MSI must use perUser scope.'
+Assert-True ($helloZipWxs -match 'ProductCode="\$\(var\.ProductCode\)"') 'MSI must declare deterministic ProductCode=$(var.ProductCode) (C1).'
+Assert-True ($bundleWxs -match 'ProviderKey="\$\(var\.ProviderKey\)"') 'Burn bundle must declare deterministic ProviderKey=$(var.ProviderKey) (C1).'
+Assert-True ($bundleWxs -match 'Name="InstallFolder"' -and $bundleWxs -match 'bal:Overridable="yes"') 'Burn bundle must expose overridable InstallFolder variable (C2).'
+Assert-True ($bundleWxs -match '<MsiProperty\s+Name="INSTALLFOLDER"\s+Value="\[InstallFolder\]"\s*/>') 'Burn bundle must forward InstallFolder to MSI INSTALLFOLDER (C2).'
+Assert-True ($bundleWxs -match 'SuppressOptionsUI="no"') 'Burn bundle must enable Setup Options UI for InstallFolder (C2).'
+Assert-True ($buildInstallers -match 'Get-HelloZipInstallerProductCode' -and $buildInstallers -match 'Get-HelloZipBundleProviderKey') 'Build-HelloZipInstallers.ps1 must derive deterministic C1 identities via the shared helper.'
+Assert-True ($buildInstallers -match 'ProductCode=\$productCode' -and $buildInstallers -match 'ProviderKey=\$providerKey') 'Build-HelloZipInstallers.ps1 must pass ProductCode and ProviderKey to WiX.'
+Assert-True (Test-Path -LiteralPath (Join-Path $here 'New-PackageManifests.ps1') -PathType Leaf) 'Missing tools\New-PackageManifests.ps1 (C4).'
+Assert-True (Test-Path -LiteralPath (Join-Path $here 'New-HelloZipSelfSignedCert.ps1') -PathType Leaf) 'Missing tools\New-HelloZipSelfSignedCert.ps1.'
+$selfSignedText = Get-Content -LiteralPath (Join-Path $here 'New-HelloZipSelfSignedCert.ps1') -Raw -Encoding UTF8
+Assert-True ($selfSignedText -notmatch 'Cert:\\CurrentUser\\Root|Cert:\\LocalMachine\\Root|Import-Certificate') 'New-HelloZipSelfSignedCert.ps1 must never auto-import into Trusted Root.'
 Assert-True ($helloZipWxs -match 'MajorUpgrade') 'MSI must declare MajorUpgrade.'
 Assert-True ($helloZipWxs -match 'AllowSameVersionUpgrades="yes"') 'MSI MajorUpgrade should allow same-version upgrades.'
 Assert-True ($helloZipWxs -match 'Schedule="afterInstallExecute"') 'MSI MajorUpgrade should install new files before removing old ones.'
@@ -606,3 +617,47 @@ try {
 }
 
 Write-Host 'PASS  Build/packaging/WiX checks: PS5.1 parse, WiX XML, retired script removal, path/junction safety, payload whitelist, 71-extension & shell-extension CLSID alignment'
+
+# 4e. C1 deterministic installer identities and C4 manifest generator output (offline temp folder).
+$pcA = Get-HelloZipInstallerProductCode -Version '0.2.4'
+$pcA2 = Get-HelloZipInstallerProductCode -Version '0.2.4'
+$pcASelf = Get-HelloZipInstallerProductCode -Version '0.2.4' -SelfContained
+$pcB = Get-HelloZipInstallerProductCode -Version '0.2.5'
+$pkFw = Get-HelloZipBundleProviderKey
+$pkSc = Get-HelloZipBundleProviderKey -SelfContained
+Assert-True ($pcA -eq $pcA2) 'ProductCode derivation must be deterministic.'
+Assert-True ($pcA -ne $pcASelf) 'Framework and self-contained MSIs must have distinct ProductCodes.'
+Assert-True ($pcA -ne $pcB) 'Different versions must have distinct ProductCodes.'
+Assert-True ($pkFw -ne $pkSc) 'Framework and self-contained Burn bundles must have distinct ProviderKeys.'
+Assert-True ($pkFw -match '^\{[0-9A-F-]{36}\}$' -and $pcA -match '^\{[0-9A-F-]{36}\}$') 'Derived C1 GUIDs must be braced uppercase GUIDs.'
+
+$manifestTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('HelloZip-ManifestTest-' + [guid]::NewGuid().ToString('N'))
+try {
+    $fakePkg = Join-Path $manifestTemp 'pkg'
+    $fakeOut = Join-Path $manifestTemp 'out'
+    New-Item -ItemType Directory -Path $fakePkg -Force | Out-Null
+    $zeroHash = '0' * 64
+    $oneHash = '1' * 64
+    $twoHash = '2' * 64
+    $sums = @(
+        "$zeroHash  HelloZip-0.3.0-x64-portable.zip",
+        "$oneHash  HelloZip-0.3.0-x64-selfcontained.msi",
+        "$twoHash  HelloZip-0.3.0-x64.msi"
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText((Join-Path $fakePkg 'SHA256SUMS.txt'), $sums + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText((Join-Path $fakePkg 'SIGNING.txt'), "HelloZip 0.3.0 Authenticode signing status: UNSIGNED`r`n", (New-Object System.Text.UTF8Encoding($false)))
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'New-PackageManifests.ps1') -Version '0.3.0' -PackageDirectory $fakePkg -OutputDirectory $fakeOut -IncludeFrameworkVariant -AllowDerivedProductCode | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) 'New-PackageManifests.ps1 failed in offline self-test.'
+    $scoopObj = Get-Content -LiteralPath (Join-Path $fakeOut 'scoop\hellozip.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-True ($scoopObj.version -eq '0.3.0' -and $scoopObj.architecture.'64bit'.hash -eq $zeroHash) 'Scoop manifest version/hash mismatch.'
+    Assert-True ($scoopObj.shortcuts.Count -eq 1 -and $scoopObj.shortcuts[0] -is [System.Array] -and $scoopObj.shortcuts[0].Count -eq 2) 'Scoop shortcuts must be a 2D array.'
+    Assert-True ($scoopObj.autoupdate.architecture.'64bit'.hash.find -notmatch '\\\$version') 'Scoop autoupdate regex must leave $version unescaped.'
+    $scInstallerYaml = Get-Content -LiteralPath (Join-Path $fakeOut 'winget\selfcontained\HelloZip.HelloZip.installer.yaml') -Raw -Encoding UTF8
+    $expectedScPc = Get-HelloZipInstallerProductCode -Version '0.3.0' -SelfContained
+    Assert-True ($scInstallerYaml.Contains($expectedScPc) -and $scInstallerYaml.Contains($oneHash.ToUpperInvariant())) 'Winget self-contained manifest ProductCode/hash mismatch.'
+} finally {
+    if (Test-Path -LiteralPath $manifestTemp) {
+        Remove-Item -LiteralPath $manifestTemp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+Write-Host 'PASS  C1/C2/C4 checks: deterministic ProductCode/ProviderKey, Setup InstallFolder forwarding, Scoop/Winget manifests'

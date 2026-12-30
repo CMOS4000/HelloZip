@@ -8,8 +8,9 @@ Thank you for your interest in contributing to HelloZip! Below is an overview of
 
 | Module | Responsibility | Constraints |
 | --- | --- | --- |
-| `src/HelloZip.Engine` | Pure C ABI (ABI 3) dual `7z.dll` router | C++20, `/MT`, `/guard:cf`; no UI/WPF dependencies |
-| `src/HelloZip.ShellExtension` | x64 classic Explorer context menu COM DLL | C++20, `/MT`, `/guard:cf`; read-only access to `Options` |
+| `src/HelloZip.Engine` | Pure C ABI (ABI 3) wrapper over single official 7-Zip `26.06` kernel | C++20, `/MT`, `/guard:cf`, `/CETCOMPAT`, `/guard:ehcont`, `/Qspectre`; no UI/WPF dependencies |
+| `src/HelloZip.Codecs` | Self-built codec plugin `HelloZip.Codecs.dll` (Zstd/Brotli/LZ4/LZ5/Lizard + 6 single-stream handlers) | C++20 / C, `/W4 /WX /SDL /guard:cf /CETCOMPAT /guard:ehcont /Brepro`; zero container parsers |
+| `src/HelloZip.ShellExtension` | x64 classic Explorer context menu COM DLL | C++20, `/MT`, `/guard:cf`, `/CETCOMPAT`, `/guard:ehcont`, `/Qspectre`; read-only access to `Options` |
 | `src/HelloZip.Core` | Settings, DPAPI password book, path and file-name safety, hashing, Worker protocol | `net10.0-windows`, no WPF reference |
 | `src/HelloZip.Worker` | Isolated engine worker process | References `HelloZip.Core` only, no WPF |
 | `src/HelloZip.Cli` | Standalone `hz.exe` CLI | References `HelloZip.Core` only, no WPF |
@@ -52,7 +53,8 @@ These layers, the protocol encapsulation (`WorkerProtocol` / `JsonFrameStream` s
 - **Archive extensions (71 entries)**: Keep `ArchiveTypes.cs`, `ShellExtension.cpp`, `HelloZip.Installer.Common.ps1`, and `installer\Registry.wxi` in sync.
 - **Shell extension CLSID (1 entry)**: there is now a single `IContextMenu` CLSID `{6f2d8c10-3a41-4b9e-9c11-417209551008}` (the legacy seven CLSIDs/top-level verbs were removed). Keep `ShellExtension.cpp`, `HelloZip.Installer.Common.ps1`, and `installer\Registry.wxi` in sync.
 - **Localization resources**: Keep `zh-Hans/HelloZip.resw` and `en/HelloZip.resw` in 1:1 key and placeholder parity (checked by `HelloZip.Tests`).
-- **Backend SHA-256 pins**: When upgrading `native/x64/7z*.dll`, update `engine_loader.cpp`, `DiagnosticsReport.cs`, `Verify-HelloZip.ps1`, `Package-HelloZip.ps1`, and `THIRD_PARTY_NOTICES.md` together (the `HelloZip.Tests` case `Architecture: ABI version and backend SHA-256 pins stay in sync` compares the real file hashes with every pin); the same test also keeps `HZ_ABI_VERSION` equal to `Engine.SupportedAbiVersion`.
+- **Backend SHA-256 pins**: When upgrading `native/x64/7z-official.dll` and SFX stubs, update `engine_loader.cpp`, `DiagnosticsReport.cs`, `Verify-HelloZip.ps1`, `Package-HelloZip.ps1`, `docs/UPSTREAM_SYNC.md`, and `THIRD_PARTY_NOTICES.md` together (the `HelloZip.Tests` case `Architecture: ABI version and backend SHA-256 pins stay in sync` compares the real file hashes with every pin); the same test also keeps `HZ_ABI_VERSION` equal to `Engine.SupportedAbiVersion`.
+- **Versioning rule**: Public GitHub releases must use `x.x.0` (e.g. `0.3.0`). Before a release, each local test/rebuild increments only the patch digit (e.g. `0.2.4` → `0.2.5`) so deterministic MSI `ProductCode` identities never collide.
 
 ## Verification Before PR
 

@@ -351,3 +351,42 @@ function Invoke-HelloZipSignPayload {
     $files = @(Get-HelloZipSignablePayloadFiles -PayloadDirectory $PayloadDirectory -Version $Version)
     Invoke-HelloZipSignFiles -Files $files -SignToolPath $SignToolPath -Thumbprint $Thumbprint -Timestamp $Timestamp -AllowUntrustedTestCertificate:$AllowUntrustedTestCertificate
 }
+
+# ---------------------------------------------------------------------------
+# Deterministic installer identity helpers (C1). Shared by
+# Build-HelloZipInstallers.ps1, New-PackageManifests.ps1 and tests so MSI
+# ProductCode and Burn ProviderKey never drift across scripts.
+# ---------------------------------------------------------------------------
+
+function Get-HelloZipStableGuid {
+    param([Parameter(Mandatory = $true)][string]$Seed)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Seed))
+    } finally {
+        $sha.Dispose()
+    }
+    $bytes = New-Object byte[] 16
+    [Array]::Copy($hash, $bytes, 16)
+    $bytes[7] = ($bytes[7] -band 0x0F) -bor 0x40
+    $bytes[8] = ($bytes[8] -band 0x3F) -bor 0x80
+    return '{' + ([guid]::new($bytes)).ToString().ToUpperInvariant() + '}'
+}
+
+function Get-HelloZipInstallerProductCode {
+    param(
+        [Parameter(Mandatory = $true)][string]$Version,
+        [switch]$SelfContained
+    )
+    if ($Version -notmatch '^\d+\.\d+\.\d+$') {
+        throw "Version must be a three-part numeric version: '$Version'"
+    }
+    $variant = if ($SelfContained) { 'selfcontained' } else { 'framework' }
+    return Get-HelloZipStableGuid -Seed "HelloZip.Msi.ProductCode.v1.$Version.x64.$variant"
+}
+
+function Get-HelloZipBundleProviderKey {
+    param([switch]$SelfContained)
+    $variant = if ($SelfContained) { 'selfcontained' } else { 'framework' }
+    return Get-HelloZipStableGuid -Seed "HelloZip.Bundle.ProviderKey.v1.x64.$variant"
+}

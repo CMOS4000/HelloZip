@@ -157,6 +157,18 @@ public partial class MainWindow
                 case CliCommand.SmartExtractToFolder:
                     await ExecuteSmartExtractAsync(paths.Select(Path.GetFullPath).ToList(), promptFolder: true);
                     break;
+                case CliCommand.ExtractHere:
+                    await ExecutePlainExtractAsync(paths.Select(Path.GetFullPath).ToList(), toSubFolder: false);
+                    break;
+                case CliCommand.ExtractToFolder:
+                    await ExecutePlainExtractAsync(paths.Select(Path.GetFullPath).ToList(), toSubFolder: true);
+                    break;
+                case CliCommand.CompressZip:
+                    await ExecuteQuickCompressAsync(paths.Select(Path.GetFullPath).ToList(), "zip");
+                    break;
+                case CliCommand.Compress7z:
+                    await ExecuteQuickCompressAsync(paths.Select(Path.GetFullPath).ToList(), "7z");
+                    break;
                 case CliCommand.Test:
                     foreach (var rawTestPath in paths)
                     {
@@ -1576,6 +1588,164 @@ public partial class MainWindow
             if (ShowCompletionDialog(completionOptions))
                 await RefreshAfterCompletionDeletionAsync().ConfigureAwait(true);
         }
+    }
+
+    internal async Task ExecutePlainExtractAsync(IReadOnlyList<string> archivePaths, bool toSubFolder)
+    {
+        if (_engine is null)
+            return;
+        var startedInFileSystem = _sessionController.Mode == ViewMode.FileSystem;
+        var existing = archivePaths.Where(path => File.Exists(path) && ArchiveTypes.IsArchiveFileName(path)).ToList();
+        var title = toSubFolder
+            ? LocalizationService.T("Cmd.ExtractToFolderTitle", "解压到文件夹")
+            : LocalizationService.T("Cmd.ShellExtractHereTitle", "解压到此处");
+        if (existing.Count == 0)
+        {
+            MessageDialog.Error(DialogOwner, LocalizationService.T("Cmd.SmartExtractNone", "没有找到可解压的压缩包。"), title);
+            return;
+        }
+        var archiveDirectory = Path.GetDirectoryName(existing[0]) ?? Environment.CurrentDirectory;
+        var success = 0;
+        var totalExtractedFolders = 0;
+        var totalExtractedFiles = 0;
+        var succeededArchives = new List<string>();
+        string? lastDestination = null;
+        foreach (var archivePath in existing)
+        {
+            if (!await OpenArchiveWithPromptAsync(archivePath).ConfigureAwait(true) || _sessionController.Archive is null)
+                continue;
+            var readPassword = EnsureArchivePasswordForRead();
+            if (readPassword is { Length: 0 })
+                continue;
+            var baseOut = Path.GetDirectoryName(archivePath) ?? archiveDirectory;
+            string destination;
+            try
+            {
+                // Reuse SmartExtractPlanner for safe stem sanitization and root containment
+                // (prevents "...zip" from escaping baseOut), while keeping strip=false so plain
+                // extraction never alters the archive's internal directory layout.
+                destination = SmartExtractPlanner.ResolveDestination(baseOut, groupRoot: null, archivePath, createSubfolder: toSubFolder);
+            }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or InvalidOperationException or IOException)
+            {
+                MessageDialog.Error(
+                    DialogOwner,
+                    LocalizationService.F("Cmd.SmartExtractUnsafeDestination", "无法为“{0}”确定安全的解压目标文件夹：{1}", Path.GetFileName(archivePath), exception.Message),
+                    title);
+                continue;
+            }
+            var ok = await ExecuteExtractAsync(
+                new ExtractRequest(
+                    archivePath, null, destination, StripSingleTopFolder: false, ExtractOverwriteMode.Rename,
+                    string.IsNullOrEmpty(readPassword) ? null : readPassword, OpenFolderAfter: false,
+                    CodePage: _sessionController.ArchiveCodePage),
+                quiet: true);
+            if (!ok && _sessionController.NeedsPassword)
+                _sessionController.ArchivePassword = string.Empty;
+            if (ok)
+            {
+                ++success;
+                totalExtractedFolders += _lastExtractFolderCount;
+                totalExtractedFiles += _lastExtractFileCount;
+                succeededArchives.Add(archivePath);
+                lastDestination = destination;
+            }
+        }
+        if (IsUiActive && startedInFileSystem && _sessionController.Mode == ViewMode.Archive)
+            _ = LoadFileSystemAsync(_currentDirectory);
+        if (IsUiActive && success > 0 && _session.Settings.OpenFolderAfterExtract)
+        {
+            var folderToOpen = existing.Count == 1 && !string.IsNullOrEmpty(lastDestination) ? lastDestination : archiveDirectory;
+            TryOpenFolderInExplorer(folderToOpen);
+        }
+        if (!_session.Settings.SuppressExtractCompletePrompt || success < existing.Count)
+        {
+            var archiveFiles = succeededArchives
+                .SelectMany(CollectArchiveFilesForDelete)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var completionOptions = new OperationCompleteOptions(
+                title,
+                existing.Count == 1 && !string.IsNullOrEmpty(lastDestination) ? lastDestination : archiveDirectory,
+                LocalizationService.F(
+                    "Cmd.SmartExtractSummaryCounts",
+                    "{0} / {1} 个压缩包 · {2} 个文件夹，{3} 个文件已解压",
+                    success, existing.Count, totalExtractedFolders, totalExtractedFiles),
+                DeleteButtonText: archiveFiles.Count > 0 ? LocalizationService.T("Cmd.DeleteArchiveBtn", "删除原压缩包") : null,
+                DeleteConfirmTitle: LocalizationService.T("Cmd.DeleteArchiveBtn", "删除原压缩包"),
+                DeleteConfirmMessageFactory: remaining => LocalizationService.F("Cmd.DeleteArchiveConfirm", "确定将原压缩包（共 {0} 个文件）移至回收站吗？", remaining),
+                DeleteItemCount: archiveFiles.Count,
+                DeleteConfirmButtonText: LocalizationService.T("Cmd.RecycleButton", "移至回收站"),
+                OnDelete: archiveFiles.Count > 0
+                    ? () => RecycleArchiveFilesWithFeedback(archiveFiles)
+                    : null,
+                DeleteDoneText: LocalizationService.T("Cmd.ArchiveRecycled", "已将原压缩包移至回收站。"));
+            if (ShowCompletionDialog(completionOptions))
+                await RefreshAfterCompletionDeletionAsync().ConfigureAwait(true);
+        }
+    }
+
+    internal static string ResolveUniqueQuickArchivePath(string outputFolder, IReadOnlyList<string> inputPaths, string formatName)
+    {
+        var ext = string.Equals(formatName, "7z", StringComparison.OrdinalIgnoreCase) ? ".7z" : ".zip";
+        string stem;
+        if (inputPaths.Count == 1)
+        {
+            var single = inputPaths[0].TrimEnd('\\', '/');
+            stem = Directory.Exists(single)
+                ? Path.GetFileName(single)
+                : Path.GetFileNameWithoutExtension(single);
+        }
+        else
+        {
+            var parent = Path.GetDirectoryName(inputPaths[0].TrimEnd('\\', '/'));
+            stem = string.IsNullOrWhiteSpace(parent) ? "Archive" : Path.GetFileName(parent.TrimEnd('\\', '/'));
+        }
+        stem = stem.TrimEnd('.', ' ');
+        if (string.IsNullOrWhiteSpace(stem) || !PathNameRules.IsValidSubfolderName(stem))
+            stem = "Archive";
+        var candidate = Path.Combine(outputFolder, stem + ext);
+        if (!File.Exists(candidate) && !Directory.Exists(candidate))
+            return candidate;
+        for (var i = 2; i < 10000; i++)
+        {
+            var numbered = Path.Combine(outputFolder, $"{stem} ({i}){ext}");
+            if (!File.Exists(numbered) && !Directory.Exists(numbered))
+                return numbered;
+        }
+        return Path.Combine(outputFolder, $"{stem}-{Guid.NewGuid():N}{ext}");
+    }
+
+    internal async Task ExecuteQuickCompressAsync(IReadOnlyList<string> paths, string formatName)
+    {
+        if (_engine is null)
+        {
+            MessageDialog.Error(DialogOwner, _session.EngineError ?? LocalizationService.T("Common.EngineNotReady", "7z.dll 引擎尚未就绪。"), LocalizationService.T("Toolbar.Add", "压缩"));
+            return;
+        }
+        if (paths.Count == 0 || paths.Any(path => !File.Exists(path) && !Directory.Exists(path)))
+        {
+            MessageDialog.Error(DialogOwner, LocalizationService.T("Cmd.InputMissing", "部分输入路径不存在。"), LocalizationService.T("Toolbar.Add", "压缩"));
+            return;
+        }
+        var format = string.Equals(formatName, "7z", StringComparison.OrdinalIgnoreCase) ? "7z" : "zip";
+        var folder = CreateArchiveWindow.ResolveInitialOutputFolder(paths, _session.Settings);
+        var output = ResolveUniqueQuickArchivePath(folder, paths, format);
+        var method = ArchiveOptionBuilder.GetDefaultMethod(format);
+        var level = CreateArchiveWindow.ResolvePreferredLevel(format, method, _session.Settings.DefaultCompressLevel);
+        var isSevenZip = string.Equals(format, "7z", StringComparison.OrdinalIgnoreCase);
+        var options = ArchiveOptionBuilder.Build(
+            format, level, method,
+            dictionary: null, threads: null, solid: isSevenZip,
+            wordSize: null, encryptionMethod: null, volume: null, customParameters: null);
+        var request = new CreateArchiveRequest(
+            paths, output, format, options,
+            Password: null, EncryptHeaders: false, AppendExisting: false,
+            DeleteAfterToRecycleBin: false, CreateSfx: false, SfxModulePath: null,
+            CompressIndividually: false, OutputDirectory: folder, WrapWithTar: false);
+        if (_session.Settings.DefaultCompressFolderMode == 1 && Directory.Exists(folder))
+            _ = _session.RecordLastCompressFolder(folder);
+        await ExecuteCreateAsync(request);
     }
 
     /// <summary>

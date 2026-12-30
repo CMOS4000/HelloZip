@@ -26,7 +26,12 @@ constexpr uint32_t kFlagSmartExtract = 1u << 2;
 constexpr uint32_t kFlagSmartExtractToFolder = 1u << 3;
 constexpr uint32_t kFlagCompress = 1u << 4;
 constexpr uint32_t kFlagHash = 1u << 5;
-constexpr uint32_t kFlagAll = 0x3Fu;
+constexpr uint32_t kFlagExtractHere = 1u << 6;
+constexpr uint32_t kFlagExtractToFolder = 1u << 7;
+constexpr uint32_t kFlagQuickCompressZip = 1u << 8;
+constexpr uint32_t kFlagQuickCompress7z = 1u << 9;
+constexpr uint32_t kDefaultMask = 0x3Fu;
+constexpr uint32_t kFlagAll = 0x3FFu;
 
 // Single CLSID owned by the standalone HelloZip shell extension. It implements the
 // synchronous classic IContextMenu handler (registered under shellex\ContextMenuHandlers),
@@ -40,7 +45,11 @@ enum class VerbKind
     Test,
     SmartExtract,
     SmartExtractToFolder,
+    ExtractHere,
+    ExtractToFolder,
     Compress,
+    QuickCompressZip,
+    QuickCompress7z,
     Hash,
 };
 
@@ -55,7 +64,11 @@ constexpr VerbInfo kVerbs[] = {
     { VerbKind::Test, kFlagTest },
     { VerbKind::SmartExtract, kFlagSmartExtract },
     { VerbKind::SmartExtractToFolder, kFlagSmartExtractToFolder },
+    { VerbKind::ExtractHere, kFlagExtractHere },
+    { VerbKind::ExtractToFolder, kFlagExtractToFolder },
     { VerbKind::Compress, kFlagCompress },
+    { VerbKind::QuickCompressZip, kFlagQuickCompressZip },
+    { VerbKind::QuickCompress7z, kFlagQuickCompress7z },
     { VerbKind::Hash, kFlagHash },
 };
 
@@ -446,7 +459,11 @@ const wchar_t* TitleFor(VerbKind verb, bool english)
     case VerbKind::Test: return english ? L"Test archive" : L"\u6d4b\u8bd5\u538b\u7f29\u5305";
     case VerbKind::SmartExtract: return english ? L"Smart extract" : L"\u667a\u80fd\u89e3\u538b";
     case VerbKind::SmartExtractToFolder: return english ? L"Smart extract to folder" : L"\u667a\u80fd\u89e3\u538b\u5230\u6587\u4ef6\u5939";
+    case VerbKind::ExtractHere: return english ? L"Extract here" : L"\u89e3\u538b\u5230\u6b64\u5904";
+    case VerbKind::ExtractToFolder: return english ? L"Extract to folder" : L"\u89e3\u538b\u5230\u6587\u4ef6\u5939";
     case VerbKind::Compress: return english ? L"New archive" : L"\u65b0\u5efa\u538b\u7f29\u5305";
+    case VerbKind::QuickCompressZip: return english ? L"Compress to .zip" : L"\u538b\u7f29\u4e3a .zip";
+    case VerbKind::QuickCompress7z: return english ? L"Compress to .7z" : L"\u538b\u7f29\u4e3a .7z";
     case VerbKind::Hash: return english ? L"File hashes" : L"\u54c8\u5e0c\u6821\u9a8c";
     }
     return L"HelloZip";
@@ -459,7 +476,11 @@ const wchar_t* SwitchFor(VerbKind verb)
     case VerbKind::Test: return L"--test";
     case VerbKind::SmartExtract: return L"--smart-extract";
     case VerbKind::SmartExtractToFolder: return L"--smart-extract-to-folder";
+    case VerbKind::ExtractHere: return L"--extract-here";
+    case VerbKind::ExtractToFolder: return L"--extract-to-folder";
     case VerbKind::Compress: return L"--compress";
+    case VerbKind::QuickCompressZip: return L"--compress-zip";
+    case VerbKind::QuickCompress7z: return L"--compress-7z";
     case VerbKind::Hash: return L"--hash";
     }
     return L"--open";
@@ -473,10 +494,14 @@ bool VerbAppliesToSelection(
     case VerbKind::Test:
     case VerbKind::SmartExtract:
     case VerbKind::SmartExtractToFolder:
-        // All four archive verbs share the same strict rule: visible only when every
+    case VerbKind::ExtractHere:
+    case VerbKind::ExtractToFolder:
+        // All archive verbs share the same strict rule: visible only when every
         // selected item is an archive file.
         return allArc;
     case VerbKind::Compress:
+    case VerbKind::QuickCompressZip:
+    case VerbKind::QuickCompress7z:
         return !(singleArc && !showCompressOnSingleArc);
     case VerbKind::Hash:
         return singleFile;
@@ -653,7 +678,7 @@ public:
                 return MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_NULL, 0);
 
             const bool cascaded = ReadOptionDword(L"CascadedExplorerMenu", 1) != 0;
-            const uint32_t mask = ReadOptionDword(L"ExplorerContextMenuMask", kFlagAll) & kFlagAll;
+            const uint32_t mask = ReadOptionDword(L"ExplorerContextMenuMask", kDefaultMask) & kFlagAll;
             const bool compressSingleArchive = ReadOptionDword(L"CompressSingleArchive", 0) != 0;
             const bool hideIcons = ReadOptionDword(L"HideExplorerMenuIcons", 0) != 0;
             const bool english = UseEnglishUi();

@@ -15,6 +15,10 @@ public enum CliCommand
     Hash,
     SmartExtract,
     SmartExtractToFolder,
+    ExtractHere,
+    ExtractToFolder,
+    CompressZip,
+    Compress7z,
 }
 
 public sealed record AppOptions(
@@ -51,7 +55,11 @@ public sealed record AppOptions(
         CliCommand.Test or
         CliCommand.Hash or
         CliCommand.SmartExtract or
-        CliCommand.SmartExtractToFolder;
+        CliCommand.SmartExtractToFolder or
+        CliCommand.ExtractHere or
+        CliCommand.ExtractToFolder or
+        CliCommand.CompressZip or
+        CliCommand.Compress7z;
 
     public static AppOptions Parse(string[] args)
     {
@@ -160,6 +168,10 @@ public sealed record AppOptions(
                     "--hash" => CliCommand.Hash,
                     "--smart-extract" => CliCommand.SmartExtract,
                     "--smart-extract-to-folder" => CliCommand.SmartExtractToFolder,
+                    "--extract-here" => CliCommand.ExtractHere,
+                    "--extract-to-folder" => CliCommand.ExtractToFolder,
+                    "--compress-zip" => CliCommand.CompressZip,
+                    "--compress-7z" => CliCommand.Compress7z,
                     _ => (CliCommand)(-1),
                 };
                 if ((int)recognized >= 0)

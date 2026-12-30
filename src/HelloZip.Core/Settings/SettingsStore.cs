@@ -271,7 +271,7 @@ public sealed class SettingsStore
             mapped |= (uint)ExplorerMenuCommands.Compress;
         if ((legacyMask & (oldCrc | oldCrcCascaded)) != 0)
             mapped |= (uint)ExplorerMenuCommands.Hash;
-        return mapped & (uint)ExplorerMenuCommands.All;
+        return mapped & HelloZipDefaults.DefaultExplorerMenuMask;
     }
 
     public static HelloZipSettings Normalize(HelloZipSettings input)

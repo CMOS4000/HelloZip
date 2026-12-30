@@ -4,8 +4,8 @@ namespace HelloZip.Core.Utilities;
 
 /// <summary>
 /// Format and codec capability metadata plus pure translation from dialog controls
-/// to the engine's key=value option string. Every rule matches empirical 7z.dll
-/// (7-Zip ZS 26.05 · v1.5.7 R1) verification and is unit-tested without WPF.
+/// to the engine's key=value option string. Rules match the single official
+/// 7-Zip 26.06 kernel plus HelloZip.Codecs.dll and are unit-tested without WPF.
 /// </summary>
 public static class ArchiveOptionBuilder
 {

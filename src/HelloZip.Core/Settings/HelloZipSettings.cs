@@ -34,7 +34,12 @@ public enum ExplorerMenuCommands : uint
     SmartExtractToFolder = 1u << 3,
     Compress = 1u << 4,
     Hash = 1u << 5,
-    All = 0x3Fu,
+    ExtractHere = 1u << 6,
+    ExtractToFolder = 1u << 7,
+    QuickCompressZip = 1u << 8,
+    QuickCompress7z = 1u << 9,
+    DefaultMask = 0x3Fu,
+    All = 0x3FFu,
 }
 
 public sealed record ContextMenuCommandItem(
@@ -59,7 +64,7 @@ public static class HelloZipDefaults
           (uint)ContextMenuCommands.MoveTo |
           (uint)ContextMenuCommands.View);
 
-    public const uint DefaultExplorerMenuMask = (uint)ExplorerMenuCommands.All;
+    public const uint DefaultExplorerMenuMask = (uint)ExplorerMenuCommands.DefaultMask;
 
     public static IReadOnlyList<ContextMenuCommandItem> ContextMenuCatalog { get; } =
     [

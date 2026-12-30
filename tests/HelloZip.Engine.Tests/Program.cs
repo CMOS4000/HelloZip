@@ -197,6 +197,8 @@ internal static class Program
             ("worker host ignores malformed worker frames", WorkerEngineTests.HostIgnoresMalformedWorkerFrames),
             ("worker transport close cancels local control and cleans staging", WorkerEngineTests.WorkerTransportCloseCancelsLocalControl),
             ("worker language sync follows CoreText across a live worker", WorkerEngineTests.LanguageSyncWithWorker),
+            ("worker pending request limit rejects overflow and preserves control signals", WorkerEngineTests.PendingRequestLimitAndControlSignals),
+            ("worker outbound queue bounds progress and fails closed on saturation", WorkerEngineTests.OutboundQueueSaturationFailsClosed),
         };
 
         var modes = modeOption == "both" ? new[] { "in-process", "worker" } : new[] { modeOption };

@@ -41,6 +41,9 @@ internal sealed partial class WorkerConnection : IDisposable
     /// <summary>How often a waiting request re-evaluates its liveness deadline. Settable for tests.</summary>
     internal static TimeSpan RequestPollInterval { get; set; } = TimeSpan.FromSeconds(1);
 
+    /// <summary>Maximum number of concurrent in-flight requests tracked per worker connection. Settable for tests.</summary>
+    internal static int MaxPendingRequests { get; set; } = WorkerProtocol.MaxPendingRequests;
+
     private readonly WorkerEngine _owner;
     private readonly Process _process;
     private readonly WorkerJob _job;
@@ -52,6 +55,7 @@ internal sealed partial class WorkerConnection : IDisposable
     private readonly WorkerStderrBuffer _stderr = new(4096);
     private Task _readerTask = Task.CompletedTask;
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _pending = new();
+    private int _pendingCount;
     // Ids whose valid response has been read but whose queued notification callbacks (Progress /
     // async FileCommitted) have not finished draining yet. The waiter stays in _pending until the
     // drain completes, so Dispose/cancellation can still release it; a responded request is never
@@ -365,7 +369,29 @@ internal sealed partial class WorkerConnection : IDisposable
         var requestTimeout = acceptsActivity
             ? RequestInactivityTimeout
             : SilentRequestTimeout;
-        _pending[id] = tcs;
+        var maxPending = Math.Max(1, MaxPendingRequests);
+        var isControlSignal = method is "cancel" or "pause" or "resume";
+        if (isControlSignal)
+        {
+            if (_pending.TryAdd(id, tcs))
+                Interlocked.Increment(ref _pendingCount);
+        }
+        else
+        {
+            if (Interlocked.Increment(ref _pendingCount) > maxPending)
+            {
+                Interlocked.Decrement(ref _pendingCount);
+                CryptographicOperations.ZeroMemory(frame);
+                throw new HelloZipException(
+                    CoreText.L(
+                        "发送给引擎工作进程的并发请求过多，已超过待处理上限。",
+                        "Too many concurrent requests are pending for the engine worker."),
+                    unchecked((int)0x8007000E),
+                    $"Pending request limit ({maxPending}) reached.");
+            }
+            if (!_pending.TryAdd(id, tcs))
+                Interlocked.Decrement(ref _pendingCount);
+        }
         if (callbacks is not null) _owner.RegisterCallbackContext(id, callbacks);
         try
         {
@@ -520,7 +546,8 @@ internal sealed partial class WorkerConnection : IDisposable
     /// <summary>Drops the waiter and the responded marker together (idempotent).</summary>
     private void RemovePendingRequest(long id)
     {
-        _pending.TryRemove(id, out _);
+        if (_pending.TryRemove(id, out _))
+            Interlocked.Decrement(ref _pendingCount);
         _respondedRequestIds.TryRemove(id, out _);
     }
 

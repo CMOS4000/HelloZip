@@ -367,6 +367,7 @@ public partial class MainWindow
                 window.WindowStartupLocation = WindowStartupLocation.Manual;
                 window.Left = -20000;
                 window.Top = -20000;
+                WindowAppearanceHelper.SetSkipPositionClamp(window, true);
                 window.Show();
             }
             window.UpdateLayout();

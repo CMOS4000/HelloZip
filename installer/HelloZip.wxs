@@ -5,6 +5,7 @@
   <Package Name="HelloZip"
            Manufacturer="HelloZip"
            Version="$(var.Version)"
+           ProductCode="$(var.ProductCode)"
            UpgradeCode="{EC77C8CD-8327-4017-983A-FDF21863DB13}"
            Scope="perUser"
            Language="2052"

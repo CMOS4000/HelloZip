@@ -7,6 +7,12 @@ on:
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:
+    inputs:
+      run_asan:
+        description: 'Run the optional AddressSanitizer Engine build + archive-bytes fuzz job'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -186,4 +192,51 @@ jobs:
         with:
           name: verify-logs-nightly
           path: artifacts/verify
+          if-no-files-found: ignore
+
+  asan:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_asan == true
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET SDK (global.json)
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          global-json-file: global.json
+
+      - name: Select MSVC toolset
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs18 = $null
+          if (Test-Path -LiteralPath $vswhere) {
+            $vs18 = & $vswhere -latest -products * -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          }
+          if ($vs18) {
+            'HZ_PLATFORM_TOOLSET=v145' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Using VS 18 MSVC toolset v145 ($vs18)"
+          } else {
+            'HZ_PLATFORM_TOOLSET=v143' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host 'VS 18 not found; falling back to VS 2022 MSVC toolset v143'
+          }
+
+      - name: Build normal Release artifacts (prerequisite for ASan stage)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\Verify-HelloZip.ps1 -Clean -SkipWpfSmoke
+
+      - name: Run optional ASan Engine build and archive-bytes fuzz
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\Invoke-ASanBuild.ps1 -Seconds 30
+
+      - name: Upload ASan logs and findings
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: asan-logs
+          path: artifacts/verify/asan
           if-no-files-found: ignore

@@ -393,8 +393,14 @@ Continue?</value></data>
   <data name="Settings.SmartExtractStrategyBtn" xml:space="preserve"><value>Strategy</value></data>
   <data name="Settings.SmartExtractStrategyNote" xml:space="preserve"><value>Applies to all smart extraction (in-app and Explorer context menu).</value></data>
   <data name="Settings.ExpSmartExtractFolder" xml:space="preserve"><value>Smart extract to folder</value></data>
+  <data name="Settings.ExpExtractHere" xml:space="preserve"><value>Extract here</value></data>
+  <data name="Settings.ExpExtractToFolder" xml:space="preserve"><value>Extract to folder</value></data>
   <data name="Settings.ExpCompress" xml:space="preserve"><value>New archive</value></data>
+  <data name="Settings.ExpQuickCompressZip" xml:space="preserve"><value>Compress to .zip</value></data>
+  <data name="Settings.ExpQuickCompress7z" xml:space="preserve"><value>Compress to .7z</value></data>
   <data name="Settings.ExpHash" xml:space="preserve"><value>File hashes</value></data>
+  <data name="Cmd.ShellExtractHereTitle" xml:space="preserve"><value>Extract here</value></data>
+  <data name="Cmd.ExtractToFolderTitle" xml:space="preserve"><value>Extract to folder</value></data>
   <data name="Settings.CompressSingle" xml:space="preserve"><value>Also show "New archive" for a single archive</value></data>
   <data name="Settings.CascadedExplorerMenu" xml:space="preserve"><value>Use cascading context menu</value></data>
   <data name="Settings.HideExplorerMenuIcons" xml:space="preserve"><value>Hide context menu icons</value></data>

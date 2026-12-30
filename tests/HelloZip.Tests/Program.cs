@@ -170,6 +170,7 @@ internal static class Program
         Run("User flow: open archive, extract conflicts, completion dialog deletes archive", UserFlowOpenExtractConflictsAndCompleteDialog);
         Run("MainWindow ExecuteSafeAsync create/extract errors, cancel and retry restore controls and release temp sessions", MainWindowExecuteSafeCreateExtractErrorCancelRetry);
         Run("A3 extraction policy confirmation and allow-large retry", ExtractionPolicyLimitConfirmAndAllowLarge);
+        Run("Opt-in quick compress and plain extract end-to-end flows", OptInQuickCompressAndPlainExtractFlows);
         Run("MainWindow individual compression partial success keeps actual outputs and session semantics (S08)", MainWindowIndividualPartialSuccessKeepsActualOutputsAndSessionSemantics);
         Run("MainWindow legacy ZIP encoding reopen, selected extraction, temp encoding and refresh (S09)", MainWindowLegacyEncodingReopenSelectedExtractionTempAndRefresh);
         Run("User flow: startup --open A then forwarded --open B (including during a headless command)", UserFlowStartupOpenAndForwardedOpen);
@@ -446,8 +447,34 @@ internal static class Program
         Equal("s.png", screenshot.ScreenshotPath, "screenshot path");
 
         // Headless CLI action commands must not show the main window.
-        foreach (var cmd in new[] { "--compress", "--extract", "--test", "--hash", "--smart-extract", "--smart-extract-to-folder" })
+        foreach (var cmd in new[]
+                 {
+                     "--compress", "--extract", "--test", "--hash", "--smart-extract", "--smart-extract-to-folder",
+                     "--extract-here", "--extract-to-folder", "--compress-zip", "--compress-7z",
+                 })
             Check(AppOptions.Parse([cmd, "--", "a.zip"]).IsHeadlessCommand, $"{cmd} must run headlessly without MainWindow");
+        Equal(CliCommand.ExtractHere, AppOptions.Parse(["--extract-here", "--", "a.zip"]).Command, "--extract-here maps");
+        Equal(CliCommand.ExtractToFolder, AppOptions.Parse(["--extract-to-folder", "--", "a.zip"]).Command, "--extract-to-folder maps");
+        Equal(CliCommand.CompressZip, AppOptions.Parse(["--compress-zip", "--", "a.txt"]).Command, "--compress-zip maps");
+        Equal(CliCommand.Compress7z, AppOptions.Parse(["--compress-7z", "--", "a.txt"]).Command, "--compress-7z maps");
+        var quickTemp = Path.Combine(Path.GetTempPath(), "hz-quick-name-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(quickTemp);
+        try
+        {
+            var sampleFile = Path.Combine(quickTemp, "report.txt");
+            File.WriteAllText(sampleFile, "hello");
+            var firstZip = MainWindow.ResolveUniqueQuickArchivePath(quickTemp, [sampleFile], "zip");
+            Equal(Path.Combine(quickTemp, "report.zip"), firstZip, "quick zip uses source stem");
+            File.WriteAllText(firstZip, "existing");
+            var secondZip = MainWindow.ResolveUniqueQuickArchivePath(quickTemp, [sampleFile], "zip");
+            Equal(Path.Combine(quickTemp, "report (2).zip"), secondZip, "quick zip avoids clobbering existing file");
+            var first7z = MainWindow.ResolveUniqueQuickArchivePath(quickTemp, [sampleFile], "7z");
+            Equal(Path.Combine(quickTemp, "report.7z"), first7z, "quick 7z uses .7z extension");
+        }
+        finally
+        {
+            try { Directory.Delete(quickTemp, recursive: true); } catch { }
+        }
         Check(!AppOptions.Parse([]).IsHeadlessCommand, "empty launch shows MainWindow");
         Check(!AppOptions.Parse(["--open", "a.zip"]).IsHeadlessCommand, "--open shows MainWindow");
         Check(!AppOptions.Parse(["--self-test", "--compress", "a.zip"]).IsHeadlessCommand, "--self-test stays non-headless");
@@ -590,6 +617,7 @@ internal static class Program
                     window.WindowStartupLocation = WindowStartupLocation.Manual;
                     window.Left = -20000;
                     window.Top = -20000;
+                    WindowAppearanceHelper.SetSkipPositionClamp(window, true);
                     window.ShowPortableFallbackNotice(resolution);
 
                     // Real WPF Show() realizes the column headers. With the old template this
@@ -612,6 +640,10 @@ internal static class Program
                     Dispatcher.PushFrame(frame);
 
                     Check(window.IsVisible, "MainWindow.Show() must succeed when TEMP is unwritable");
+                    Check(window.Left <= -10000 && window.Top <= -10000,
+                        $"off-screen test MainWindow must stay off-screen instead of jumping onto the desktop (got {window.Left}, {window.Top})");
+                    Check(Application.Current is not HelloZip.Program && HelloZip.Program.Session is null,
+                        "HelloZip.Tests must never run HelloZip.Program.OnStartup() or pop a live MainWindow during Dispatcher.PushFrame");
                     Check(window.PortableFallbackBanner.Visibility == Visibility.Visible,
                         "the portable read-only fallback banner stays visible after Show()");
                     Check(window.PortableFallbackNoticeText.Text.Contains("simulated read-only filesystem", StringComparison.Ordinal),
@@ -3843,6 +3875,223 @@ internal static class Program
             Equal(1, confirmations, "declining confirmation still asks exactly once");
             Check(errors.Count > 0 && errors[^1].Message.Contains("synthetic extraction policy limit", StringComparison.Ordinal),
                 "declined policy failure is reported to the user");
+        }
+        finally
+        {
+            try { window.Close(); } catch { }
+            ProgressWindow.RunWorkHeadlessForTests = previousHeadless;
+            MessageDialog.ErrorSink = previousError;
+            MessageDialog.ConfirmSink = previousConfirm;
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private static void OptInQuickCompressAndPlainExtractFlows()
+    {
+        var root = CreateTestRoot("optin-quick-and-plain");
+        // 1. ResolveUniqueQuickArchivePath edge matrix
+        var outDir = Path.Combine(root, "out");
+        Directory.CreateDirectory(outDir);
+        var dottedDir = Path.Combine(root, "v1.2.3");
+        Directory.CreateDirectory(dottedDir);
+        var projDir = Path.Combine(root, "myproj");
+        Directory.CreateDirectory(projDir);
+        var fileA = Path.Combine(projDir, "a.txt");
+        var fileB = Path.Combine(projDir, "b.txt");
+        File.WriteAllText(fileA, "a");
+        File.WriteAllText(fileB, "b");
+        var reportFile = Path.Combine(outDir, "report.txt");
+        File.WriteAllText(reportFile, "r");
+        var conFile = Path.Combine(outDir, "CON.txt");
+        var dotFile = Path.Combine(outDir, ".gitignore");
+        var trailingFile = Path.Combine(outDir, ".. .txt");
+        var tarGzFile = Path.Combine(outDir, "pkg.tar.gz");
+        var nulFile = Path.Combine(outDir, "nul.log");
+        var lptFile = Path.Combine(outDir, "LPT1.txt");
+
+        Equal(Path.Combine(outDir, "report.zip"), MainWindow.ResolveUniqueQuickArchivePath(outDir, [reportFile], "zip"), "single file zip stem");
+        Equal(Path.Combine(outDir, "report.7z"), MainWindow.ResolveUniqueQuickArchivePath(outDir, [reportFile], "7z"), "single file 7z extension");
+        Equal(Path.Combine(outDir, "v1.2.3.zip"), MainWindow.ResolveUniqueQuickArchivePath(outDir, [dottedDir], "zip"), "dotted directory preserves full name");
+        Equal(Path.Combine(outDir, "myproj.zip"), MainWindow.ResolveUniqueQuickArchivePath(outDir, [fileA, fileB], "zip"), "multiple files use parent folder name");
+        Equal(Path.Combine(outDir, "Archive.zip"), MainWindow.ResolveUniqueQuickArchivePath(outDir, [@"C:\a.txt", @"C:\b.txt"], "zip"), "multiple files at drive root fall back to Archive");
+        Equal(Path.Combine(outDir, "Archive.zip"), MainWindow.ResolveUniqueQuickArchivePath(outDir, [conFile], "zip"), "DOS reserved name CON falls back to Archive");
+        Equal(Path.Combine(outDir, "Archive.zip"), MainWindow.ResolveUniqueQuickArchivePath(outDir, [nulFile], "zip"), "DOS reserved name nul falls back to Archive");
+        Equal(Path.Combine(outDir, "Archive.zip"), MainWindow.ResolveUniqueQuickArchivePath(outDir, [lptFile], "zip"), "DOS reserved name LPT1 falls back to Archive");
+        Equal(Path.Combine(outDir, "Archive.zip"), MainWindow.ResolveUniqueQuickArchivePath(outDir, [trailingFile], "zip"), "dot/space-only stem falls back to Archive");
+        Equal(Path.Combine(outDir, "Archive.zip"), MainWindow.ResolveUniqueQuickArchivePath(outDir, [dotFile], "zip"), "dotfile with empty stem falls back to Archive");
+        Equal(Path.Combine(outDir, "pkg.tar.zip"), MainWindow.ResolveUniqueQuickArchivePath(outDir, [tarGzFile], "zip"), "multi-ext file strips last extension");
+        File.WriteAllText(Path.Combine(outDir, "report.zip"), "taken");
+        Equal(Path.Combine(outDir, "report (2).zip"), MainWindow.ResolveUniqueQuickArchivePath(outDir, [reportFile], "zip"), "collision appends (2)");
+        File.Delete(Path.Combine(outDir, "report.zip"));
+
+        // 2. End-to-end MainWindow.ExecutePlainExtractAsync & ExecuteQuickCompressAsync
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var previousHeadless = ProgressWindow.RunWorkHeadlessForTests;
+        var previousError = MessageDialog.ErrorSink;
+        var previousConfirm = MessageDialog.ConfirmSink;
+        ProgressWindow.RunWorkHeadlessForTests = true;
+        var errors = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        MessageDialog.ConfirmSink = (_, _) => false;
+
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        session.Settings.SuppressExtractCompletePrompt = true;
+        session.Settings.SuppressCompressCompletePrompt = true;
+        session.Settings.DefaultCompressFolderMode = 0; // SourceFolder
+        session.Settings.DefaultCompressLevel = 6;      // Maximum tier
+
+        var singleArchive = Path.Combine(outDir, "single.zip");
+        File.WriteAllText(singleArchive, "placeholder");
+        var dotDotDotArchive = Path.Combine(outDir, "...zip");
+        File.WriteAllText(dotDotDotArchive, "placeholder");
+
+        var extractCalls = new List<(string Destination, bool Strip, OverwriteAction? Overwrite)>();
+        var createCalls = new List<(List<string> Inputs, string Output, string Format, string? Options)>();
+        using var engine = new FakeArchiveEngine
+        {
+            OpenHandler = (path, _) =>
+            {
+                var fake = new FakeArchiveSession
+                {
+                    FormatName = "zip",
+                    Entries = [TestEntry(0, "top/inside.txt", size: 5)],
+                };
+                fake.ExtractHandler = (dest, opts) =>
+                {
+                    var action = opts?.Callbacks?.Overwrite?.Invoke(new OverwriteContext(Path.Combine(dest, "top", "inside.txt"), 1, 0, 5, 0)).Action;
+                    extractCalls.Add((dest, opts?.StripSingleTopFolder == true, action));
+                };
+                return fake;
+            },
+            CreateHandler = (inputs, output, opts) =>
+            {
+                var fmt = Path.GetExtension(output).TrimStart('.').ToLowerInvariant();
+                createCalls.Add((inputs.ToList(), output, fmt, opts?.Options));
+                File.WriteAllText(output, "fake-archive");
+            },
+        };
+        var window = new MainWindow(session, AppOptions.Parse([]), engine)
+        {
+            TestUiMode = true,
+            CompletionDialogOverride = _ => false,
+        };
+        try
+        {
+            // Plain extract here (toSubFolder: false): keeps strip=false and targets parent dir
+            var hereTask = window.ExecutePlainExtractAsync([singleArchive], toSubFolder: false);
+            PumpUntil(hereTask);
+            hereTask.GetAwaiter().GetResult();
+            Equal(1, extractCalls.Count, "plain extract here invoked engine once");
+            Equal(Path.GetFullPath(outDir), Path.GetFullPath(extractCalls[0].Destination), "plain extract here extracts directly into archive parent");
+            Check(!extractCalls[0].Strip, "plain extract here must never strip single top folder");
+            Check(extractCalls[0].Overwrite == OverwriteAction.Rename, "plain extract uses Rename overwrite mode");
+
+            // Plain extract to folder (toSubFolder: true): keeps strip=false and targets <parent>\single
+            extractCalls.Clear();
+            var folderTask = window.ExecutePlainExtractAsync([singleArchive], toSubFolder: true);
+            PumpUntil(folderTask);
+            folderTask.GetAwaiter().GetResult();
+            Equal(1, extractCalls.Count, "plain extract to folder invoked engine once");
+            Equal(Path.GetFullPath(Path.Combine(outDir, "single")), Path.GetFullPath(extractCalls[0].Destination), "plain extract to folder targets stem subfolder");
+            Check(!extractCalls[0].Strip, "plain extract to folder must never strip single top folder");
+
+            // Hostile "...zip" archive name must never escape output root
+            extractCalls.Clear();
+            var hostileTask = window.ExecutePlainExtractAsync([dotDotDotArchive], toSubFolder: true);
+            PumpUntil(hostileTask);
+            hostileTask.GetAwaiter().GetResult();
+            Equal(1, extractCalls.Count, "hostile ...zip extracts safely into fallback folder");
+            Equal(Path.GetFullPath(Path.Combine(outDir, "Extracted")), Path.GetFullPath(extractCalls[0].Destination), "...zip resolves to contained Extracted subfolder");
+            Check(!extractCalls[0].Strip, "hostile ...zip plain extract keeps strip=false");
+
+            // Quick compress zip (DefaultCompressLevel=6 -> Maximum), collision, reserved name, source preservation
+            var expectedZipLevel = CreateArchiveWindow.ResolvePreferredLevel("zip", ArchiveOptionBuilder.GetDefaultMethod("zip"), 6);
+            var zipTask1 = window.ExecuteQuickCompressAsync([reportFile], "zip");
+            PumpUntil(zipTask1);
+            zipTask1.GetAwaiter().GetResult();
+            var zipTask2 = window.ExecuteQuickCompressAsync([reportFile], "zip");
+            PumpUntil(zipTask2);
+            zipTask2.GetAwaiter().GetResult();
+            File.WriteAllText(conFile, "reserved");
+            var conTask = window.ExecuteQuickCompressAsync([conFile], "zip");
+            PumpUntil(conTask);
+            conTask.GetAwaiter().GetResult();
+
+            Equal(3, createCalls.Count, "three quick zip calls recorded");
+            Equal(Path.Combine(outDir, "report.zip"), createCalls[0].Output, "first quick zip output");
+            Equal(Path.Combine(outDir, "report (2).zip"), createCalls[1].Output, "second quick zip avoids overwrite");
+            Equal(Path.Combine(outDir, "Archive.zip"), createCalls[2].Output, "CON.txt quick zip falls back to Archive.zip");
+            Check(createCalls[0].Options?.Contains($"level={expectedZipLevel}", StringComparison.Ordinal) == true,
+                $"quick zip honors DefaultCompressLevel=6 (expected level={expectedZipLevel}, got '{createCalls[0].Options}')");
+            Check(createCalls[0].Options?.Contains("solid=", StringComparison.Ordinal) != true,
+                "quick zip must not emit solid= option");
+            Check(File.Exists(reportFile) && File.Exists(conFile), "quick compress never deletes source files");
+
+            // Quick compress 7z: honors DefaultCompressLevel=6 and enables solid=1
+            createCalls.Clear();
+            var expected7zLevel = CreateArchiveWindow.ResolvePreferredLevel("7z", ArchiveOptionBuilder.GetDefaultMethod("7z"), 6);
+            var sevenZipTask = window.ExecuteQuickCompressAsync([reportFile], "7z");
+            PumpUntil(sevenZipTask);
+            sevenZipTask.GetAwaiter().GetResult();
+            Equal(1, createCalls.Count, "quick 7z call recorded");
+            Equal(Path.Combine(outDir, "report.7z"), createCalls[0].Output, "quick 7z output path");
+            Check(createCalls[0].Options?.Contains($"level={expected7zLevel}", StringComparison.Ordinal) == true,
+                $"quick 7z honors DefaultCompressLevel=6 (expected level={expected7zLevel}, got '{createCalls[0].Options}')");
+            Check(createCalls[0].Options?.Contains("solid=1", StringComparison.Ordinal) == true,
+                $"quick 7z must enable solid=1 matching CreateArchiveWindow default (got '{createCalls[0].Options}')");
+            Check(File.Exists(reportFile), "quick 7z preserves source file");
+            Equal(0, errors.Count, "no unexpected error dialogs during opt-in flows: " + string.Join("; ", errors.Select(e => e.Message)));
+
+            // 3. SettingsExchange round-trip preserves all 10 ExplorerMenuCommands bits (0x3FFu)
+            var exportBaseline = new HelloZipSettings { ExplorerMenuMask = (uint)ExplorerMenuCommands.All };
+            var json = SettingsExchange.ExportToJson(exportBaseline);
+            var imported = SettingsExchange.ImportFromJson(json, new HelloZipSettings());
+            Check(imported.Succeeded && imported.Settings is not null, "SettingsExchange import succeeds for mask 0x3FFu");
+            Equal(0x3FFu, imported.Settings!.ExplorerMenuMask, "SettingsExchange preserves all 10 ExplorerMenuCommands bits");
+
+            // 4. SettingsWindow default load, opt-in toggle snapshot, and factory reset
+            using var settingsSession = new AppSession(new InMemoryRegistryBackend());
+            var settingsWin = new SettingsWindow(null!, settingsSession);
+            try
+            {
+                Check(settingsWin.ExpOpenCheck.IsChecked == true &&
+                      settingsWin.ExpTestCheck.IsChecked == true &&
+                      settingsWin.ExpSmartExtractCheck.IsChecked == true &&
+                      settingsWin.ExpSmartExtractFolderCheck.IsChecked == true &&
+                      settingsWin.ExpCompressCheck.IsChecked == true &&
+                      settingsWin.ExpHashCheck.IsChecked == true,
+                    "SettingsWindow loads all 6 legacy explorer verbs checked by default");
+                Check(settingsWin.ExpExtractHereCheck.IsChecked == false &&
+                      settingsWin.ExpExtractToFolderCheck.IsChecked == false &&
+                      settingsWin.ExpQuickCompressZipCheck.IsChecked == false &&
+                      settingsWin.ExpQuickCompress7zCheck.IsChecked == false,
+                    "SettingsWindow loads all 4 opt-in explorer verbs unchecked by default");
+
+                settingsWin.ExpExtractHereCheck.IsChecked = true;
+                settingsWin.ExpExtractToFolderCheck.IsChecked = true;
+                settingsWin.ExpQuickCompressZipCheck.IsChecked = true;
+                settingsWin.ExpQuickCompress7zCheck.IsChecked = true;
+                var buildSnapshot = typeof(SettingsWindow).GetMethod("BuildSettingsSnapshot", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var snapshot = (HelloZipSettings)buildSnapshot.Invoke(settingsWin, null)!;
+                Equal(0x3FFu, snapshot.ExplorerMenuMask, "BuildSettingsSnapshot includes all 4 toggled opt-in bits (0x3FFu)");
+
+                settingsSession.Settings.ExplorerMenuMask = 0x3FFu;
+                MessageDialog.ConfirmSink = (_, _) => true;
+                var resetAll = typeof(SettingsWindow).GetMethod("ResetAllSettings_Click", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                resetAll.Invoke(settingsWin, [settingsWin, new RoutedEventArgs()]);
+                Equal(0x3Fu, settingsSession.Settings.ExplorerMenuMask, "ResetAllSettings_Click restores ExplorerMenuMask to 0x3Fu");
+                Check(settingsWin.ExpExtractHereCheck.IsChecked == false &&
+                      settingsWin.ExpExtractToFolderCheck.IsChecked == false &&
+                      settingsWin.ExpQuickCompressZipCheck.IsChecked == false &&
+                      settingsWin.ExpQuickCompress7zCheck.IsChecked == false,
+                    "ResetAllSettings_Click unchecks all 4 opt-in explorer checkboxes");
+            }
+            finally
+            {
+                try { settingsWin.Close(); } catch { }
+            }
         }
         finally
         {
@@ -10992,14 +11241,26 @@ internal static class Program
     {
         if (Application.Current is not null)
             return;
-        // The real dialogs resolve StaticResources from App.xaml, so the WPF tests load the app's
-        // resource dictionary once. OnStartup/OnExit do not run because no dispatcher loop is started.
-        var app = new HelloZip.Program();
-        app.InitializeComponent();
-        // Keep the test application alive when individual windows close; otherwise WPF's
-        // default OnLastWindowClose shutdown clears Application.Current and a later test
-        // cannot create another Application in the same AppDomain.
-        app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        // Never instantiate HelloZip.Program here: Application's constructor queues DoStartup()
+        // on the dispatcher, so the first Dispatcher.PushFrame (R9-D1) executed real OnStartup(),
+        // grabbed SingleInstance, read the real registry profile and popped a live center-screen
+        // MainWindow onto the desktop. Load App.xaml's exact resource dictionaries onto a plain
+        // Application instead so OnStartup/OnExit can never run in tests.
+        var app = new Application
+        {
+            // Keep the test application alive when individual windows close; otherwise WPF's
+            // default OnLastWindowClose shutdown clears Application.Current and a later test
+            // cannot create another Application in the same AppDomain.
+            ShutdownMode = ShutdownMode.OnExplicitShutdown,
+        };
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/HelloZip;component/Themes/Palette.Light.xaml", UriKind.Relative),
+        });
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/HelloZip;component/Themes/Theme.xaml", UriKind.Relative),
+        });
     }
 
     private static CreateArchiveWindow SelectStreamFormat(CreateArchiveWindow window, string format)

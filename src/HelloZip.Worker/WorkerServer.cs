@@ -59,12 +59,30 @@ internal sealed class WorkerServer : IDisposable
             : TimeSpan.FromSeconds(30);
     }
 
+    private static int ReadMaxOutboundItems()
+    {
+        var raw = Environment.GetEnvironmentVariable("HELLOZIP_WORKER_MAX_OUTBOUND");
+        return int.TryParse(raw, out var count) && count > 0
+            ? Math.Clamp(count, 4, 16384)
+            : WorkerProtocol.MaxOutboundItems;
+    }
+
+    private static TimeSpan ReadOutboundBackpressureTimeout()
+    {
+        var raw = Environment.GetEnvironmentVariable("HELLOZIP_WORKER_OUTBOUND_TIMEOUT_MS");
+        return int.TryParse(raw, out var ms) && ms > 0
+            ? TimeSpan.FromMilliseconds(Math.Max(ms, 10))
+            : TimeSpan.FromSeconds(30);
+    }
+
     private readonly string _pipeName;
     private readonly string _token;
     private readonly Channel<HostRequest> _requests = Channel.CreateBounded<HostRequest>(
-        new BoundedChannelOptions(256) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.Wait });
-    private readonly Channel<OutboundItem> _outbound = Channel.CreateUnbounded<OutboundItem>(
-        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+        new BoundedChannelOptions(WorkerProtocol.MaxPendingRequests) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.Wait });
+    private readonly Channel<OutboundItem> _outbound;
+    private readonly int _maxOutboundProgress;
+    private readonly TimeSpan _outboundBackpressureTimeout = ReadOutboundBackpressureTimeout();
+    private int _queuedProgress;
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _callbackWaiters = new();
     private readonly Dictionary<int, Archive> _archives = new();
     private readonly ControlRegistry _controls = new();
@@ -98,6 +116,15 @@ internal sealed class WorkerServer : IDisposable
     {
         _pipeName = pipeName;
         _token = token;
+        var maxOutbound = ReadMaxOutboundItems();
+        _maxOutboundProgress = Math.Min(WorkerProtocol.MaxOutboundProgressItems, Math.Max(1, maxOutbound / 2));
+        _outbound = Channel.CreateBounded<OutboundItem>(
+            new BoundedChannelOptions(maxOutbound)
+            {
+                SingleReader = true,
+                SingleWriter = false,
+                FullMode = BoundedChannelFullMode.Wait,
+            });
     }
 
     public async Task<int> RunAsync()
@@ -327,7 +354,7 @@ internal sealed class WorkerServer : IDisposable
             // Ownership of the returned heartbeat (null when the host did not opt in) transfers
             // to this using declaration; CA2000 cannot follow the StartFor factory return.
 #pragma warning disable CA2000
-            using var heartbeat = RequestHeartbeat.StartFor(request, _outbound.Writer, HeartbeatInterval);
+            using var heartbeat = RequestHeartbeat.StartFor(request, TryEnqueueProgress, HeartbeatInterval);
 #pragma warning restore CA2000
             try
             {
@@ -344,11 +371,11 @@ internal sealed class WorkerServer : IDisposable
                     if (heartbeat is not null)
                         await heartbeat.StopAsync().ConfigureAwait(false);
                 }
-                EnqueueResponse(request.Id, result);
+                await EnqueueResponseWithBackpressureAsync(request.Id, result).ConfigureAwait(false);
             }
             catch (HelloZipException exception)
             {
-                EnqueueError(request.Id, exception.HResultCode, exception.Message, exception.NativeDetail);
+                await EnqueueErrorWithBackpressureAsync(request.Id, exception.HResultCode, exception.Message, exception.NativeDetail).ConfigureAwait(false);
             }
             catch (Exception exception)
             {
@@ -356,7 +383,7 @@ internal sealed class WorkerServer : IDisposable
                 // host rehydrates it verbatim instead of double-wrapping it.
                 var wire = new HelloZipException(
                     exception.Message, unchecked((int)0x80004005), exception.GetType().Name);
-                EnqueueError(request.Id, wire.HResultCode, wire.Message, wire.NativeDetail);
+                await EnqueueErrorWithBackpressureAsync(request.Id, wire.HResultCode, wire.Message, wire.NativeDetail).ConfigureAwait(false);
             }
             finally
             {
@@ -505,8 +532,10 @@ internal sealed class WorkerServer : IDisposable
         // Batched committed paths are sent as bounded notifications while extraction is still
         // running (and the remainder before this request's response), so the host sees every path
         // before Extract returns and the worker never holds the whole committed list in memory.
+        // When the bounded outbound channel saturates, Publish applies bounded backpressure and
+        // fails closed rather than growing memory without limit.
         var committedBuffer = parameters.BatchFileCommitted && !parameters.ReportFileCommitted && !testOnly
-            ? new CommittedBatchBuffer(request.Id, _outbound.Writer)
+            ? new CommittedBatchBuffer(request.Id, WriteCriticalOutbound)
             : null;
         var committedLock = new object();
         // Serializes synchronous committed-file acknowledgements: the first failure becomes a
@@ -560,6 +589,7 @@ internal sealed class WorkerServer : IDisposable
                 // Progress handler, so a caller that asked for no progress never sees them.
                 heartbeat: parameters.Heartbeat),
         };
+        var extractionFailed = false;
         try
         {
             try
@@ -571,33 +601,52 @@ internal sealed class WorkerServer : IDisposable
             }
             catch (Exception) when (Volatile.Read(ref committedCallbackFailed) != 0)
             {
+                extractionFailed = true;
                 HelloZipException? rootCause;
                 lock (committedLock) rootCause = committedFailure;
                 if (rootCause is not null)
                     throw rootCause;
                 throw;
             }
+            catch
+            {
+                extractionFailed = true;
+                throw;
+            }
             HelloZipException? observed;
             lock (committedLock) observed = committedFailure;
             if (observed is not null)
+            {
+                extractionFailed = true;
                 throw observed;
+            }
             return new { };
         }
         finally
         {
             // Flushes the partial last batch (and still delivers already-committed paths when
-            // extraction throws/cancels, matching the previous finally-based behaviour).
-            committedBuffer?.Complete();
+            // extraction throws/cancels, matching the previous finally-based behaviour). Never
+            // let a post-close/saturated outbound flush mask an earlier root-cause failure.
+            if (committedBuffer is not null && Volatile.Read(ref _transportClosed) == 0)
+            {
+                if (extractionFailed)
+                {
+                    try { committedBuffer.Complete(); } catch { }
+                }
+                else
+                {
+                    committedBuffer.Complete();
+                }
+            }
         }
     }
 
     /// <summary>
     /// Accumulates batched fileCommitted paths and emits bounded notification frames WHILE the
     /// extraction runs, so the worker never holds every committed path until the operation ends.
-    /// Each batch is at most 256 paths / 512K characters. Residual risk (accepted): _outbound
-    /// itself is still an unbounded channel, so a host that stops reading while extraction keeps
-    /// committing can still make queued batches grow; true backpressure would require making
-    /// every outbound producer bounded (progress, callbacks and responses included).
+    /// Each batch is at most 256 paths / 512K characters, and writes go through the bounded
+    /// outbound queue with bounded backpressure so a stalled host cannot grow worker memory
+    /// without bound.
     /// </summary>
     private sealed class CommittedBatchBuffer
     {
@@ -605,14 +654,14 @@ internal sealed class WorkerServer : IDisposable
         private const int MaxChars = 512 * 1024;
         private readonly object _lock = new();
         private readonly long _contextId;
-        private readonly ChannelWriter<OutboundItem> _outbound;
+        private readonly Action<OutboundItem> _publish;
         private List<string> _batch = new();
         private int _chars;
 
-        public CommittedBatchBuffer(long contextId, ChannelWriter<OutboundItem> outbound)
+        public CommittedBatchBuffer(long contextId, Action<OutboundItem> publish)
         {
             _contextId = contextId;
-            _outbound = outbound;
+            _publish = publish;
         }
 
         /// <summary>Called from the commit callback (possibly several solver threads): O(batch) memory.</summary>
@@ -639,9 +688,10 @@ internal sealed class WorkerServer : IDisposable
         {
             if (_batch.Count == 0)
                 return;
-            _outbound.TryWrite(new OutboundFileCommittedBatch(_contextId, _batch));
+            var batch = _batch;
             _batch = new List<string>();
             _chars = 0;
+            _publish(new OutboundFileCommittedBatch(_contextId, batch));
         }
     }
 
@@ -657,7 +707,7 @@ internal sealed class WorkerServer : IDisposable
         private readonly Task _loop;
         private int _stopped;
 
-        private RequestHeartbeat(long contextId, ChannelWriter<OutboundItem> outbound, TimeSpan interval)
+        private RequestHeartbeat(long contextId, Func<OutboundProgress, bool> enqueueProgress, TimeSpan interval)
         {
             _loop = Task.Run(async () =>
             {
@@ -668,9 +718,9 @@ internal sealed class WorkerServer : IDisposable
                     {
                         if (Volatile.Read(ref _stopped) != 0)
                             break;
-                        // Failed TryWrite only means the outbound channel was completed during
-                        // shutdown; the host is gone and nobody needs liveness anymore.
-                        _ = outbound.TryWrite(new OutboundProgress(contextId, new WorkerProgressParams { Heartbeat = true }));
+                        // Best-effort: drops cleanly when progress is already saturated or the
+                        // worker is shutting down.
+                        _ = enqueueProgress(new OutboundProgress(contextId, new WorkerProgressParams { Heartbeat = true }));
                     }
                 }
                 catch (OperationCanceledException)
@@ -685,13 +735,13 @@ internal sealed class WorkerServer : IDisposable
         }
 
         /// <summary>Starts a heartbeat only for requests that explicitly carry "heartbeat": true.</summary>
-        public static RequestHeartbeat? StartFor(HostRequest request, ChannelWriter<OutboundItem> outbound, TimeSpan interval)
+        public static RequestHeartbeat? StartFor(HostRequest request, Func<OutboundProgress, bool> enqueueProgress, TimeSpan interval)
         {
             if (request.Params.ValueKind != JsonValueKind.Object ||
                 !request.Params.TryGetProperty("heartbeat", out var heartbeatElement) ||
                 heartbeatElement.ValueKind != JsonValueKind.True)
                 return null;
-            return new RequestHeartbeat(request.Id, outbound, interval);
+            return new RequestHeartbeat(request.Id, enqueueProgress, interval);
         }
 
         /// <summary>
@@ -872,10 +922,14 @@ internal sealed class WorkerServer : IDisposable
         var id = Interlocked.Increment(ref _nextCallbackId);
         var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         _callbackWaiters[id] = tcs;
-        if (!_outbound.Writer.TryWrite(new OutboundCallbackRequest(id, method, contextId, parameters)))
+        if (!await TryWriteCriticalOutboundAsync(new OutboundCallbackRequest(id, method, contextId, parameters)).ConfigureAwait(false))
         {
             _callbackWaiters.TryRemove(id, out _);
-            throw new HelloZipException("Engine worker is shutting down.", unchecked((int)0x80004004));
+            throw new HelloZipException(
+                Volatile.Read(ref _transportClosed) != 0
+                    ? "Engine worker is shutting down."
+                    : "Engine worker outbound queue is full.",
+                unchecked((int)(Volatile.Read(ref _transportClosed) != 0 ? 0x80004004 : 0x8007000E)));
         }
         var timeout = HostCallbackTimeout;
         using var timeoutCts = new CancellationTokenSource(timeout);
@@ -889,7 +943,7 @@ internal sealed class WorkerServer : IDisposable
             // Tell the host that this callback request is no longer awaited, even though its
             // host handler may still be blocked in UI code. The host releases the pending count
             // and concurrency slot immediately; a late response is ignored on both sides.
-            _outbound.Writer.TryWrite(new OutboundCallbackAbandoned(id));
+            _ = _outbound.Writer.TryWrite(new OutboundCallbackAbandoned(id));
             throw new HelloZipException(
                 $"Engine worker host callback '{method}' timed out after {timeout.TotalSeconds:0.#} seconds.",
                 unchecked((int)0x800705B4));
@@ -911,13 +965,65 @@ internal sealed class WorkerServer : IDisposable
                 return;
             _lastProgressTicks[contextId] = now;
         }
-        _outbound.Writer.TryWrite(new OutboundProgress(contextId, new WorkerProgressParams
+        _ = TryEnqueueProgress(new OutboundProgress(contextId, new WorkerProgressParams
         {
             Completed = progress.Completed,
             Total = progress.Total,
             CurrentPath = progress.CurrentPath,
             PackedBytes = progress.PackedBytes,
         }));
+    }
+
+    private bool TryEnqueueProgress(OutboundProgress item)
+    {
+        if (Interlocked.Increment(ref _queuedProgress) > _maxOutboundProgress)
+        {
+            Interlocked.Decrement(ref _queuedProgress);
+            return false;
+        }
+        if (!_outbound.Writer.TryWrite(item))
+        {
+            Interlocked.Decrement(ref _queuedProgress);
+            return false;
+        }
+        return true;
+    }
+
+    private void WriteCriticalOutbound(OutboundItem item)
+    {
+        if (!TryWriteCriticalOutboundAsync(item).GetAwaiter().GetResult())
+        {
+            if (Volatile.Read(ref _transportClosed) == 0)
+            {
+                Interlocked.Exchange(ref _transportFault, 1);
+                Console.Error.WriteLine("HelloZip.Worker outbound queue saturated; closing transport.");
+                HandleTransportClosed();
+            }
+            throw new HelloZipException("Engine worker outbound queue is full.", unchecked((int)0x8007000E));
+        }
+    }
+
+    private async Task<bool> TryWriteCriticalOutboundAsync(OutboundItem item)
+    {
+        if (_outbound.Writer.TryWrite(item))
+            return true;
+        if (Volatile.Read(ref _transportClosed) != 0)
+            return false;
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        timeoutCts.CancelAfter(_outboundBackpressureTimeout);
+        try
+        {
+            while (await _outbound.Writer.WaitToWriteAsync(timeoutCts.Token).ConfigureAwait(false))
+            {
+                if (_outbound.Writer.TryWrite(item))
+                    return true;
+            }
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     private async Task WriteLoopAsync()
@@ -952,6 +1058,7 @@ internal sealed class WorkerServer : IDisposable
                         };
                         break;
                     case OutboundProgress progress:
+                        Interlocked.Decrement(ref _queuedProgress);
                         frame = new
                         {
                             type = "notification",
@@ -1100,12 +1207,44 @@ internal sealed class WorkerServer : IDisposable
 
     private void EnqueueResponse(long id, object? result)
     {
-        _outbound.Writer.TryWrite(new OutboundResponse(id, result));
+        if (!_outbound.Writer.TryWrite(new OutboundResponse(id, result)) && Volatile.Read(ref _transportClosed) == 0)
+        {
+            Interlocked.Exchange(ref _transportFault, 1);
+            Console.Error.WriteLine("HelloZip.Worker outbound queue saturated on response; closing transport.");
+            HandleTransportClosed();
+        }
     }
 
     private void EnqueueError(long id, int hresult, string message, string? nativeDetail)
     {
-        _outbound.Writer.TryWrite(new OutboundError(id, hresult, message, nativeDetail));
+        if (!_outbound.Writer.TryWrite(new OutboundError(id, hresult, message, nativeDetail)) && Volatile.Read(ref _transportClosed) == 0)
+        {
+            Interlocked.Exchange(ref _transportFault, 1);
+            Console.Error.WriteLine("HelloZip.Worker outbound queue saturated on error; closing transport.");
+            HandleTransportClosed();
+        }
+    }
+
+    private async Task EnqueueResponseWithBackpressureAsync(long id, object? result)
+    {
+        if (!await TryWriteCriticalOutboundAsync(new OutboundResponse(id, result)).ConfigureAwait(false) &&
+            Volatile.Read(ref _transportClosed) == 0)
+        {
+            Interlocked.Exchange(ref _transportFault, 1);
+            Console.Error.WriteLine("HelloZip.Worker outbound queue saturated on response; closing transport.");
+            HandleTransportClosed();
+        }
+    }
+
+    private async Task EnqueueErrorWithBackpressureAsync(long id, int hresult, string message, string? nativeDetail)
+    {
+        if (!await TryWriteCriticalOutboundAsync(new OutboundError(id, hresult, message, nativeDetail)).ConfigureAwait(false) &&
+            Volatile.Read(ref _transportClosed) == 0)
+        {
+            Interlocked.Exchange(ref _transportFault, 1);
+            Console.Error.WriteLine("HelloZip.Worker outbound queue saturated on error; closing transport.");
+            HandleTransportClosed();
+        }
     }
 
     private void HandleTransportClosed()
@@ -1125,15 +1264,36 @@ internal sealed class WorkerServer : IDisposable
 
     private async Task CleanupAsync()
     {
+        var faulted = Volatile.Read(ref _transportFault) != 0;
         if (_frames is not null) _outbound.Writer.TryComplete();
-        if (_writerTask is not null)
+        if (faulted)
         {
-            try { await _writerTask.ConfigureAwait(false); } catch { }
+            // When the transport is already faulted (for example outbound queue saturation
+            // against a host that stopped reading), the pipe write may stay blocked forever.
+            // Cancel and dispose the transport first so WriteLoopAsync/ReadLoopAsync unblock
+            // and the worker exits promptly instead of deadlocking in CleanupAsync.
+            _lifetime.Cancel();
+            try { _frames?.Dispose(); } catch { }
+            if (_writerTask is not null)
+            {
+                try { await _writerTask.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false); } catch { }
+            }
+            if (_readerTask is not null)
+            {
+                try { await _readerTask.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false); } catch { }
+            }
         }
-        _lifetime.Cancel();
-        if (_readerTask is not null)
+        else
         {
-            try { await _readerTask.ConfigureAwait(false); } catch { }
+            if (_writerTask is not null)
+            {
+                try { await _writerTask.ConfigureAwait(false); } catch { }
+            }
+            _lifetime.Cancel();
+            if (_readerTask is not null)
+            {
+                try { await _readerTask.ConfigureAwait(false); } catch { }
+            }
         }
         CancelAllActiveControls();
         foreach (var archive in _archives.Values)
@@ -1143,7 +1303,8 @@ internal sealed class WorkerServer : IDisposable
         _archives.Clear();
         _engine?.Dispose();
         _engine = null;
-        try { _frames?.Dispose(); } catch { }
+        if (!faulted)
+            try { _frames?.Dispose(); } catch { }
         foreach (var pair in _callbackWaiters)
         {
             if (_callbackWaiters.TryRemove(pair.Key, out var waiter))

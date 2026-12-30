@@ -56,6 +56,7 @@ public static class WindowAppearanceHelper
         public bool EnforceMaxLimits = true;
         public bool InitialFitApplied;
         public bool Applying;
+        public bool SkipPositionClamp;
         public bool DeclaredCaptured;
         public double DeclaredMinWidth;
         public double DeclaredMinHeight;
@@ -426,6 +427,17 @@ public static class WindowAppearanceHelper
         return new Rect(clampedLeft, clampedTop, targetWidth, targetHeight);
     }
 
+    /// <summary>
+    /// Opts a window (for example an off-screen automated test or screenshot preview) out of
+    /// work-area position clamping and initial SetWindowPos relocation so it stays at its
+    /// caller-supplied coordinates instead of jumping onto the visible desktop.
+    /// </summary>
+    internal static void SetSkipPositionClamp(Window window, bool skip)
+    {
+        var state = WorkAreaConstraints.GetOrCreateValue(window);
+        state.SkipPositionClamp = skip;
+    }
+
     public static void ConstrainToWorkArea(Window window, bool capHeight = false, bool enforceMaxLimits = true)
     {
         var effectiveEnforceMax = ShouldEnforceMaxWorkAreaLimits(
@@ -447,11 +459,11 @@ public static class WindowAppearanceHelper
         if (!state.Attached)
         {
             state.Attached = true;
-            window.SourceInitialized += (_, _) => ApplyWorkAreaConstraint(window, state, clampPosition: state.EnforceMaxLimits);
+            window.SourceInitialized += (_, _) => ApplyWorkAreaConstraint(window, state, clampPosition: state.EnforceMaxLimits && !state.SkipPositionClamp);
             window.Loaded += (_, _) =>
             {
-                ApplyWorkAreaConstraint(window, state, clampPosition: state.EnforceMaxLimits);
-                if (!state.EnforceMaxLimits)
+                ApplyWorkAreaConstraint(window, state, clampPosition: state.EnforceMaxLimits && !state.SkipPositionClamp);
+                if (!state.EnforceMaxLimits && !state.SkipPositionClamp)
                     FitInitialBoundsToWorkArea(window, state);
                 SubscribeDisplaySettings(window, state);
             };
@@ -466,7 +478,7 @@ public static class WindowAppearanceHelper
         // No handle yet: do not fall back to the primary monitor and permanently mask a dialog
         // that will actually open on another display. SourceInitialized/Loaded will apply it.
         if (new WindowInteropHelper(window).Handle != 0)
-            ApplyWorkAreaConstraint(window, state, clampPosition: state.EnforceMaxLimits);
+            ApplyWorkAreaConstraint(window, state, clampPosition: state.EnforceMaxLimits && !state.SkipPositionClamp);
     }
 
     /// <summary>
@@ -544,7 +556,7 @@ public static class WindowAppearanceHelper
                 if (window.Dispatcher.HasShutdownStarted || window.Dispatcher.HasShutdownFinished)
                     return;
                 window.Dispatcher.BeginInvoke(
-                    new Action(() => ApplyWorkAreaConstraint(window, state, clampPosition: state.EnforceMaxLimits)),
+                    new Action(() => ApplyWorkAreaConstraint(window, state, clampPosition: state.EnforceMaxLimits && !state.SkipPositionClamp)),
                     DispatcherPriority.Normal);
             }
             catch
@@ -618,7 +630,7 @@ public static class WindowAppearanceHelper
             // and Min* coerce the actual size and release that coercion again on a larger monitor.
             // Position is clamped only on initial open / display-settings change for constrained
             // dialogs, never on LocationChanged/DpiChanged so user drags and Windows Snap are free.
-            if (clampPosition && window.WindowState == WindowState.Normal)
+            if (clampPosition && !state.SkipPositionClamp && window.WindowState == WindowState.Normal)
             {
                 var width = window.ActualWidth > 0 ? window.ActualWidth : window.Width;
                 var height = window.ActualHeight > 0 ? window.ActualHeight : window.Height;
@@ -649,7 +661,7 @@ public static class WindowAppearanceHelper
     /// </summary>
     private static void FitInitialBoundsToWorkArea(Window window, WorkAreaConstraintState state)
     {
-        if (state.InitialFitApplied || state.Applying || window.WindowState != WindowState.Normal)
+        if (state.InitialFitApplied || state.Applying || state.SkipPositionClamp || window.WindowState != WindowState.Normal)
             return;
         var hwnd = new WindowInteropHelper(window).Handle;
         if (hwnd == 0)

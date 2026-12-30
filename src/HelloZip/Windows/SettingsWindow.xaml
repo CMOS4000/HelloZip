@@ -603,7 +603,15 @@
                                               Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
                                     <CheckBox x:Name="ExpSmartExtractFolderCheck" Content="{DynamicResource Loc.Settings.ExpSmartExtractFolder}" Style="{StaticResource SettingsCheckBoxStyle}"
                                               Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <CheckBox x:Name="ExpExtractHereCheck" Content="{DynamicResource Loc.Settings.ExpExtractHere}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <CheckBox x:Name="ExpExtractToFolderCheck" Content="{DynamicResource Loc.Settings.ExpExtractToFolder}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
                                     <CheckBox x:Name="ExpCompressCheck" Content="{DynamicResource Loc.Settings.ExpCompress}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <CheckBox x:Name="ExpQuickCompressZipCheck" Content="{DynamicResource Loc.Settings.ExpQuickCompressZip}" Style="{StaticResource SettingsCheckBoxStyle}"
+                                              Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
+                                    <CheckBox x:Name="ExpQuickCompress7zCheck" Content="{DynamicResource Loc.Settings.ExpQuickCompress7z}" Style="{StaticResource SettingsCheckBoxStyle}"
                                               Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
                                     <CheckBox x:Name="ExpHashCheck" Content="{DynamicResource Loc.Settings.ExpHash}" Style="{StaticResource SettingsCheckBoxStyle}"
                                               Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />

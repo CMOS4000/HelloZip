@@ -311,6 +311,11 @@ Write-Host "Generated $payloadWxi from $($payloadFiles.Count) files / $($allDirI
 
 $variantSuffix = if ($SelfContained) { '-selfcontained' } else { '' }
 $selfContainedValue = if ($SelfContained) { '1' } else { '0' }
+# C1: deterministic MSI ProductCode (version + variant) and Burn ProviderKey (fixed per variant).
+# Rebuilds with changed bytes must bump the patch version (x.y.z+1) before publishing x.y.0.
+$productCode = Get-HelloZipInstallerProductCode -Version $Version -SelfContained:$SelfContained
+$providerKey = Get-HelloZipBundleProviderKey -SelfContained:$SelfContained
+Write-Host "Installer identity ($variantSuffix): ProductCode=$productCode, ProviderKey=$providerKey"
 $msiPath = Join-Path $OutputDirectory ("HelloZip-$Version-x64$variantSuffix.msi")
 $exePath = Join-Path $OutputDirectory ("HelloZip-$Version-x64$variantSuffix-setup.exe")
 $msiHashPath = "$msiPath.sha256"
@@ -354,7 +359,8 @@ try {
             # Payload.wxi is a generated, untracked include under artifacts\obj\installer.
             '-i', $payloadIncludeDir,
             '-culture', 'zh-CN',
-            '-d', "Version=$Version", '-d', "PayloadDir=$PayloadDir", '-d', "IconFile=$IconFile",
+            '-d', "Version=$Version", '-d', "ProductCode=$productCode",
+            '-d', "PayloadDir=$PayloadDir", '-d', "IconFile=$IconFile",
             '-d', "SelfContained=$selfContainedValue",
             '-o', $tempMsi, $msiSource
         )
@@ -390,7 +396,8 @@ try {
             'build', '-arch', 'x64', '-pdbtype', 'none',
             '-ext', 'WixToolset.BootstrapperApplications.wixext',
             '-ext', 'WixToolset.Netfx.wixext',
-            '-d', "Version=$Version", '-d', "MsiPath=$tempMsi", '-d', "IconFile=$IconFile",
+            '-d', "Version=$Version", '-d', "ProviderKey=$providerKey",
+            '-d', "MsiPath=$tempMsi", '-d', "IconFile=$IconFile",
             '-d', "SelfContained=$selfContainedValue",
             '-o', $tempExe, $bundleSource
         )

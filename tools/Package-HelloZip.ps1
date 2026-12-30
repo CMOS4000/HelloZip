@@ -230,7 +230,8 @@ function Write-InstallReadme {
         '-----',
         'Password-book entries are protected with Windows DPAPI (CurrentUser) before storage.',
         'The same Windows user on this machine is required to decrypt them.',
-        'Official 7-Zip 26.06 and ZS 26.05 R1 are both required. All LZX-capable formats (CAB, CHM, HXS/LIT, WIM/SWM/ESD/PPKG) are always handled by the official backend.',
+        'Official 7-Zip 26.06 (7z-official.dll) is the sole container kernel for all 60 container/archive formats.',
+        'HelloZip.Codecs.dll is the self-built codec plugin (Zstd/Brotli/LZ4/LZ5/Lizard + 6 single-stream handlers) mounted via SetCodecs; legacy 7-Zip ZS 7z.dll is no longer shipped.',
         'Official 7-Zip 26.06 bare SFX stubs (7z.sfx / 7zCon.sfx) are bundled under engine\ for self-extracting .exe archives.',
         'The standalone console tool hz.exe is installed next to HelloZip.exe. It is not added to PATH automatically;',
         'run it by full path, or add the application folder to PATH yourself. Use hz.exe --help for commands.',
@@ -701,8 +702,7 @@ try {
         'Official 7-Zip 26.06 notices are in licenses/.',
         'engine/7z-official.dll (pinned official 7-Zip 26.06) owns all 60 container/archive formats.',
         'engine/HelloZip.Codecs.dll is HelloZip''s self-built codec plugin (Zstd/Brotli/LZ4/LZ5/Lizard + single-stream handlers) mounted via SetCodecs; legacy ZS 7z.dll is no longer shipped.',
-        'See THIRD_PARTY_NOTICES.md, PROVENANCE.md, third_party\ and licenses/ for details.',
-        'The ZS 26.05 binary remains pinned for its extra codecs; the official 26.06 backend handles all LZX-capable formats.'
+        'See THIRD_PARTY_NOTICES.md, PROVENANCE.md, third_party\ and licenses/ for details.'
     )
     [System.IO.File]::WriteAllText((Join-Path $portableStaging 'README-PORTABLE.txt'), (($readmeLines -join "`r`n") + "`r`n"), $utf8NoBom)
     [System.IO.File]::WriteAllText((Join-Path $portableStaging 'portable.mode'), "HelloZip portable profile mode`r`n", $utf8NoBom)

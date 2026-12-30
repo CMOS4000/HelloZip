@@ -244,8 +244,8 @@ hz a <output> <inputs...> [-f <fmt>] [-m <method>] [-l <level>]
 
 | `-f` 规范名（可识别别名） | 扩展名 | 默认方法 | 支持的方法（`-m`） | 默认等级（`-l`） | 常用有效等级 | `--append` | 密码 | 流式 |
 |---|---|---|---|---|---|---|---|---|
-| `7z` | `.7z` | `LZMA2` | `LZMA2`、`FLZMA2`、`LZMA`、`ZSTD`、`BROTLI`、`LZ4`、`LZ5`、`LIZARD`、`PPMd`、`BZip2`、`Deflate`、`Deflate64`、`Copy` | 5（ZSTD/LZ4 为 3，LZ5 为 6，Copy 为 0） | 0–9（Brotli 0–11、LZ4 0–12、LZ5 0–15、ZSTD/Lizard 0–22） | 是 | 是（`--he` 可加密头） | 否 |
-| `zip` | `.zip` | `Deflate` | `Deflate`、`Deflate64`、`ZSTD`、`BZip2`、`LZMA`、`PPMd`、`XZ`、`Copy` | 5（ZSTD 为 3，Copy 为 0） | 0–9（ZSTD 可到 22） | 是 | 是 | 否 |
+| `7z` | `.7z` | `LZMA2` | `LZMA2`、`LZMA`、`ZSTD`、`BROTLI`、`LZ4`、`LZ5`、`LIZARD`、`PPMd`、`BZip2`、`Deflate`、`Deflate64`、`Copy` | 5（ZSTD/LZ4 为 3，LZ5 为 6，Copy 为 0） | 0–9（Brotli 0–11、LZ4 0–12、LZ5 0–15、ZSTD/Lizard 0–22） | 是 | 是（`--he` 可加密头） | 否 |
+| `zip` | `.zip` | `Deflate` | `Deflate`、`Deflate64`、`BZip2`、`LZMA`、`PPMd`、`XZ`、`Copy` | 5（Copy 为 0） | 0–9 | 是 | 是 | 否 |
 | `tar` | `.tar` | `pax` | `pax`、`posix`、`gnu` | 0 | 不使用 | 是（以引擎为准） | 否 | 否 |
 | `wim` | `.wim` | `Copy` | `Copy` | 0 | 不使用 | 是（以引擎为准） | 否 | 否 |
 | `zstd`（别名 `zst`） | `.zst`、`.zstd` | `ZSTD` | `ZSTD` | 3 | 1–22 | 否 | 否 | 是 |
@@ -261,7 +261,7 @@ hz a <output> <inputs...> [-f <fmt>] [-m <method>] [-l <level>]
 
 - 上述 12 种是可创建/更新的格式；当前合计暴露 65 种格式（其中这 12 种可写，其余为只读/解压格式，包括 RAR、CAB、ISO、DMG、VHD、APFS 等；WIM 在可写表中）。
 - 补充：上表“常用等级”列出各格式/方法实际支持的档位；CLI 语法层面统一接受 `0..22`，实际压缩档位以引擎为准。
-- `-d` 字典大小仅支持以下组合：`7z` 的 `LZMA2`/`FLZMA2`/`LZMA`/`ZSTD`/`BROTLI`/`LZ4`/`LZ5`/`LIZARD`/`BZip2`；`zip` 的 `ZSTD`/`BZip2`/`LZMA`/`XZ`；以及流式格式 `bzip2`、`xz`、`zstd`、`brotli`、`lz4`、`lz5`、`lizard`。其他组合使用 `-d` 会退出 `2`。
+- `-d` 字典大小仅支持以下组合：`7z` 的 `LZMA2`/`LZMA`/`ZSTD`/`BROTLI`/`LZ4`/`LZ5`/`LIZARD`/`BZip2`；`zip` 的 `BZip2`/`LZMA`/`XZ`；以及流式格式 `bzip2`、`xz`、`zstd`、`brotli`、`lz4`、`lz5`、`lizard`。其他组合使用 `-d` 会退出 `2`。
 - 显式 `-f` 的规范名接受上表名称及括号内别名（不区分大小写）；输出文件扩展名的复合后缀（如 `.tar.zst`、`.tgz`、`.tar.bz2`、`.txz`、`.tbr`）也参与格式推断与 TAR 层判定。
 
 ### 5.5 `hz d` — 按索引删除归档条目
@@ -400,7 +400,7 @@ hz --version --verbose
 - **位置参数**：不接受位置参数（额外参数退出 `2`）。
 - **输出内容**（`HelloZip diagnostics` 文本报告）：
   - `version`、`abi`、`runtime`、`os`
-  - `backend_zs_path` / `backend_zs_sha256` / `backend_zs_sha256_pinned` / `backend_zs_pin_match`
+  - `backend_zs_path` / `backend_zs_sha256` / `backend_zs_sha256_pinned` / `backend_zs_pin_match`（保留的旧字段名，对应当前 `HelloZip.Codecs.dll` 插件槽位状态）
   - `backend_official_path` / `backend_official_sha256` / `backend_official_sha256_pinned` / `backend_official_pin_match`
   - `config`、`log_dir`（CLI 固定报告不读取设置配置文件、不写日志文件）
   - `worker_pid`、`worker_restarts`、`last_error_hresult`、`last_error_message`、`worker_stderr_tail`（CLI 的 `diag`/`--version --verbose` 不启动 Worker，因此这些字段恒为占位值：`worker_pid=0`、`worker_restarts=0`、`last_error_hresult=none`、`last_error_message=(none)`、`worker_stderr_tail=(empty)`）

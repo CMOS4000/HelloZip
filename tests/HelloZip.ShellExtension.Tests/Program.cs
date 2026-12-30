@@ -24,7 +24,12 @@ internal static class Program
     private const uint FlagSmartExtractToFolder = 1u << 3;
     private const uint FlagCompress = 1u << 4;
     private const uint FlagHash = 1u << 5;
+    private const uint FlagExtractHere = 1u << 6;
+    private const uint FlagExtractToFolder = 1u << 7;
+    private const uint FlagQuickCompressZip = 1u << 8;
+    private const uint FlagQuickCompress7z = 1u << 9;
     private const uint FlagAll = 0x3Fu;
+    private const uint FlagAllWithOptIn = 0x3FFu;
 
     private const uint MiiId = 0x00000002;
     private const uint MiiSubMenu = 0x00000004;
@@ -230,6 +235,7 @@ internal static class Program
             Run("Cascaded menu selection rules", () => SelectionRules(getClassObject, cascaded: true));
             Run("Flat menu selection rules", () => SelectionRules(getClassObject, cascaded: false));
             Run("Mask filtering", () => MaskFiltering(getClassObject));
+            Run("Opt-in extract and quick-compress verbs", () => OptInExtractAndQuickCompressVerbs(getClassObject));
             Run("Localized titles and icon visibility", () => LocalizedTitlesAndIconVisibility(getClassObject));
             Run("GetCommandString reports titles and validates ids", () => CommandString(getClassObject));
             Run("InvokeCommand rejects invalid ids", () => InvokeValidation(getClassObject));
@@ -366,6 +372,217 @@ internal static class Program
             {
                 CheckSelection(getClassObject, cascaded, [fixture.Txt], Array.Empty<string>(), "mask=Open with non-archive");
             }
+        }
+    }
+
+    private static void OptInExtractAndQuickCompressVerbs(DllGetClassObjectProc getClassObject)
+    {
+        using var fixture = new SelectionFixture();
+        foreach (var cascaded in new[] { true, false })
+        {
+            using (UseOptions(cascaded, mask: FlagAllWithOptIn, compressSingle: 0, hideIcons: 1, language: "zh-CN"))
+            {
+                CheckSelection(getClassObject, cascaded, [fixture.Zip1],
+                    ["打开压缩包", "测试压缩包", "智能解压", "智能解压到文件夹", "解压到此处", "解压到文件夹", "哈希校验"],
+                    "opt-in all zh archive");
+                CheckSelection(getClassObject, cascaded, [fixture.Txt],
+                    ["新建压缩包", "压缩为 .zip", "压缩为 .7z", "哈希校验"],
+                    "opt-in all zh txt");
+                CheckSelection(getClassObject, cascaded, [fixture.Zip1, fixture.Txt],
+                    ["新建压缩包", "压缩为 .zip", "压缩为 .7z"],
+                    "opt-in all zh mixed");
+                CheckSelection(getClassObject, cascaded, [fixture.FolderNamedZip],
+                    ["新建压缩包", "压缩为 .zip", "压缩为 .7z"],
+                    "opt-in all zh folder named .zip");
+            }
+            using (UseOptions(cascaded, mask: FlagAllWithOptIn, compressSingle: 1, hideIcons: 1, language: "en"))
+            {
+                CheckSelection(getClassObject, cascaded, [fixture.Zip1],
+                    ["Open archive", "Test archive", "Smart extract", "Smart extract to folder",
+                     "Extract here", "Extract to folder", "New archive", "Compress to .zip", "Compress to .7z", "File hashes"],
+                    "opt-in all en single archive + CompressSingleArchive");
+                CheckSelection(getClassObject, cascaded, [fixture.Txt],
+                    ["New archive", "Compress to .zip", "Compress to .7z", "File hashes"],
+                    "opt-in all en txt");
+            }
+            using (UseOptions(cascaded, mask: FlagExtractHere | FlagExtractToFolder, compressSingle: 0, hideIcons: 1, language: "zh-CN"))
+            {
+                CheckSelection(getClassObject, cascaded, [fixture.Zip1], ["解压到此处", "解压到文件夹"], "plain extract only archive");
+                CheckSelection(getClassObject, cascaded, [fixture.Txt], Array.Empty<string>(), "plain extract only txt");
+            }
+            using (UseOptions(cascaded, mask: FlagQuickCompressZip | FlagQuickCompress7z, compressSingle: 0, hideIcons: 1, language: "en"))
+            {
+                CheckSelection(getClassObject, cascaded, [fixture.Txt], ["Compress to .zip", "Compress to .7z"], "quick compress only txt");
+                CheckSelection(getClassObject, cascaded, [fixture.Zip1], Array.Empty<string>(), "quick compress hidden on single archive by default");
+            }
+        }
+
+        // Verify GetCommandString titles for all 4 new verbs in both zh-CN and en.
+        using (UseOptions(cascaded: false, mask: FlagExtractHere | FlagExtractToFolder, compressSingle: 0, hideIcons: 1, language: "zh-CN"))
+        {
+            var data = CreateDataObject(fixture.Zip1);
+            try
+            {
+                using var session = new HandlerSession(getClassObject, data);
+                var menu = CreatePopupMenu();
+                try
+                {
+                    var hr = session.Query(menu, 1, 1000, 0);
+                    Check(hr >= 0 && (hr & 0xFFFF) == 2, $"zh plain extract query hr=0x{hr:X8}");
+                    Equal("解压到此处", ReadCommandString(session, 0, GcsHelpTextW), "zh ExtractHere help text");
+                    Equal("解压到文件夹", ReadCommandString(session, 1, GcsHelpTextW), "zh ExtractToFolder help text");
+                }
+                finally { DestroyMenu(menu); }
+            }
+            finally { Marshal.Release(data); }
+        }
+        using (UseOptions(cascaded: false, mask: FlagExtractHere | FlagExtractToFolder, compressSingle: 0, hideIcons: 1, language: "en"))
+        {
+            var data = CreateDataObject(fixture.Zip1);
+            try
+            {
+                using var session = new HandlerSession(getClassObject, data);
+                var menu = CreatePopupMenu();
+                try
+                {
+                    var hr = session.Query(menu, 1, 1000, 0);
+                    Check(hr >= 0 && (hr & 0xFFFF) == 2, $"en plain extract query hr=0x{hr:X8}");
+                    Equal("Extract here", ReadCommandString(session, 0, GcsHelpTextW), "en ExtractHere help text");
+                    Equal("Extract to folder", ReadCommandString(session, 1, GcsHelpTextW), "en ExtractToFolder help text");
+                }
+                finally { DestroyMenu(menu); }
+            }
+            finally { Marshal.Release(data); }
+        }
+        using (UseOptions(cascaded: false, mask: FlagQuickCompressZip | FlagQuickCompress7z, compressSingle: 0, hideIcons: 1, language: "zh-CN"))
+        {
+            var data = CreateDataObject(fixture.Txt);
+            try
+            {
+                using var session = new HandlerSession(getClassObject, data);
+                var menu = CreatePopupMenu();
+                try
+                {
+                    var hr = session.Query(menu, 1, 1000, 0);
+                    Check(hr >= 0 && (hr & 0xFFFF) == 2, $"zh quick compress query hr=0x{hr:X8}");
+                    Equal("压缩为 .zip", ReadCommandString(session, 0, GcsHelpTextW), "zh QuickCompressZip help text");
+                    Equal("压缩为 .7z", ReadCommandString(session, 1, GcsHelpTextW), "zh QuickCompress7z help text");
+                }
+                finally { DestroyMenu(menu); }
+            }
+            finally { Marshal.Release(data); }
+        }
+        using (UseOptions(cascaded: false, mask: FlagQuickCompressZip | FlagQuickCompress7z, compressSingle: 0, hideIcons: 1, language: "en"))
+        {
+            var data = CreateDataObject(fixture.Txt);
+            try
+            {
+                using var session = new HandlerSession(getClassObject, data);
+                var menu = CreatePopupMenu();
+                try
+                {
+                    var hr = session.Query(menu, 1, 1000, 0);
+                    Check(hr >= 0 && (hr & 0xFFFF) == 2, $"en quick compress query hr=0x{hr:X8}");
+                    Equal("Compress to .zip", ReadCommandString(session, 0, GcsHelpTextW), "en QuickCompressZip help text");
+                    Equal("Compress to .7z", ReadCommandString(session, 1, GcsHelpTextW), "en QuickCompress7z help text");
+                }
+                finally { DestroyMenu(menu); }
+            }
+            finally { Marshal.Release(data); }
+        }
+
+        // idCmdLast - idCmdFirst == 2 allows at most 3 commands when 7 would otherwise match.
+        using (UseOptions(cascaded: false, mask: FlagAllWithOptIn, compressSingle: 0, hideIcons: 1, language: "zh-CN"))
+        {
+            var data = CreateDataObject(fixture.Zip1);
+            try
+            {
+                using var session = new HandlerSession(getClassObject, data);
+                var menu = CreatePopupMenu();
+                try
+                {
+                    var hr = session.Query(menu, 1000, 1002, 0);
+                    Check(hr >= 0 && (hr & 0xFFFF) == 3, $"truncated idCmdLast-idCmdFirst=2 must emit 3 items, got hr=0x{hr:X8}");
+                }
+                finally { DestroyMenu(menu); }
+            }
+            finally { Marshal.Release(data); }
+        }
+
+        // Missing ExplorerContextMenuMask registry value must default to the 6 legacy verbs (0x3Fu).
+        using (new OptionsScope()
+                   .SetDword("CascadedExplorerMenu", 0u)
+                   .SetDword("CompressSingleArchive", 0u)
+                   .SetDword("HideExplorerMenuIcons", 1u)
+                   .SetString("Language", "zh-CN"))
+        {
+            CheckSelection(getClassObject, cascaded: false, [fixture.Zip1],
+                ["打开压缩包", "测试压缩包", "智能解压", "智能解压到文件夹", "哈希校验"],
+                "missing mask defaults to 0x3Fu on archive (opt-in verbs hidden)");
+            CheckSelection(getClassObject, cascaded: false, [fixture.Txt],
+                ["新建压缩包", "哈希校验"],
+                "missing mask defaults to 0x3Fu on txt (opt-in verbs hidden)");
+        }
+
+        // Isolated DLL InvokeCommand check: every new opt-in verb offset is accepted and attempts
+        // to launch HelloZip.exe (returning ERROR_FILE_NOT_FOUND = 0x80070002 with no exe present).
+        var isolatedRoot = Path.Combine(Path.GetTempPath(), "HelloZip.ShellExt.OptInInvoke." + Guid.NewGuid().ToString("N"));
+        var isolatedDir = Path.Combine(isolatedRoot, "flat");
+        Directory.CreateDirectory(isolatedDir);
+        try
+        {
+            var isolatedDll = Path.Combine(isolatedDir, "HelloZip.ShellExtension.dll");
+            File.Copy(Path.Combine(_dllDirectory, "HelloZip.ShellExtension.dll"), isolatedDll);
+            var isolatedModule = NativeLibrary.Load(isolatedDll);
+            try
+            {
+                var isolatedGetClassObject = Marshal.GetDelegateForFunctionPointer<DllGetClassObjectProc>(
+                    NativeLibrary.GetExport(isolatedModule, "DllGetClassObject"));
+                using (UseOptions(cascaded: false, mask: FlagExtractHere | FlagExtractToFolder, compressSingle: 0, hideIcons: 1, language: "zh-CN"))
+                {
+                    var data = CreateDataObject(fixture.Zip1);
+                    try
+                    {
+                        using var session = new HandlerSession(isolatedGetClassObject, data);
+                        var menu = CreatePopupMenu();
+                        try
+                        {
+                            var hr = session.Query(menu, 1, 1000, 0);
+                            Check(hr >= 0 && (hr & 0xFFFF) == 2, $"isolated plain extract query hr=0x{hr:X8}");
+                            Equal(unchecked((int)0x80070002), session.InvokeOffset(0), "ExtractHere offset 0 dispatches LaunchApp");
+                            Equal(unchecked((int)0x80070002), session.InvokeOffset(1), "ExtractToFolder offset 1 dispatches LaunchApp");
+                        }
+                        finally { DestroyMenu(menu); }
+                    }
+                    finally { Marshal.Release(data); }
+                }
+                using (UseOptions(cascaded: false, mask: FlagQuickCompressZip | FlagQuickCompress7z, compressSingle: 0, hideIcons: 1, language: "zh-CN"))
+                {
+                    var data = CreateDataObject(fixture.Txt);
+                    try
+                    {
+                        using var session = new HandlerSession(isolatedGetClassObject, data);
+                        var menu = CreatePopupMenu();
+                        try
+                        {
+                            var hr = session.Query(menu, 1, 1000, 0);
+                            Check(hr >= 0 && (hr & 0xFFFF) == 2, $"isolated quick compress query hr=0x{hr:X8}");
+                            Equal(unchecked((int)0x80070002), session.InvokeOffset(0), "QuickCompressZip offset 0 dispatches LaunchApp");
+                            Equal(unchecked((int)0x80070002), session.InvokeOffset(1), "QuickCompress7z offset 1 dispatches LaunchApp");
+                        }
+                        finally { DestroyMenu(menu); }
+                    }
+                    finally { Marshal.Release(data); }
+                }
+            }
+            finally
+            {
+                NativeLibrary.Free(isolatedModule);
+            }
+        }
+        finally
+        {
+            CleanupOwnedRoot(isolatedRoot);
         }
     }
 

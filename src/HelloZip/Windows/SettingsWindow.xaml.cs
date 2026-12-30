@@ -311,7 +311,11 @@ public partial class SettingsWindow : Window
             ExpTestCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.Test) != 0;
             ExpSmartExtractCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.SmartExtract) != 0;
             ExpSmartExtractFolderCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.SmartExtractToFolder) != 0;
+            ExpExtractHereCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.ExtractHere) != 0;
+            ExpExtractToFolderCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.ExtractToFolder) != 0;
             ExpCompressCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.Compress) != 0;
+            ExpQuickCompressZipCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.QuickCompressZip) != 0;
+            ExpQuickCompress7zCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.QuickCompress7z) != 0;
             ExpHashCheck.IsChecked = (_working.ExplorerMenuMask & (uint)ExplorerMenuCommands.Hash) != 0;
             CompressSingleCheck.IsChecked = _working.CompressSingleArchive;
             CascadedExplorerMenuCheck.IsChecked = _working.CascadedExplorerMenu;
@@ -1118,7 +1122,11 @@ public partial class SettingsWindow : Window
         if (ExpTestCheck.IsChecked == true) explorerMask |= (uint)ExplorerMenuCommands.Test;
         if (ExpSmartExtractCheck.IsChecked == true) explorerMask |= (uint)ExplorerMenuCommands.SmartExtract;
         if (ExpSmartExtractFolderCheck.IsChecked == true) explorerMask |= (uint)ExplorerMenuCommands.SmartExtractToFolder;
+        if (ExpExtractHereCheck.IsChecked == true) explorerMask |= (uint)ExplorerMenuCommands.ExtractHere;
+        if (ExpExtractToFolderCheck.IsChecked == true) explorerMask |= (uint)ExplorerMenuCommands.ExtractToFolder;
         if (ExpCompressCheck.IsChecked == true) explorerMask |= (uint)ExplorerMenuCommands.Compress;
+        if (ExpQuickCompressZipCheck.IsChecked == true) explorerMask |= (uint)ExplorerMenuCommands.QuickCompressZip;
+        if (ExpQuickCompress7zCheck.IsChecked == true) explorerMask |= (uint)ExplorerMenuCommands.QuickCompress7z;
         if (ExpHashCheck.IsChecked == true) explorerMask |= (uint)ExplorerMenuCommands.Hash;
 
         updated.ExplorerMenuMask = explorerMask;

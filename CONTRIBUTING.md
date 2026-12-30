@@ -8,8 +8,9 @@
 
 | 模块 | 职责 | 约束 |
 | --- | --- | --- |
-| `src/HelloZip.Engine` | 纯 C ABI（ABI 3）双 `7z.dll` 路由封装 | C++20、`/MT` 静态 CRT、`/guard:cf`；禁止依赖 UI/WPF |
-| `src/HelloZip.ShellExtension` | x64 资源管理器经典右键扩展 COM DLL | C++20、`/MT`、`/guard:cf`；只读注册表 `Options`，不写注册表 |
+| `src/HelloZip.Engine` | 纯 C ABI（ABI 3）单官方 7-Zip `26.06` 内核封装 | C++20、`/MT` 静态 CRT、`/guard:cf`、`/CETCOMPAT`、`/guard:ehcont`、`/Qspectre`；禁止依赖 UI/WPF |
+| `src/HelloZip.Codecs` | 自研编解码插件 `HelloZip.Codecs.dll`（Zstd/Brotli/LZ4/LZ5/Lizard + 6 个单流 handler） | C++20 / C、`/W4 /WX /SDL /guard:cf /CETCOMPAT /guard:ehcont /Brepro`；无容器解析器 |
+| `src/HelloZip.ShellExtension` | x64 资源管理器经典右键扩展 COM DLL | C++20、`/MT`、`/guard:cf`、`/CETCOMPAT`、`/guard:ehcont`、`/Qspectre`；只读注册表 `Options`，不写注册表 |
 | `src/HelloZip.Core` | 配置存储、DPAPI 密码本、路径安全与文件名校验、哈希、Worker 协议 | `net10.0-windows`，禁止引用 WPF |
 | `src/HelloZip.Worker` | 隔离引擎工作进程 | 仅引用 `HelloZip.Core`，禁止引用 WPF |
 | `src/HelloZip.Cli` | 独立命令行工具 `hz.exe` | 仅引用 `HelloZip.Core`，禁止引用 WPF |
@@ -52,7 +53,8 @@
 - **归档扩展名（71 项）**：同步 `ArchiveTypes.cs`、`ShellExtension.cpp`、`HelloZip.Installer.Common.ps1`、`installer\Registry.wxi`。
 - **Shell 扩展 CLSID（1 项）**：当前只有一个 `IContextMenu` CLSID `{6f2d8c10-3a41-4b9e-9c11-417209551008}`（旧版 7 个 CLSID/顶层动词已移除）；改动时同步 `ShellExtension.cpp`、`HelloZip.Installer.Common.ps1`、`installer\Registry.wxi`。
 - **中英文资源**：同步 `src/HelloZip/Resources/Strings/zh-Hans/HelloZip.resw` 与 `en/HelloZip.resw`（`HelloZip.Tests` 自动校验 1:1 键与占位符对齐）。
-- **后端 SHA-256 固定值**：升级 `native/x64/7z*.dll` 时同步 `engine_loader.cpp`、`DiagnosticsReport.cs`、`Verify-HelloZip.ps1`、`Package-HelloZip.ps1` 与 `THIRD_PARTY_NOTICES.md`（`HelloZip.Tests` 的 `Architecture: ABI version and backend SHA-256 pins stay in sync` 校验实测哈希与各处常量一致）；`HZ_ABI_VERSION` 与 `Engine.SupportedAbiVersion` 亦由同一测试校验。
+- **后端 SHA-256 固定值**：升级 `native/x64/7z-official.dll` 及 SFX 存根时同步 `engine_loader.cpp`、`DiagnosticsReport.cs`、`Verify-HelloZip.ps1`、`Package-HelloZip.ps1`、`docs/UPSTREAM_SYNC.md` 与 `THIRD_PARTY_NOTICES.md`（`HelloZip.Tests` 的 `Architecture: ABI version and backend SHA-256 pins stay in sync` 校验实测哈希与各处常量一致）；`HZ_ABI_VERSION` 与 `Engine.SupportedAbiVersion` 亦由同一测试校验。
+- **版本规则**：对外发布到 GitHub 的版本必须为 `x.x.0`（如 `0.3.0`）；发布前每次本地测试或重建只递增末位（如 `0.2.4` → `0.2.5`），避免同版本不同字节的 MSI 冲突。
 
 ## 提交前验证
 

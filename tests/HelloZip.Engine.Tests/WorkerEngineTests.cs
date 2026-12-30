@@ -1774,6 +1774,191 @@ internal static class WorkerEngineTests
         opened.Test();
     }
 
+    public static void PendingRequestLimitAndControlSignals(TestContext ctx)
+    {
+        var inputA = ctx.PathOf("a.txt");
+        var inputB = ctx.PathOf("b.txt");
+        TestContext.WriteText(inputA, "first");
+        TestContext.WriteText(inputB, "second");
+        var archive = ctx.PathOf("pending-limit.zip");
+        ctx.Engine.CreateArchive([inputA, inputB], archive, "zip");
+
+        var destination = ctx.PathOf("pending-limit-out");
+        TestContext.EnsureDirectory(destination);
+        TestContext.WriteText(Path.Combine(destination, "a.txt"), "existing-a");
+
+        var originalMax = Hz.Worker.WorkerConnection.MaxPendingRequests;
+        using var entered = new ManualResetEventSlim(false);
+        using var gate = new ManualResetEventSlim(false);
+        using var engine = new Hz.Worker.WorkerEngine(Program.FindWorkerExecutable());
+        using var opened = engine.OpenArchive(archive);
+        using var control = new Hz.ArchiveControl();
+        var observedOverflow = false;
+        var extractFailure = (Exception?)null;
+        try
+        {
+            Hz.Worker.WorkerConnection.MaxPendingRequests = 1;
+            var task = Task.Run(() =>
+            {
+                try
+                {
+                    opened.Extract(destination, new Hz.ExtractOptions
+                    {
+                        Control = control,
+                        Callbacks = new Hz.ArchiveCallbacks
+                        {
+                            Overwrite = _ =>
+                            {
+                                entered.Set();
+                                gate.Wait(15000);
+                                return new Hz.OverwriteDecision(Hz.OverwriteAction.Overwrite);
+                            },
+                        },
+                    });
+                }
+                catch (Exception ex)
+                {
+                    extractFailure = ex;
+                }
+            });
+
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "blocking overwrite callback should enter while request #1 is in flight");
+
+            var overflow = Assert.Throws<Hz.HelloZipException>(
+                () => engine.GetFormats(),
+                "a second normal request must be rejected when MaxPendingRequests=1 is saturated");
+            Assert.Equal(unchecked((int)0x8007000E), overflow.HResultCode,
+                "pending request limit rejection must report E_OUTOFMEMORY (0x8007000E)");
+            observedOverflow = true;
+
+            // Control signals (pause, resume, cancel) must bypass the pending-request rejection
+            // so a saturated host can still control or abort the in-flight operation.
+            control.Pause();
+            Thread.Sleep(80);
+            control.Resume();
+            Thread.Sleep(80);
+            control.Cancel();
+            Thread.Sleep(150);
+
+            var stillSaturated = Assert.Throws<Hz.HelloZipException>(
+                () => engine.GetFormats(),
+                "normal requests must remain rejected until the in-flight request finishes");
+            Assert.Equal(unchecked((int)0x8007000E), stillSaturated.HResultCode,
+                "still-saturated rejection must keep returning 0x8007000E");
+
+            gate.Set();
+            Assert.True(task.Wait(TimeSpan.FromSeconds(10)), "in-flight extract should finish after releasing overwrite callback");
+            Assert.True(observedOverflow, "overflow check must have executed");
+            Assert.True(extractFailure is OperationCanceledException ||
+                        (extractFailure is Hz.HelloZipException hz && hz.HResultCode == unchecked((int)0x80004004)),
+                "cancel control signal sent while saturated must abort the extract, got: " + (extractFailure?.ToString() ?? "no exception"));
+            Assert.True(!File.Exists(Path.Combine(destination, "b.txt")),
+                "second file must not be extracted after cancel was accepted while saturated");
+
+            // Pending counter must return to 0 after completion so normal requests succeed again.
+            var formats = engine.GetFormats();
+            Assert.True(formats.Count == 65, "normal requests must succeed after in-flight request drains (no _pendingCount leak)");
+        }
+        finally
+        {
+            gate.Set();
+            Hz.Worker.WorkerConnection.MaxPendingRequests = originalMax;
+        }
+    }
+
+    public static void OutboundQueueSaturationFailsClosed(TestContext ctx)
+    {
+        var workerExe = Program.FindWorkerExecutable();
+        var zsDll = Path.Combine(AppContext.BaseDirectory, "engine", "HelloZip.Codecs.dll");
+        var officialDll = Path.Combine(AppContext.BaseDirectory, "engine", "7z-official.dll");
+
+        // Build an archive with 3,072 entries whose names are ~140 chars each (~430 KB total
+        // fileCommitted payload across 12 batches of 256 paths), easily exceeding the OS named
+        // pipe buffer plus the 4-slot outbound queue when the host stops reading.
+        var archive = ctx.PathOf("outbound-sat.zip");
+        var filler = new string('p', 120);
+        using (var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
+        {
+            for (var i = 0; i < 3072; i++)
+            {
+                var entry = zip.CreateEntry($"d{i / 256:D2}/f{i:D4}_{filler}.txt", CompressionLevel.NoCompression);
+                using var stream = entry.Open();
+                stream.WriteByte((byte)'x');
+            }
+        }
+        var destination = ctx.PathOf("ob-out");
+        TestContext.EnsureDirectory(destination);
+
+        var pipeName = "HelloZip.Test.OB." + Guid.NewGuid().ToString("N");
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var psi = new ProcessStartInfo(workerExe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+        };
+        psi.ArgumentList.Add("--pipe");
+        psi.ArgumentList.Add(pipeName);
+        psi.Environment["HELLOZIP_WORKER_TOKEN"] = token;
+        psi.Environment["HELLOZIP_WORKER_MAX_OUTBOUND"] = "4";
+        psi.Environment["HELLOZIP_WORKER_OUTBOUND_TIMEOUT_MS"] = "400";
+
+        using var proc = Process.Start(psi) ?? throw new Exception("could not start worker directly");
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+        try
+        {
+            using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            pipe.Connect(5000);
+            using var frames = new Hz.Worker.JsonFrameStream(pipe);
+            frames.WriteAsync(new { type = "request", id = 1, method = "hello", @params = new { protocolVersion = 1, token } }).GetAwaiter().GetResult();
+            _ = frames.ReadAsync().GetAwaiter().GetResult();
+            frames.WriteAsync(new { type = "request", id = 2, method = "createEngine", @params = new { zsPath = zsDll, officialPath = officialDll } }).GetAwaiter().GetResult();
+            _ = frames.ReadAsync().GetAwaiter().GetResult();
+            frames.WriteAsync(new { type = "request", id = 3, method = "openArchive", @params = new { path = archive, askPassword = false, archiveId = 1 } }).GetAwaiter().GetResult();
+            var opened = frames.ReadAsync().GetAwaiter().GetResult();
+            Assert.True(opened.HasValue && opened.Value.GetProperty("ok").GetBoolean(), "openArchive should succeed before saturation test");
+
+            var watch = Stopwatch.StartNew();
+            frames.WriteAsync(new
+            {
+                type = "request",
+                id = 4,
+                method = "extract",
+                @params = new
+                {
+                    archiveId = 1,
+                    destination,
+                    testOnly = false,
+                    strip = false,
+                    allowLarge = false,
+                    askPassword = false,
+                    askOverwrite = false,
+                    reportProgress = true,
+                    batchFileCommitted = true,
+                    heartbeat = false,
+                },
+            }).GetAwaiter().GetResult();
+
+            // Deliberately stop reading from the pipe so WriteLoopAsync stalls once the kernel
+            // buffer fills and the bounded outbound queue saturates.
+            Assert.True(proc.WaitForExit(15000),
+                $"worker with maxOutbound=4 and timeout=400ms must fail closed promptly instead of hanging/OOMing (elapsed {watch.Elapsed.TotalSeconds:0.0}s)");
+            watch.Stop();
+            Assert.Equal(1, proc.ExitCode, "worker saturated on outbound queue must exit with fault code 1");
+            var stderr = stderrTask.GetAwaiter().GetResult();
+            Assert.True(stderr.Contains("outbound queue saturated", StringComparison.OrdinalIgnoreCase),
+                "worker stderr must record outbound queue saturation, got: " + stderr);
+        }
+        finally
+        {
+            try { if (!proc.HasExited) proc.Kill(true); } catch { }
+            try { _ = stdoutTask.Wait(1000); } catch { }
+            try { _ = stderrTask.Wait(1000); } catch { }
+        }
+    }
+
     private static uint QueryProcessMitigation(IntPtr process, int policy)
     {
         if (!GetProcessMitigationPolicy(process, policy, out var flags, (UIntPtr)sizeof(uint)))

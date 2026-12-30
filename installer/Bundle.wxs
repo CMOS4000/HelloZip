@@ -6,8 +6,17 @@
           Version="$(var.Version)"
           Manufacturer="HelloZip"
           UpgradeCode="{223351CC-09B5-47BB-B8F7-5763036CE55B}"
+          ProviderKey="$(var.ProviderKey)"
           IconSourceFile="$(var.IconFile)"
           Compressed="yes">
+    <!-- C2: expose InstallFolder so Setup Options UI and silent command-line overrides
+         (InstallFolder="D:\Apps\HelloZip") forward cleanly to the MSI INSTALLFOLDER property.
+         Upgrades remain pinned to PREVIOUSINSTALLFOLDER inside HelloZip.wxs (R-01). -->
+    <Variable Name="InstallFolder"
+              Type="string"
+              Value="[LocalAppDataFolder]Programs\HelloZip"
+              Persisted="yes"
+              bal:Overridable="yes" />
     <!-- The framework-dependent bundle fails early with a clear, actionable message instead
          of a generic MSI error when the .NET 10 Desktop Runtime (x64) is missing. The
          self-contained bundle carries the runtime and skips this prerequisite. -->
@@ -19,10 +28,12 @@
     <bal:Condition Condition="DotNet10DesktopVersion &gt;= &quot;10.0.0&quot;" Message="HelloZip requires the .NET 10 Desktop Runtime (x64). Install it and try again: https://dotnet.microsoft.com/download/dotnet/10.0" />
     <?endif ?>
     <BootstrapperApplication>
-      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl="" />
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl="" SuppressOptionsUI="no" />
     </BootstrapperApplication>
     <Chain>
-      <MsiPackage Id="HelloZipMsi" SourceFile="$(var.MsiPath)" Compressed="yes" Vital="yes" Visible="no" />
+      <MsiPackage Id="HelloZipMsi" SourceFile="$(var.MsiPath)" Compressed="yes" Vital="yes" Visible="no">
+        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]" />
+      </MsiPackage>
     </Chain>
   </Bundle>
 </Wix>

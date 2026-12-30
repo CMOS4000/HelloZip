@@ -2,13 +2,13 @@
 
 本文档说明从提交到发布的步骤、版本号规则与发布包重建要求。想直接照做可先看最短路径 [PUBLISH_GUIDE.md](PUBLISH_GUIDE.md)；发布前的人工/半自动验收按 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) 执行；工具链版本见 [CONTRIBUTING.md](../CONTRIBUTING.md)。
 
-## 1. 版本策略
+## 1. 版本策略（2026-12-30 生效）
 
-- 正式版采用语义化版本 `MAJOR.MINOR.PATCH`（如 `0.1.0`、`0.2.0`、`1.0.0`）。
-- 版本号的唯一权威源是 `Directory.Build.props` 中的 `<Version>`（同时设置 `VersionPrefix`/`AssemblyVersion`/`FileVersion`/`InformationalVersion`）；`tools\Test-InstallerScripts.ps1` 以该值为单一事实扫描 README/README.en、CHANGELOG、当前版本发布记录是否存在与安装器源码/文档约定，防止版本漂移。`tools\Package-HelloZip.ps1` 会拒绝与 `Directory.Build.props` 不一致的 `-Version`，并要求 `HelloZip.exe`/`hz.exe` 的 ProductVersion **严格等于** `<Version>`。`Directory.Build.props` 设置 `IncludeSourceRevisionInInformationalVersion=false`：ProductVersion 不再自动附加 `+<git sha>`，因此未提交/旧提交的构建不会显示误导的提交标识；来源追溯依靠干净提交/标签、`SIGNING.txt` 记录的构建提交与工作树状态以及校验和。
-- 安装器版本来自同一版本号：`Build-HelloZipInstallers.ps1` 以 `-d Version=<ver>` 传给 WiX MSI 与 Burn Bundle；`hz --version` 输出与程序集版本一致。
-- 预发布约定使用 `-preview.N` 后缀。**当前限制**：`tools\Package-HelloZip.ps1` 与 `tools\Build-HelloZipInstallers.ps1` 仅接受三段数字版本（`^\d+\.\d+\.\d+$`），使用 `-preview.N` 前需先扩展两处版本校验、WiX `Version` 字段与 README 说明；在此之前预发布候选使用三段版本号并通过 git tag（如 `v0.1.0-rc.1` 仅作标签，不改包内版本）标识。
-- 发布标签使用附注标签：`git tag -a v<version> -m "HelloZip <version>"`；打标签与推送属于显式操作，需用户明确授权。
+- **对外发布版本必须为 `x.x.0`**（如 `0.3.0`、`0.4.0`、`1.0.0`）。在正式发布前，每次本地测试或重建**仅递增末位版本号**（如 `0.2.4` → `0.2.5`），且**不推送远端**；一旦前两位版本号发生变化（例如从 `0.2.x` 升到 `0.3.0`），即表示本地功能冻结并准备进入推送与发布流程。
+- **确定性安装器身份（C1）**：`HelloZip.wxs` 显式接收由 `version + variant` 派生的 `ProductCode`，`Bundle.wxs` 显式接收按变体固定的 `ProviderKey`（由 `tools\HelloZip.Installer.Common.ps1` 单一真源计算）。因此**任何带字节变化的 MSI/Setup 重建都必须递增版本号**，不得同版本重发不同字节的安装包。
+- 版本号的唯一权威源是 `Directory.Build.props` 中的 `<Version>`（同时设置 `VersionPrefix`/`AssemblyVersion`/`FileVersion`/`InformationalVersion`）；`tools\Test-InstallerScripts.ps1` 以该值为单一事实扫描 README/README.en、CHANGELOG、当前版本发布记录是否存在与安装器源码/文档约定，防止版本漂移。`tools\Package-HelloZip.ps1` 会拒绝与 `Directory.Build.props` 不一致的 `-Version`，并要求 `HelloZip.exe`/`hz.exe` 的 ProductVersion **严格等于** `<Version>`。`Directory.Build.props` 设置 `IncludeSourceRevisionInInformationalVersion=false`：来源追溯依靠干净提交/标签、`SIGNING.txt` 记录的构建提交与工作树状态以及校验和。
+- 安装器版本来自同一版本号：`Build-HelloZipInstallers.ps1` 以 `-d Version=<ver>` 传给 WiX MSI 与 Burn Bundle；`Bundle.wxs` 同时暴露 `InstallFolder`（C2）并转发给 MSI `INSTALLFOLDER`（升级仍由 `PinInstallFolderToPrevious` 锁定旧目录）。`hz --version` 输出与程序集版本一致。
+- 发布标签使用附注标签：`git tag -a v<version> -m "HelloZip <version>"`（`vMAJOR.MINOR.0`）；打标签与推送属于显式操作，需用户明确授权。
 
 ## 2. 发布前检查（按顺序执行）
 
@@ -20,7 +20,7 @@
    powershell -NoProfile -ExecutionPolicy Bypass -File tools\Verify-HelloZip.ps1 -Clean
    ```
 
-   要求：原生与托管 0 警告 0 错误；5 个测试套件全部通过。0.2.0 RC 工作树已实测 **367 passed / 0 failed**：Engine 168（in-process + worker）/ Core 62 / App 101 / CLI 27 / ShellExtension 9；`Verify-HelloZip.ps1` 的 `MinimumPassed` 下限守卫保持 148/61/78/22/8（实际通过数不得低于该下限）。WPF `--self-test` 为 `status=OK`（`window_visible`/`dialogs_ok`/`workflow_ok`/`abi=3`/`screenshot_ok` 均通过）。最终数字以收口后的 Clean Verify 记录为准。也可由 CI 的 `.github/workflows/verify.yml` 执行（PR 任务跳过 WPF 自检，夜间任务包含完整自检）。
+   要求：原生与托管 0 警告 0 错误；5 个测试套件全部通过。当前 `main`（`230b6e0` 后）基线实测 **434+ passed / 0 failed**：Engine 181 / Core 70 / App 136 / CLI 38 / ShellExtension 9+（随新增测试持续增长）；`Verify-HelloZip.ps1` 的 `MinimumPassed` 下限守卫保持 148/61/78/22/8。无头验证可加 `-SkipWpfSmoke`；正式发版前需在前台运行完整 Verify（含 WPF `--self-test`，要求 `status=OK`、`window_visible`/`dialogs_ok`/`workflow_ok`/`abi=3`/`screenshot_ok` 通过）。也可由 CI 的 `.github/workflows/verify.yml` 执行。
 4. **模糊测试**：
 
    ```powershell
@@ -42,11 +42,12 @@
 7. **校验和与签名**：
 
    - 核对 `artifacts\package\` 下 `HelloZip-<ver>-x64-portable.zip`、`HelloZip-<ver>-x64.msi`、`HelloZip-<ver>-x64-setup.exe`、`HelloZip-<ver>-x64-selfcontained.msi`、`HelloZip-<ver>-x64-selfcontained-setup.exe`、`HelloZip-<ver>-x64-manifest.txt`、`HelloZip-<ver>-x64-selfcontained-manifest.txt`、`SHA256SUMS.txt`、`SIGNING.txt` 及对应 `.sha256` 文件；`SHA256SUMS.txt` 为统一汇总源（覆盖 ZIP、两个 MSI、两个 Setup EXE 与两个安装清单），逐个用 `Get-FileHash -Algorithm SHA256` 复核。
-   - 默认不签名（当前发布路线）：`SIGNING.txt` 标注 `UNSIGNED`，用 `Get-AuthenticodeSignature` 确认状态并在发布说明中明确披露“未签名”，同时公布 `SHA256SUMS.txt`，并附上用户校验步骤（`Get-FileHash` / `certutil` 对比 `SHA256SUMS.txt`，批量命令见 README“校验发布产物（SHA-256）”）。
-   - 需要签名时执行 `tools\Package-HelloZip.ps1 -Clean -CertificateThumbprint <SHA-1> [-SignTool <signtool.exe>] [-TimestampServer <url>]`。脚本对便携 staging 以及框架依赖/自包含两个安装器 staging（在写 manifest 前）统一签名同一批项目自有二进制：`HelloZip.exe`/`HelloZip.dll`/`HelloZip.Core.dll`/`hz.exe`/`hz.dll`/`HelloZip.Worker.exe`/`HelloZip.Worker.dll`/`engine\HelloZip.Engine.dll`，安装器 payload 另有 `shell\<version>\HelloZip.ShellExtension.dll`。`Build-HelloZipInstallers.ps1` 先签临时 MSI，再把该已签 MSI 嵌入 Burn 并签 Setup EXE（engine detach → 签名 → reattach → 签 bundle），因此 Setup 内嵌 MSI 与独立 MSI 字节相同；Package 只校验四个容器的签名，**不会二次签 MSI**。`SIGNING.txt` 逐形态列出已签/未签文件：第三方 `engine\7z.dll`/`7z-official.dll`/`7z.sfx`/`7zCon.sfx`、自包含运行时文件、便携 ZIP 容器、清单/校验文本不在本证书签名范围；同时记录证书指纹、SHA-256 摘要、RFC 3161 时间戳服务器、构建提交与工作树状态。随后从最终字节重算 `.sha256` 与 `SHA256SUMS.txt`。**第三轮已用临时自签测试证书 + `-AllowUntrustedTestCertificate` 实跑**：4 个容器与便携 ZIP 内 8 个项目二进制均显示预期 `UnknownError`、指纹一致且带时间戳，`SIGNING.txt` 标记 `UNTRUSTED TEST CERTIFICATE - NOT FOR RELEASE`，签名前后 Burn 提取均确认内嵌签名 MSI 与独立 MSI SHA-256 相同；测试后已恢复未签名验证包并删除测试证书。**真实受信任证书与受信任链 `Valid` 仍未实跑**；发布前必须用自己的受信任发布证书不带测试开关实跑一次，核对 `Get-AuthenticodeSignature` 为 `Valid`、内嵌 MSI 哈希一致、`SIGNING.txt` 与实际签名状态逐项一致。绝不把证书/密码写入仓库或日志。
-   - 签名信任为严格模式：默认每个签名必须是 `Status=Valid`（受信任证书链 + 文件哈希匹配 + 证书在有效期内），`HashMismatch`/`NotTrusted`/`Expired` 等一律失败并终止打包。仅自签测试证书可显式传 `-AllowUntrustedTestCertificate`（同时贯穿 Package/Build/Common），该模式只接受 `NotTrusted`/`UnknownError`，`SIGNING.txt` 首行会标记 `SIGNED WITH UNTRUSTED TEST CERTIFICATE - NOT FOR RELEASE` 并写明未受信；**正常发布不得使用该开关**，真实发布必须不带该开关通过 `Status=Valid` 校验。测试证书开关已实跑；默认的受信任 `Valid` 路径仍需用真实发布证书验证。
+   - 默认不签名（当前公开路线）：`SIGNING.txt` 标注 `UNSIGNED`，用 `Get-AuthenticodeSignature` 确认状态并在发布说明中明确披露“未签名”，同时公布 `SHA256SUMS.txt` 与用户校验步骤。
+   - **个人自签证书（`CN=HelloZip`，无需购买商业 CA）**：可使用 `tools\New-HelloZipSelfSignedCert.ps1 -ExportPublicCerPath <仓库外路径>\HelloZip.cer` 在 `Cert:\CurrentUser\My` 生成 RSA-3072 SHA-256 自签代码签名证书（该脚本**不会**自动修改系统受信任根存储，`.pfx` 私钥与密码务必保存在仓库外）。签名后的文件在“属性 → 数字签名”中显示发布者为 **`HelloZip`**，可用于证明发布连续性与防篡改；但因非商业 CA 签发，其他用户电脑默认仍报告不受信任并可能触发 SmartScreen 警告。打包时若该证书未导入本机受信任根，需显式传 `-AllowUntrustedTestCertificate`（`SIGNING.txt` 会标明未受信）；如使用商业 CA 证书，请不带该开关并通过 `Status=Valid` 校验。
+   - 需要签名时执行 `tools\Package-HelloZip.ps1 -Clean -CertificateThumbprint <SHA-1> [-SignTool <signtool.exe>] [-TimestampServer <url>] [-AllowUntrustedTestCertificate]`。脚本对便携 staging 及两个安装器 staging 统一签名项目自有二进制（含 `engine\HelloZip.Codecs.dll` 及安装器内的 `shell\<version>\HelloZip.ShellExtension.dll`）；`Build-HelloZipInstallers.ps1` 先签临时 MSI，再把已签 MSI 嵌入 Burn 并签 Setup EXE（engine detach → 签名 → reattach → 签 bundle），确保 Setup 内嵌 MSI 与独立 MSI 字节相同。第三方 `engine\7z-official.dll`、`7z.sfx`、`7zCon.sfx` 及自包含 .NET 运行时不在本证书签名范围。
+   - 打包完成后运行 `tools\New-PackageManifests.ps1 -Version <ver>`（读取真实 `SHA256SUMS.txt`、MSI `ProductCode` 与 `SIGNING.txt`），生成 Scoop `hellozip.json` 与 Winget 清单草稿（位于 `artifacts\manifests\`），再经本地验证后提审外部仓库。
 
-8. **打标签与发布**：在最终提交上创建附注标签并推送（需用户明确授权）；在托管平台创建 Release，附产物与校验和，并链接 CHANGELOG 与已知限制。`artifacts/` 不入库。
+8. **打标签与发布**：在最终干净提交上创建附注标签 `v<MAJOR>.<MINOR>.0` 并推送（需用户明确授权）；在托管平台创建 Release（可经 `release.yml` 产出 Draft Release 复核后发布），附产物、校验和与清单链接。`artifacts/` 不入库。
 9. **发布后复核**：从 Release 下载产物重新计算 SHA-256 与发布值比对；记录发布验收清单到发布记录/附件。
 
 ## 3. 发布包重建要求

@@ -70,7 +70,8 @@ internal sealed partial class WorkerConnection
     {
         var id = Interlocked.Increment(ref s_nextId);
         var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pending[id] = tcs;
+        if (_pending.TryAdd(id, tcs))
+            Interlocked.Increment(ref _pendingCount);
         try
         {
             await _frames.WriteAsync(new { type = "request", id, method = "shutdown", @params = new { } }, cancellationToken).ConfigureAwait(false);
@@ -79,7 +80,7 @@ internal sealed partial class WorkerConnection
         }
         finally
         {
-            _pending.TryRemove(id, out _);
+            RemovePendingRequest(id);
         }
     }
 
@@ -150,6 +151,7 @@ internal sealed partial class WorkerConnection
         {
             if (_pending.TryRemove(pair.Key, out var waiter))
             {
+                Interlocked.Decrement(ref _pendingCount);
                 hadPending = true;
                 waiter.TrySetException(failure);
             }

@@ -14,6 +14,15 @@ public static class WorkerProtocol
     public const int EntryBatchSize = 512;
     public const int ProgressThrottleMilliseconds = 50;
 
+    /// <summary>Upper bound for in-flight host requests tracked by WorkerConnection (matches worker request queue).</summary>
+    public const int MaxPendingRequests = 256;
+
+    /// <summary>Upper bound for queued outbound frames inside HelloZip.Worker before applying backpressure.</summary>
+    public const int MaxOutboundItems = 1024;
+
+    /// <summary>Maximum number of queued best-effort progress/heartbeat frames inside HelloZip.Worker.</summary>
+    public const int MaxOutboundProgressItems = 64;
+
     /// <summary>
     /// Conservative byte budget for one getEntries response batch (well below MaxFrameBytes).
     /// Long entry names are split across several non-empty batches instead of producing one

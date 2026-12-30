@@ -393,8 +393,14 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.SmartExtractStrategyBtn" xml:space="preserve"><value>解压策略</value></data>
   <data name="Settings.SmartExtractStrategyNote" xml:space="preserve"><value>适用于所有智能解压操作（包括应用内与资源管理器右键菜单）。</value></data>
   <data name="Settings.ExpSmartExtractFolder" xml:space="preserve"><value>智能解压到文件夹</value></data>
+  <data name="Settings.ExpExtractHere" xml:space="preserve"><value>解压到此处</value></data>
+  <data name="Settings.ExpExtractToFolder" xml:space="preserve"><value>解压到文件夹</value></data>
   <data name="Settings.ExpCompress" xml:space="preserve"><value>新建压缩包</value></data>
+  <data name="Settings.ExpQuickCompressZip" xml:space="preserve"><value>压缩为 .zip</value></data>
+  <data name="Settings.ExpQuickCompress7z" xml:space="preserve"><value>压缩为 .7z</value></data>
   <data name="Settings.ExpHash" xml:space="preserve"><value>哈希校验</value></data>
+  <data name="Cmd.ShellExtractHereTitle" xml:space="preserve"><value>解压到此处</value></data>
+  <data name="Cmd.ExtractToFolderTitle" xml:space="preserve"><value>解压到文件夹</value></data>
   <data name="Settings.CompressSingle" xml:space="preserve"><value>对选中的单个压缩包也显示“新建压缩包”</value></data>
   <data name="Settings.CascadedExplorerMenu" xml:space="preserve"><value>层叠右键菜单</value></data>
   <data name="Settings.HideExplorerMenuIcons" xml:space="preserve"><value>右键菜单不显示图标</value></data>
