@@ -1,0 +1,131 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:po="http://schemas.microsoft.com/winfx/2006/xaml/presentation/options">
+    <!--
+      HelloZip High Contrast Palette (95-key contract).
+      Maps every semantic key directly to WPF SystemColors so Windows High Contrast themes
+      (Aquatic, Desert, Dusk, Night Sky, or custom) control all surfaces, text, highlights,
+      and borders without hardcoded colors or distracting shadows.
+      Types: 90 SolidColorBrush + 2 LinearGradientBrush + 2 Color + 1 DropShadowEffect.
+    -->
+
+    <!-- ==================== 1. Core 42 Palette Keys ==================== -->
+    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="{x:Static SystemColors.WindowColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="SurfaceBaseBrush" Color="{x:Static SystemColors.WindowColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="CardBackgroundBrush" Color="{x:Static SystemColors.WindowColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="HeaderBackgroundBrush" Color="{x:Static SystemColors.ControlColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="FooterBackgroundBrush" Color="{x:Static SystemColors.ControlColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="StatusBarBackgroundBrush" Color="{x:Static SystemColors.ControlColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="BorderBrushSoft" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="DividerBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="SubtleFillSecondaryBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="SubtleFillTertiaryBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="{x:Static SystemColors.WindowTextColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="{x:Static SystemColors.WindowTextColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="TextDisabledBrush" Color="{x:Static SystemColors.GrayTextColor}" po:Freeze="True" />
+
+    <SolidColorBrush x:Key="AccentBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="{x:Static SystemColors.HotTrackColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="{x:Static SystemColors.ControlColor}" po:Freeze="True" />
+
+    <SolidColorBrush x:Key="ListItemHoverBrush" Color="{x:Static SystemColors.ControlColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ListItemPressedBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ListItemSelectedBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ListItemSelectedHoverBrush" Color="{x:Static SystemColors.HotTrackColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ListItemSelectedPressedBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+
+    <SolidColorBrush x:Key="HelloZipInputBackground" Color="{x:Static SystemColors.WindowColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputBackgroundHover" Color="{x:Static SystemColors.WindowColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputBackgroundFocus" Color="{x:Static SystemColors.WindowColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputBackgroundDisabled" Color="{x:Static SystemColors.ControlColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputBorder" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputBorderHover" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputBorderFocus" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputBorderDisabled" Color="{x:Static SystemColors.GrayTextColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputPlaceholder" Color="{x:Static SystemColors.GrayTextColor}" po:Freeze="True" />
+
+    <LinearGradientBrush x:Key="ControlElevationBorderBrush" StartPoint="0,0" EndPoint="0,1" po:Freeze="True">
+        <GradientStop Color="{x:Static SystemColors.WindowFrameColor}" Offset="0.0" />
+        <GradientStop Color="{x:Static SystemColors.WindowFrameColor}" Offset="1.0" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="AccentElevationBorderBrush" StartPoint="0,0" EndPoint="0,1" po:Freeze="True">
+        <GradientStop Color="{x:Static SystemColors.HighlightTextColor}" Offset="0.0" />
+        <GradientStop Color="{x:Static SystemColors.HighlightTextColor}" Offset="1.0" />
+    </LinearGradientBrush>
+
+    <SolidColorBrush x:Key="ControlFillBrush" Color="{x:Static SystemColors.ControlColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ControlFillHoverBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ControlFillPressedBrush" Color="{x:Static SystemColors.HotTrackColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ControlFillDisabledBrush" Color="{x:Static SystemColors.ControlColor}" po:Freeze="True" />
+
+    <SolidColorBrush x:Key="DangerBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="DangerHoverBrush" Color="{x:Static SystemColors.HotTrackColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="DangerPressedBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="SuccessBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+
+    <DropShadowEffect x:Key="PopupShadowEffect" BlurRadius="0" ShadowDepth="0" Direction="270" Color="{x:Static SystemColors.WindowFrameColor}" Opacity="0" po:Freeze="True" />
+
+    <!-- ==================== 2. Semantic 53 Palette Keys ==================== -->
+    <SolidColorBrush x:Key="FocusRingOnAccentBrush" Color="{x:Static SystemColors.HighlightTextColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="OnAccentForegroundBrush" Color="{x:Static SystemColors.HighlightTextColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="DisabledFillBrush" Color="{x:Static SystemColors.ControlColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="DisabledBorderBrush" Color="{x:Static SystemColors.GrayTextColor}" po:Freeze="True" />
+
+    <SolidColorBrush x:Key="PopupSurfaceBrush" Color="{x:Static SystemColors.MenuColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="PopupBorderBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="MenuSurfaceBrush" Color="{x:Static SystemColors.MenuColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="MenuBorderBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="MenuSeparatorBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ToolTipSurfaceBrush" Color="{x:Static SystemColors.InfoColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ToolTipBorderBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+
+    <SolidColorBrush x:Key="CheckBoxFillBrush" Color="{x:Static SystemColors.WindowColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="CheckBoxBorderBrush" Color="{x:Static SystemColors.WindowTextColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="CheckBoxHoverFillBrush" Color="{x:Static SystemColors.ControlColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="CheckBoxHoverBorderBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="CheckGlyphBrush" Color="{x:Static SystemColors.HighlightTextColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="RadioOuterFillBrush" Color="{x:Static SystemColors.WindowColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="RadioOuterStrokeBrush" Color="{x:Static SystemColors.WindowTextColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="RadioInnerFillBrush" Color="{x:Static SystemColors.HighlightTextColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="SliderTrackBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="SliderThumbFillBrush" Color="{x:Static SystemColors.WindowColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="SliderThumbStrokeBrush" Color="{x:Static SystemColors.WindowTextColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ScrollBarThumbBrush" Color="{x:Static SystemColors.WindowTextColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ScrollBarThumbHoverBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ScrollBarThumbDragBrush" Color="{x:Static SystemColors.HotTrackColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ProgressTrackBrush" Color="{x:Static SystemColors.ControlColor}" po:Freeze="True" />
+
+    <SolidColorBrush x:Key="ToolbarSeparatorBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="StatusSeparatorBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ArchiveBadgeBorderBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="RenameBarBackgroundBrush" Color="{x:Static SystemColors.ControlColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="RenameBarBorderBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ListSurfaceBorderBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ColumnHeaderBorderBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ColumnHeaderDividerBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ColumnHeaderHoverBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ColumnHeaderPressedBrush" Color="{x:Static SystemColors.HotTrackColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="FooterBorderBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="NavSelectedBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="SettingsHairlineBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="SettingsDividerBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="PreviewCardBackgroundBrush" Color="{x:Static SystemColors.ControlColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="PreviewCardBorderBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="JoinedCapBackgroundBrush" Color="{x:Static SystemColors.ControlColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="JoinedCapHoverBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="JoinedCapPressedBrush" Color="{x:Static SystemColors.HotTrackColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="SuffixBadgeBackgroundBrush" Color="{x:Static SystemColors.ControlColor}" po:Freeze="True" />
+
+    <SolidColorBrush x:Key="BannerBackgroundBrush" Color="{x:Static SystemColors.InfoColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="BannerBorderBrush" Color="{x:Static SystemColors.WindowFrameColor}" po:Freeze="True" />
+
+    <!-- Chrome Color keys remain present for schema symmetry; DWM overrides are skipped in High Contrast. -->
+    <Color x:Key="WindowChromeCaptionColor">#000000</Color>
+    <Color x:Key="WindowChromeTextColor">#FFFFFF</Color>
+
+    <SolidColorBrush x:Key="IconFolderBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="IconArchiveBrush" Color="{x:Static SystemColors.HotTrackColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="IconFileBrush" Color="{x:Static SystemColors.WindowTextColor}" po:Freeze="True" />
+</ResourceDictionary>

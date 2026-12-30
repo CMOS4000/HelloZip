@@ -117,6 +117,7 @@ internal static class Program
         Run("Theme: chrome and icon colors are sourced from palette resources", ThemeCodeColorSourceContracts);
         Run("Theme: Palette key/type symmetry holds across all theme palettes", ThemePaletteSymmetryContracts);
         Run("Theme Phase 1: ThemeMode resolution, settings roundtrip, exchange and live Light/Dark switch", ThemePhase1DarkModeContracts);
+        Run("Theme Phase 2: High Contrast precedence, DWM skip and live palette roundtrip", ThemePhase2HighContrastContracts);
         Run("Accessibility actual localized names, label objects and focus templates (S12)", AccessibilityActualNamesLabelsFocusAndLocalization);
         Run("Accessibility labeled forms, list row names and keyboard focus states (D1)", AccessibilityLabeledFormsListNamesAndFocusStatesD1);
         Run("Dynamic font resources follow 6/10/13/32pt without losing accessible names (D2)", DynamicFontResourcesPreserveAccessibleNamesD2);
@@ -12187,6 +12188,82 @@ internal static class Program
                 HelloZip.Services.ThemeService.ApplyTheme(resources, HelloZip.Services.ThemeService.ModeDark);
             else if (prevSource.Contains("Light", StringComparison.OrdinalIgnoreCase))
                 HelloZip.Services.ThemeService.ApplyTheme(resources, HelloZip.Services.ThemeService.ModeLight);
+        }
+    }
+
+    private static void ThemePhase2HighContrastContracts()
+    {
+        // High Contrast always overrides FollowSystem, Light, and Dark.
+        Equal(HelloZip.Services.ThemeVariant.HighContrast,
+            HelloZip.Services.ThemeService.ResolveVariant(HelloZip.Services.ThemeService.ModeFollowSystem, false, true), "HC overrides FollowSystem+light");
+        Equal(HelloZip.Services.ThemeVariant.HighContrast,
+            HelloZip.Services.ThemeService.ResolveVariant(HelloZip.Services.ThemeService.ModeFollowSystem, true, true), "HC overrides FollowSystem+dark");
+        Equal(HelloZip.Services.ThemeVariant.HighContrast,
+            HelloZip.Services.ThemeService.ResolveVariant(HelloZip.Services.ThemeService.ModeLight, false, true), "HC overrides explicit Light");
+        Equal(HelloZip.Services.ThemeVariant.HighContrast,
+            HelloZip.Services.ThemeService.ResolveVariant(HelloZip.Services.ThemeService.ModeDark, true, true), "HC overrides explicit Dark");
+        Equal(HelloZip.Services.ThemeVariant.Light,
+            HelloZip.Services.ThemeService.ResolveVariant(HelloZip.Services.ThemeService.ModeLight, true, false), "Light when HC off");
+        Equal(HelloZip.Services.ThemeVariant.Dark,
+            HelloZip.Services.ThemeService.ResolveVariant(HelloZip.Services.ThemeService.ModeDark, false, false), "Dark when HC off");
+
+        Check(HelloZip.Services.ThemeService.ShouldApplyDwmChromeColors(HelloZip.Services.ThemeVariant.Light), "DWM colors enabled in Light");
+        Check(HelloZip.Services.ThemeService.ShouldApplyDwmChromeColors(HelloZip.Services.ThemeVariant.Dark), "DWM colors enabled in Dark");
+        Check(!HelloZip.Services.ThemeService.ShouldApplyDwmChromeColors(HelloZip.Services.ThemeVariant.HighContrast), "DWM colors skipped in HighContrast");
+
+        // Live runtime roundtrip Light -> HighContrast -> Dark -> Light.
+        EnsureWpfApplication();
+        var resources = Application.Current.Resources;
+        var prevVariant = HelloZip.Services.ThemeService.CurrentVariant;
+        var changeCount = 0;
+        void OnChanged(object? sender, EventArgs e) => changeCount++;
+        HelloZip.Services.ThemeService.ThemeChanged += OnChanged;
+        try
+        {
+            HelloZip.Services.ThemeService.ApplyVariant(resources, HelloZip.Services.ThemeVariant.Light);
+            changeCount = 0;
+
+            HelloZip.Services.ThemeService.ApplyVariant(resources, HelloZip.Services.ThemeVariant.HighContrast);
+            Equal(HelloZip.Services.ThemeVariant.HighContrast, HelloZip.Services.ThemeService.CurrentVariant, "HighContrast active");
+            Check(HelloZip.Services.ThemeService.CurrentIsHighContrast, "CurrentIsHighContrast true");
+            Check(!HelloZip.Services.ThemeService.CurrentIsDark, "CurrentIsDark false in HighContrast");
+            Equal(1, changeCount, "Light->HighContrast raises ThemeChanged once");
+
+            // Every palette key resolves and shadows are disabled in High Contrast.
+            var lightXml = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "HelloZip", "Themes", "Palette.Light.xaml"));
+            foreach (var key in ParsePaletteKeyTypes(lightXml).Keys)
+                Check(resources[key] is not null, $"HighContrast palette key '{key}' must resolve at runtime");
+            var shadow = resources["PopupShadowEffect"] as System.Windows.Media.Effects.DropShadowEffect;
+            Check(shadow is not null && shadow.Opacity == 0.0, "HighContrast PopupShadowEffect must have Opacity=0");
+            Equal(SystemColors.WindowColor, ((SolidColorBrush)resources["WindowBackgroundBrush"]).Color, "HighContrast uses SystemColors.WindowColor");
+            Equal(SystemColors.WindowTextColor, ((SolidColorBrush)resources["TextPrimaryBrush"]).Color, "HighContrast uses SystemColors.WindowTextColor");
+            Equal(SystemColors.HighlightColor, ((SolidColorBrush)resources["AccentBrush"]).Color, "HighContrast uses SystemColors.HighlightColor");
+
+            // forceReload refreshes HighContrast without error (models HC theme switch Desert -> Aquatic).
+            HelloZip.Services.ThemeService.ApplyVariant(resources, HelloZip.Services.ThemeVariant.HighContrast, forceReload: true);
+            Equal(2, changeCount, "forceReload HighContrast raises ThemeChanged");
+
+            // SettingsWindow constructs and lays out cleanly under High Contrast.
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            var settingsWin = new HelloZip.Windows.SettingsWindow(null, session);
+            try
+            {
+                settingsWin.UpdateLayout();
+            }
+            finally
+            {
+                settingsWin.Close();
+            }
+
+            HelloZip.Services.ThemeService.ApplyVariant(resources, HelloZip.Services.ThemeVariant.Dark);
+            Equal(HelloZip.Services.ThemeVariant.Dark, HelloZip.Services.ThemeService.CurrentVariant, "HighContrast->Dark succeeds");
+            HelloZip.Services.ThemeService.ApplyVariant(resources, HelloZip.Services.ThemeVariant.Light);
+            Equal(HelloZip.Services.ThemeVariant.Light, HelloZip.Services.ThemeService.CurrentVariant, "Dark->Light succeeds");
+        }
+        finally
+        {
+            HelloZip.Services.ThemeService.ThemeChanged -= OnChanged;
+            HelloZip.Services.ThemeService.ApplyVariant(resources, prevVariant);
         }
     }
 }

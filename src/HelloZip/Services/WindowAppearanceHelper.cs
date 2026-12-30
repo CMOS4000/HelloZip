@@ -40,6 +40,8 @@ public static class WindowAppearanceHelper
     private sealed class ChromeState
     {
         public bool Dark;
+        public bool SkipDwmOverride;
+        public bool AppliedCustomColors;
         public bool Attached;
         public uint EraseBrushColorBgr;
         public nint EraseBrush;
@@ -176,6 +178,7 @@ public static class WindowAppearanceHelper
     {
         var state = ChromeStates.GetOrCreateValue(window);
         state.Dark = dark || ThemeService.CurrentIsDark;
+        state.SkipDwmOverride = ThemeService.CurrentIsHighContrast;
 
         if (!state.Attached)
         {
@@ -197,11 +200,12 @@ public static class WindowAppearanceHelper
             window.SourceInitialized += (_, _) => ApplyChrome(window, state);
     }
 
-    public static void ReapplyChrome(Window window, bool dark = false)
+    public static void ReapplyChrome(Window window, bool dark = false, bool skipDwmOverride = false)
     {
         if (!ChromeStates.TryGetValue(window, out var state))
             return;
         state.Dark = dark;
+        state.SkipDwmOverride = skipDwmOverride;
         ApplyChrome(window, state);
     }
 
@@ -212,6 +216,22 @@ public static class WindowAppearanceHelper
             return;
         try
         {
+            if (state.SkipDwmOverride)
+            {
+                // Under Windows High Contrast, let the OS own title bar, border and erase colors.
+                state.EraseBrush = 0;
+                state.EraseBrushColorBgr = 0;
+                if (state.AppliedCustomColors)
+                {
+                    var dwmDefault = unchecked((int)0xFFFFFFFF);
+                    _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref dwmDefault, sizeof(int));
+                    _ = DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, ref dwmDefault, sizeof(int));
+                    state.AppliedCustomColors = false;
+                }
+                return;
+            }
+
+            state.AppliedCustomColors = true;
             var useDark = state.Dark ? 1 : 0;
             _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMUTABLE_DARK_MODE, ref useDark, sizeof(int));
 
