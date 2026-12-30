@@ -50,6 +50,7 @@ public static class HelloZipDefaults
     public const uint DefaultFontSizeTenths = 100;
     public const uint MinimumFontSizeTenths = 60;
     public const uint MaximumFontSizeTenths = 320;
+    public const uint DefaultFileSizeUnit = 1; // KB
 
     public const uint AllContextMenuMask = 0x0003FFFFu;
     public const uint DefaultContextMenuMask = AllContextMenuMask &
@@ -82,7 +83,7 @@ public sealed class HelloZipSettings
 {
     public string FontFamily { get; set; } = HelloZipDefaults.DefaultFontFamily;
     public uint FontSizeTenths { get; set; } = HelloZipDefaults.DefaultFontSizeTenths;
-    public uint FileSizeUnit { get; set; }
+    public uint FileSizeUnit { get; set; } = HelloZipDefaults.DefaultFileSizeUnit;
     public uint ContextMenuMask { get; set; } = HelloZipDefaults.DefaultContextMenuMask;
     public uint SmartExtractSingleMode { get; set; }
     public uint SmartExtractMultiMode { get; set; } = 1;

@@ -392,7 +392,7 @@ public sealed class SettingsStore
             ? tenths.Value
             : HelloZipDefaults.DefaultFontSizeTenths;
 
-    private static uint NormalizeFileSizeUnit(uint? unit) => unit is <= 3 ? unit.Value : 0;
+    private static uint NormalizeFileSizeUnit(uint? unit) => unit is <= 3 ? unit.Value : HelloZipDefaults.DefaultFileSizeUnit;
     private static uint NormalizeSingleMode(uint? mode) => mode is <= 1 ? mode.Value : 0;
     private static uint NormalizeMultiMode(uint? mode) => mode is <= 2 ? mode.Value : 1;
     private static uint NormalizeZoneId(uint? mode) => mode is <= 2 ? mode.Value : 1;

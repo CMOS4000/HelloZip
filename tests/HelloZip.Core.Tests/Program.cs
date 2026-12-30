@@ -358,7 +358,7 @@ internal static class Program
         var defaults = store.Load();
         Equal("Segoe UI", defaults.FontFamily, "default font");
         Equal(100u, defaults.FontSizeTenths, "default font size");
-        Equal(0u, defaults.FileSizeUnit, "default size unit");
+        Equal(1u, defaults.FileSizeUnit, "default size unit (KB)");
         Equal(HelloZipDefaults.DefaultContextMenuMask, defaults.ContextMenuMask, "default context mask");
         Equal(0u, defaults.SmartExtractSingleMode, "default single mode");
         Equal(1u, defaults.SmartExtractMultiMode, "default multi mode");
@@ -419,7 +419,7 @@ internal static class Program
         var normalized = store.Load();
         Equal("Segoe UI", normalized.FontFamily, "invalid family normalized");
         Equal(100u, normalized.FontSizeTenths, "invalid size normalized");
-        Equal(0u, normalized.FileSizeUnit, "invalid unit normalized");
+        Equal(1u, normalized.FileSizeUnit, "invalid unit normalized");
         Equal(1u, normalized.SmartExtractMultiMode, "invalid multi normalized");
     }
 
@@ -467,7 +467,7 @@ internal static class Program
             var loaded = new SettingsStore(partialBackend).Load();
             Equal("Segoe UI", loaded.FontFamily, "null entry falls back to default");
             Equal(100u, loaded.FontSizeTenths, "null DWORD value falls back to default");
-            Equal(0u, loaded.FileSizeUnit, "unknown kind ignored");
+            Equal(1u, loaded.FileSizeUnit, "unknown kind ignored");
             Check(loaded.ExtractOnOpen, "valid DWORD survives alongside corrupt entries");
             Equal(0u, loaded.SmartExtractSingleMode, "non-string DWORD value ignored");
             Check(partialBackend.SetString("Software\\HelloZip\\Options", "ViewerPath", @"C:\Tools\view.exe"),

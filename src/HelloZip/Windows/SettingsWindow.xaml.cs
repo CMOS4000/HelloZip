@@ -1130,7 +1130,7 @@ public partial class SettingsWindow : Window
         updated.SmartExtractGroupIntoFolder = _smartGroup;
         updated.ContextMenuMask = _contextMenuMask;
 
-        updated.FileSizeUnit = uint.TryParse((SizeUnitCombo.SelectedItem as Choice)?.Value, out var unit) ? unit : 0;
+        updated.FileSizeUnit = uint.TryParse((SizeUnitCombo.SelectedItem as Choice)?.Value, out var unit) ? unit : HelloZipDefaults.DefaultFileSizeUnit;
         updated.ThemeMode = uint.TryParse((ThemeModeCombo.SelectedItem as MutableChoice)?.Value, out var tm) ? tm : 0u;
         updated.Language = (LanguageCombo.SelectedItem as MutableChoice)?.Value ?? string.Empty;
         updated.FontFamily = GetSelectedFontFamilySpec();
