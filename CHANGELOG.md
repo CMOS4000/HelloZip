@@ -7,12 +7,14 @@
 - **安全 · 原生编译缓解与 Worker 缓解（P1-1）**：Engine / ShellExtension 开启 `/CETCOMPAT`、`/guard:ehcont`、`/Qspectre`；Worker 启用 StrictHandleCheck 与 ImageLoadPolicy（NoRemoteImages / NoLowMandatoryLabelImages）；新增可选 `tools\Invoke-ASanBuild.ps1`。
 - **安全 · 解压安全策略（ROADMAP A3）**：真实解压默认拒绝单文件 >4 GiB、单次总量 >10 GiB、输出 ≥64 MiB 且压缩比 >100:1、零字节/未知大小条目 >20,000；新增 `HZ_SetExtractAllowLarge`、`ExtractOptions.AllowLarge`、CLI `x --allow-large` 与 GUI 二次确认，放行策略后仍保留磁盘预算、实际写入硬上限、条目上限与 Worker 内存上限。
 - **文档 · 外部借鉴资料区**：新增 `docs/borrowing/`，集中归档 Bandizip 功能清单/第一阶段评估与 NanaZip 7.0 借鉴总表；根目录本地参考文件与 `night_reports/` 原始记录保持不动。
+- **功能 · 文件哈希补齐（P1-2）**：`FileHasher` 新增 MD5 与 SHA-512 流式单遍计算；`hz h --algo md5|sha512`（别名 `sha-512`）与 HashWindow 复选框同步接入，既有 CRC32/CRC64/SHA-1/SHA-256/BLAKE3/xxHash64 保持不变。BLAKE2b/XXH3 作为可选扩展暂缓。
 
 **English**
 - **Security · automatic content-probe allowlist (ROADMAP A2)**: automatic probing is limited to 29 safe archive/stream handlers; 36 handlers (PE/ELF/NSIS/CHM/HXS/Compound and others) are opt-in only through `hz l/t/x -f <fmt>` or GUI “Open as archive...”. Added additive export `HZ_OpenArchiveWithFormat` while keeping `HZ_ABI_VERSION=3`; valid PE+7z SFX auto-open and all 65 format capabilities remain available.
 - **Security · native and worker mitigations (P1-1)**: Engine / ShellExtension now enable `/CETCOMPAT`, `/guard:ehcont` and `/Qspectre`; the worker enables StrictHandleCheck and ImageLoadPolicy (NoRemoteImages / NoLowMandatoryLabelImages); added optional `tools\Invoke-ASanBuild.ps1`.
 - **Security · extraction safety policy (ROADMAP A3)**: real extraction now refuses single files >4 GiB, total output >10 GiB, compression ratio >100:1 with output ≥64 MiB, and more than 20,000 zero-byte/unknown-size entries by default; added `HZ_SetExtractAllowLarge`, `ExtractOptions.AllowLarge`, CLI `x --allow-large` and a GUI confirmation retry, while disk budget, actual-write hard cap, item limits and Worker memory limits remain enforced.
 - **Docs · external borrowing reference area**: added `docs/borrowing/` consolidating the Bandizip feature inventory/phase-1 evaluation and the NanaZip 7.0 borrowing comparison; root local reference files and raw `night_reports/` records remain untouched.
+- **Feature · file hash completion (P1-2)**: `FileHasher` now computes MD5 and SHA-512 in the same single-pass streaming engine; `hz h --algo md5|sha512` (alias `sha-512`) and HashWindow checkboxes are wired, while existing CRC32/CRC64/SHA-1/SHA-256/BLAKE3/xxHash64 behavior is unchanged. BLAKE2b/XXH3 remain deferred optional extensions.
 
 ## 0.2.3 (2026-12-30)
 

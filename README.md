@@ -82,7 +82,7 @@ hz a out.7z file.txt dir\ -m ZSTD -l 3  # 压缩（.tar.zst/.tar.gz 自动打包
 hz a out.7z extra.txt --append          # 追加
 hz d out.7z 3 5  |  hz rn out.7z 1 a.md # 按索引删除 / 重命名
 hz combine part.001 -o restored.bin     # 合并分卷
-hz h file.bin --algo sha256             # 哈希（CRC32/64、SHA-1/256、BLAKE3、xxHash64）
+hz h file.bin --algo sha256             # 哈希（CRC32/64、MD5、SHA-1/256/512、BLAKE3、xxHash64）
 hz formats --json                       # 查询格式与双引擎路由
 ```
 
@@ -92,10 +92,10 @@ hz formats --json                       # 查询格式与双引擎路由
 
 | 维度 | 实现 |
 |---|---|
-| 双引擎路由 | 官方 7-Zip 26.06 独占处理全部 LZX 格式；ZS 26.05 提供扩展编解码器；加载器固定校验两份 DLL 及 SFX 存根的 SHA-256 |
+| 单内核 + 插件 | 官方 7-Zip 26.06 是唯一容器内核；自研 `HelloZip.Codecs.dll` 提供 Zstd/Brotli/LZ4/LZ5/Lizard；加载器固定校验官方内核哈希并验证插件桥接 |
 | 进程隔离 | GUI 与 CLI 均通过命名管道 + Job Object（内存上限）调用 `HelloZip.Worker.exe`，Worker 强杀可恢复 |
 | 路径与并发 | 句柄相对原生 I/O、路径穿越/ADS/保留名/8.3 别名拒绝、重解析点 fail-closed（含排除暂存）、原子发布与跨进程更新锁 |
-| 自动化质量 | `tools\Verify-HelloZip.ps1 -Clean`（0 警告 0 错误，**424 passed / 0 failed**：Engine 176 / Core 69 / App 134 / CLI 36 / ShellExtension 9 + 可见 WPF 自检 + `%TEMP%` 零新增残留） |
+| 自动化质量 | `tools\Verify-HelloZip.ps1 -Clean -SkipWpfSmoke`（无头）：0 警告 0 错误，**434 passed / 0 failed**（Engine 181 / Core 70 / App 136 / CLI 38 / ShellExtension 9），`%TEMP%` 零新增残留；可见 WPF 自检需前台另行运行 |
 
 详情见 [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md)、[docs/PERFORMANCE.md](docs/PERFORMANCE.md)、[docs/ROADMAP.md](docs/ROADMAP.md) 与 [docs/RELEASE_RECORD_0.2.3.md](docs/RELEASE_RECORD_0.2.3.md)。
 

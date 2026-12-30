@@ -595,11 +595,13 @@ internal static partial class CliApplication
             "crc64" => HashKind.Crc64,
             "sha1" => HashKind.Sha1,
             "sha256" => HashKind.Sha256,
+            "md5" => HashKind.Md5,
+            "sha512" or "sha-512" => HashKind.Sha512,
             "blake3" => HashKind.Blake3,
             "xxhash64" or "xxh64" => HashKind.XxHash64,
             _ => throw new UsageException(L(
-                $"未知哈希算法 '{algorithm}'（可选：crc32、crc64、sha1、sha256、blake3、xxhash64）。",
-                $"Unknown hash algorithm '{algorithm}' (available: crc32, crc64, sha1, sha256, blake3, xxhash64).")),
+                $"未知哈希算法 '{algorithm}'（可选：crc32、crc64、sha1、sha256、md5、sha512、blake3、xxhash64）。",
+                $"Unknown hash algorithm '{algorithm}' (available: crc32, crc64, sha1, sha256, md5, sha512, blake3, xxhash64).")),
         };
         var result = FileHasher.ComputeFile(args.Positionals[0], kind, cancellation.Token);
         Console.WriteLine($"{result.Hex}  {EscapeUntrustedText(args.Positionals[0])}");

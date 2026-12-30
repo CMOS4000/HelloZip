@@ -323,6 +323,8 @@ hz h <file> [--algo <algo> | -a <algo>] [-h|--help]
   - `crc64`
   - `sha1`
   - `sha256`（默认）
+  - `md5`
+  - `sha512`（别名 `sha-512`）
   - `blake3`
   - `xxhash64`（别名 `xxh64`）
   - 未知算法退出 `2`。

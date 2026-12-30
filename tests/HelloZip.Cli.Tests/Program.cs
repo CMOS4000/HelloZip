@@ -1300,7 +1300,7 @@ internal static partial class Program
         Expect(2, "--he on zip", "a", PathOf("out.zip"), PathOf("input.txt"), "--he", "-p", "pw");
         Expect(2, "conflicting extract policies", "x", PathOf("missing.zip"), "--skip", "--overwrite");
         Expect(2, "--append and --overwrite conflict", "a", PathOf("out.zip"), PathOf("input.txt"), "--append", "--overwrite");
-        Expect(2, "unknown hash algorithm", "h", PathOf("missing.txt"), "--algo", "md5");
+        Expect(2, "unknown hash algorithm", "h", PathOf("missing.txt"), "--algo", "sha3-256");
         Expect(2, "missing option value", "l", PathOf("missing.7z"), "-p");
         Expect(2, "empty password", "l", PathOf("missing.7z"), "-p", "");
         Expect(2, "whitespace output dir", "x", PathOf("missing.zip"), "-o", "   ");
@@ -1653,7 +1653,8 @@ internal static partial class Program
         foreach (var (name, kind) in new[]
                  {
                      ("crc32", HashKind.Crc32), ("crc64", HashKind.Crc64), ("sha1", HashKind.Sha1),
-                     ("sha256", HashKind.Sha256), ("blake3", HashKind.Blake3), ("xxhash64", HashKind.XxHash64),
+                     ("sha256", HashKind.Sha256), ("md5", HashKind.Md5), ("sha512", HashKind.Sha512),
+                     ("blake3", HashKind.Blake3), ("xxhash64", HashKind.XxHash64),
                  })
         {
             var expected = FileHasher.ComputeFile(file, kind);
@@ -1664,6 +1665,9 @@ internal static partial class Program
         }
         var defaultHash = Expect(0, "default hash", "h", file);
         Equal(FileHasher.ComputeFile(file, HashKind.Sha256).Hex, defaultHash.StandardOutput.Split(' ')[0], "default algorithm should be sha256");
+        var sha512Alias = Expect(0, "sha-512 alias", "h", file, "--algo", "sha-512");
+        Check(sha512Alias.StandardOutput.StartsWith(FileHasher.ComputeFile(file, HashKind.Sha512).Hex + "  ", StringComparison.Ordinal),
+            "sha-512 alias should match SHA-512");
     }
 
     private static void PasswordFailures()

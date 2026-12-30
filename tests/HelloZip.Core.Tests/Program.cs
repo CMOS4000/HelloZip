@@ -1085,6 +1085,9 @@ internal static class Program
         Equal("995dc9bbdf1939fa", Hex("123456789", HashKind.Crc64), "CRC64 ECMA check value");
         Equal("f7c3bc1d808e04732adf679965ccc34ca7ae3441", Hex("123456789", HashKind.Sha1), "SHA1 check value");
         Equal("15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225", Hex("123456789", HashKind.Sha256), "SHA256 check value");
+        Equal("900150983cd24fb0d6963f7d28e17f72", Hex("abc", HashKind.Md5), "MD5 check value");
+        Equal("ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+            Hex("abc", HashKind.Sha512), "SHA512 check value");
         Equal("ef46db3751d8e999", Hex("", HashKind.XxHash64), "xxHash64 empty");
         Equal("d24ec4f1a98c6e5b", Hex("a", HashKind.XxHash64), "xxHash64 a");
         Equal("44bc2cf5ad770999", Hex("abc", HashKind.XxHash64), "xxHash64 abc");

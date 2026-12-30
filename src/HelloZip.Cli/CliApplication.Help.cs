@@ -29,7 +29,7 @@ internal static partial class CliApplication
                       Rename one entry (or a directory prefix) in a 7z/zip archive.
                   hz combine <first.001> [-o <output>] [--quiet|--progress]
                       Combine split volumes; validates the .hz-parts.json manifest and SHA-256 when present.
-                  hz h <file> [--algo crc32|crc64|sha1|sha256|blake3|xxhash64]
+                  hz h <file> [--algo crc32|crc64|sha1|sha256|md5|sha512|blake3|xxhash64]
                       Compute a file hash (default sha256) and print "<hex>  <path>".
                   hz formats [--json]
                       List capabilities of the single official 7-Zip kernel and HelloZip.Codecs plugin.
@@ -101,7 +101,7 @@ internal static partial class CliApplication
                   重命名 7z/zip 归档中的单个条目（或目录前缀）。
               hz combine <first.001> [-o <output>] [--quiet|--progress]
                   合并分卷；存在 .hz-parts.json 清单时校验卷数、逐卷长度与 SHA-256。
-              hz h <file> [--algo crc32|crc64|sha1|sha256|blake3|xxhash64]
+              hz h <file> [--algo crc32|crc64|sha1|sha256|md5|sha512|blake3|xxhash64]
                   计算文件哈希（默认 sha256），输出 "<hex>  <path>"。
               hz formats [--json]
                   列出单官方 7-Zip 内核与 HelloZip.Codecs 插件的格式/编解码器能力。

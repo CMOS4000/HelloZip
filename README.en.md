@@ -82,7 +82,7 @@ hz a out.7z file.txt dir\ -m ZSTD -l 3  # Create (.tar.zst/.tar.gz wraps real TA
 hz a out.7z extra.txt --append          # Append
 hz d out.7z 3 5  |  hz rn out.7z 1 a.md # Delete / rename by index
 hz combine part.001 -o restored.bin     # Combine split volumes
-hz h file.bin --algo sha256             # Hash (CRC32/64, SHA-1/256, BLAKE3, xxHash64)
+hz h file.bin --algo sha256             # Hash (CRC32/64, MD5, SHA-1/256/512, BLAKE3, xxHash64)
 hz formats --json                       # Formats & dual-engine routing
 ```
 
@@ -92,10 +92,10 @@ Exit codes: `0` OK / `1` operation failure / `2` usage error / `3` wrong passwor
 
 | Area | Details |
 |---|---|
-| Dual engines | Official 7-Zip 26.06 exclusively owns LZX formats; ZS 26.05 adds modern codecs; SHA-256 pins verified for both DLLs and SFX stubs |
+| Single kernel + plugin | Official 7-Zip 26.06 is the only container kernel; self-built `HelloZip.Codecs.dll` adds Zstd/Brotli/LZ4/LZ5/Lizard; the loader pins the official kernel hash and verifies the plugin bridge |
 | Isolation | GUI and CLI talk to `HelloZip.Worker.exe` over named pipes with a Job Object memory limit; crashes recover cleanly |
 | I/O safety | Handle-relative native I/O, traversal/ADS/reserved/8.3-alias rejection, fail-closed reparse checks (incl. exclusion staging), atomic publishes, cross-process update lock |
-| Test gate | `tools\Verify-HelloZip.ps1 -Clean` passes with **0 warnings / 0 errors**, **424 passed / 0 failed** (Engine 176 / Core 69 / App 134 / CLI 36 / ShellExtension 9 + visible WPF self-test + 0 new `%TEMP%` entries) |
+| Test gate | `tools\Verify-HelloZip.ps1 -Clean -SkipWpfSmoke` (headless): **0 warnings / 0 errors**, **434 passed / 0 failed** (Engine 181 / Core 70 / App 136 / CLI 38 / ShellExtension 9), 0 new `%TEMP%` entries; visible WPF self-test needs a separate foreground run |
 
 More: [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md), [docs/PERFORMANCE.md](docs/PERFORMANCE.md), [docs/ROADMAP.md](docs/ROADMAP.md), [docs/RELEASE_RECORD_0.2.3.md](docs/RELEASE_RECORD_0.2.3.md).
 

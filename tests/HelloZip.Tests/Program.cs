@@ -124,6 +124,7 @@ internal static class Program
         Run("Dynamic font resources follow 6/10/13/32pt without losing accessible names (D2)", DynamicFontResourcesPreserveAccessibleNamesD2);
         Run("FitColumnsToViewport keeps column widths valid at 6/10/13/32pt and 760/1800 DIP (R8-D1)", FitColumnsToViewportKeepsColumnWidthsSafeAcrossFontSizesAndViewportsR8D1);
         Run("HashWindow and CreateArchiveWindow layouts stay unclipped and non-overlapping at 6/10/13/32pt (R8-D4)", DynamicFontLayoutHashAndCreateWindowsR8D4);
+        Run("HashWindow exposes MD5 and SHA-512 algorithm options", HashWindowAlgorithmOptionsContract);
         Run("Password book read-only banner deduplicates causes and keeps safety notices (D2)", PasswordBookReadOnlyBannerDeduplicatesCauseD2);
         Run("Progress window accessible name and restrained notifications (D2)", ProgressWindowAnnouncementsD2);
         Run("Localization keys used by code and XAML exist in both resw files", LocalizationKeysConsistent);
@@ -10264,6 +10265,27 @@ internal static class Program
         {
             FontHelper.ApplyToResources(resources, HelloZipDefaults.DefaultFontFamily, HelloZipDefaults.DefaultFontSizeTenths);
         }
+    }
+
+    private static void HashWindowAlgorithmOptionsContract()
+    {
+        EnsureWpfApplication();
+        var window = new HashWindow(null);
+        try
+        {
+            Check(window.Md5Check.Content?.ToString() == "MD5", "HashWindow exposes an MD5 checkbox");
+            Check(window.Sha512Check.Content?.ToString() == "SHA-512", "HashWindow exposes a SHA-512 checkbox");
+            Check(window.Md5Check.IsChecked == true && window.Sha512Check.IsChecked == true,
+                "MD5 and SHA-512 are selected by default like the existing algorithms");
+        }
+        finally
+        {
+            try { window.Close(); } catch { }
+        }
+        var code = Read("src", "HelloZip", "Windows", "HashWindow.xaml.cs");
+        Check(code.Contains("HashKind.Md5", StringComparison.Ordinal) &&
+              code.Contains("HashKind.Sha512", StringComparison.Ordinal),
+            "HashWindow ComputeAsync must collect the MD5 and SHA-512 selections");
     }
 
     private static void DynamicFontLayoutHashAndCreateWindowsR8D4()

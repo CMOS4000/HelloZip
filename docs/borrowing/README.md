@@ -27,7 +27,7 @@
 | A4 单官方 7-Zip 26.06 内核 + `HelloZip.Codecs.dll` | **Done** | 已移除旧 ZS `7z.dll`；65 格式 / 30 编解码器；`HZ_ABI_VERSION=3` |
 | A2 Handler 自动探测白名单与显式 opt-in | **Done** | 29 个安全归档/压缩流自动探测；36 个 opt-in；新增 `HZ_OpenArchiveWithFormat`、CLI `--format` 与 GUI 高级打开 |
 | P1-1 原生编译缓解、Worker 缓解、可选 ASan 脚本 | **Done（ASan 实跑受本机组件限制）** | Engine/ShellExtension 启用 CET/EHCONT/Qspectre；Worker 启用 StrictHandleCheck + ImageLoadPolicy；`tools/Invoke-ASanBuild.ps1` 已交付，本机缺 x64 ASan 组件未实跑 |
-| P1-2 文件哈希补齐（MD5 / SHA-512 / 可选 BLAKE2b、XXH3） | **未实施** | 需要先确定算法集合、GUI/CLI 兼容与测试矩阵 |
+| P1-2 文件哈希补齐（MD5 / SHA-512 / 可选 BLAKE2b、XXH3） | **Done（MD5 / SHA-512；BLAKE2b、XXH3 暂缓）** | 已接入 Core FileHasher、CLI `hz h` 与 HashWindow；BLAKE2b/XXH3 需自研实现，留待有明确需求时评估 |
 | P1-3 / C1 确定性 `ProductCode` / `ProviderKey` | **未实施，待决策** | 需确认“任何重建必须升版本”语义与同版本重建/变体切换矩阵 |
 | ROADMAP A3 解压压缩比/零字节洪水上限 | **Done** | 单文件 4 GiB、总量 10 GiB、100:1（≥64 MiB）、20,000 零字节/未知条目；`--allow-large` 与 GUI 二次确认 |
 
@@ -40,4 +40,4 @@
 
 ## 4. 后续计划
 
-`ROADMAP A3`（解压压缩比与零字节洪水上限、`--allow-large`、GUI 二次确认）已随本轮落地，详见 `docs/ROADMAP.md` 与 `CHANGELOG.md`。后续候选为 **P1-2 文件哈希补齐**（MD5 / SHA-512，可选 BLAKE2b、XXH3）与 **P1-3 / C1 确定性安装器身份**；两者均需单独确认范围与发布语义，不自动接续。
+`ROADMAP A3`（解压压缩比与零字节洪水上限、`--allow-large`、GUI 二次确认）与 **P1-2 文件哈希补齐**（MD5 / SHA-512）已随本轮落地，详见 `docs/ROADMAP.md` 与 `CHANGELOG.md`。BLAKE2b / XXH3 作为可选扩展暂缓（无内置实现，需评估自研算法维护成本）。后续候选为 **P1-3 / C1 确定性安装器身份**，需先确认“任何重建必须升版本”与安装器升级/变体语义，不自动接续。
