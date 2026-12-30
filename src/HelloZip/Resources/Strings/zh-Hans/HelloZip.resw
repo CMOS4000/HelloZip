@@ -534,8 +534,8 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Create.TarMethodLabel" xml:space="preserve"><value>打包方式：</value></data>
   <data name="Create.DictSize" xml:space="preserve"><value>字典大小：</value></data>
   <data name="Create.Solid" xml:space="preserve"><value>固实压缩：</value></data>
-  <data name="Create.SolidOn" xml:space="preserve"><value>固实（开启）</value></data>
-  <data name="Create.SolidOff" xml:space="preserve"><value>非固实（关闭）</value></data>
+  <data name="Create.SolidOn" xml:space="preserve"><value>固实</value></data>
+  <data name="Create.SolidOff" xml:space="preserve"><value>非固实</value></data>
   <data name="Create.Threads" xml:space="preserve"><value>CPU 线程数：</value></data>
   <data name="Create.MemCompress" xml:space="preserve"><value>压缩内存：</value></data>
   <data name="Create.MemDecompress" xml:space="preserve"><value>解压内存：</value></data>

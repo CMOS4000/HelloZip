@@ -70,8 +70,8 @@ public partial class CreateArchiveWindow : Window
         };
         SolidCombo.ItemsSource = new[]
         {
-            new Choice(LocalizationService.T("Create.SolidOn", "固实（开启）"), "1"),
-            new Choice(LocalizationService.T("Create.SolidOff", "非固实（关闭）"), "0"),
+            new Choice(LocalizationService.T("Create.SolidOn", "固实"), "1"),
+            new Choice(LocalizationService.T("Create.SolidOff", "非固实"), "0"),
         };
         var logicalThreads = Math.Max(1, Environment.ProcessorCount);
         var threadChoices = new List<Choice> { new(LocalizationService.F("Common.AutoThreads", "{0}（自动）", logicalThreads), "") };

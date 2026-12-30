@@ -534,8 +534,8 @@ This resets the language, appearance, font, menus, compression and extraction, w
   <data name="Create.TarMethodLabel" xml:space="preserve"><value>Mode:</value></data>
   <data name="Create.DictSize" xml:space="preserve"><value>Dictionary size:</value></data>
   <data name="Create.Solid" xml:space="preserve"><value>Solid mode:</value></data>
-  <data name="Create.SolidOn" xml:space="preserve"><value>Solid (On)</value></data>
-  <data name="Create.SolidOff" xml:space="preserve"><value>Non-solid (Off)</value></data>
+  <data name="Create.SolidOn" xml:space="preserve"><value>Solid</value></data>
+  <data name="Create.SolidOff" xml:space="preserve"><value>Non-solid</value></data>
   <data name="Create.Threads" xml:space="preserve"><value>CPU threads:</value></data>
   <data name="Create.MemCompress" xml:space="preserve"><value>Compression memory:</value></data>
   <data name="Create.MemDecompress" xml:space="preserve"><value>Extraction memory:</value></data>
