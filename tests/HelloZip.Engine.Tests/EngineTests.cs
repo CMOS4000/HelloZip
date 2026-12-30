@@ -8320,7 +8320,8 @@ internal static class EngineTests
         var streams = Read("src", "HelloZip.Engine", "src", "engine_streams.cpp");
         var internalHeader = Read("src", "HelloZip.Engine", "src", "internal.h");
         var open = Read("src", "HelloZip.Engine", "src", "engine_open.cpp");
-        var extract = Read("src", "HelloZip.Engine", "src", "engine_extract.cpp");
+        var extract = Read("src", "HelloZip.Engine", "src", "engine_extract.cpp") + "\n" +
+                      Read("src", "HelloZip.Engine", "src", "engine_extract_helpers.h");
 
         // ENG-03: functions that allocate inside their bodies must not be noexcept; a
         // bad_alloc must unwind to the HZ_COM_TRY / HZ_EXPORT_TRY boundary instead of

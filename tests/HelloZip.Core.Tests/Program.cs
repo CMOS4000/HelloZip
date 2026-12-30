@@ -97,6 +97,8 @@ internal static class Program
         Run(nameof(ErrorSemanticsAndRegistryResults), ErrorSemanticsAndRegistryResults);
         Run(nameof(DiagnosticsReportRedactsAndPins), DiagnosticsReportRedactsAndPins);
         Run(nameof(CoreTextLanguageSwitch), CoreTextLanguageSwitch);
+        Run(nameof(SettingsExchangeCoverageContract), SettingsExchangeCoverageContract);
+        Run(nameof(WorkerStderrBufferRollingTail), WorkerStderrBufferRollingTail);
         CompleteRun();
         Console.WriteLine($"Result: {_passed} passed, {Failures.Count} failed");
         if (Failures.Count == 0)
@@ -5190,5 +5192,57 @@ internal static class Program
             directory = directory.Parent;
         }
         return AppContext.BaseDirectory;
+    }
+
+    private static void SettingsExchangeCoverageContract()
+    {
+        // Every public writable property on HelloZipSettings must be explicitly classified as
+        // either exported in SettingsExchange JSON or intentionally excluded as local/sensitive.
+        var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            nameof(HelloZipSettings.SmartExtractLastFolder),
+            nameof(HelloZipSettings.RecentFiles),
+            nameof(HelloZipSettings.LastCompressFolder),
+            nameof(HelloZipSettings.ViewerPath),
+            nameof(HelloZipSettings.EditorPath),
+            nameof(HelloZipSettings.DiffPath),
+            nameof(HelloZipSettings.MainWindowLeft),
+            nameof(HelloZipSettings.MainWindowTop),
+            nameof(HelloZipSettings.MainWindowWidth),
+            nameof(HelloZipSettings.MainWindowHeight),
+            nameof(HelloZipSettings.MainWindowIsMaximized),
+        };
+
+        var json = SettingsExchange.ExportToJson(new HelloZipSettings());
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var exportedKeys = doc.RootElement.EnumerateObject()
+            .Select(p => p.Name)
+            .Where(n => !string.Equals(n, "schemaVersion", StringComparison.OrdinalIgnoreCase))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var allProps = typeof(HelloZipSettings).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+            .Where(p => p.CanRead && p.CanWrite)
+            .Select(p => p.Name)
+            .ToList();
+
+        var unclassified = allProps.Where(name => !exportedKeys.Contains(name) && !excluded.Contains(name)).ToList();
+        Check(unclassified.Count == 0,
+            $"Unclassified HelloZipSettings properties missing from SettingsExchange and excluded list: [{string.Join(", ", unclassified)}]");
+
+        var leakedExcluded = excluded.Where(name => exportedKeys.Contains(name)).ToList();
+        Check(leakedExcluded.Count == 0,
+            $"Excluded sensitive/local HelloZipSettings properties leaked into SettingsExchange export: [{string.Join(", ", leakedExcluded)}]");
+    }
+
+    private static void WorkerStderrBufferRollingTail()
+    {
+        var buffer = new HelloZip.Core.Worker.WorkerStderrBuffer(capacity: 64);
+        buffer.Append("0123456789ABCDEF".ToCharArray(), 0, 16);
+        Equal("0123456789ABCDEF", buffer.ToString(), "Buffer keeps content under capacity");
+        var big = new string('A', 100) + "TAIL1234";
+        buffer.Append(big.ToCharArray(), 0, big.Length);
+        var result = buffer.ToString();
+        Equal(64, result.Length, "Buffer stays capped at capacity");
+        Check(result.EndsWith("TAIL1234", StringComparison.Ordinal), "Buffer preserves latest tail characters");
     }
 }
