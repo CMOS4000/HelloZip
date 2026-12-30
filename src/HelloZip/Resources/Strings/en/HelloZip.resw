@@ -755,4 +755,27 @@ This session is read-only: changes will not be saved and the existing data will 
   <data name="Cmd.ExtractingOuterTar" xml:space="preserve"><value>Unpacking outer archive...</value></data>
   <data name="Cmd.ExtractingInnerTar" xml:space="preserve"><value>Extracting inner TAR...</value></data>
   <data name="Cmd.EachExcludedSkippedDeleteFmt" xml:space="preserve"><value>{0} ({1} file(s) excluded; source kept)</value></data>
+
+  <!-- Phase 1 Batch 3 -->
+  <data name="Settings.RememberRecentFiles" xml:space="preserve"><value>Remember recently opened archives</value></data>
+  <data name="Settings.ClearRecentFiles" xml:space="preserve"><value>Clear history</value></data>
+  <data name="Settings.RecentFilesCleared" xml:space="preserve"><value>Recent archive history has been cleared.</value></data>
+  <data name="Main.ClearHistory" xml:space="preserve"><value>Clear history</value></data>
+  <data name="Settings.ExchangeTitle" xml:space="preserve"><value>Export &amp; import settings</value></data>
+  <data name="Settings.ExchangeDesc" xml:space="preserve"><value>Export/import general preferences (JSON). Passwords, recent history, window placement, and external tool paths are excluded.</value></data>
+  <data name="Settings.ExportSettings" xml:space="preserve"><value>Export...</value></data>
+  <data name="Settings.ImportSettings" xml:space="preserve"><value>Import...</value></data>
+  <data name="Settings.ExportDone" xml:space="preserve"><value>Settings exported successfully.</value></data>
+  <data name="Settings.ExportFailedFmt" xml:space="preserve"><value>Failed to export settings: {0}</value></data>
+  <data name="Settings.ImportDone" xml:space="preserve"><value>Settings imported and applied successfully.</value></data>
+  <data name="Settings.ImportFailedFmt" xml:space="preserve"><value>Failed to import settings: {0}</value></data>
+  <data name="Settings.JsonFilter" xml:space="preserve"><value>JSON settings file (*.json)|*.json|All files (*.*)|*.*</value></data>
+  <data name="Settings.CompressDefaultsTitle" xml:space="preserve"><value>Default compression folder &amp; level</value></data>
+  <data name="Settings.CompressFolderModeLabel" xml:space="preserve"><value>Default save folder for new archives:</value></data>
+  <data name="Settings.CompressFolderSource" xml:space="preserve"><value>Source file folder</value></data>
+  <data name="Settings.CompressFolderLast" xml:space="preserve"><value>Last folder used for compression</value></data>
+  <data name="Settings.CompressFolderCustom" xml:space="preserve"><value>Specified default folder</value></data>
+  <data name="Settings.PickDefaultCompressFolder" xml:space="preserve"><value>Choose default compression folder</value></data>
+  <data name="Settings.DefaultCompressLevelLabel" xml:space="preserve"><value>Default compression level:</value></data>
+  <data name="Settings.LevelFormatDefault" xml:space="preserve"><value>Format default</value></data>
 </root>

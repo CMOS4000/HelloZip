@@ -107,6 +107,17 @@ internal sealed class NavigationService
             _history.RemoveRange(MaxRecentHistory, _history.Count - MaxRecentHistory);
     }
 
+    public void ClearHistory() => _history.Clear();
+
+    public void SeedHistory(IEnumerable<string> items)
+    {
+        foreach (var item in items.Reverse())
+        {
+            if (!string.IsNullOrWhiteSpace(item))
+                PushHistory(item);
+        }
+    }
+
     public static string ArchiveAddressForPrefix(string archivePath, string prefix)
         => archivePath + (prefix.Length > 0 ? " :: /" + prefix.TrimEnd('/') : " :: /");
 

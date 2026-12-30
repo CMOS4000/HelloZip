@@ -126,6 +126,7 @@ internal static class Program
         Run("Default file association catalog matches ArchiveTypes and Registry.wxi", FileAssociationCatalogAndRegistryContract);
         Run("Phase 1 Batch 1 settings, presets and helpers work without regressions", Phase1Batch1SettingsAndHelpersContract);
         Run("Phase 1 Batch 2 columns, exclusion rules and one-step TAR extract", Phase1Batch2ColumnsExclusionsAndOneStepTarContract);
+        Run("Phase 1 Batch 3 recent history, settings exchange and compress defaults", Phase1Batch3HistoryExchangeAndCompressDefaultsContract);
         Run("Settings removable-only option follows the work folder mode", SettingsWorkRemovableCheckFollowsWorkFolderMode);
         Run("zh-Hans UI terminology follows the unified glossary", TerminologyForbiddenWordsGuard);
         Run("Main window settings persistence failures are reported", MainWindowSettingsSaveFailuresAreReported);
@@ -11315,6 +11316,170 @@ internal static class Program
                 "checking OneStepExtractCheck enables limit box and persists immediately");
             sw.ExcludeThumbsDbCheck.IsChecked = true;
             Check(session.Settings.ExcludeThumbsDbOnCompress, "checking ExcludeThumbsDbCheck persists immediately");
+        }
+        finally
+        {
+            try { sw?.Close(); } catch { }
+            SynchronizationContext.SetSynchronizationContext(prevCtx);
+        }
+    }
+
+    private static void Phase1Batch3HistoryExchangeAndCompressDefaultsContract()
+    {
+        // 1. Recent-file parsing, deduplication, ordering and 20-entry cap.
+        var rec = string.Empty;
+        rec = SettingsStore.RecordRecentFile(rec, @"C:\A\one.zip");
+        rec = SettingsStore.RecordRecentFile(rec, @"C:\A\two.7z");
+        rec = SettingsStore.RecordRecentFile(rec, @"c:\a\ONE.ZIP");
+        rec = SettingsStore.RecordRecentFile(rec, "bad\npath.zip");
+        var parsed = SettingsStore.ParseRecentFiles(rec);
+        Equal(2, parsed.Count, "RecordRecentFile deduplicates case-insensitively and rejects control chars");
+        Equal(@"c:\a\ONE.ZIP", parsed[0], "Re-opened archive moves to front");
+        Equal(@"C:\A\two.7z", parsed[1], "Previous archive stays second");
+        for (var i = 0; i < 30; i++)
+            rec = SettingsStore.RecordRecentFile(rec, $@"C:\Bulk\item_{i}.zip");
+        Equal(20, SettingsStore.ParseRecentFiles(rec).Count, "Recent files list caps at 20 entries");
+
+        // 2. SettingsExchange export/import safety and fail-closed validation.
+        var baseline = new HelloZipSettings
+        {
+            Language = "en",
+            ExitOnEsc = true,
+            ShowFullPathInTitle = true,
+            AutoEnterSingleRootFolder = true,
+            OpenFolderAfterExtract = true,
+            TestArchiveAfterCompress = true,
+            ExcludeThumbsDbOnCompress = true,
+            CompressExcludePatterns = "*.bak; *.tmp;",
+            OneStepExtractCompoundTar = true,
+            OneStepExtractMaxSizeMb = 256,
+            RememberRecentFiles = true,
+            RecentFiles = @"C:\Secret\private.7z",
+            DefaultCompressFolderMode = 2,
+            DefaultCompressFolderPath = @"C:\Out",
+            DefaultCompressLevel = 5,
+            ViewerPath = @"C:\Tools\viewer.exe",
+            EditorPath = @"C:\Tools\editor.exe",
+            DiffPath = @"C:\Tools\diff.exe",
+            MainWindowLeft = 100,
+            MainWindowWidth = 900,
+            MainWindowHeight = 600,
+        };
+        var json = SettingsExchange.ExportToJson(baseline);
+        Check(!json.Contains("\"viewerPath\"", StringComparison.OrdinalIgnoreCase) &&
+              !json.Contains("\"editorPath\"", StringComparison.OrdinalIgnoreCase) &&
+              !json.Contains("\"diffPath\"", StringComparison.OrdinalIgnoreCase) &&
+              !json.Contains("\"recentFiles\"", StringComparison.OrdinalIgnoreCase) &&
+              !json.Contains("private.7z", StringComparison.OrdinalIgnoreCase) &&
+              !json.Contains("\"mainWindowLeft\"", StringComparison.OrdinalIgnoreCase) &&
+              !json.Contains("\"password", StringComparison.OrdinalIgnoreCase),
+            "Exported JSON must exclude external tools, recent history, window placement and passwords");
+
+        var target = new HelloZipSettings
+        {
+            ViewerPath = @"C:\Keep\v.exe",
+            EditorPath = @"C:\Keep\e.exe",
+            DiffPath = @"C:\Keep\d.exe",
+            RecentFiles = @"C:\Keep\r.zip",
+            MainWindowLeft = 42,
+            MainWindowWidth = 800,
+            MainWindowHeight = 600,
+        };
+        var okImport = SettingsExchange.ImportFromJson(json, target);
+        Check(okImport.Succeeded && okImport.Settings is not null, "Valid exported JSON imports cleanly");
+        var imp = okImport.Settings!;
+        Equal("en", imp.Language, "Language round-trips");
+        Check(imp.ExitOnEsc && imp.ShowFullPathInTitle && imp.AutoEnterSingleRootFolder &&
+              imp.OpenFolderAfterExtract && imp.TestArchiveAfterCompress &&
+              imp.ExcludeThumbsDbOnCompress && imp.OneStepExtractCompoundTar &&
+              imp.RememberRecentFiles && imp.DefaultCompressFolderMode == 2 &&
+              imp.DefaultCompressLevel == 5,
+            "All exported preferences round-trip cleanly");
+        Equal(@"C:\Keep\v.exe", imp.ViewerPath, "Import never overwrites ViewerPath");
+        Equal(@"C:\Keep\e.exe", imp.EditorPath, "Import never overwrites EditorPath");
+        Equal(@"C:\Keep\d.exe", imp.DiffPath, "Import never overwrites DiffPath");
+        Equal(@"C:\Keep\r.zip", imp.RecentFiles, "Import never overwrites RecentFiles");
+        Equal(42.0, imp.MainWindowLeft, "Import never overwrites MainWindowLeft");
+
+        Check(!SettingsExchange.ImportFromJson("", target).Succeeded, "Empty JSON rejected");
+        Check(!SettingsExchange.ImportFromJson("[]", target).Succeeded, "Non-object JSON rejected");
+        Check(!SettingsExchange.ImportFromJson("{\"schemaVersion\":99}", target).Succeeded, "Unknown schemaVersion rejected");
+        Check(!SettingsExchange.ImportFromJson("{broken", target).Succeeded, "Malformed JSON rejected");
+        Check(!SettingsExchange.ImportFromJson(new string('a', (int)SettingsExchange.MaxImportBytes + 1), target).Succeeded, "Oversized JSON rejected");
+
+        // 3. Default compress folder & level helpers.
+        var tempDir = Path.Combine(Path.GetTempPath(), "HelloZip.Tests.CmpDef." + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var srcDir = Path.Combine(tempDir, "src");
+            var lastDir = Path.Combine(tempDir, "last");
+            var customDir = Path.Combine(tempDir, "custom");
+            Directory.CreateDirectory(srcDir);
+            Directory.CreateDirectory(lastDir);
+            Directory.CreateDirectory(customDir);
+            var srcFile = Path.Combine(srcDir, "a.txt");
+            File.WriteAllText(srcFile, "hi");
+
+            Equal(srcDir, CreateArchiveWindow.ResolveInitialOutputFolder([srcFile], new HelloZipSettings { DefaultCompressFolderMode = 0 }),
+                "Mode 0 uses source file directory");
+            Equal(lastDir, CreateArchiveWindow.ResolveInitialOutputFolder([srcFile], new HelloZipSettings { DefaultCompressFolderMode = 1, LastCompressFolder = lastDir }),
+                "Mode 1 uses existing LastCompressFolder");
+            Equal(srcDir, CreateArchiveWindow.ResolveInitialOutputFolder([srcFile], new HelloZipSettings { DefaultCompressFolderMode = 1, LastCompressFolder = Path.Combine(tempDir, "missing") }),
+                "Mode 1 falls back to source folder when LastCompressFolder is missing");
+            Equal(customDir, CreateArchiveWindow.ResolveInitialOutputFolder([srcFile], new HelloZipSettings { DefaultCompressFolderMode = 2, DefaultCompressFolderPath = customDir }),
+                "Mode 2 uses existing DefaultCompressFolderPath");
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+
+        Equal("9", CreateArchiveWindow.ResolvePreferredLevel("7z", "LZMA2", 6), "7z Max maps to level 9");
+        Equal("0", CreateArchiveWindow.ResolvePreferredLevel("7z", "LZMA2", 1), "7z Store maps to level 0");
+        Equal("19", CreateArchiveWindow.ResolvePreferredLevel("zstd", "ZSTD", 6), "zstd Max maps to level 19");
+        Equal("3", CreateArchiveWindow.ResolvePreferredLevel("zstd", "ZSTD", 2), "zstd missing UltraFast falls back to format default 3");
+        Equal(ArchiveOptionBuilder.GetDefaultLevel("7z", "LZMA2"),
+            CreateArchiveWindow.ResolvePreferredLevel("7z", "LZMA2", 0),
+            "Tier 0 uses format default");
+
+        // 4. SettingsStore defaults & round-trip.
+        var backend = new InMemoryRegistryBackend();
+        var store = new SettingsStore(backend);
+        var s0 = store.Load();
+        Check(!s0.RememberRecentFiles && s0.RecentFiles.Length == 0 &&
+              s0.DefaultCompressFolderMode == 0 && s0.DefaultCompressLevel == 0,
+            "Batch 3 settings default conservatively");
+
+        var s1 = s0.Clone();
+        s1.RememberRecentFiles = true;
+        s1.RecentFiles = @"C:\Demo\a.zip";
+        s1.DefaultCompressFolderMode = 2;
+        s1.DefaultCompressFolderPath = @"C:\Out";
+        s1.LastCompressFolder = @"C:\Last";
+        s1.DefaultCompressLevel = 4;
+        Check(store.Save(s1), "SettingsStore saves Batch 3 settings");
+
+        var reloaded = new SettingsStore(backend).Load();
+        Check(reloaded.RememberRecentFiles && reloaded.RecentFiles == @"C:\Demo\a.zip" &&
+              reloaded.DefaultCompressFolderMode == 2 && reloaded.DefaultCompressFolderPath == @"C:\Out" &&
+              reloaded.LastCompressFolder == @"C:\Last" && reloaded.DefaultCompressLevel == 4,
+            "Batch 3 settings round-trip cleanly");
+
+        // 5. SettingsWindow control wiring.
+        EnsureWpfApplication();
+        var prevCtx = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        SettingsWindow? sw = null;
+        try
+        {
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            sw = new SettingsWindow(null, session);
+            Check(!sw.DefaultCompressFolderBox.IsEnabled, "DefaultCompressFolderBox disabled unless custom mode is selected");
+            sw.CompressFolderCustomRadio.IsChecked = true;
+            Check(sw.DefaultCompressFolderBox.IsEnabled && session.Settings.DefaultCompressFolderMode == 2,
+                "Selecting custom compress folder enables textbox and persists mode");
+            sw.RememberRecentFilesCheck.IsChecked = true;
+            Check(session.Settings.RememberRecentFiles, "Checking RememberRecentFilesCheck persists immediately");
         }
         finally
         {

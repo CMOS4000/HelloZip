@@ -85,6 +85,7 @@ public partial class SettingsWindow : Window
     private bool _updatingAssociations;
     private readonly MutableChoice[] _languageChoices;
     private readonly MutableChoice[] _zoneIdChoices;
+    private readonly MutableChoice[] _defaultCompressLevelChoices;
     private readonly CancellationTokenSource _diagnosticsCts = new();
     private bool _diagnosticsBusy;
     private bool _closed;
@@ -160,6 +161,18 @@ public partial class SettingsWindow : Window
             new(LocalizationService.T("Settings.ZoneOfficeExe", "仅办公与可执行文件"), "2"),
         ];
         ZoneIdCombo.ItemsSource = _zoneIdChoices;
+
+        _defaultCompressLevelChoices =
+        [
+            new(LocalizationService.T("Settings.LevelFormatDefault", "跟随格式默认"), "0"),
+            new(LocalizationService.T("Create.LevelStore", "打包文件"), "1"),
+            new(LocalizationService.T("Create.LevelUltraFast", "极速压缩"), "2"),
+            new(LocalizationService.T("Create.LevelFast", "快速压缩"), "3"),
+            new(LocalizationService.T("Create.LevelStandard", "标准压缩"), "4"),
+            new(LocalizationService.T("Create.LevelHigh", "较高压缩"), "5"),
+            new(LocalizationService.T("Create.LevelMax", "极限压缩"), "6"),
+        ];
+        DefaultCompressLevelCombo.ItemsSource = _defaultCompressLevelChoices;
 
         ApplyLocalizedDynamicText(_working.Language, _working.PropagateZoneId);
         LoadSettingsIntoUi(_working);
@@ -239,6 +252,14 @@ public partial class SettingsWindow : Window
             if (!ReferenceEquals(ZoneIdCombo.SelectedItem, targetZoneItem))
                 ZoneIdCombo.SelectedItem = targetZoneItem;
 
+            _defaultCompressLevelChoices[0].Label = LocalizationService.T("Settings.LevelFormatDefault", "跟随格式默认");
+            _defaultCompressLevelChoices[1].Label = LocalizationService.T("Create.LevelStore", "打包文件");
+            _defaultCompressLevelChoices[2].Label = LocalizationService.T("Create.LevelUltraFast", "极速压缩");
+            _defaultCompressLevelChoices[3].Label = LocalizationService.T("Create.LevelFast", "快速压缩");
+            _defaultCompressLevelChoices[4].Label = LocalizationService.T("Create.LevelStandard", "标准压缩");
+            _defaultCompressLevelChoices[5].Label = LocalizationService.T("Create.LevelHigh", "较高压缩");
+            _defaultCompressLevelChoices[6].Label = LocalizationService.T("Create.LevelMax", "极限压缩");
+
             var assemblyVersion = typeof(SettingsWindow).Assembly.GetName().Version;
             AboutVersionText.Text = LocalizationService.F(
                 "Settings.AboutVersionFmt",
@@ -291,6 +312,7 @@ public partial class SettingsWindow : Window
             ExitOnEscCheck.IsChecked = _working.ExitOnEsc;
             ShowFullPathInTitleCheck.IsChecked = _working.ShowFullPathInTitle;
             AutoEnterSingleRootCheck.IsChecked = _working.AutoEnterSingleRootFolder;
+            RememberRecentFilesCheck.IsChecked = _working.RememberRecentFiles;
 
             // 1: 外观
             SizeUnitCombo.SelectedItem = SizeUnitCombo.ItemsSource.Cast<Choice>().FirstOrDefault(c => c.Value == _working.FileSizeUnit.ToString())
@@ -316,6 +338,13 @@ public partial class SettingsWindow : Window
             OneStepMaxSizeBox.IsEnabled = _working.OneStepExtractCompoundTar;
             ExcludeThumbsDbCheck.IsChecked = _working.ExcludeThumbsDbOnCompress;
             ExcludePatternsBox.Text = _working.CompressExcludePatterns;
+            CompressFolderSourceRadio.IsChecked = _working.DefaultCompressFolderMode == 0;
+            CompressFolderLastRadio.IsChecked = _working.DefaultCompressFolderMode == 1;
+            CompressFolderCustomRadio.IsChecked = _working.DefaultCompressFolderMode == 2;
+            DefaultCompressFolderBox.Text = _working.DefaultCompressFolderPath;
+            UpdateCompressFolderUi();
+            DefaultCompressLevelCombo.SelectedItem = _defaultCompressLevelChoices.FirstOrDefault(c => c.Value == _working.DefaultCompressLevel.ToString())
+                                                     ?? _defaultCompressLevelChoices[0];
             DeleteSourceToRecycleBinCheck.IsChecked = _working.DeleteSourceToRecycleBin;
 
             // 5: 工具与高级
@@ -403,6 +432,120 @@ public partial class SettingsWindow : Window
             return true;
         _debouncedCommitTimer.Stop();
         return CommitSettings();
+    }
+
+    private void CompressFolderRadio_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing)
+            return;
+        UpdateCompressFolderUi();
+        CommitSettings();
+    }
+
+    private void UpdateCompressFolderUi()
+    {
+        var enabled = CompressFolderCustomRadio.IsChecked == true;
+        DefaultCompressFolderBox.IsEnabled = enabled;
+        DefaultCompressFolderBrowseButton.IsEnabled = enabled;
+    }
+
+    private void BrowseDefaultCompressFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new OpenFolderDialog
+        {
+            Title = LocalizationService.T("Settings.PickDefaultCompressFolder", "选择默认压缩保存文件夹"),
+            InitialDirectory = Directory.Exists(DefaultCompressFolderBox.Text) ? DefaultCompressFolderBox.Text : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+        };
+        if (picker.ShowDialog(this) == true)
+        {
+            DefaultCompressFolderBox.Text = picker.FolderName;
+            _debouncedCommitTimer.Stop();
+            CommitSettings();
+        }
+    }
+
+    private void ClearRecentFiles_Click(object sender, RoutedEventArgs e)
+    {
+        var updated = _session.Settings.Clone();
+        updated.RecentFiles = string.Empty;
+        if (!_session.PersistSettings(updated))
+        {
+            MessageDialog.Error(
+                this,
+                LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"),
+                LocalizationService.T("Settings.Title", "设置"));
+            return;
+        }
+        _working = _session.Settings.Clone();
+        MessageDialog.Info(
+            this,
+            LocalizationService.T("Settings.RecentFilesCleared", "已清除最近打开的压缩包历史。"),
+            LocalizationService.T("Settings.Title", "设置"));
+    }
+
+    private void ExportSettings_Click(object sender, RoutedEventArgs e)
+    {
+        FlushDebouncedCommit();
+        var picker = new SaveFileDialog
+        {
+            Title = LocalizationService.T("Settings.ExportSettings", "导出设置..."),
+            Filter = LocalizationService.T("Settings.JsonFilter", "JSON 配置文件 (*.json)|*.json|所有文件 (*.*)|*.*"),
+            FileName = "HelloZip-settings.json",
+            DefaultExt = ".json",
+        };
+        if (picker.ShowDialog(this) != true)
+            return;
+        try
+        {
+            var json = SettingsExchange.ExportToJson(_session.Settings);
+            File.WriteAllText(picker.FileName, json, System.Text.Encoding.UTF8);
+            MessageDialog.Info(
+                this,
+                LocalizationService.T("Settings.ExportDone", "设置已成功导出。"),
+                LocalizationService.T("Settings.ExchangeTitle", "导出与导入设置"));
+        }
+        catch (Exception ex)
+        {
+            MessageDialog.Error(
+                this,
+                LocalizationService.F("Settings.ExportFailedFmt", "导出设置失败：{0}", ex.Message),
+                LocalizationService.T("Settings.ExchangeTitle", "导出与导入设置"));
+        }
+    }
+
+    private void ImportSettings_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new OpenFileDialog
+        {
+            Title = LocalizationService.T("Settings.ImportSettings", "导入设置..."),
+            Filter = LocalizationService.T("Settings.JsonFilter", "JSON 配置文件 (*.json)|*.json|所有文件 (*.*)|*.*"),
+        };
+        if (picker.ShowDialog(this) != true)
+            return;
+        var result = SettingsExchange.ImportFromFile(picker.FileName, _session.Settings);
+        if (!result.Succeeded || result.Settings is null)
+        {
+            MessageDialog.Error(
+                this,
+                LocalizationService.F("Settings.ImportFailedFmt", "导入设置失败：{0}", result.ErrorMessage ?? string.Empty),
+                LocalizationService.T("Settings.ExchangeTitle", "导出与导入设置"));
+            return;
+        }
+        _debouncedCommitTimer.Stop();
+        if (!_session.PersistSettings(result.Settings))
+        {
+            MessageDialog.Error(
+                this,
+                LocalizationService.T("Settings.SaveFailed", "保存设置失败：配置存储不可写。"),
+                LocalizationService.T("Settings.ExchangeTitle", "导出与导入设置"));
+            return;
+        }
+        LoadSettingsIntoUi(_session.Settings);
+        ApplyLocalizedDynamicText(_session.Settings.Language, _session.Settings.PropagateZoneId);
+        MessageDialog.Info(
+            this,
+            LocalizationService.T("Settings.ImportDone", "设置已成功导入并应用。"),
+            LocalizationService.T("Settings.ExchangeTitle", "导出与导入设置"));
     }
 
     private void OneStepExtractCheck_Changed(object sender, RoutedEventArgs e)
@@ -984,9 +1127,13 @@ public partial class SettingsWindow : Window
             : _session.Settings.OneStepExtractMaxSizeMb;
         updated.ExcludeThumbsDbOnCompress = ExcludeThumbsDbCheck.IsChecked == true;
         updated.CompressExcludePatterns = ExcludePatternsBox.Text.Trim();
+        updated.DefaultCompressFolderMode = CompressFolderCustomRadio.IsChecked == true ? 2u : CompressFolderLastRadio.IsChecked == true ? 1u : 0u;
+        updated.DefaultCompressFolderPath = DefaultCompressFolderBox.Text.Trim();
+        updated.DefaultCompressLevel = uint.TryParse((DefaultCompressLevelCombo.SelectedItem as MutableChoice)?.Value, out var lvl) ? lvl : 0u;
         updated.AutoEnterSingleRootFolder = AutoEnterSingleRootCheck.IsChecked == true;
         updated.ExitOnEsc = ExitOnEscCheck.IsChecked == true;
         updated.ShowFullPathInTitle = ShowFullPathInTitleCheck.IsChecked == true;
+        updated.RememberRecentFiles = RememberRecentFilesCheck.IsChecked == true;
         updated.DeleteSourceToRecycleBin = DeleteSourceToRecycleBinCheck.IsChecked == true;
 
         updated.WorkFolderMode = WorkCustomRadio.IsChecked == true ? 2u : WorkCurrentRadio.IsChecked == true ? 1u : 0u;

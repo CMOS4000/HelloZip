@@ -211,6 +211,43 @@
                                               Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed">
                                         <TextBlock Text="{DynamicResource Loc.Settings.AutoEnterSingleRoot}" TextWrapping="Wrap" />
                                     </CheckBox>
+                                    <Grid Margin="0,4,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <CheckBox x:Name="RememberRecentFilesCheck"
+                                                  Grid.Column="0"
+                                                  Style="{StaticResource SettingsCheckBoxStyle}"
+                                                  AutomationProperties.Name="{DynamicResource Loc.Settings.RememberRecentFiles}"
+                                                  Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed">
+                                            <TextBlock Text="{DynamicResource Loc.Settings.RememberRecentFiles}" TextWrapping="Wrap" />
+                                        </CheckBox>
+                                        <Button x:Name="ClearRecentFilesButton"
+                                                Grid.Column="1"
+                                                Content="{DynamicResource Loc.Settings.ClearRecentFiles}"
+                                                Style="{StaticResource SettingsCompactButtonStyle}"
+                                                Click="ClearRecentFiles_Click" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <StackPanel>
+                                    <TextBlock Text="{DynamicResource Loc.Settings.ExchangeTitle}" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                    <TextBlock Text="{DynamicResource Loc.Settings.ExchangeDesc}" Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                                    <WrapPanel Margin="0,10,0,0">
+                                        <Button x:Name="ExportSettingsButton"
+                                                Content="{DynamicResource Loc.Settings.ExportSettings}"
+                                                Style="{StaticResource SettingsActionButtonStyle}"
+                                                Margin="0,2,8,2"
+                                                Click="ExportSettings_Click" />
+                                        <Button x:Name="ImportSettingsButton"
+                                                Content="{DynamicResource Loc.Settings.ImportSettings}"
+                                                Style="{StaticResource SettingsActionButtonStyle}"
+                                                Margin="0,2,0,2"
+                                                Click="ImportSettings_Click" />
+                                    </WrapPanel>
                                 </StackPanel>
                             </Border>
 
@@ -380,6 +417,72 @@
                                               Checked="ImmediateSetting_Changed" Unchecked="ImmediateSetting_Changed" />
                                     <TextBlock Text="{DynamicResource Loc.Settings.DeleteSourceToRecycleBinNote}"
                                                Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" Margin="26,0,0,4" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <StackPanel>
+                                    <TextBlock Text="{DynamicResource Loc.Settings.CompressDefaultsTitle}" Style="{StaticResource SettingsCardTitleStyle}" />
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="DefaultCompressLevelLabelText"
+                                                   Grid.Column="0"
+                                                   Text="{DynamicResource Loc.Settings.DefaultCompressLevelLabel}"
+                                                   Style="{StaticResource FieldLabelStyle}"
+                                                   Margin="0,0,16,0" />
+                                        <ComboBox x:Name="DefaultCompressLevelCombo"
+                                                  Grid.Column="1"
+                                                  DisplayMemberPath="Label"
+                                                  Style="{StaticResource SettingsDropdownStyle}"
+                                                  AutomationProperties.LabeledBy="{Binding ElementName=DefaultCompressLevelLabelText}"
+                                                  SelectionChanged="ImmediateSetting_Changed" />
+                                    </Grid>
+                                    <TextBlock x:Name="CompressFolderModeLabelText"
+                                               Text="{DynamicResource Loc.Settings.CompressFolderModeLabel}"
+                                               Style="{StaticResource FieldLabelStyle}"
+                                               Margin="0,4,0,6" />
+                                    <WrapPanel Margin="0,0,0,8">
+                                        <RadioButton x:Name="CompressFolderSourceRadio"
+                                                     Content="{DynamicResource Loc.Settings.CompressFolderSource}"
+                                                     GroupName="DefaultCompressFolder"
+                                                     Style="{StaticResource SettingsRadioButtonStyle}"
+                                                     Checked="CompressFolderRadio_Changed" />
+                                        <RadioButton x:Name="CompressFolderLastRadio"
+                                                     Content="{DynamicResource Loc.Settings.CompressFolderLast}"
+                                                     GroupName="DefaultCompressFolder"
+                                                     Style="{StaticResource SettingsRadioButtonStyle}"
+                                                     Checked="CompressFolderRadio_Changed" />
+                                        <RadioButton x:Name="CompressFolderCustomRadio"
+                                                     Content="{DynamicResource Loc.Settings.CompressFolderCustom}"
+                                                     GroupName="DefaultCompressFolder"
+                                                     Style="{StaticResource SettingsRadioButtonStyle}"
+                                                     Margin="0,2"
+                                                     Checked="CompressFolderRadio_Changed" />
+                                    </WrapPanel>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="DefaultCompressFolderBox"
+                                                 Grid.Column="0"
+                                                 Style="{StaticResource FlatTextBoxStyle}"
+                                                 AutomationProperties.LabeledBy="{Binding ElementName=CompressFolderModeLabelText}"
+                                                 svc:InputAssist.ShowClearButton="True"
+                                                 TextChanged="PathBox_TextChanged"
+                                                 LostFocus="PathBox_LostFocus" />
+                                        <Button x:Name="DefaultCompressFolderBrowseButton"
+                                                Grid.Column="2"
+                                                Content="..."
+                                                ToolTip="{DynamicResource Loc.Settings.PickDefaultCompressFolder}"
+                                                AutomationProperties.Name="{DynamicResource Loc.Settings.PickDefaultCompressFolder}"
+                                                Style="{StaticResource SettingsBrowseButtonStyle}"
+                                                Click="BrowseDefaultCompressFolder_Click" />
+                                    </Grid>
                                 </StackPanel>
                             </Border>
 

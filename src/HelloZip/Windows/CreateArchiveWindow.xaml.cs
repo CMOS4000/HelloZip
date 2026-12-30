@@ -93,7 +93,7 @@ public partial class CreateArchiveWindow : Window
         };
 
         PopulatePreview(inputPaths);
-        TargetFolderBox.Text = Path.GetDirectoryName(inputPaths[0].TrimEnd('\\', '/')) ?? Environment.CurrentDirectory;
+        TargetFolderBox.Text = ResolveInitialOutputFolder(inputPaths, _session.Settings);
         NameBox.Text = DefaultStem(inputPaths);
         LoadPasswordBook();
         ApplyDeleteAfterModeText();
@@ -386,8 +386,48 @@ public partial class CreateArchiveWindow : Window
         ShowPasswordCheck.IsChecked = false;
         EncryptHeadersCheck.IsChecked = false;
         UpdateMethodChoices();
-        UpdateLevelChoices(ArchiveOptionBuilder.GetDefaultLevel(_format, CurrentMethod));
+        UpdateLevelChoices(ResolvePreferredLevel(_format, CurrentMethod, _session.Settings.DefaultCompressLevel));
         UpdateOptionsUi();
+    }
+
+    internal static string ResolveInitialOutputFolder(
+        IReadOnlyList<string> inputPaths,
+        HelloZip.Core.Settings.HelloZipSettings settings)
+    {
+        var fallback = inputPaths.Count > 0
+            ? Path.GetDirectoryName(inputPaths[0].TrimEnd('\\', '/')) ?? Environment.CurrentDirectory
+            : Environment.CurrentDirectory;
+        var candidate = settings.DefaultCompressFolderMode switch
+        {
+            1 => settings.LastCompressFolder,
+            2 => settings.DefaultCompressFolderPath,
+            _ => string.Empty,
+        };
+        return !string.IsNullOrWhiteSpace(candidate) && Directory.Exists(candidate)
+            ? candidate
+            : fallback;
+    }
+
+    internal static string ResolvePreferredLevel(string? format, string? method, uint defaultTier)
+    {
+        var targetKind = defaultTier switch
+        {
+            1 => ArchiveOptionBuilder.LevelTierKind.Store,
+            2 => ArchiveOptionBuilder.LevelTierKind.UltraFast,
+            3 => ArchiveOptionBuilder.LevelTierKind.Fast,
+            4 => ArchiveOptionBuilder.LevelTierKind.Standard,
+            5 => ArchiveOptionBuilder.LevelTierKind.High,
+            6 => ArchiveOptionBuilder.LevelTierKind.Maximum,
+            _ => (ArchiveOptionBuilder.LevelTierKind?)null,
+        };
+        if (targetKind is { } kind)
+        {
+            var match = ArchiveOptionBuilder.GetLevelTiers(format, method)
+                .FirstOrDefault(t => t.Kind == kind);
+            if (match is not null)
+                return match.Level.ToString();
+        }
+        return ArchiveOptionBuilder.GetDefaultLevel(format, method);
     }
 
     private string CurrentMethod => (MethodCombo?.SelectedItem as Choice)?.Value ?? ArchiveOptionBuilder.GetDefaultMethod(_format);
@@ -1087,6 +1127,11 @@ public partial class CreateArchiveWindow : Window
             createSfx, createSfx ? sfxModule : null,
             each, folder,
             RequiresTarWrap);
+        if (_session.Settings.DefaultCompressFolderMode == 1 && Directory.Exists(folder))
+        {
+            if (HelloZip.Core.Settings.SettingsStore.SaveLastCompressFolder(_session.Backend, folder))
+                _session.Settings.LastCompressFolder = folder;
+        }
         DialogResult = true;
     }
 }

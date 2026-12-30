@@ -755,4 +755,27 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Cmd.ExtractingOuterTar" xml:space="preserve"><value>正在展开外层压缩包…</value></data>
   <data name="Cmd.ExtractingInnerTar" xml:space="preserve"><value>正在解压内层 TAR…</value></data>
   <data name="Cmd.EachExcludedSkippedDeleteFmt" xml:space="preserve"><value>{0}（按排除规则跳过 {1} 个文件，已保留源）</value></data>
+
+  <!-- Phase 1 Batch 3 -->
+  <data name="Settings.RememberRecentFiles" xml:space="preserve"><value>记住最近打开的压缩包历史</value></data>
+  <data name="Settings.ClearRecentFiles" xml:space="preserve"><value>清除历史</value></data>
+  <data name="Settings.RecentFilesCleared" xml:space="preserve"><value>已清除最近打开的压缩包历史。</value></data>
+  <data name="Main.ClearHistory" xml:space="preserve"><value>清除历史记录</value></data>
+  <data name="Settings.ExchangeTitle" xml:space="preserve"><value>导出与导入设置</value></data>
+  <data name="Settings.ExchangeDesc" xml:space="preserve"><value>导出/导入常规偏好（JSON）；不包含密码本、最近历史、窗口位置与外部程序路径。</value></data>
+  <data name="Settings.ExportSettings" xml:space="preserve"><value>导出设置...</value></data>
+  <data name="Settings.ImportSettings" xml:space="preserve"><value>导入设置...</value></data>
+  <data name="Settings.ExportDone" xml:space="preserve"><value>设置已成功导出。</value></data>
+  <data name="Settings.ExportFailedFmt" xml:space="preserve"><value>导出设置失败：{0}</value></data>
+  <data name="Settings.ImportDone" xml:space="preserve"><value>设置已成功导入并应用。</value></data>
+  <data name="Settings.ImportFailedFmt" xml:space="preserve"><value>导入设置失败：{0}</value></data>
+  <data name="Settings.JsonFilter" xml:space="preserve"><value>JSON 配置文件 (*.json)|*.json|所有文件 (*.*)|*.*</value></data>
+  <data name="Settings.CompressDefaultsTitle" xml:space="preserve"><value>压缩默认位置与等级</value></data>
+  <data name="Settings.CompressFolderModeLabel" xml:space="preserve"><value>新建压缩包默认保存位置：</value></data>
+  <data name="Settings.CompressFolderSource" xml:space="preserve"><value>源文件所在文件夹</value></data>
+  <data name="Settings.CompressFolderLast" xml:space="preserve"><value>上次新建压缩包的文件夹</value></data>
+  <data name="Settings.CompressFolderCustom" xml:space="preserve"><value>指定默认文件夹</value></data>
+  <data name="Settings.PickDefaultCompressFolder" xml:space="preserve"><value>选择默认压缩保存文件夹</value></data>
+  <data name="Settings.DefaultCompressLevelLabel" xml:space="preserve"><value>默认压缩等级：</value></data>
+  <data name="Settings.LevelFormatDefault" xml:space="preserve"><value>跟随格式默认</value></data>
 </root>

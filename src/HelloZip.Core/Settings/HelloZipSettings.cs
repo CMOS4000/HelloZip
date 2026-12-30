@@ -119,6 +119,12 @@ public sealed class HelloZipSettings
     public bool AutoEnterSingleRootFolder { get; set; }
     public bool ExitOnEsc { get; set; }
     public bool ShowFullPathInTitle { get; set; }
+    public bool RememberRecentFiles { get; set; }
+    public string RecentFiles { get; set; } = string.Empty; // newline-delimited absolute archive paths (max 20)
+    public uint DefaultCompressFolderMode { get; set; }     // 0=SourceFolder, 1=LastFolder, 2=SpecifiedFolder
+    public string DefaultCompressFolderPath { get; set; } = string.Empty;
+    public string LastCompressFolder { get; set; } = string.Empty;
+    public uint DefaultCompressLevel { get; set; }          // 0=FormatDefault, 1..6=Store..Max
     public bool ExtractOnOpen { get; set; }
     public uint PropagateZoneId { get; set; } = 1; // 0=No, 1=Yes, 2=OnlyOffice
     public uint WorkFolderMode { get; set; }       // 0=SystemTemp, 1=Current, 2=Specified

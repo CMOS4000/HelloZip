@@ -1303,6 +1303,16 @@ public partial class MainWindow : Window, IDisposable
             if (singleRootPrefix.Length > 0)
                 _sessionController.ArchivePrefix = singleRootPrefix;
         }
+        if (allowAutoEnterSingleRoot && _session.Settings.RememberRecentFiles)
+        {
+            var updatedRecent = SettingsStore.RecordRecentFile(_session.Settings.RecentFiles, _sessionController.ArchivePath);
+            if (!string.Equals(updatedRecent, _session.Settings.RecentFiles, StringComparison.Ordinal))
+            {
+                var updated = _session.Settings.Clone();
+                updated.RecentFiles = updatedRecent;
+                _session.PersistSettings(updated);
+            }
+        }
         ModeBadgeText.Text = LocalizationService.F("Main.ModeArchiveFmt", "压缩包 · {0}", _sessionController.Archive!.FormatName);
         ArchiveModeBadge.Visibility = Visibility.Visible;
         // If a newer view/navigation request superseded this one while the entry list was being
@@ -2006,7 +2016,15 @@ public partial class MainWindow : Window, IDisposable
     private void HistoryButton_Click(object sender, RoutedEventArgs e)
     {
         var menu = new ContextMenu();
-        var history = _navigation.History;
+        var history = _navigation.History.ToList();
+        if (_session.Settings.RememberRecentFiles)
+        {
+            foreach (var recent in SettingsStore.ParseRecentFiles(_session.Settings.RecentFiles))
+            {
+                if (!history.Any(h => string.Equals(h, recent, StringComparison.OrdinalIgnoreCase)))
+                    history.Add(recent);
+            }
+        }
         if (history.Count == 0)
         {
             menu.Items.Add(new MenuItem { Header = LocalizationService.T("Main.NoHistory", "暂无历史记录"), IsEnabled = false });
@@ -2019,6 +2037,19 @@ public partial class MainWindow : Window, IDisposable
                 menuItem.Click += (_, _) => NavigateToAddress(item);
                 menu.Items.Add(menuItem);
             }
+            menu.Items.Add(new Separator());
+            var clearItem = new MenuItem { Header = LocalizationService.T("Main.ClearHistory", "清除历史记录") };
+            clearItem.Click += (_, _) =>
+            {
+                _navigation.ClearHistory();
+                if (!string.IsNullOrEmpty(_session.Settings.RecentFiles))
+                {
+                    var updated = _session.Settings.Clone();
+                    updated.RecentFiles = string.Empty;
+                    _session.PersistSettings(updated);
+                }
+            };
+            menu.Items.Add(clearItem);
         }
         menu.PlacementTarget = HistoryButton;
         menu.Placement = PlacementMode.Bottom;

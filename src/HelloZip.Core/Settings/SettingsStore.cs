@@ -78,6 +78,12 @@ public sealed class SettingsStore
             AutoEnterSingleRootFolder = (_backend.GetDWord(opt, "AutoEnterSingleRootFolder") ?? 0) != 0,
             ExitOnEsc = (_backend.GetDWord(opt, "ExitOnEsc") ?? 0) != 0,
             ShowFullPathInTitle = (_backend.GetDWord(opt, "ShowFullPathInTitle") ?? 0) != 0,
+            RememberRecentFiles = (_backend.GetDWord(opt, "RememberRecentFiles") ?? 0) != 0,
+            RecentFiles = NormalizeRecentFiles(_backend.GetString(opt, "RecentFiles")),
+            DefaultCompressFolderMode = NormalizeCompressFolderMode(_backend.GetDWord(opt, "DefaultCompressFolderMode")),
+            DefaultCompressFolderPath = _backend.GetString(opt, "DefaultCompressFolderPath") ?? string.Empty,
+            LastCompressFolder = _backend.GetString(opt, "LastCompressFolder") ?? string.Empty,
+            DefaultCompressLevel = NormalizeDefaultCompressLevel(_backend.GetDWord(opt, "DefaultCompressLevel")),
             ExtractOnOpen = (_backend.GetDWord(opt, "ExtractOnOpen") ?? 0) != 0,
             PropagateZoneId = NormalizeZoneId(
                 ReadDWordWithFallback(opt, "PropagateZoneId", opt, "WriteZoneIdExtract")),
@@ -205,6 +211,12 @@ public sealed class SettingsStore
             ApplyDWord(s.AutoEnterSingleRootFolder != baseline.AutoEnterSingleRootFolder, opt, "AutoEnterSingleRootFolder", s.AutoEnterSingleRootFolder ? 1u : 0u, v => next.AutoEnterSingleRootFolder = v != 0);
             ApplyDWord(s.ExitOnEsc != baseline.ExitOnEsc, opt, "ExitOnEsc", s.ExitOnEsc ? 1u : 0u, v => next.ExitOnEsc = v != 0);
             ApplyDWord(s.ShowFullPathInTitle != baseline.ShowFullPathInTitle, opt, "ShowFullPathInTitle", s.ShowFullPathInTitle ? 1u : 0u, v => next.ShowFullPathInTitle = v != 0);
+            ApplyDWord(s.RememberRecentFiles != baseline.RememberRecentFiles, opt, "RememberRecentFiles", s.RememberRecentFiles ? 1u : 0u, v => next.RememberRecentFiles = v != 0);
+            ApplyString(!string.Equals(s.RecentFiles, baseline.RecentFiles, StringComparison.Ordinal), opt, "RecentFiles", s.RecentFiles, v => next.RecentFiles = v);
+            ApplyDWord(s.DefaultCompressFolderMode != baseline.DefaultCompressFolderMode, opt, "DefaultCompressFolderMode", s.DefaultCompressFolderMode, v => next.DefaultCompressFolderMode = v);
+            ApplyString(!string.Equals(s.DefaultCompressFolderPath, baseline.DefaultCompressFolderPath, StringComparison.Ordinal), opt, "DefaultCompressFolderPath", s.DefaultCompressFolderPath, v => next.DefaultCompressFolderPath = v);
+            ApplyString(!string.Equals(s.LastCompressFolder, baseline.LastCompressFolder, StringComparison.Ordinal), opt, "LastCompressFolder", s.LastCompressFolder, v => next.LastCompressFolder = v);
+            ApplyDWord(s.DefaultCompressLevel != baseline.DefaultCompressLevel, opt, "DefaultCompressLevel", s.DefaultCompressLevel, v => next.DefaultCompressLevel = v);
             ApplyDWord(s.ExtractOnOpen != baseline.ExtractOnOpen, opt, "ExtractOnOpen", s.ExtractOnOpen ? 1u : 0u, v => next.ExtractOnOpen = v != 0);
             ApplyDWord(s.PropagateZoneId != baseline.PropagateZoneId, opt, "PropagateZoneId", s.PropagateZoneId, v => next.PropagateZoneId = v);
             ApplyDWord(s.WorkFolderMode != baseline.WorkFolderMode, opt, "WorkFolderMode", s.WorkFolderMode, v => next.WorkFolderMode = v);
@@ -277,6 +289,11 @@ public sealed class SettingsStore
         r.ExplorerMenuMask &= (uint)ExplorerMenuCommands.All;
         r.CompressExcludePatterns = (r.CompressExcludePatterns ?? string.Empty).Trim();
         r.OneStepExtractMaxSizeMb = NormalizeOneStepMaxSizeMb(r.OneStepExtractMaxSizeMb);
+        r.RecentFiles = NormalizeRecentFiles(r.RecentFiles);
+        r.DefaultCompressFolderMode = NormalizeCompressFolderMode(r.DefaultCompressFolderMode);
+        r.DefaultCompressFolderPath = (r.DefaultCompressFolderPath ?? string.Empty).Trim();
+        r.LastCompressFolder = (r.LastCompressFolder ?? string.Empty).Trim();
+        r.DefaultCompressLevel = NormalizeDefaultCompressLevel(r.DefaultCompressLevel);
         r.PropagateZoneId = NormalizeZoneId(r.PropagateZoneId);
         r.WorkFolderMode = NormalizeWorkFolderMode(r.WorkFolderMode);
         r.WorkFolderPath ??= string.Empty;
@@ -316,6 +333,47 @@ public sealed class SettingsStore
 
     public static bool SaveSmartExtractLastFolder(IRegistryBackend backend, string folder, string root = HelloZipDefaults.RegistryRoot)
         => backend.SetString(root.TrimEnd('\\') + "\\Options", "SmartExtractLastFolder", folder ?? string.Empty).Succeeded;
+
+    public static bool SaveLastCompressFolder(IRegistryBackend backend, string folder, string root = HelloZipDefaults.RegistryRoot)
+        => backend.SetString(root.TrimEnd('\\') + "\\Options", "LastCompressFolder", (folder ?? string.Empty).Trim()).Succeeded;
+
+    public static IReadOnlyList<string> ParseRecentFiles(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return [];
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var list = new List<string>(20);
+        foreach (var line in raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (line.Length == 0 || line.Any(char.IsControl))
+                continue;
+            if (seen.Add(line))
+            {
+                list.Add(line);
+                if (list.Count >= 20)
+                    break;
+            }
+        }
+        return list;
+    }
+
+    public static string RecordRecentFile(string? raw, string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.Any(char.IsControl))
+            return NormalizeRecentFiles(raw);
+        var existing = ParseRecentFiles(raw).ToList();
+        existing.RemoveAll(item => string.Equals(item, path, StringComparison.OrdinalIgnoreCase));
+        existing.Insert(0, path);
+        if (existing.Count > 20)
+            existing.RemoveRange(20, existing.Count - 20);
+        return string.Join("\n", existing);
+    }
+
+    private static string NormalizeRecentFiles(string? raw)
+        => string.Join("\n", ParseRecentFiles(raw));
+
+    private static uint NormalizeCompressFolderMode(uint? mode) => mode is <= 2 ? mode.Value : 0;
+    private static uint NormalizeDefaultCompressLevel(uint? level) => level is <= 6 ? level.Value : 0;
 
     private static string NormalizeFamily(string? family)
     {
