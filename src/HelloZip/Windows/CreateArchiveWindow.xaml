@@ -455,27 +455,28 @@
                         </StackPanel>
                     </Grid>
 
-                    <!-- WrapPanel keeps all four checkboxes fully readable in English, including
-                         the longer permanent-deletion label and larger UI font sizes. -->
+                    <!-- WrapPanel keeps all four checkboxes on a single row at the default 980px width
+                         in both zh-Hans and English (with concise wording), while still wrapping cleanly
+                         for the longer permanent-deletion warning label and larger UI font sizes. -->
                     <WrapPanel Margin="0,14,0,0" HorizontalAlignment="Center">
                         <CheckBox x:Name="CompressEachCheck"
-                                  Margin="10,2,10,2"
+                                  Margin="7,2,7,2"
                                   VerticalAlignment="Center"
                                   Content="{DynamicResource Loc.Create.CompressEach}"
                                   ToolTip="{DynamicResource Loc.Create.CompressEachTooltip}"
                                   Checked="CompressEachCheck_Changed" Unchecked="CompressEachCheck_Changed" />
                         <CheckBox x:Name="DeleteAfterCheck"
-                                  Margin="10,2,10,2"
+                                  Margin="7,2,7,2"
                                   VerticalAlignment="Center"
                                   Content="{DynamicResource Loc.Create.DeleteAfter}"
                                   Checked="DeleteAfterCheck_Changed" Unchecked="DeleteAfterCheck_Changed" />
                         <CheckBox x:Name="ShowPasswordCheck"
-                                  Margin="10,2,10,2"
+                                  Margin="7,2,7,2"
                                   VerticalAlignment="Center"
                                   Content="{DynamicResource Loc.Common.ShowPassword}"
                                   Checked="ShowPassword_Changed" Unchecked="ShowPassword_Changed" />
                         <CheckBox x:Name="EncryptHeadersCheck"
-                                  Margin="10,2,10,2"
+                                  Margin="7,2,7,2"
                                   VerticalAlignment="Center"
                                   Content="{DynamicResource Loc.Create.EncryptHeaders}" />
                     </WrapPanel>

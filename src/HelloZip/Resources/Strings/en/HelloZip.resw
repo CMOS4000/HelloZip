@@ -521,7 +521,7 @@ This resets the language, appearance, font, menus, compression and extraction, w
 <data name="Create.DeleteAfterPermanent" xml:space="preserve"><value>Delete sources permanently</value></data>
 <data name="Create.DeleteAfterTooltipRecycle" xml:space="preserve"><value>After compressing, source files are moved to the Recycle Bin and can be restored from there.</value></data>
 <data name="Create.DeleteAfterTooltipPermanent" xml:space="preserve"><value>After compressing, source files are permanently deleted: they do not go to the Recycle Bin and cannot be restored.</value></data>
-  <data name="Create.CompressEach" xml:space="preserve"><value>Compress each separately</value></data>
+  <data name="Create.CompressEach" xml:space="preserve"><value>Compress separately</value></data>
   <data name="Create.CompressEachTooltip" xml:space="preserve"><value>Creates a separate archive for each file or folder in the list</value></data>
   <data name="Create.FormatSettingsFmt" xml:space="preserve"><value>{0} settings</value></data>
   <data name="Create.TarSettings" xml:space="preserve"><value>TAR settings</value></data>
