@@ -188,6 +188,43 @@ public partial class MainWindow
     private void HashSelected()
         => ExecuteExclusive(HashSelectedCore, LocalizationService.T("Toolbar.Hash", "哈希校验"));
 
+    private void OpenAsArchive_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = SelectedItems();
+        if (_sessionController.Mode != ViewMode.FileSystem || selected.Count != 1 || selected[0].IsDirectory)
+        {
+            MessageDialog.Info(
+                DialogOwner,
+                LocalizationService.T("OpenAs.SelectFile", "请先在文件列表中选择一个文件。"),
+                LocalizationService.T("OpenAs.Title", "以压缩包格式打开"));
+            return;
+        }
+        if (_engine is null)
+        {
+            MessageDialog.Error(
+                DialogOwner,
+                LocalizationService.T("Common.EngineNotReady", "7z.dll 引擎尚未就绪。"),
+                LocalizationService.T("OpenAs.Title", "以压缩包格式打开"));
+            return;
+        }
+        var formats = _engine.GetFormats();
+        if (formats.Count == 0)
+        {
+            MessageDialog.Error(
+                DialogOwner,
+                LocalizationService.T("OpenAs.NoFormats", "没有可用的压缩包格式。"),
+                LocalizationService.T("OpenAs.Title", "以压缩包格式打开"));
+            return;
+        }
+        var formatName = OpenAsArchiveWindow.Prompt(DialogOwner, formats);
+        if (formatName is null)
+            return;
+        _ = OpenArchiveWithPromptAsync(
+            selected[0].FullPath,
+            formatName: formatName,
+            allowAutoEnterSingleRoot: true);
+    }
+
     private void HashSelectedCore()
     {
         var mode = _sessionController.Mode;

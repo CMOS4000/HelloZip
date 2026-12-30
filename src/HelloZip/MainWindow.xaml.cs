@@ -930,6 +930,7 @@ public partial class MainWindow : Window, IDisposable
         menu.Items.Add(new Separator());
         AddAction("hash", "Main.MoreHash", "哈希校验...", ContextMenuItem_Click);
         AddAction("properties", "Main.MoreProperties", "属性", ContextMenuItem_Click);
+        AddAction("openas", "Main.MoreOpenAs", "以压缩包格式打开...", OpenAsArchive_Click);
         _moreEncodingMenuItem = new MenuItem
         {
             Header = LocalizationService.T("Main.MoreEncoding", "使用指定编码重新打开"),
@@ -1384,7 +1385,8 @@ public partial class MainWindow : Window, IDisposable
         bool preservePrefix = false,
         bool suppressHistoryRecord = false,
         uint codePage = 0,
-        bool allowAutoEnterSingleRoot = false)
+        bool allowAutoEnterSingleRoot = false,
+        string? formatName = null)
     {
         CancelInlineRename();
         var (version, token) = BeginViewRequest();
@@ -1412,7 +1414,8 @@ public partial class MainWindow : Window, IDisposable
                 callbacks,
                 token,
                 () => IsCurrentViewRequest(version) && !token.IsCancellationRequested && !_windowClosed,
-                codePage)
+                codePage,
+                formatName)
                 .ConfigureAwait(true);
         }
         catch (OperationCanceledException)
@@ -1982,6 +1985,7 @@ public partial class MainWindow : Window, IDisposable
             "addtoarchive" => fs && hasSelection,
             "extract" or "extracthere" or "testarchive" => FileSelectionRules.CanExtractOrTest(mode, infos),
             "hash" => FileSelectionRules.CanHash(mode, infos),
+            "openas" => fs && selected.Count == 1 && !infos[0].IsDirectory,
             "properties" => hasSelection || mode == ViewMode.Archive,
             "encoding" => mode == ViewMode.Archive && _sessionController.Archive is not null &&
                 string.Equals(_sessionController.Archive.FormatName, "zip", StringComparison.OrdinalIgnoreCase),

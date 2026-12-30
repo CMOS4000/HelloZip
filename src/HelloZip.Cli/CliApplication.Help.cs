@@ -11,11 +11,11 @@ internal static partial class CliApplication
                 HelloZip standalone command-line tool hz
 
                 Usage:
-                  hz l <archive> [-p <pwd>] [--encoding <cp|name>] [--json]
+                  hz l <archive> [-p <pwd>] [--encoding <cp|name>] [-f <fmt>] [--json]
                       List archive entries; --json prints machine-readable JSON.
-                  hz t <archive> [-p <pwd>] [--encoding <cp|name>] [--quiet|--progress]
+                  hz t <archive> [-p <pwd>] [--encoding <cp|name>] [-f <fmt>] [--quiet|--progress]
                       Test archive integrity.
-                  hz x <archive> [-o <dir>] [-p <pwd>] [--encoding <cp|name>] [--strip]
+                  hz x <archive> [-o <dir>] [-p <pwd>] [--encoding <cp|name>] [-f <fmt>] [--strip]
                        [--overwrite|--skip|--rename] [--quiet|--progress]
                       Extract (default output: current directory). If targets exist, choose one of --overwrite, --skip, or --rename.
                   hz a <output> <inputs...> [-f <fmt>] [-m <method>] [-l <level>]
@@ -32,7 +32,7 @@ internal static partial class CliApplication
                   hz h <file> [--algo crc32|crc64|sha1|sha256|blake3|xxhash64]
                       Compute a file hash (default sha256) and print "<hex>  <path>".
                   hz formats [--json]
-                      List merged capabilities of the dual 7-Zip engines (official + ZS).
+                      List capabilities of the single official 7-Zip kernel and HelloZip.Codecs plugin.
                   hz diag
                       Print version, ABI, backend paths/SHA-256 pins, runtime and OS (same as --version --verbose).
                   hz --version [--verbose]
@@ -47,6 +47,9 @@ internal static partial class CliApplication
                   --quiet       Suppress success status messages and progress (exit codes still report results).
                   --progress    Print a compact progress indicator to stderr (cannot be combined with --quiet).
                   --encoding <cp|name>  Decode legacy ZIP entry names with the given code page (l/t/x only): auto, utf-8, gbk, shift-jis, big5, euc-kr, cp437, windows-1252, or 0/437/932/936/949/950/1252/65001.
+                  -f <fmt>, --format <fmt>  l/t/x only: open with the named handler instead of automatic probing
+                                (for example PE, ELF, Nsis, Chm or Compound). Automatic probing is limited to safe
+                                archive formats; an explicit format never falls back to another handler.
                   --files-from <file>  Only for a: read additional input paths from a UTF-8 text file (one path per line).
                   Repeated options  Each option may be given at most once; short/long aliases (for example -o and --output)
                                 are the same option. Repeating one is a usage error (exit 2); values are never silently overwritten.
@@ -63,6 +66,7 @@ internal static partial class CliApplication
                   hz a backup.7z "Project folder" -m LZMA2 -l 5
                   hz a bundle.tar.zst .\folder -f zstd -l 5
                   hz x backup.7z -o restored --strip
+                  hz l suspicious.exe -f PE
                   hz d backup.7z 3 5
                   hz rn backup.7z 1 "docs/readme.md"
                   hz combine backup.7z.001 -o backup-restored.7z
@@ -75,11 +79,11 @@ internal static partial class CliApplication
             HelloZip 独立命令行工具 hz
 
             用法:
-              hz l <archive> [-p <pwd>] [--encoding <编码>] [--json]
+              hz l <archive> [-p <pwd>] [--encoding <编码>] [-f <格式>] [--json]
                   列出归档条目；--json 输出机器可读 JSON。
-              hz t <archive> [-p <pwd>] [--encoding <编码>] [--quiet|--progress]
+              hz t <archive> [-p <pwd>] [--encoding <编码>] [-f <格式>] [--quiet|--progress]
                   校验归档完整性。
-              hz x <archive> [-o <dir>] [-p <pwd>] [--encoding <编码>] [--strip]
+              hz x <archive> [-o <dir>] [-p <pwd>] [--encoding <编码>] [-f <格式>] [--strip]
                    [--overwrite|--skip|--rename] [--quiet|--progress]
                   解压（默认输出到当前目录）。目标已存在时必须三选一：覆盖、跳过或自动重命名。
               hz a <output> <inputs...> [-f <fmt>] [-m <method>] [-l <level>]
@@ -96,7 +100,7 @@ internal static partial class CliApplication
               hz h <file> [--algo crc32|crc64|sha1|sha256|blake3|xxhash64]
                   计算文件哈希（默认 sha256），输出 "<hex>  <path>"。
               hz formats [--json]
-                  列出当前双 7-Zip 引擎（官方 + ZS）的合并格式/编解码器能力。
+                  列出单官方 7-Zip 内核与 HelloZip.Codecs 插件的格式/编解码器能力。
               hz diag
                   输出版本、ABI、后端路径/SHA-256 固定值与运行时/系统信息（等同 --version --verbose）。
               hz --version [--verbose]
@@ -111,6 +115,8 @@ internal static partial class CliApplication
               --quiet       静默模式：不输出成功状态与进度（退出码仍表示结果）。
               --progress    向 stderr 输出紧凑进度（不能与 --quiet 同时使用）。
               --encoding <编码>  l/t/x 专用：按指定代码页解码传统 ZIP 条目名（auto、utf-8、gbk、shift-jis、big5、euc-kr、cp437、windows-1252，或 0/437/932/936/949/950/1252/65001）。
+              -f <格式>, --format <格式>  l/t/x 专用：按指定处理器显式打开（如 PE、ELF、Nsis、Chm、Compound），
+                            绕过自动探测白名单且不回退到其他格式；自动探测仅限安全归档格式。
               --files-from <file>  仅 a 子命令：从 UTF-8 文本文件读取额外输入路径（每行一个路径）。
               重复选项      每个选项最多指定一次；短/长别名（如 -o 与 --output）视为同一选项，重复给出按用法错误退出 2，
                             不会静默覆盖先前的值。
@@ -125,6 +131,7 @@ internal static partial class CliApplication
               hz a backup.7z "项目 目录" -m LZMA2 -l 5
               hz a bundle.tar.zst .\folder -f zstd -l 5
               hz x backup.7z -o restored --strip
+              hz l suspicious.exe -f PE
               hz d backup.7z 3 5
               hz rn backup.7z 1 "docs/readme.md"
               hz combine backup.7z.001 -o backup-restored.7z

@@ -127,7 +127,9 @@ public sealed class WorkerEngine : IArchiveEngine, IBackgroundPriorityControl
         return array.Deserialize<List<MethodInfo>>(WorkerProtocol.JsonOptions) ?? [];
     }
 
-    public IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0)
+    public IArchiveSession OpenArchive(
+        string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0,
+        string? formatName = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
         archivePath = Path.GetFullPath(archivePath);
@@ -141,7 +143,14 @@ public sealed class WorkerEngine : IArchiveEngine, IBackgroundPriorityControl
             generation = ReferenceEquals(_connection, connection) ? _connectionGeneration : -1;
         var result = Run(SendRequestOnConnectionAsync(
             connection, "openArchive",
-            new WorkerOpenParams { Path = archivePath, AskPassword = askPassword, ArchiveId = archiveId, CodePage = codePage },
+            new WorkerOpenParams
+            {
+                Path = archivePath,
+                AskPassword = askPassword,
+                ArchiveId = archiveId,
+                CodePage = codePage,
+                Format = string.IsNullOrWhiteSpace(formatName) ? null : formatName.Trim(),
+            },
             askPassword ? context : null));
         var open = result.Deserialize<WorkerOpenResult>(WorkerProtocol.JsonOptions)
             ?? throw new HelloZipException(CoreText.L("引擎工作进程返回了无效的归档信息。", "The engine worker returned invalid archive information."), unchecked((int)0x80004005));

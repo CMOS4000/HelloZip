@@ -81,6 +81,16 @@ internal static unsafe class NativeMethods
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.I4)]
+    internal static extern int HZ_OpenArchiveWithFormat(
+        IntPtr engine,
+        [MarshalAs(UnmanagedType.LPWStr)] string archivePath,
+        IntPtr passwordCallback,
+        IntPtr userData,
+        [MarshalAs(UnmanagedType.LPWStr)] string formatName,
+        out IntPtr archive);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.I4)]
     internal static extern int HZ_SetArchiveCodePage(IntPtr archive, uint codePage);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]

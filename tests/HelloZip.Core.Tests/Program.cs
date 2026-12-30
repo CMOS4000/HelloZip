@@ -3507,7 +3507,9 @@ internal static class Program
         public string OfficialBackendPath => "fake-official";
         public IReadOnlyList<FormatInfo> GetFormats() => [];
         public IReadOnlyList<MethodInfo> GetMethods() => [];
-        public IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0) => throw new NotSupportedException();
+        public IArchiveSession OpenArchive(
+            string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0,
+            string? formatName = null) => throw new NotSupportedException();
         public void DeleteArchiveItems(string archivePath, IReadOnlyList<uint> indices, ArchiveControl? control = null,
             Action<ArchiveProgress>? progress = null, string? password = null, int encryptHeaders = -1) => throw new NotSupportedException();
         public void RenameArchiveItem(string archivePath, uint index, string newRelativePath, ArchiveControl? control = null,

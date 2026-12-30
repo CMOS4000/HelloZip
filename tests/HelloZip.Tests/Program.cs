@@ -3653,6 +3653,7 @@ internal static class Program
         public int CreateCalls { get; private set; }
         public List<string?> PasswordsSeen { get; } = [];
         public List<uint> CodePagesSeen { get; } = [];
+        public List<string?> FormatsSeen { get; } = [];
         public List<string?> DeletePasswords { get; } = [];
         public List<string?> RenamePasswords { get; } = [];
         public List<string?> CreatePasswords { get; } = [];
@@ -3662,12 +3663,15 @@ internal static class Program
         public IReadOnlyList<FormatInfo> GetFormats() => [];
         public IReadOnlyList<HelloZip.Core.MethodInfo> GetMethods() => [];
 
-        public IArchiveSession OpenArchive(string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0)
+        public IArchiveSession OpenArchive(
+            string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0,
+            string? formatName = null)
         {
             OpenCalls++;
             var password = passwordProvider?.Invoke();
             PasswordsSeen.Add(password);
             CodePagesSeen.Add(codePage);
+            FormatsSeen.Add(formatName);
             return OpenWithCodePageHandler is { } handler
                 ? handler(archivePath, password, codePage)
                 : OpenHandler(archivePath, password);
@@ -5812,7 +5816,7 @@ internal static class Program
             foreach (var required in new[]
                      {
                          "rename", "newfolder", "copy", "cut", "paste", "hash", "properties", "encoding",
-                         "split", "combine", "shortcuts",
+                         "openas", "split", "combine", "shortcuts",
                      })
             {
                 Check(keys.Contains(required), "More menu must contain the '" + required + "' action");
@@ -5836,6 +5840,27 @@ internal static class Program
             Check(!window.MoreMenuItem("copy")!.IsEnabled, "More/copy is disabled without a selection");
             Check(!window.MoreMenuItem("hash")!.IsEnabled, "More/hash is disabled without a selection");
             Check(!window.MoreMenuItem("properties")!.IsEnabled, "More/properties is disabled without a selection");
+            Check(!window.MoreMenuItem("openas")!.IsEnabled, "More/openas is disabled without a selected file");
+
+            // A2: the advanced dialog lists every handler (including opt-in PE) and returns the choice.
+            var openAsDialog = new OpenAsArchiveWindow(
+            [
+                new FormatInfo(0, "PE", "exe dll sys", false, 0),
+                new FormatInfo(1, "7z", "7z", true, 0x80000000u),
+            ]);
+            try
+            {
+                var choices = openAsDialog.FormatCombo.ItemsSource.Cast<OpenAsArchiveWindow.Choice>().ToArray();
+                Equal(2, choices.Length, "OpenAs dialog should list every provided handler");
+                Equal("7z", choices[0].Name, "OpenAs dialog sorts handlers by name");
+                Check(choices.Any(choice => choice.Name == "PE"), "OpenAs dialog must include opt-in PE");
+                openAsDialog.FormatCombo.SelectedIndex = 1;
+                Equal("PE", openAsDialog.SelectedFormat, "OpenAs dialog returns the selected handler");
+            }
+            finally
+            {
+                try { openAsDialog.Close(); } catch { }
+            }
 
             // Shortcut help lists the documented keys (F1/F2/Delete/Ctrl+C/X/V/Backspace/F5/Ctrl+L/Alt+D/Alt+Left).
             var notices = new List<(string Message, string Title)>();
@@ -6031,6 +6056,15 @@ internal static class Program
                   menuTheme.Contains("IsSubmenuOpen", StringComparison.Ordinal) &&
                   menuTheme.Contains("TargetName=\"SubmenuArrow\"", StringComparison.Ordinal),
                 "G8 MenuItem template keeps the submenu popup so Reopen with Encoding is reachable");
+
+            // A2: the advanced open path forwards an explicit handler through the GUI controller.
+            var forcedPath = Path.Combine(root, "forced.bin");
+            File.WriteAllText(forcedPath, "placeholder");
+            var forcedOpen = window.OpenArchiveWithPromptAsync(
+                forcedPath, null, promptOnFailure: false, suppressHistoryRecord: true, formatName: "PE");
+            PumpUntil(forcedOpen);
+            Check(forcedOpen.GetAwaiter().GetResult(), "GUI explicit format open succeeds");
+            Equal("PE", engine.FormatsSeen.Last(), "GUI explicit format forwards the selected handler to the engine");
         }
         finally
         {
@@ -12084,7 +12118,7 @@ internal static class Program
             if (code.Contains("ApplyModernChrome(this)", StringComparison.Ordinal))
                 callFiles.Add(Path.GetRelativePath(root, file));
         }
-        Equal(16, callFiles.Count, "All 16 windows must invoke WindowAppearanceHelper.ApplyModernChrome(this)");
+        Equal(17, callFiles.Count, "All 17 windows must invoke WindowAppearanceHelper.ApplyModernChrome(this)");
     }
 
     private static void ThemePaletteSymmetryContracts()

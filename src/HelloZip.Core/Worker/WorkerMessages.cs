@@ -157,6 +157,10 @@ public sealed class WorkerOpenParams
     /// <summary>0 = automatic/default. Omitted from the wire when 0 so existing frames stay byte-identical.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public uint CodePage { get; set; }
+
+    /// <summary>Explicit opt-in handler name (for example "PE" or "Chm"); null keeps auto-probing.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Format { get; set; }
 }
 
 public sealed class WorkerEntriesParams

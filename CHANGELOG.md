@@ -1,5 +1,15 @@
 # 更新日志 / Changelog
 
+## Unreleased
+
+**中文**
+- **安全 · 自动内容探测白名单（ROADMAP A2）**：自动探测收敛为 29 个安全归档/压缩流 handler；PE/ELF/NSIS/CHM/HXS/Compound 等 36 个 handler 默认不参与，仅通过 `hz l/t/x -f <fmt>` 或 GUI“更多 → 以压缩包格式打开...”显式开启。新增附加导出 `HZ_OpenArchiveWithFormat`（保持 `HZ_ABI_VERSION=3`），合法 PE+7z SFX 仍自动打开，65 格式能力保留。
+- **安全 · 原生编译缓解与 Worker 缓解（P1-1）**：Engine / ShellExtension 开启 `/CETCOMPAT`、`/guard:ehcont`、`/Qspectre`；Worker 启用 StrictHandleCheck 与 ImageLoadPolicy（NoRemoteImages / NoLowMandatoryLabelImages）；新增可选 `tools\Invoke-ASanBuild.ps1`。
+
+**English**
+- **Security · automatic content-probe allowlist (ROADMAP A2)**: automatic probing is limited to 29 safe archive/stream handlers; 36 handlers (PE/ELF/NSIS/CHM/HXS/Compound and others) are opt-in only through `hz l/t/x -f <fmt>` or GUI “Open as archive...”. Added additive export `HZ_OpenArchiveWithFormat` while keeping `HZ_ABI_VERSION=3`; valid PE+7z SFX auto-open and all 65 format capabilities remain available.
+- **Security · native and worker mitigations (P1-1)**: Engine / ShellExtension now enable `/CETCOMPAT`, `/guard:ehcont` and `/Qspectre`; the worker enables StrictHandleCheck and ImageLoadPolicy (NoRemoteImages / NoLowMandatoryLabelImages); added optional `tools\Invoke-ASanBuild.ps1`.
+
 ## 0.2.3 (2026-12-30)
 
 > **版本**：`Directory.Build.props` 与发布身份升为 `0.2.3` / `0.2.3.0`。本版收口 Phase 1 增强（三批）、深色/系统高对比度模式（三阶段）、多模块结构拆分与去重、7z 固实块大小与启动预加载优化、以及发布前审计 P2-1 ~ P2-7 加固修复。详见 [docs/RELEASE_RECORD_0.2.3.md](docs/RELEASE_RECORD_0.2.3.md)。

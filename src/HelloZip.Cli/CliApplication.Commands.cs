@@ -16,10 +16,12 @@ internal static partial class CliApplication
         RequirePositionals(args, 1, "l <archive>");
         RequireNonBlankPositional(args.Positionals[0], "归档路径不能为空。", "The archive path must not be empty.");
         var codePage = ResolveEncoding(args);
+        var formatName = ResolveOpenFormat(args);
         cancellation.ThrowIfCancellationRequested();
         var password = ReadPassword(args, cancellation);
         using var engine = OpenEngine();
-        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password), codePage);
+        formatName = ValidateOpenFormat(engine, formatName);
+        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password), codePage, formatName);
         cancellation.ThrowIfCancellationRequested();
         var entries = archive.GetEntries();
         cancellation.ThrowIfCancellationRequested();
@@ -74,12 +76,14 @@ internal static partial class CliApplication
         RequirePositionals(args, 1, "t <archive>");
         RequireNonBlankPositional(args.Positionals[0], "归档路径不能为空。", "The archive path must not be empty.");
         var codePage = ResolveEncoding(args);
+        var formatName = ResolveOpenFormat(args);
         var showProgress = ValidateOutputOptions(args);
         var quiet = args.Has("quiet");
         var reporter = new ProgressPrinter(showProgress);
         var password = ReadPassword(args, cancellation);
         using var engine = OpenEngine();
-        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password), codePage);
+        formatName = ValidateOpenFormat(engine, formatName);
+        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password), codePage, formatName);
         try
         {
             archive.Test(new ExtractOptions
@@ -119,6 +123,7 @@ internal static partial class CliApplication
         if (output is not null && string.IsNullOrWhiteSpace(output))
             throw new UsageException(L("选项 '-o' 的目录不能为空。", "The directory for option '-o' must not be empty."));
         var codePage = ResolveEncoding(args);
+        var formatName = ResolveOpenFormat(args);
         var policies = (args.Has("overwrite") ? 1 : 0) + (args.Has("skip") ? 1 : 0) + (args.Has("rename") ? 1 : 0);
         if (policies > 1)
             throw new UsageException(L("--overwrite、--skip、--rename 只能选择其中一个。", "Only one of --overwrite, --skip, or --rename may be specified."));
@@ -172,7 +177,8 @@ internal static partial class CliApplication
         };
 
         using var engine = OpenEngine();
-        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password), codePage);
+        formatName = ValidateOpenFormat(engine, formatName);
+        using var archive = engine.OpenArchive(args.Positionals[0], PasswordProvider(password), codePage, formatName);
         try
         {
             archive.Extract(destination, new ExtractOptions

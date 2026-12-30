@@ -35,12 +35,14 @@ internal static partial class CliApplication
         ("-p", "password", true), ("--password", "password", true),
         ("--password-stdin", "passwordStdin", false),
         ("--encoding", "encoding", true),
+        ("-f", "format", true), ("--format", "format", true),
         ("--json", "json", false), ("-h", "help", false), ("--help", "help", false));
 
     private static readonly Dictionary<string, (string Canonical, bool TakesValue)> TestSpecs = Specs(
         ("-p", "password", true), ("--password", "password", true),
         ("--password-stdin", "passwordStdin", false),
         ("--encoding", "encoding", true),
+        ("-f", "format", true), ("--format", "format", true),
         ("--quiet", "quiet", false), ("--progress", "progress", false),
         ("-h", "help", false), ("--help", "help", false));
 
@@ -49,6 +51,7 @@ internal static partial class CliApplication
         ("-p", "password", true), ("--password", "password", true),
         ("--password-stdin", "passwordStdin", false),
         ("--encoding", "encoding", true),
+        ("-f", "format", true), ("--format", "format", true),
         ("--strip", "strip", false), ("--overwrite", "overwrite", false),
         ("--skip", "skip", false), ("--rename", "rename", false),
         ("--quiet", "quiet", false), ("--progress", "progress", false),
@@ -107,6 +110,32 @@ internal static partial class CliApplication
     /// </summary>
     internal static bool OutputNameRequestsTar(string? outputPath)
         => ArchivePathSplitter.RequestsTarLayer(outputPath);
+
+    /// <summary>
+    /// Explicit open-handler override for l/t/x. Null keeps automatic safe-archive probing;
+    /// a non-null value is validated against the live engine format table before opening.
+    /// </summary>
+    private static string? ResolveOpenFormat(CliArguments args)
+    {
+        if (!args.Has("format"))
+            return null;
+        var value = args.Value("format");
+        if (string.IsNullOrWhiteSpace(value))
+            throw new UsageException(L("选项 '--format' 的格式名不能为空。", "The format name for option '--format' must not be empty."));
+        return value.Trim();
+    }
+
+    private static string? ValidateOpenFormat(IArchiveEngine engine, string? formatName)
+    {
+        if (formatName is null)
+            return null;
+        if (engine.GetFormats().Any(format =>
+                string.Equals(format.Name, formatName, StringComparison.OrdinalIgnoreCase)))
+            return formatName;
+        throw new UsageException(L(
+            $"未知格式 '{formatName}'；请用 'hz formats' 查看可用格式名。",
+            $"Unknown format '{formatName}'; use 'hz formats' to list available format names."));
+    }
 
     public static int Run(string[] args)
     {

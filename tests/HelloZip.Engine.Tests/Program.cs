@@ -97,6 +97,7 @@ internal static class Program
         var tests = new (string Name, Action<TestContext> Body)[]
         {
             ("capabilities", EngineTests.Capabilities),
+            ("content-probe allowlist and explicit opt-in (A2)", EngineTests.ContentProbeAllowlistAndExplicitOptIn),
             ("7z roundtrip", EngineTests.SevenZipRoundtrip),
             ("zip and tar roundtrip", EngineTests.ZipAndTarRoundtrip),
             ("7z + ZSTD roundtrip", EngineTests.ZstdRoundtrip),
@@ -178,6 +179,7 @@ internal static class Program
             ("A3 handle-relative: parent rename/junction swap rejected", EngineTests.ParentSwapRejectedHandleRelative),
             ("worker callbacks, Zone.Identifier and batched entries", WorkerEngineTests.CallbacksZoneAndBatches),
             ("worker crash during operation and recovery", WorkerEngineTests.CrashAndRecover),
+            ("worker strict handle and image-load mitigations are active", WorkerEngineTests.ProcessMitigationsActive),
             ("worker host abrupt exit leaves no worker process", WorkerEngineTests.HostExitLeavesNoOrphan),
             ("worker dispose releases pending operation", WorkerEngineTests.DisposeUnblocksPendingOperation),
             ("worker hello/createEngine startup has an overall deadline and kills a silent worker", WorkerEngineTests.StartupHandshakeDeadline),
@@ -388,6 +390,9 @@ internal static class Program
 
     internal static string FindWorkerExecutable()
     {
+        var overridePath = Environment.GetEnvironmentVariable("HELLOZIP_TEST_WORKER");
+        if (!string.IsNullOrWhiteSpace(overridePath) && File.Exists(overridePath))
+            return Path.GetFullPath(overridePath);
         var configuration = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).Parent?.Name ?? "Release";
         var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
         var candidate = Path.Combine(

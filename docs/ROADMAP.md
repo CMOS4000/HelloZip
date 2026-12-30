@@ -40,11 +40,12 @@
 - **前置条件**：ABI 3 兼容性测试 + 双后端固定哈希不漂移；不引入第三方编码库（使用 Windows `MultiByteToWideChar` 由 7-Zip 内部完成）。
 - **验收**：GBK/Shift-JIS/Big5 构造 ZIP 的列表与解压文件名正确；UTF-8 flag 与 `0x7075` 优先规则回归；非 ZIP 指定 `cp` 明确报错；CLI 与 GUI 编码选择路径均有自动化测试。
 
-#### A2. 60 handler 内容探测白名单与高危二进制解析器显式开启（P1）
+#### A2. 60 handler 内容探测白名单与高危二进制解析器显式开启（P1，Done · `feat/single-kernel-codecs`）
 - **范围**：将 `OpenOnBackend` pass 0/1/2 的自动内容探测收敛到**安全归档 allowlist**（7z/zip/tar/rar/rar5/cab/iso/udf/wim/gz/bz2/xz/zst/br/lz4/lz5/lizard/lzip/lzma/base64/split/rpm/cpio/ar/arj/lzh/xar 等）。
 - **显式开启**：PE/COFF/ELF/MachO/TE/UEFIc/UEFIf/NSIS/Compound/SWF/SWFc/FLV/MsLZ/Mub/PPMd/LP/Sparse/IHex/APM/GPT/MBR/CHM/HXS 等可执行/固件/文档/多媒体解析器默认不参与自动探测，仅通过 `--format <name>` 或 GUI“以归档方式打开（高级）”显式 opt-in。
 - **前置条件**：确定高级入口的产品交互与 CLI 错误文案（未知扩展名给出清晰拒绝）；不删除 65 格式能力，仅收紧默认探测面。
 - **验收**：`foo.bin`（PE/ELF/NSIS 内容）默认被拒绝，MZ 文件改名为 `.zip` 不落入 PE handler；显式 `--format PE` 可打开；60 共享 handler 表逐项标注 allowlist/opt-in 并纳入自动测试。
+- **已完成**：自动探测收敛为 29 个安全归档/压缩流 handler（7z/zip/tar/Rar/Rar5/Cab/Iso/Udf/wim/gzip/bzip2/xz/zstd/brotli/lz4/lz5/lizard/lzip/lzma/lzma86/Base64/Split/Rpm/Cpio/Ar/Arj/Lzh/Xar/Z）；其余 36 个 handler（PE/COFF/ELF/MachO/TE/UEFIc/UEFIf/NSIS/Compound/SWF/SWFc/FLV/MsLZ/Mub/Ppmd/LP/Sparse/IHex/APM/GPT/MBR/CHM/HXS/APFS/HFS/FAT/NTFS/Ext/CramFS/SquashFS/Dmg/QCOW/VDI/VHD/VHDX/VMDK）默认不参与自动探测。新增附加导出 `HZ_OpenArchiveWithFormat`（保留 `HZ_OpenArchive` 原签名与 `HZ_ABI_VERSION=3`）、Worker 可选 `format` 字段、CLI `l/t/x -f/--format` 与 GUI“更多 → 以压缩包格式打开...”入口；`HZ_GetFormatInfo` 的 `flags` 最高位 `HZ_FORMAT_FLAG_AUTO_OPEN` 标注自动探测资格。合法 PE+7z SFX 仍自动以 7z 打开；65 个 handler 的分类、PE/ELF/NSIS 默认拒绝、MZ 改名 `.zip` 与显式 PE 均有回归测试。
 
 #### A3. 解压压缩比与零字节洪水上限（P1）
 - **范围**：在已落地的“实际写入字节硬上限”之上，增加可配置的默认上限：单文件解压上限、单次操作总解压上限、压缩比阈值（建议 >100:1 或总输出 >10 GiB 触发警告/拒绝）。
@@ -60,6 +61,11 @@
 #### A5. 收紧 `BudgetedOutStream` 的接口级预算计费（P2，Done · 0.2.1，Round 3 F-2）
 - **范围**：让 `BudgetedOutStream` 对 `IOutStream` / `SetSize` / 越界 `Seek` 引发的文件增长同样计入实际写入硬上限（或仅暴露 `ISequentialOutStream`、对 `SetSize` 返回 `E_NOTIMPL`）；当前 7-Zip 解压路径通常只顺序 `Write`，属防御性加固。
 - **验收**：构造调用 `SetSize`/越界 `Seek` 的回归测试，超预算时立即失败并清理临时文件；常规解压与可复现哈希不变。
+
+#### A6. 原生安全编译选项与 Worker 进程缓解（P1，Done（ASan 脚本已交付，本机缺 x64 ASan 组件未实跑） · `feat/single-kernel-codecs`）
+- **范围**：为 `HelloZip.Engine.vcxproj` / `HelloZip.ShellExtension.vcxproj` 增加 `/CETCOMPAT`、`/guard:ehcont`、`/Qspectre`；在 `ProcessMitigations.cs` 启用 StrictHandleCheck（无效句柄引用抛异常且永久启用）与 ImageLoadPolicy（NoRemoteImages / NoLowMandatoryLabelImages）；新增可选 `tools\Invoke-ASanBuild.ps1`，在独立 `Release-ASan` 输出与暂存 Worker 中配合 `HelloZip.Engine.Tests --fuzz archive-bytes`，不改变默认 Release 可复现构建。
+- **验收**：原生构建 0 warnings / 0 errors；`dumpbin /headers` 显示 `CET compatible`、`/loadconfig` 显示 CFG 与 EH Continuation table；Worker 启动后可查询到 StrictHandle 与 ImageLoad 标志并完成 7z+ZSTD 创建/读取/校验；ASan 脚本在缺少 x64 ASan 运行时的机器上提前失败并给出组件安装提示，正常机器上可执行 fuzz。
+- **本机结果**：Engine / ShellExtension 已开启并构建通过，`dumpbin` 已确认 CET/CFG/EHCONT；Worker 缓解测试通过；本机 Visual Studio 18 未安装 x64 ASan 运行时，ASan 脚本 `-CheckOnly` 明确报缺组件（未改动默认 Release）。
 
 ### B. CLI 与脚本体验
 

@@ -98,6 +98,7 @@
   <data name="Main.MorePaste" xml:space="preserve"><value>粘贴</value></data>
   <data name="Main.MoreHash" xml:space="preserve"><value>哈希校验...</value></data>
   <data name="Main.MoreProperties" xml:space="preserve"><value>属性</value></data>
+  <data name="Main.MoreOpenAs" xml:space="preserve"><value>以压缩包格式打开...</value></data>
   <data name="Main.MoreArchiveInfo" xml:space="preserve"><value>压缩包信息</value></data>
   <data name="Main.MoreSplit" xml:space="preserve"><value>分卷文件...</value></data>
   <data name="Main.MoreCombine" xml:space="preserve"><value>合并分卷...</value></data>
@@ -792,4 +793,9 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Create.SolidBlockSize" xml:space="preserve"><value>固实块大小：</value></data>
   <data name="Create.SolidUnlimited" xml:space="preserve"><value>不限</value></data>
   <data name="Create.DefaultSuffixFmt" xml:space="preserve"><value>{0}（默认）</value></data>
+  <data name="OpenAs.Title" xml:space="preserve"><value>以压缩包格式打开</value></data>
+  <data name="OpenAs.FormatLabel" xml:space="preserve"><value>压缩包格式</value></data>
+  <data name="OpenAs.Hint" xml:space="preserve"><value>自动探测仅限安全压缩包格式。此对话框会按所选处理器显式打开，不匹配时不会回退到其他格式。</value></data>
+  <data name="OpenAs.NoFormats" xml:space="preserve"><value>没有可用的压缩包格式。</value></data>
+  <data name="OpenAs.SelectFile" xml:space="preserve"><value>请先在文件列表中选择一个文件。</value></data>
 </root>

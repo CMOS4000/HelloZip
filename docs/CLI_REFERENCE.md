@@ -1,6 +1,6 @@
 # HelloZip 命令行工具 `hz.exe` 用户手册
 
-适用范围：HelloZip `0.2.0`（源码与预构建包中的 `hz.exe`）。`hz.exe` 不依赖 WPF：归档解析、校验、解压、创建与改写通过隔离的 `HelloZip.Worker.exe` 调用双 7-Zip 原生引擎；`h` 与 `combine` 由 Core 托管代码在 CLI 进程内完成；`diag`、`help`、`version` 不启动 Worker（`diag` 只直接读取 `engine\` 下 DLL 计算 SHA-256，DLL 缺失时对应字段显示 `(missing)` 但仍退出 `0`）。
+适用范围：HelloZip `0.2.3`（源码与预构建包中的 `hz.exe`）。`hz.exe` 不依赖 WPF：归档解析、校验、解压、创建与改写通过隔离的 `HelloZip.Worker.exe` 调用单官方 7-Zip 26.06 内核与 `HelloZip.Codecs.dll` 编解码插件；`h` 与 `combine` 由 Core 托管代码在 CLI 进程内完成；`diag`、`help`、`version` 不启动 Worker（`diag` 只直接读取 `engine\` 下 DLL 计算 SHA-256，DLL 缺失时对应字段显示 `(missing)` 但仍退出 `0`）。
 
 > **部署提示**：`hz.exe` 必须与 `HelloZip.Worker.exe`、`hz.dll`、`hz.deps.json`、`hz.runtimeconfig.json` 及 `engine\`（含 `HelloZip.Engine.dll`、`7z.dll`、`7z-official.dll`、`7z.sfx`、`7zCon.sfx`）保持在同一目录结构中，不能单独复制 `hz.exe` 使用。安装版位于 `%LOCALAPPDATA%\Programs\HelloZip\hz.exe`（未自动加入 `PATH`）；便携版位于解压目录根部。只有归档命令（`l`/`t`/`x`/`a`/`d`/`rn`）与 `formats` 会启动 `HelloZip.Worker.exe`；`h`、`combine`、`diag`、`help`、`version` 不依赖 Worker（`h`/`combine` 仍依赖 `hz.exe` 自身的运行库文件）。
 
@@ -106,11 +106,12 @@ hz l archive.7z --lang=zh
 ### 5.1 `hz l` — 列出归档条目
 
 ```text
-hz l <archive> [-p <pwd> | --password-stdin] [--encoding <cp|name>] [--json] [-h|--help]
+hz l <archive> [-p <pwd> | --password-stdin] [--encoding <cp|name>] [-f <fmt>] [--json] [-h|--help]
 ```
 
 - **位置参数**：恰好 1 个，归档路径。
-- **选项**：`-p` / `--password`、`--password-stdin`、`--encoding <cp|name>`、`--json`、`-h` / `--help`。
+- **选项**：`-p` / `--password`、`--password-stdin`、`--encoding <cp|name>`、`-f <fmt>` / `--format <fmt>`、`--json`、`-h` / `--help`。
+- **显式格式 `-f` / `--format`**：`l`/`t`/`x` 专用，按 `hz formats` 中的处理器名（忽略大小写）显式打开，绕过自动探测白名单且只尝试该处理器、不回退到其他格式；用于 PE/ELF/NSIS/CHM/Compound 等默认不参与自动探测的格式。省略时自动探测仅限安全归档/压缩流白名单（7z、zip、tar、Rar、Rar5、Cab、Iso、Udf、wim、gzip、bzip2、xz、zstd、brotli、lz4、lz5、lizard、lzip、lzma、lzma86、Base64、Split、Rpm、Cpio、Ar、Arj、Lzh、Xar、Z）。未知或空格式名为用法错误退出 `2`。
 - **文件名编码 `--encoding`**：仅用于 `l`/`t`/`x` 三个只读/解压入口，覆盖传统 ZIP 中不带 UTF-8 flag（`0x0800`）且无有效 Info-ZIP Unicode Path（`0x7075`）的条目名编码；可用 `auto`、`utf-8`、`gbk`、`shift-jis`、`big5`、`euc-kr`、`cp437`、`windows-1252`，或代码页 `0`/`437`/`932`/`936`/`949`/`950`/`1252`/`65001`（忽略大小写/首尾空白）。`auto`/`0` 保持 7-Zip 默认启发式；带 UTF-8 flag 或有效 `0x7075` 的条目始终优先按自身编码解码；非法/表外值为用法错误退出 `2`；非 ZIP 归档使用非 0 编码退出 `1`。
 - **人类可读输出**：首行显示 `格式 | 后端 | 条目数`，随后是类型、大小、修改时间与路径。类型列首位 `d` 表示目录、`-` 表示文件；加密条目会再追加一个 `e`（例如 `-e` 表示加密文件、`de` 表示加密目录）。
 - **`--json` 输出字段**：
@@ -165,11 +166,11 @@ hz l <archive> [-p <pwd> | --password-stdin] [--encoding <cp|name>] [--json] [-h
 ### 5.2 `hz t` — 校验归档完整性
 
 ```text
-hz t <archive> [-p <pwd> | --password-stdin] [--encoding <cp|name>] [--quiet | --progress] [-h|--help]
+hz t <archive> [-p <pwd> | --password-stdin] [--encoding <cp|name>] [-f <fmt>] [--quiet | --progress] [-h|--help]
 ```
 
 - **位置参数**：恰好 1 个，归档路径。
-- **选项**：`--encoding <cp|name>` 语义与取值同 5.1（仅影响 ZIP 传统条目名解码）。
+- **选项**：`--encoding <cp|name>` 语义与取值同 5.1（仅影响 ZIP 传统条目名解码）；`-f <fmt>` / `--format <fmt>` 为显式处理器选择，语义同 5.1。
 - **行为**：在 Worker 中读取并测试全部条目，不写入目标目录，也不修改归档。
 - **输出**：成功时输出 `校验通过: <archive>`（`--lang en` 时为 `Test passed: <archive>`）；`--quiet` 时不输出成功行。
 - **退出码**：`0` 校验通过；`1` 校验失败、归档损坏或不存在；`2` 用法错误；`3` 需要密码/密码错误/取消。
@@ -178,7 +179,7 @@ hz t <archive> [-p <pwd> | --password-stdin] [--encoding <cp|name>] [--quiet | -
 ### 5.3 `hz x` — 解压归档
 
 ```text
-hz x <archive> [-o <dir>] [-p <pwd> | --password-stdin] [--encoding <cp|name>] [--strip]
+hz x <archive> [-o <dir>] [-p <pwd> | --password-stdin] [--encoding <cp|name>] [-f <fmt>] [--strip]
      [--overwrite | --skip | --rename] [--quiet | --progress] [-h|--help]
 ```
 
@@ -187,6 +188,7 @@ hz x <archive> [-o <dir>] [-p <pwd> | --password-stdin] [--encoding <cp|name>] [
 | `-o <dir>`、`--output <dir>` | 输出目录；未指定时为当前目录 `.`。目录值不能为空/空白（退出 2）。目标目录不存在时会创建。 |
 | `-p` / `--password`、`--password-stdin` | 归档密码（见第 2 节）。 |
 | `--encoding <cp|name>` | 仅对传统 ZIP 条目生效，解码后的文件名用于输出路径；重名/非法名仍走既有覆盖策略与路径安全规则。取值与语义同 5.1。 |
+| `-f <fmt>`、`--format <fmt>` | 显式处理器选择，语义同 5.1；不匹配时不回退到其他格式。 |
 | `--strip` | 若归档所有条目位于同一个顶层文件夹下，解压时去掉该顶层文件夹。 |
 | `--overwrite` | 目标文件已存在时覆盖。 |
 | `--skip` | 目标文件已存在时跳过。 |
@@ -255,7 +257,7 @@ hz a <output> <inputs...> [-f <fmt>] [-m <method>] [-l <level>]
 
 补充说明：
 
-- 上述 12 种是可创建/更新的格式；双引擎合计暴露 65 种格式（其中这 12 种可写，其余为只读/解压格式，包括 RAR、CAB、ISO、DMG、VHD、APFS 等；WIM 在可写表中）。
+- 上述 12 种是可创建/更新的格式；当前合计暴露 65 种格式（其中这 12 种可写，其余为只读/解压格式，包括 RAR、CAB、ISO、DMG、VHD、APFS 等；WIM 在可写表中）。
 - 补充：上表“常用等级”列出各格式/方法实际支持的档位；CLI 语法层面统一接受 `0..22`，实际压缩档位以引擎为准。
 - `-d` 字典大小仅支持以下组合：`7z` 的 `LZMA2`/`FLZMA2`/`LZMA`/`ZSTD`/`BROTLI`/`LZ4`/`LZ5`/`LIZARD`/`BZip2`；`zip` 的 `ZSTD`/`BZip2`/`LZMA`/`XZ`；以及流式格式 `bzip2`、`xz`、`zstd`、`brotli`、`lz4`、`lz5`、`lizard`。其他组合使用 `-d` 会退出 `2`。
 - 显式 `-f` 的规范名接受上表名称及括号内别名（不区分大小写）；输出文件扩展名的复合后缀（如 `.tar.zst`、`.tgz`、`.tar.bz2`、`.txz`、`.tbr`）也参与格式推断与 TAR 层判定。
@@ -333,7 +335,7 @@ hz formats [--json] [-h|--help]
 ```
 
 - **位置参数**：不接受位置参数（给出额外参数退出 `2`）。
-- **人类可读输出**：显示双引擎合并后的格式数、编解码器数；逐项列出格式（带 `[可写]` 标记）和编解码器（带 `[可编码]` 标记）。
+- **人类可读输出**：显示当前内核与插件合并后的格式数、编解码器数；逐项列出格式（带 `[可写]` 标记）和编解码器（带 `[可编码]` 标记）。
 - **`--json` 输出字段**：
 
 | 字段 | 类型 | 说明 |
@@ -341,7 +343,7 @@ hz formats [--json] [-h|--help]
 | `schemaVersion` | number | JSON 模式版本，当前恒为 `1` |
 | `abi` | number | 引擎 ABI 版本 |
 | `formatCount` / `methodCount` | number | 格式数 / 编解码器数 |
-| `formats[]` | array | 每项含 `index`、`name`、`extensions`、`extensionList`、`canUpdate`、`flags` |
+| `formats[]` | array | 每项含 `index`、`name`、`extensions`、`extensionList`、`canUpdate`、`flags`；`flags` 最高位 `0x80000000` 表示该 handler 参与自动探测（`HZ_FORMAT_FLAG_AUTO_OPEN`），其余位保留 7-Zip handler flags |
 | `formats[].extensions` | string | 既有空格分隔扩展名原串，保持不变 |
 | `formats[].extensionList` | string[] | 按 `extensions` 以空格分词得到的扩展名数组；保持原顺序，空串/空白为 `[]` |
 | `methods[]` | array | 每项含 `index`、`name`、`hasEncoder` |
@@ -353,7 +355,7 @@ hz formats [--json] [-h|--help]
   "schemaVersion": 1,
   "abi": 3,
   "formatCount": 65,
-  "methodCount": 36,
+  "methodCount": 30,
   "formats": [
     {
       "index": 52,

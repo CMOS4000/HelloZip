@@ -95,6 +95,7 @@ internal static partial class Program
         {
             ("help, version and usage errors", HelpAndUsageErrors),
             ("formats exposes merged dual-engine capabilities", FormatsCapabilities),
+            ("explicit --format opt-in and errors (A2)", ExplicitFormatOptInAndErrors),
             ("create/list/test/extract with Unicode and spaces", UnicodeLifecycle),
             ("stream formats wrap directories and multiple inputs as tar.*", StreamTarWrapping),
             ("dash-leading paths use the -- terminator", DashPaths),
@@ -859,6 +860,72 @@ internal static partial class Program
         Check(!nulCreate.StandardError.Contains("abc", StringComparison.Ordinal) &&
               !nulCreate.StandardError.Contains("def", StringComparison.Ordinal),
             "NUL rejection must not echo password content: " + nulCreate.StandardError);
+    }
+
+    private static void ExplicitFormatOptInAndErrors()
+    {
+        var dir = PathOf("explicit-format");
+        Directory.CreateDirectory(dir);
+        var hostExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "HelloZip.Cli.Tests.exe");
+        Check(File.Exists(hostExe), "test host PE should exist");
+        var peBin = Path.Combine(dir, "foo.bin");
+        File.Copy(hostExe, peBin);
+        var renamedPe = Path.Combine(dir, "mz-renamed.zip");
+        File.Copy(hostExe, renamedPe);
+
+        var auto = RunCli("l", peBin, "--lang", "en");
+        Equal(1, auto.ExitCode, "PE content must be rejected by automatic probing");
+        Check(auto.StandardError.Contains("not a supported archive", StringComparison.OrdinalIgnoreCase),
+            "auto rejection should stay clear: " + auto.Both);
+
+        var renamed = RunCli("l", renamedPe, "--lang", "en");
+        Equal(1, renamed.ExitCode, "MZ content renamed to .zip must not open through PE");
+        Check(!renamed.StandardOutput.Contains("Format: PE", StringComparison.OrdinalIgnoreCase) &&
+              !renamed.StandardError.Contains("Format: PE", StringComparison.OrdinalIgnoreCase),
+            "renamed MZ must not be classified as PE: " + renamed.Both);
+
+        var explicitPe = Expect(0, "explicit PE list", "l", peBin, "--format", "PE", "--lang", "en");
+        Check(explicitPe.StandardOutput.Contains("Format: PE", StringComparison.Ordinal) &&
+              explicitPe.StandardOutput.Contains("Backend: official", StringComparison.Ordinal),
+            "explicit --format PE must use the PE handler on the official kernel: " + explicitPe.Both);
+        using (var peJson = Json(Expect(0, "explicit PE JSON", "l", peBin, "-f", "PE", "--json")))
+            Equal("PE", peJson.RootElement.GetProperty("format").GetString(), "explicit PE JSON format");
+
+        // t/x also accept the explicit override. A real 7z archive proves the option
+        // is passed through the read-only lifecycle without changing normal behavior.
+        var input = Path.Combine(dir, "input.txt");
+        WriteText(input, "explicit format lifecycle");
+        var archive = Path.Combine(dir, "sample.7z");
+        Expect(0, "create sample archive", "a", archive, input, "--lang", "en");
+        Expect(0, "explicit 7z test", "t", archive, "--format", "7z", "--lang", "en");
+        var output = Path.Combine(dir, "out");
+        Expect(0, "explicit 7z extract", "x", archive, "-o", output, "-f", "7z", "--lang", "en");
+        Check(File.Exists(Path.Combine(output, "input.txt")), "explicit 7z extract must produce the file");
+
+        var wrong = RunCli("l", peBin, "--format", "7z", "--lang", "en");
+        Equal(1, wrong.ExitCode, "wrong explicit format must fail, never fall back to PE");
+        Check(wrong.StandardError.Contains("could not be opened as format '7z'", StringComparison.OrdinalIgnoreCase),
+            "wrong explicit format should identify the requested handler: " + wrong.Both);
+
+        var unknown = RunCli("l", peBin, "--format", "NotAFormat", "--lang", "en");
+        Equal(2, unknown.ExitCode, "unknown explicit format is a usage error");
+        Check(unknown.StandardError.Contains("Unknown format 'NotAFormat'", StringComparison.Ordinal) &&
+              unknown.StandardError.Contains("hz formats", StringComparison.Ordinal),
+            "unknown format error should be localized and point at hz formats: " + unknown.Both);
+
+        Equal(2, RunCli("l", peBin, "--format", "", "--lang", "en").ExitCode, "empty format value exits 2");
+        Equal(2, RunCli("l", peBin, "--format").ExitCode, "missing format value exits 2");
+        Equal(2, RunCli("l", peBin, "--format", "PE", "-f", "PE").ExitCode, "duplicate format option exits 2");
+        Equal(2, RunCli("formats", "--format", "PE", "--lang", "en").ExitCode, "formats rejects --format");
+
+        var helpEn = Expect(0, "help en documents format", "--lang", "en", "--help");
+        var helpZh = Expect(0, "help zh documents format", "--help");
+        Check(helpEn.StandardOutput.Contains("--format <fmt>", StringComparison.Ordinal) &&
+              helpEn.StandardOutput.Contains("PE", StringComparison.Ordinal),
+            "English help should document explicit format opt-in");
+        Check(helpZh.StandardOutput.Contains("--format <格式>", StringComparison.Ordinal) &&
+              helpZh.StandardOutput.Contains("PE", StringComparison.Ordinal),
+            "Chinese help should document explicit format opt-in");
     }
 
     private static void LegacyZipEncodingOptionAndErrors()

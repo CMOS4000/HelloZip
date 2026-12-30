@@ -618,7 +618,8 @@ HRESULT PasswordFromCallback(
 // ZS-only codecs and therefore must obtain the update handler from the ZS backend.
 extern "C" int32_t HZ_OpenArchiveInternal(
     HZ_Engine* engine, const wchar_t* archivePath,
-    HZ_PasswordCallback pwdCb, void* userData, HZ_Archive** outArchive, bool preferZs);
+    HZ_PasswordCallback pwdCb, void* userData, HZ_Archive** outArchive, bool preferZs,
+    const wchar_t* formatName);
 
 bool SplitAbsolutePathComponents(
     const std::wstring& fullPath, std::wstring* outRoot,

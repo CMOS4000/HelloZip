@@ -55,6 +55,38 @@ bool IsStandardSevenZipMethodToken(const std::wstring& token)
 
 } // namespace
 
+bool IsPluginOnlyOpenFormat(const std::wstring& formatLower)
+{
+    // zstd is deliberately absent: official 7-Zip 26.06+ owns the .zst reader.
+    static constexpr const wchar_t* kFormats[] = {
+        L"brotli", L"lz4", L"lz5", L"lizard", L"lzip",
+    };
+    for (const wchar_t* candidate : kFormats) {
+        if (formatLower == candidate)
+            return true;
+    }
+    return false;
+}
+
+bool IsAutoOpenAllowedHandler(const std::wstring& handlerName)
+{
+    // Safe archive / compressed-stream allowlist for pass 0/1/2 automatic
+    // probing. Keep this table in sync with the 65-handler capability test:
+    // executable, firmware, filesystem/disk-image, compound-document,
+    // multimedia, partition-table and high-risk legacy parsers are opt-in.
+    static constexpr const wchar_t* kAllowed[] = {
+        L"7z", L"zip", L"tar", L"Rar", L"Rar5", L"Cab", L"Iso", L"Udf",
+        L"wim", L"gzip", L"bzip2", L"xz", L"zstd", L"brotli", L"lz4",
+        L"lz5", L"lizard", L"lzip", L"lzma", L"lzma86", L"Base64",
+        L"Split", L"Rpm", L"Cpio", L"Ar", L"Arj", L"Lzh", L"Xar", L"Z",
+    };
+    for (const wchar_t* candidate : kAllowed) {
+        if (_wcsicmp(handlerName.c_str(), candidate) == 0)
+            return true;
+    }
+    return false;
+}
+
 bool IsZsOnlyStreamFormat(const std::wstring& formatLower)
 {
     static constexpr const wchar_t* kFormats[] = {

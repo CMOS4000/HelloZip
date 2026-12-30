@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "engine_routing.h"
 
 #include <algorithm>
 #include <array>
@@ -920,6 +921,8 @@ HZ_EXPORT_TRY
     uint64_t numeric = 0;
     if (PropVariantToUInt64(flags.value, &numeric))
         outInfo->flags = static_cast<uint32_t>(numeric);
+    if (hz::routing::IsAutoOpenAllowedHandler(name))
+        outInfo->flags |= HZ_FORMAT_FLAG_AUTO_OPEN;
     return S_OK;
 }
 HZ_EXPORT_CATCH_INT32

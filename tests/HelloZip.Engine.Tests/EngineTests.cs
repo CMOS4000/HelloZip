@@ -103,6 +103,89 @@ internal static class EngineTests
         Assert.True(formats.Count >= 60, "expected the full 7-Zip format table");
     }
 
+    public static void ContentProbeAllowlistAndExplicitOptIn(TestContext ctx)
+    {
+        const uint autoOpenFlag = 0x80000000u;
+        var expectedAuto = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "7z", "zip", "tar", "Rar", "Rar5", "Cab", "Iso", "Udf", "wim",
+            "gzip", "bzip2", "xz", "zstd", "brotli", "lz4", "lz5", "lizard",
+            "lzip", "lzma", "lzma86", "Base64", "Split", "Rpm", "Cpio", "Ar",
+            "Arj", "Lzh", "Xar", "Z",
+        };
+        var formats = ctx.Engine.GetFormats();
+        Assert.Equal(65, formats.Count, "A2 classification must cover the full 65-handler table");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var format in formats)
+        {
+            Assert.True(seen.Add(format.Name), $"duplicate format in capability table: {format.Name}");
+            var auto = (format.Flags & autoOpenFlag) != 0;
+            Assert.Equal(expectedAuto.Contains(format.Name), auto,
+                $"auto-probe classification for '{format.Name}' (flags=0x{format.Flags:X8})");
+        }
+        Assert.Equal(expectedAuto.Count, seen.Count(expectedAuto.Contains),
+            "every allowlisted handler must exist in the live capability table");
+
+        // A real PE image must not be auto-probed through the PE handler. The same bytes
+        // renamed to .zip must also be rejected instead of falling into PE by signature.
+        var hostExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "HelloZip.Engine.Tests.exe");
+        Assert.True(File.Exists(hostExe), "test host PE should exist");
+        var peBin = ctx.PathOf("foo.bin");
+        File.Copy(hostExe, peBin);
+        var peAutoError = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.OpenArchive(peBin), "PE content must not participate in automatic probing");
+        Assert.Equal(unchecked((int)0x8007000B), peAutoError.HResultCode, "auto-probed PE stays ERROR_BAD_FORMAT");
+
+        var renamedPe = ctx.PathOf("mz-renamed.zip");
+        File.Copy(hostExe, renamedPe);
+        var renamedError = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.OpenArchive(renamedPe), "MZ content renamed to .zip must not fall into PE");
+        Assert.Equal(unchecked((int)0x8007000B), renamedError.HResultCode, "renamed MZ rejection stays ERROR_BAD_FORMAT");
+
+        // Minimal ELF and NSIS signatures are enough to prove the default probe rejects
+        // them before any opt-in handler is invoked.
+        var elf = new byte[128];
+        elf[0] = 0x7F; elf[1] = (byte)'E'; elf[2] = (byte)'L'; elf[3] = (byte)'F';
+        elf[4] = 2; elf[5] = 1; elf[6] = 1;
+        elf[16] = 2; elf[18] = 0x3E; elf[20] = 1;
+        elf[52] = 64; elf[54] = 56; elf[56] = 1; elf[58] = 64;
+        var elfBin = ctx.PathOf("foo-elf.bin");
+        TestContext.WriteFile(elfBin, elf);
+        Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.OpenArchive(elfBin), "ELF content must not participate in automatic probing");
+
+        var nsis = new byte[512];
+        byte[] nsisSignature =
+        [
+            0xEF, 0xBE, 0xAD, 0xDE, (byte)'N', (byte)'u', (byte)'l', (byte)'l',
+            (byte)'s', (byte)'o', (byte)'f', (byte)'t', (byte)'I', (byte)'n', (byte)'s', (byte)'t',
+        ];
+        Array.Copy(nsisSignature, 0, nsis, 4, nsisSignature.Length);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(nsis.AsSpan(24), 64);
+        var nsisBin = ctx.PathOf("foo-nsis.bin");
+        TestContext.WriteFile(nsisBin, nsis);
+        Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.OpenArchive(nsisBin), "NSIS content must not participate in automatic probing");
+
+        // Explicit opt-in opens exactly the named handler, with no fallback.
+        using (var explicitPe = ctx.Engine.OpenArchive(peBin, formatName: "PE"))
+        {
+            Assert.Equal("PE", explicitPe.FormatName, "explicit --format PE must reach the PE handler");
+            Assert.Equal("official", explicitPe.BackendName, "explicit PE must use the official kernel");
+            Assert.True(explicitPe.Count > 0, "explicit PE must expose its section entries");
+        }
+        var wrongFormat = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.OpenArchive(peBin, formatName: "7z"),
+            "an explicit format must never fall back to another handler");
+        Assert.Equal(unchecked((int)0x8007000B), wrongFormat.HResultCode, "explicit wrong-format failure stays ERROR_BAD_FORMAT");
+        var unknownFormat = Assert.Throws<Hz.HelloZipException>(
+            () => ctx.Engine.OpenArchive(peBin, formatName: "NotAFormat"),
+            "unknown explicit format must fail clearly");
+        Assert.Equal(unchecked((int)0x80070490), unknownFormat.HResultCode, "unknown format is ERROR_NOT_FOUND");
+        Assert.True(unknownFormat.Message.Contains("NotAFormat", StringComparison.Ordinal),
+            "unknown format error should name the rejected value");
+    }
+
     public static void SevenZipRoundtrip(TestContext ctx)
     {
         var payload = CreatePayload(ctx);

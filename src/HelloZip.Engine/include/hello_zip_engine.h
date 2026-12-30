@@ -35,6 +35,14 @@ extern "C" {
 #define HZ_ABI_VERSION 3u
 
 /*
+ * Set by HZ_GetFormatInfo in HZ_FormatInfo::flags when the handler takes part
+ * in automatic content probing. Handlers without this bit are opt-in only and
+ * must be selected explicitly with HZ_OpenArchiveWithFormat. The low bits keep
+ * the 7-Zip handler flags unchanged.
+ */
+#define HZ_FORMAT_FLAG_AUTO_OPEN 0x80000000u
+
+/*
  * Credential failure: password missing, wrong, or a password prompt was cancelled.
  * Kept distinct from E_ACCESSDENIED (which is also a normal filesystem ACL error)
  * so hosts can classify password failures without matching English error text.
@@ -188,20 +196,40 @@ HZ_API uint32_t HZ_GetStartupError(wchar_t* buf, uint32_t maxChars);
 /* ---------------- Open / enumerate ---------------- */
 
 /*
- * Opens an archive by file path (format auto-detection). For archives with
- * encrypted headers, pwdCb is invoked during Open; otherwise it can be NULL
- * here and supplied to HZ_ExtractArchive. userData is passed to pwdCb.
+ * Opens an archive by file path using automatic content detection. Only
+ * handlers marked HZ_FORMAT_FLAG_AUTO_OPEN participate in extension, signature
+ * and IsArc probing. Executable/firmware/filesystem/document/multimedia
+ * parsers require HZ_OpenArchiveWithFormat. For archives with encrypted
+ * headers, pwdCb is invoked during Open; otherwise it can be NULL here and
+ * supplied to HZ_ExtractArchive. userData is passed to pwdCb.
  * When extension, magic-signature and IsArc probing all fail, a PE image is
  * additionally checked for an embedded 7z signature within the first 1 MiB
  * (SFX archives built from a PE stub + 7z payload). Plain PE files without a
- * valid embedded 7z archive are never selected as 7z by this fallback; the
- * pre-existing handlers (and their failures) are unchanged.
+ * valid embedded 7z archive are never selected as 7z by this fallback.
  */
 HZ_API int32_t HZ_OpenArchive(
     HZ_Engine* engine,
     const wchar_t* archivePath,
     HZ_PasswordCallback pwdCb,
     void* userData,
+    HZ_Archive** outArchive);
+
+/*
+ * Explicit opt-in open. formatName is matched case-insensitively against the
+ * 65-handler capability table (for example L"PE", L"ELF", L"Nsis", L"Chm",
+ * L"Compound" or L"7z") and bypasses the automatic-probing allowlist. Only
+ * the named handler is attempted; there is no fallback to another format.
+ * An unknown formatName fails with ERROR_NOT_FOUND; null/empty returns
+ * E_INVALIDARG. All existing
+ * HZ_OpenArchive behavior remains unchanged for automatic opens. ABI version
+ * stays 3 because this is an additive export.
+ */
+HZ_API int32_t HZ_OpenArchiveWithFormat(
+    HZ_Engine* engine,
+    const wchar_t* archivePath,
+    HZ_PasswordCallback pwdCb,
+    void* userData,
+    const wchar_t* formatName,
     HZ_Archive** outArchive);
 
 /*

@@ -77,14 +77,23 @@ public sealed class Engine : IDisposable
         return methods;
     }
 
-    public Archive OpenArchive(string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0)
+    public Archive OpenArchive(
+        string archivePath, Func<string?>? passwordProvider = null, uint codePage = 0,
+        string? formatName = null)
     {
         var handle = RequireHandle();
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
         var passwordPointer = NativeCallbackBridge.CreatePassword(
             passwordProvider, out var nativePassword, out var passwordValidation);
-        var hr = NativeMethods.HZ_OpenArchive(
-            handle, archivePath, passwordPointer, IntPtr.Zero, out var archiveHandle);
+        var forcedFormat = string.IsNullOrWhiteSpace(formatName) ? null : formatName.Trim();
+        int hr;
+        IntPtr archiveHandle;
+        if (forcedFormat is null)
+            hr = NativeMethods.HZ_OpenArchive(
+                handle, archivePath, passwordPointer, IntPtr.Zero, out archiveHandle);
+        else
+            hr = NativeMethods.HZ_OpenArchiveWithFormat(
+                handle, archivePath, passwordPointer, IntPtr.Zero, forcedFormat, out archiveHandle);
         GC.KeepAlive(nativePassword);
         if (passwordValidation.InvalidNullCharacter)
             throw PasswordValidation.CreateException();

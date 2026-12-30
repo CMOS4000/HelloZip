@@ -1182,7 +1182,7 @@ HZ_EXPORT_TRY
             engine, outputAbs.c_str(),
             passwordDefined ? StaticPasswordCallback : nullptr,
             passwordDefined ? const_cast<std::wstring*>(&passwordText) : nullptr,
-            &openedOld, preferZsForUpdate);
+            &openedOld, preferZsForUpdate, nullptr);
         if (FAILED(hr) || !openedOld)
             return FAILED(hr) ? hr : E_FAIL;
         oldArchive.archive = openedOld;
