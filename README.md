@@ -16,7 +16,7 @@ HelloZip 是一款面向 Windows 10/11（x64）的桌面压缩与解压工具。
 </p>
 <p align="center"><sub>主界面 · 本地文件、压缩包与常用操作一屏完成</sub></p>
 
-> **版本说明**：当前版本号为 `0.2.2`，本地已构建并校验全部发布产物（尚未推送远端；最新已推送版本见 [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest)），采用**未签名 + `SHA256SUMS.txt` 哈希披露**路线（见“[校验发布产物（SHA-256）](#校验发布产物sha-256)”）。完整变更见 [CHANGELOG.md](CHANGELOG.md)，发布流程与后续路线见 [docs/RELEASING.md](docs/RELEASING.md) 与 [docs/ROADMAP.md](docs/ROADMAP.md)。
+> **版本说明**：当前版本号为 `0.2.3`，已进入发布验证与打包流程（最新已发布版本见 [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest)），采用**未签名 + `SHA256SUMS.txt` 哈希披露**路线（见“[校验发布产物（SHA-256）](#校验发布产物sha-256)”）。完整变更见 [CHANGELOG.md](CHANGELOG.md)，发布流程与后续路线见 [docs/RELEASING.md](docs/RELEASING.md) 与 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ---
 
@@ -28,7 +28,7 @@ HelloZip 是一款面向 Windows 10/11（x64）的桌面压缩与解压工具。
 - **完整的日常工具**：智能解压策略、DPAPI 加密密码本、SFX 自解压包（随包提供官方 `7z.sfx` / `7zCon.sfx`）、分卷创建与合并、TAR 符号链接/硬链接安全还原、多算法文件哈希（CRC32 / CRC64 / SHA-1 / SHA-256 / BLAKE3 / xxHash64，大文件单遍读取并行计算并显示进度）、Zone.Identifier 标记传播、虚拟拖出解压。
 - **便携与安装形态**：安装版（MSI / Setup EXE）为每用户安装（默认 `%LOCALAPPDATA%\Programs\HelloZip`，无需管理员权限），另提供内含 .NET 10 运行时的自包含安装版；便携版（ZIP）含 `portable.mode`，设置与密码本保存在程序旁的 `data\profile.json`，不读写注册表。
 - **命令行 `hz.exe`**：零 WPF 依赖，支持列表/测试/解压/创建/追加/按索引删除与重命名/合并分卷/哈希/格式查询，统一退出码，支持 `--quiet`、`--progress`、`--lang zh|en`。
-- **可验证的构建与测试**：一条 `tools\Verify-HelloZip.ps1 -Clean` 完成全量构建、脚本检查、405 项自动化测试通过（Engine 174 / Core 66 / App 120 / CLI 36 / ShellExtension 9；Engine 另 2 条 Flaky 定时用例按设计由日常门禁跳过，`--include-flaky` 保留独立回归）与 WPF 自检；三模式（`t`/`l`/`x`）各 504 例模糊测试 0 异常。
+- **可验证的构建与测试**：一条 `tools\Verify-HelloZip.ps1 -Clean` 完成全量构建、脚本检查、424 项自动化测试通过（Engine 176 / Core 69 / App 134 / CLI 36 / ShellExtension 9）与 WPF 自检；三模式（`t`/`l`/`x`）模糊测试与压力套件全部 0 异常。
 
 ---
 
@@ -86,7 +86,7 @@ HelloZip 在处理不可信归档和本地并发操作时采用“默认安全�
 
 ## 从源码构建
 
-GitHub Releases 提供预构建安装包（当前源码版本 `v0.2.2`，未签名，发布说明附 SHA-256 校验方法）；也可以按以下步骤从源码构建。需要：
+GitHub Releases 提供预构建安装包（当前源码版本 `v0.2.3`，未签名，发布说明附 SHA-256 校验方法）；也可以按以下步骤从源码构建。需要：
 
 - Windows 10/11 x64（Windows PowerShell 5.1 或 PowerShell 7）
 - .NET SDK `11.0.101`（由 `global.json` 固定；项目目标框架为 `net10.0-windows`，运行需要 .NET 10 Desktop Runtime）
@@ -120,18 +120,18 @@ dotnet tool install --tool-path tools\.tools\wix wix --version 5.0.2
 
 | 产物 | 用途 |
 |---|---|
-| `HelloZip-0.2.2-x64-portable.zip` | 解压即用；设置与密码本在程序旁 `data\profile.json` |
-| `HelloZip-0.2.2-x64.msi`、`HelloZip-0.2.2-x64-setup.exe` | 每用户安装包（需 .NET 10 Desktop Runtime x64）及其 Burn 引导安装器 |
-| `HelloZip-0.2.2-x64-selfcontained.msi`、`HelloZip-0.2.2-x64-selfcontained-setup.exe` | 内含 .NET 10 运行时的自包含安装包及引导安装器 |
-| `HelloZip-0.2.2-x64-manifest.txt`、`HelloZip-0.2.2-x64-selfcontained-manifest.txt` | 两个安装器 payload 的文件清单（逐文件 SHA-256） |
+| `HelloZip-0.2.3-x64-portable.zip` | 解压即用；设置与密码本在程序旁 `data\profile.json` |
+| `HelloZip-0.2.3-x64.msi`、`HelloZip-0.2.3-x64-setup.exe` | 每用户安装包（需 .NET 10 Desktop Runtime x64）及其 Burn 引导安装器 |
+| `HelloZip-0.2.3-x64-selfcontained.msi`、`HelloZip-0.2.3-x64-selfcontained-setup.exe` | 内含 .NET 10 运行时的自包含安装包及引导安装器 |
+| `HelloZip-0.2.3-x64-manifest.txt`、`HelloZip-0.2.3-x64-selfcontained-manifest.txt` | 两个安装器 payload 的文件清单（逐文件 SHA-256） |
 | `SHA256SUMS.txt` / `SIGNING.txt` / `*.sha256` | 统一校验和汇总、签名状态披露与单文件校验值 |
 
 安装版默认安装到 `%LOCALAPPDATA%\Programs\HelloZip`，无需管理员权限；静默安装示例：
 
 ```powershell
-msiexec /i HelloZip-0.2.2-x64.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
+msiexec /i HelloZip-0.2.3-x64.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
 # 目标机器未安装 .NET 10 Desktop Runtime 时改用自包含安装版：
-msiexec /i HelloZip-0.2.2-x64-selfcontained.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
+msiexec /i HelloZip-0.2.3-x64-selfcontained.msi /qn INSTALLFOLDER="D:\Apps\HelloZip"
 ```
 
 ### 校验发布产物（SHA-256）
@@ -140,10 +140,10 @@ msiexec /i HelloZip-0.2.2-x64-selfcontained.msi /qn INSTALLFOLDER="D:\Apps\Hello
 
 ```powershell
 # 查看单个文件的 SHA-256
-Get-FileHash .\HelloZip-0.2.2-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\HelloZip-0.2.3-x64-setup.exe -Algorithm SHA256
 
 # 或使用 certutil
-certutil -hashfile .\HelloZip-0.2.2-x64-setup.exe SHA256
+certutil -hashfile .\HelloZip-0.2.3-x64-setup.exe SHA256
 
 # 批量核对 SHA256SUMS.txt 的全部 7 个条目（把它与下载的文件放在同一目录）
 Get-Content .\SHA256SUMS.txt | ForEach-Object {
@@ -186,7 +186,7 @@ hz formats --json                      # 格式/编解码器查询
 
 ## 质量验证
 
-- **自动化测试**：`tools\Verify-HelloZip.ps1 -Clean`（含可见 WPF 自检）全绿——Engine **174**（in-process + worker；另 2 条 R8-D3 标记的 Flaky 定时用例按设计由日常门禁跳过，`--include-flaky` 独立回归保留）/ Core **66** / App **120** / CLI **36** / ShellExtension **9** = **405 passed / 0 failed**，0 警告 0 错误，WPF 自检 `status=OK`（65 格式 / 36 编解码器）。
+- **自动化测试**：`tools\Verify-HelloZip.ps1 -Clean`（含可见 WPF 自检）全绿——Engine **176**（in-process + worker）/ Core **69** / App **134** / CLI **36** / ShellExtension **9** = **424 passed / 0 failed**，0 警告 0 错误，WPF 自检 `status=OK`（65 格式 / 36 编解码器）。
 - **安装流程**：0.2.0 验收时 `tools\Test-InstallFlow.ps1` 曾在自主卸载后的环境完成两变体 MSI/Burn 安装→同版本重装→卸载，**460 checks PASS**；0.2.1 的真实安装/卸载尚未执行，发布前需按 [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) 在真实用户配置实跑（见 [docs/RELEASE_RECORD_0.2.1.md](docs/RELEASE_RECORD_0.2.1.md)）。
 - **模糊测试**：`python tools\fuzz_archives.py --mode t|l|x` 各 504 个变异归档，`anomalies=0`；支持 `HZ_FUZZ_PER_SEED`、`HZ_FUZZ_SEED`、`HZ_FUZZ_PASSWORD`、`HZ_FUZZ_TIMEOUT` 等调节；默认自动清理临时根（`HZ_FUZZ_KEEP=1` 保留排障）。
 - **静态分析与可复现性**：交付项目启用 .NET 分析器（`latest-recommended` + CA2000/CA2213/CA1001/CA5392）0 警告，原生 Engine/ShellExtension MSVC `/analyze` 0 警告，详见 [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md)；性能基线见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)。

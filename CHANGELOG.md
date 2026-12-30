@@ -1,5 +1,27 @@
 # 更新日志 / Changelog
 
+## 0.2.3 (2026-12-30)
+
+> **版本**：`Directory.Build.props` 与发布身份升为 `0.2.3` / `0.2.3.0`。本版收口 Phase 1 增强（三批）、深色/系统高对比度模式（三阶段）、多模块结构拆分与去重、7z 固实块大小与启动预加载优化、以及发布前审计 P2-1 ~ P2-7 加固修复。详见 [docs/RELEASE_RECORD_0.2.3.md](docs/RELEASE_RECORD_0.2.3.md)。
+
+**中文**
+- **新增 · Phase 1 增强（Batches 1–3）**：文件关联「仅必要格式」预设、主窗 `Esc` 退出、标题栏完整路径、单根文件夹直达浏览、解压后打开目标文件夹、压缩后自动测试（失败跳过删源）；5 个可选扩展列（压缩后大小 / 压缩率 / CRC32 / 加密 / 属性）、压缩排除规则（`StagingDirectoryScope` 统一暂存与只读安全清理）、复合 TAR（`.tgz`/`.tbz`/`.tbz2`/`.txz`/`.tzst`）一次性解压；持久化最近打开历史（上限 20）、安全 JSON 设置导出/导入、默认压缩保存位置与默认压缩等级（就近邻近回退及内联说明）。
+- **新增 · 深色模式与系统高对比度（Theme Phases 0–2）**：拆分对称的 `Palette.Light` / `Palette.Dark` / `Palette.HighContrast` 三套调色板（97 键）、全量 `DynamicResource` 化、支持 `ThemeMode`（跟随系统 / 浅色 / 深色）实时切换与 DWM 标题栏深色适配；系统高对比度下自动优先并跳过 DWM 覆盖，切换回高对比度时同步重置 `DWMWA_USE_IMMUTABLE_DARK_MODE`。
+- **新增 · 7z 固实块大小与默认选项优化**：新建压缩对话框新增 7z 固实块大小下拉框（`engine_create_options.cpp` 解析完整 `-ms` 语法，按 13 种算法推荐默认值，`Copy` 默认关闭并禁用）；移除固实标签括号后缀与 `ThemeModeLabel` 末尾冒号；覆盖 `GridViewScrollViewerStyleKey` 移除默认右下角亮边线；英文复选框保持单行；移除 `SmartExtractStrategyWindow` 唯一「?」按钮统一为内联说明；默认文件大小单位调整为 `KB`（`DefaultFileSizeUnit = 1`）。
+- **性能 · 启动首帧优化**：延迟 `WorkerEngine.WarmUp()` 至首帧 `ContentRendered` + `ApplicationIdle`；主窗 `Show()` 前限时 `250 ms` 预加载初始目录并按剩余预算预热前 24 项小图标，简化 `GetIconFontFamily()`。
+- **架构 · 结构拆分与去重**：拆出 `engine_extract_helpers.h`、`WorkerStderrBuffer.cs`、`WorkerConnection.Lifecycle.cs`、`MainWindow.Commands.Tools.cs`、`MainWindow.FileList.cs`、`CliApplication.Commands.cs` / `Help.cs`，并提取 `CreateSingleArchiveCore` 消除单包/分别压缩管线重复。
+- **安全与稳定性 · 发布前审计加固（含 P2-1 ~ P2-7）**：`raw=solid=` / `raw=s=` 在 7z 下统一经 `ParseSolidSpec` 校验与归一化；压缩排除规则暂存遇到重解析点改为 fail-closed 抛 `0x80070780`（`DescribeCompressError` 兼容中文 `"重解析点"` 文案）；`PortableStorageResolver` `TempFallback` 复制种子后仅清除副本只读属性；`SettingsExchange` 拒绝 `\/`、`/\` 混用 UNC/设备路径并改为单句柄有界读取；修复 `PreloadStartupDirectory` 的 `CancellationTokenSource` 生命周期、非 `Success` 单次枚举与图标预热预算；CLI `hz a -m Copy` 与 GUI 对齐默认非固实；`engine_update_lock.cpp` 与 `WorkerStderrBuffer` 脱敏进一步加固。
+
+**English**
+- **Added · Phase 1 enhancements (Batches 1–3)**: essential-formats file association preset, `Esc` exit in the main window, full path in the title bar, auto-enter single-root folders, open destination after extract, and post-compress test (skipping source deletion on failure); 5 optional extended columns (packed size / ratio / CRC32 / encrypted / attributes), compression exclusion rules (`StagingDirectoryScope` unified staging with read-only-safe cleanup), and one-step compound TAR extraction (`.tgz`/`.tbz`/`.tbz2`/`.txz`/`.tzst`); persistent recent archive history (cap 20), strict JSON settings export/import, and default compress folder/level with nearest-tier fallback and inline captions.
+- **Added · dark mode and Windows High Contrast (Theme Phases 0–2)**: decoupled symmetric `Palette.Light` / `Palette.Dark` / `Palette.HighContrast` dictionaries (97 keys), full `DynamicResource` references, live `ThemeMode` switching (System / Light / Dark), and DWM dark title-bar integration; High Contrast takes precedence, skips custom DWM overrides, and resets `DWMWA_USE_IMMUTABLE_DARK_MODE` when entering High Contrast.
+- **Added · 7z solid block size and option defaults**: added a 7z solid block-size selector (`engine_create_options.cpp` parses full `-ms` syntax, per-method defaults across 13 codecs, disabled for `Copy`); trimmed solid-mode parentheses and the trailing colon on `ThemeModeLabel`; overrode `GridViewScrollViewerStyleKey` to remove the default bright corner border; kept English `CreateArchiveWindow` checkboxes on one row; replaced the sole `?` button in `SmartExtractStrategyWindow` with inline caption text; changed default file size unit to `KB` (`DefaultFileSizeUnit = 1`).
+- **Performance · startup first-frame optimization**: deferred `WorkerEngine.WarmUp()` until `ContentRendered` + `ApplicationIdle`; added a bounded `250 ms` startup directory preload and icon warm-up before `MainWindow.Show()`, and simplified `GetIconFontFamily()`.
+- **Refactoring · decomposition and deduplication**: extracted `engine_extract_helpers.h`, `WorkerStderrBuffer.cs`, `WorkerConnection.Lifecycle.cs`, `MainWindow.Commands.Tools.cs`, `MainWindow.FileList.cs`, `CliApplication.Commands.cs` / `Help.cs`, and `CreateSingleArchiveCore`.
+- **Security and stability · pre-release audit hardening (incl. P2-1..P2-7)**: normalized 7z `raw=solid=` / `raw=s=` through `ParseSolidSpec`; made exclusion staging fail closed (`0x80070780`) on reparse points with zh-Hans `"重解析点"` handling in `DescribeCompressError`; cleared `ReadOnly` only on the copied `TempFallback` `profile.json`; rejected mixed-slash UNC/device paths (`\/`, `/\`) and switched `SettingsExchange.ImportFromFile` to single-handle bounded reads; fixed `PreloadStartupDirectory` `CancellationTokenSource` lifetime, non-`Success` single enumeration, and icon warm-up budget; aligned CLI `hz a -m Copy` default solid flag with GUI; hardened `engine_update_lock.cpp` and `WorkerStderrBuffer` redaction.
+
+---
+
 ## 0.2.2 (2026-12-30)
 
 > **版本**：`Directory.Build.props` 与发布身份升为 `0.2.2` / `0.2.2.0`。本版聚焦窗口对齐与最大化、下拉框/菜单定位、焦点体验、密码本与新建压缩包界面一致性，并新增设置页每用户「默认文件关联」管理。**发布状态**：本地已通过 Clean Verify 无头门禁（五套件 **407 passed / 0 failed**，0 警告 0 错误，`%TEMP%` 新增残留 0；按 `-SkipWpfSmoke` 跳过可见 WPF 自检）、提交并创建附注标签 `v0.2.2`，且已打包全部 5 种产物与校验文件；**未执行 `git push` 或远端 Release 上传**。详见 [docs/RELEASE_RECORD_0.2.2.md](docs/RELEASE_RECORD_0.2.2.md)。
