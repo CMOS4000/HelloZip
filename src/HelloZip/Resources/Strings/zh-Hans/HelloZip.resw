@@ -777,6 +777,7 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.CompressFolderCustom" xml:space="preserve"><value>指定默认文件夹</value></data>
   <data name="Settings.PickDefaultCompressFolder" xml:space="preserve"><value>选择默认压缩保存文件夹</value></data>
   <data name="Settings.DefaultCompressLevelLabel" xml:space="preserve"><value>默认压缩等级：</value></data>
+  <data name="Settings.DefaultCompressLevelDesc" xml:space="preserve"><value>所选格式不支持该档位时，自动选用最接近的可用档位。</value></data>
   <data name="Settings.LevelFormatDefault" xml:space="preserve"><value>跟随格式默认</value></data>
   <data name="Cmd.OneStepTarInvalidInner" xml:space="preserve"><value>未找到唯一有效的内层 TAR 文件，无法执行一次性解压。</value></data>
   <data name="Cmd.OneStepTarTooLargeFmt" xml:space="preserve"><value>展开后的内层 TAR 超过设定上限（{0} MB），已中止一次性解压。</value></data>

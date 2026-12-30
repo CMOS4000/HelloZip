@@ -446,7 +446,7 @@
                             <Border Style="{StaticResource SettingsCardStyle}">
                                 <StackPanel>
                                     <TextBlock Text="{DynamicResource Loc.Settings.CompressDefaultsTitle}" Style="{StaticResource SettingsCardTitleStyle}" />
-                                    <Grid Margin="0,0,0,10">
+                                    <Grid Margin="0,0,0,4">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
@@ -463,6 +463,10 @@
                                                   AutomationProperties.LabeledBy="{Binding ElementName=DefaultCompressLevelLabelText}"
                                                   SelectionChanged="ImmediateSetting_Changed" />
                                     </Grid>
+                                    <TextBlock Text="{DynamicResource Loc.Settings.DefaultCompressLevelDesc}"
+                                               Style="{StaticResource CaptionTextStyle}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,0,0,10" />
                                     <TextBlock x:Name="CompressFolderModeLabelText"
                                                Text="{DynamicResource Loc.Settings.CompressFolderModeLabel}"
                                                Style="{StaticResource FieldLabelStyle}"

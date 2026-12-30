@@ -11467,7 +11467,13 @@ internal static class Program
         Equal("9", CreateArchiveWindow.ResolvePreferredLevel("7z", "LZMA2", 6), "7z Max maps to level 9");
         Equal("0", CreateArchiveWindow.ResolvePreferredLevel("7z", "LZMA2", 1), "7z Store maps to level 0");
         Equal("19", CreateArchiveWindow.ResolvePreferredLevel("zstd", "ZSTD", 6), "zstd Max maps to level 19");
-        Equal("3", CreateArchiveWindow.ResolvePreferredLevel("zstd", "ZSTD", 2), "zstd missing UltraFast falls back to format default 3");
+        Equal("1", CreateArchiveWindow.ResolvePreferredLevel("zstd", "ZSTD", 2), "zstd missing UltraFast falls back to nearest Fast level 1");
+        Equal("1", CreateArchiveWindow.ResolvePreferredLevel("zstd", "ZSTD", 1), "zstd missing Store falls back to nearest Fast level 1");
+        Equal("1", CreateArchiveWindow.ResolvePreferredLevel("7z", "LZMA2", 2), "7z missing UltraFast falls back to nearest Fast level 1");
+        Equal("0", CreateArchiveWindow.ResolvePreferredLevel("brotli", "BROTLI", 1), "brotli missing Store falls back to nearest UltraFast level 0");
+        Equal("0", CreateArchiveWindow.ResolvePreferredLevel("xz", "LZMA2", 1), "xz missing Store falls back to nearest UltraFast level 0");
+        Equal("0", CreateArchiveWindow.ResolvePreferredLevel("brotli", "BROTLI", 2), "brotli UltraFast maps directly to level 0");
+        Equal("0", CreateArchiveWindow.ResolvePreferredLevel("tar", "pax", 2), "tar without compression levels falls back to format default 0");
         Equal(ArchiveOptionBuilder.GetDefaultLevel("7z", "LZMA2"),
             CreateArchiveWindow.ResolvePreferredLevel("7z", "LZMA2", 0),
             "Tier 0 uses format default");

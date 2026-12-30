@@ -466,20 +466,20 @@ public partial class CreateArchiveWindow : Window
 
     internal static string ResolvePreferredLevel(string? format, string? method, uint defaultTier)
     {
-        var targetKind = defaultTier switch
+        var tiers = ArchiveOptionBuilder.GetLevelTiers(format, method);
+        ArchiveOptionBuilder.LevelTierKind[] preference = defaultTier switch
         {
-            1 => ArchiveOptionBuilder.LevelTierKind.Store,
-            2 => ArchiveOptionBuilder.LevelTierKind.UltraFast,
-            3 => ArchiveOptionBuilder.LevelTierKind.Fast,
-            4 => ArchiveOptionBuilder.LevelTierKind.Standard,
-            5 => ArchiveOptionBuilder.LevelTierKind.High,
-            6 => ArchiveOptionBuilder.LevelTierKind.Maximum,
-            _ => (ArchiveOptionBuilder.LevelTierKind?)null,
+            1 => [ArchiveOptionBuilder.LevelTierKind.Store, ArchiveOptionBuilder.LevelTierKind.UltraFast, ArchiveOptionBuilder.LevelTierKind.Fast],
+            2 => [ArchiveOptionBuilder.LevelTierKind.UltraFast, ArchiveOptionBuilder.LevelTierKind.Fast],
+            3 => [ArchiveOptionBuilder.LevelTierKind.Fast],
+            4 => [ArchiveOptionBuilder.LevelTierKind.Standard],
+            5 => [ArchiveOptionBuilder.LevelTierKind.High],
+            6 => [ArchiveOptionBuilder.LevelTierKind.Maximum],
+            _ => [],
         };
-        if (targetKind is { } kind)
+        foreach (var kind in preference)
         {
-            var match = ArchiveOptionBuilder.GetLevelTiers(format, method)
-                .FirstOrDefault(t => t.Kind == kind);
+            var match = tiers.FirstOrDefault(t => t.Kind == kind);
             if (match is not null)
                 return match.Level.ToString();
         }

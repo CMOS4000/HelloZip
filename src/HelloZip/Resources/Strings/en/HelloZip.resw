@@ -777,6 +777,7 @@ This session is read-only: changes will not be saved and the existing data will 
   <data name="Settings.CompressFolderCustom" xml:space="preserve"><value>Specified default folder</value></data>
   <data name="Settings.PickDefaultCompressFolder" xml:space="preserve"><value>Choose default compression folder</value></data>
   <data name="Settings.DefaultCompressLevelLabel" xml:space="preserve"><value>Default compression level:</value></data>
+  <data name="Settings.DefaultCompressLevelDesc" xml:space="preserve"><value>When a format does not support the chosen tier, the closest available tier is used.</value></data>
   <data name="Settings.LevelFormatDefault" xml:space="preserve"><value>Format default</value></data>
   <data name="Cmd.OneStepTarInvalidInner" xml:space="preserve"><value>Could not find a single valid inner TAR file for one-step extraction.</value></data>
   <data name="Cmd.OneStepTarTooLargeFmt" xml:space="preserve"><value>The unpacked inner TAR exceeds the configured limit ({0} MB). One-step extraction was aborted.</value></data>
