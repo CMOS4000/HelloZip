@@ -40,20 +40,19 @@ HelloZip 已经完成“从可用工具到单内核安全归档工具”的第�
 
 **工作方式**：小步提交、单写租约、每次先有可复现测试再合并；功能、文档、回退方案与未测项一起交付。不把“更多功能”当成“更成熟”。
 
-## 2. 当前基线（2026-12-30）
+## 2. 当前基线（2026-12-31）
 
-- 已发布 `v0.2.3`（`35055844`）：核心功能、深色/高对比度、多种压缩/解压工作流、安装器与发布流程。
-- 当前分支 `main`（合并 `feat/single-kernel-codecs@6763b74` 至 `main@230b6e0`，版本仍 `0.2.3`，领先 `origin/main` 8 个提交，未 push）已包含：
+- 正在发布 **`v0.3.0`**（基于 `v0.2.3` → `a55b465` → `0.3.0` 发布提交，标签 `v0.3.0` 触发 `.github/workflows/release.yml` 构建全套 Draft Release 资产）：
   - **A4**：单官方 7-Zip 26.06 内核 + `HelloZip.Codecs.dll`；65 格式 / 30 编解码器。
   - **A2**：自动探测 29 个安全归档/压缩流 handler，36 个高危/非归档 handler 显式 opt-in；CLI `--format`、GUI 高级打开。
   - **A3**：默认解压策略（单文件 4 GiB、总量 10 GiB、≥64 MiB 时 100:1、20,000 个零字节/未知条目）；`--allow-large` 与 GUI 二次确认。
-  - **P1-1**：Engine/ShellExtension 启用 CET/EHCONT/Qspectre；Worker 启用 StrictHandleCheck 与 ImageLoadPolicy；可选 ASan 脚本。
+  - **P1-1**：Engine/ShellExtension 启用 CET/EHCONT/Qspectre；Worker 启用 StrictHandleCheck 与 ImageLoadPolicy；可选 ASan 脚本与 CI 任务。
   - **P1-2**：FileHasher/CLI/HashWindow 新增 MD5、SHA-512（共 8 种常用哈希）。
-  - 文档整合：`docs/borrowing/` 集中 Bandizip/NanaZip 借鉴资料。
-  - **`0.3.0` 冻结前工程收口（2026-12-30 用户拍板）**：C1 确定性 `ProductCode`/`ProviderKey`、C2 Setup `InstallFolder` 透传、C4 `New-PackageManifests.ps1`（Winget/Scoop）、个人自签 `CN=HelloZip` 证书辅助脚本与文档、右键“解压到此处 / 解压到文件夹”与“压缩为 .zip / .7z”（默认关闭 opt-in）、Worker 出站队列（1024，进度上限 64）与宿主未完成请求表（256）有界化、全工作区文档清零、可选 ASan CI 任务。
+  - 文档整合：`docs/borrowing/` 集中 Bandizip/NanaZip 借鉴资料；全工作区与 `hz formats` / `Settings.LicenseDesc` 单内核表述清零。
+  - **分发与体验收口**：C1 确定性 `ProductCode`/`ProviderKey`、C2 Setup `InstallFolder` 透传、C4 `New-PackageManifests.ps1`（Winget/Scoop）、个人自签 `CN=HelloZip` 证书辅助脚本与文档、右键“解压到此处 / 解压到文件夹”与“压缩为 .zip / .7z”（默认关闭 opt-in）、Worker 出站队列（1024，进度上限 64）与宿主未完成请求表（256）有界化、R9-F1 32pt `SettingsWindow` 修复、文件浏览标题栏完整路径修复、关于页独立图标卡片。
 - **发布版本规则（2026-12-30 生效）**：对外发布到 GitHub 的版本**必须为 `x.x.0`**（如 `0.3.0`）；在功能冻结与推送前，每次本地测试或重建**仅递增末位**（如 `0.2.4` → `0.2.5`），确保确定性 MSI `ProductCode` 不发生同版本不同字节冲突。一旦前两位版本号改变，即表示本地功能冻结并准备推送发布。
 - **外部借鉴已冻结**：自 `0.3.0` 规划拍板起冻结 NanaZip / Bandizip 其余候选特性；双击默认动作、自定义压缩文件名模板、BLAKE2b/XXH3、ADMX/ADML、更多只读格式等均不进入 `0.3.0`。
-- 质量基线：Clean Verify 434+ passed / 0 failed（0 warnings / 0 errors）、Stress 8/8、fuzz 0 anomalies；真实 WPF 自检、读屏/多屏、32pt `SettingsWindow` 与干净环境安装升级矩阵仍待前台/授权复验。
+- 质量基线：Clean Verify **439 passed / 0 failed**（0 warnings / 0 errors，Engine 183 / Core 70 / App 138 / CLI 38 / ShellExtension 10）、Stress 8/8、fuzz 0 anomalies；真实 WPF 自检（含 19 张离屏预览）已通过，真人读屏/多屏与干净环境安装升级矩阵仍待前台/授权复验。
 - 已有 CI：`.github/workflows/verify.yml`（PR Verify、手工打包、Nightly、可选 ASan）与 `release.yml`。
 
 ## 3. 对外部经验的取舍（NanaZip / Bandizip）
@@ -90,16 +89,16 @@ HelloZip 已经完成“从可用工具到单内核安全归档工具”的第�
 
 ## 4. 分阶段路线
 
-### Phase 0 — `0.2.4` 收口与可发布（当前优先）
+### Phase 0 — `0.3.0` 冻结前收口与验收（当前优先）
 
-**目标**：让当前分支的安全/哈希/文档改进达到可发布状态，不加入新功能。
+**目标**：让当前分支的功能、安全、分发地基与文档达到可发布 `0.3.0` 的成熟状态（发布前本地测试包如需重编，仅递增 `0.2.x` 末位）。
 
-- 复核 `main` 基线，保持单写租约；完成 Clean Verify、Stress、fuzz 与 `%TEMP%` 审计。
-- 在授权前台环境完成可见 WPF 自检、32pt `SettingsWindow`/关键窗布局、真实读屏与多屏/高 DPI 验收；未完成项如实记录，不宣称通过。
+- 复核 `main` 基线，保持单写租约；完成 Clean Verify、可复现构建、Stress、多模式加量 fuzz 与 `%TEMP%` 审计。
+- 在授权前台环境完成可见 WPF 自检、32pt `SettingsWindow`（R9-F1 已修固定高度裁剪并过无头回归，待实机目检）、真实读屏与多屏/高 DPI 验收；未完成项如实记录，不宣称通过。
 - 在干净环境执行当前分支的安装、升级、卸载、配置保留与文件关联回归；真实安装/卸载必须先获用户授权。
 - 在安装 x64 ASan 组件的环境运行 `tools\Invoke-ASanBuild.ps1` + `archive-bytes` fuzz；记录结果，不阻塞普通 Verify。
 - 同步 CHANGELOG/README/ROADMAP、版本与发布记录；**版本号、合并、Tag、push、打包均需用户明确授权**。
-- 退出条件：434+ 测试全绿、0 warnings/0 errors、Stress 8/8、fuzz 0 anomalies；真实环境未测项有明确记录；发布包与安装矩阵通过（授权后）。
+- 退出条件：439+ 测试全绿、0 warnings/0 errors、Stress 8/8、fuzz 0 anomalies；真实环境未测项有明确记录；发布包与安装矩阵通过（授权后）。
 
 ### Phase 1 — `0.3.x` 可信分发
 

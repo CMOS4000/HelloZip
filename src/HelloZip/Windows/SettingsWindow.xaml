@@ -25,7 +25,7 @@
         <Style x:Key="SettingsNavItemStyle" TargetType="ListBoxItem">
             <Setter Property="OverridesDefaultStyle" Value="True" />
             <Setter Property="Margin" Value="0,1" />
-            <Setter Property="Height" Value="38" />
+            <Setter Property="MinHeight" Value="38" />
             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
             <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
             <Setter Property="FontWeight" Value="{DynamicResource AppFontWeight}" />
@@ -38,7 +38,7 @@
                             <Grid>
                                 <Border x:Name="Indicator" Width="3" Background="{DynamicResource AccentBrush}"
                                         HorizontalAlignment="Left" Margin="0,9,0,9" CornerRadius="1.5" Visibility="Collapsed" />
-                                <ContentPresenter Margin="14,0,10,0" VerticalAlignment="Center" />
+                                <ContentPresenter Margin="14,6,10,6" VerticalAlignment="Center" />
                                 <!-- Overlay focus ring with fixed thickness so hover/selection/focus never shift content. -->
                                 <Border x:Name="FocusRing" BorderThickness="2" BorderBrush="Transparent"
                                         CornerRadius="4" IsHitTestVisible="False" />
@@ -87,8 +87,10 @@
             <!-- Unified 7-tab hierarchy -->
             <ListBox x:Name="NavList"
                      Grid.Column="0"
-                     Margin="12,8,0,0"
-                     VerticalAlignment="Top"
+                     Margin="12,8,0,12"
+                     VerticalAlignment="Stretch"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
                      ItemContainerStyle="{StaticResource SettingsNavItemStyle}"
                      SelectedIndex="0"
                      SelectionChanged="NavList_SelectionChanged">
@@ -139,7 +141,7 @@
                                         <Button x:Name="AssociateCommonButton"
                                                 Content="{DynamicResource Loc.Settings.AssocCommonButton}"
                                                 Style="{StaticResource PrimaryButtonStyle}"
-                                                MinWidth="96" Height="30" MinHeight="30" Padding="14,0"
+                                                MinWidth="96" MinHeight="30" Padding="14,4"
                                                 Margin="0,2,8,2"
                                                 VerticalAlignment="Center"
                                                 Click="AssociateCommon_Click" />
@@ -773,15 +775,76 @@
                                         <TextBlock x:Name="AboutVersionText" Style="{StaticResource DialogTitleStyle}" Margin="0,0,0,4" />
                                         <TextBlock Text="{DynamicResource Loc.Settings.AboutTagline}"
                                                    Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
-                                        <TextBlock Margin="0,6,0,0">
-                                            <Hyperlink NavigateUri="https://github.com/CMOS4000/HelloZip"
-                                                       RequestNavigate="ProjectLink_RequestNavigate"
-                                                       Foreground="{DynamicResource AccentBrush}">
-                                                <Run Text="github.com/CMOS4000/HelloZip" />
-                                            </Hyperlink>
-                                        </TextBlock>
                                     </StackPanel>
                                 </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource SettingsCardStyle}">
+                                <StackPanel>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{DynamicResource Loc.Settings.AboutProjectTitle}" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                            <TextBlock Text="{DynamicResource Loc.Settings.AboutProjectDesc}"
+                                                       Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <Button x:Name="AboutGitHubButton"
+                                                Grid.Column="1"
+                                                Style="{StaticResource SettingsIconSquareButtonStyle}"
+                                                ToolTip="HelloZip · GitHub (https://github.com/CMOS4000/HelloZip)"
+                                                AutomationProperties.Name="{DynamicResource Loc.Settings.AboutGitHubName}"
+                                                Click="AboutGitHubButton_Click">
+                                            <Viewbox Width="20" Height="20" Stretch="Uniform">
+                                                <Path Width="24" Height="24"
+                                                      Fill="{DynamicResource TextPrimaryBrush}"
+                                                      Data="{StaticResource GitHubLogoGeometry}" />
+                                            </Viewbox>
+                                        </Button>
+                                    </Grid>
+                                    <Border Style="{StaticResource SettingsCardDividerStyle}" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{DynamicResource Loc.Settings.AboutAuthorsTitle}" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                            <TextBlock Text="{DynamicResource Loc.Settings.AboutAuthorsDesc}"
+                                                       Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="AuthorTaijiButton"
+                                                    Style="{StaticResource SettingsIconSquareButtonStyle}"
+                                                    Margin="0,0,8,0"
+                                                    ToolTip="太极 · 知乎 (https://www.zhihu.com/people/Drivind)"
+                                                    AutomationProperties.Name="{DynamicResource Loc.Settings.AboutAuthorTaijiName}"
+                                                    Click="AuthorTaijiButton_Click">
+                                                <Viewbox Width="20" Height="20" Stretch="Uniform">
+                                                    <TextBlock Text="知"
+                                                               FontWeight="Bold"
+                                                               FontSize="20"
+                                                               Foreground="{DynamicResource AccentBrush}"
+                                                               VerticalAlignment="Center"
+                                                               HorizontalAlignment="Center" />
+                                                </Viewbox>
+                                            </Button>
+                                            <Button x:Name="AuthorCmosButton"
+                                                    Style="{StaticResource SettingsIconSquareButtonStyle}"
+                                                    ToolTip="CMOS4000 · GitHub (https://github.com/CMOS4000)"
+                                                    AutomationProperties.Name="{DynamicResource Loc.Settings.AboutAuthorCmosName}"
+                                                    Click="AuthorCmosButton_Click">
+                                                <Viewbox Width="20" Height="20" Stretch="Uniform">
+                                                    <Path Width="24" Height="24"
+                                                          Fill="{DynamicResource TextPrimaryBrush}"
+                                                          Data="{StaticResource GitHubLogoGeometry}" />
+                                                </Viewbox>
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
                             </Border>
 
                             <Border Style="{StaticResource SettingsCardStyle}">

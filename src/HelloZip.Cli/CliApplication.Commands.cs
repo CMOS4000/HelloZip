@@ -656,8 +656,8 @@ internal static partial class CliApplication
         }
 
         Console.WriteLine(L(
-            $"双引擎能力: {formats.Count} 种格式 / {methods.Count} 种编解码器",
-            $"Dual-engine capabilities: {formats.Count} formats / {methods.Count} codecs"));
+            $"支持能力: {formats.Count} 种格式 / {methods.Count} 种编解码器",
+            $"Capabilities: {formats.Count} formats / {methods.Count} codecs"));
         Console.WriteLine(L($"格式 ({formats.Count}):", $"Formats ({formats.Count}):"));
         foreach (var format in formats)
         {

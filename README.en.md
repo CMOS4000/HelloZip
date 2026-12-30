@@ -16,22 +16,22 @@ HelloZip opens and extracts **65 archive formats / 30 codecs** — ZIP, 7Z, RAR,
   <img src="docs/screenshots/main-window-dark.png" width="49%" alt="HelloZip dark main window with extended columns">
 </p>
 
-> The current version is `0.2.3` (tag `v0.2.3`). Builds are **unsigned**; verify downloads with `SHA256SUMS.txt` on the release page.
+> The current version is `0.3.0` (tag `v0.3.0`). Builds are **unsigned**; verify downloads with `SHA256SUMS.txt` on the release page.
 
 ---
 
 ## Download & Install
 
-Grab `v0.2.3` from [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest):
+Grab `v0.3.0` from [GitHub Releases](https://github.com/CMOS4000/HelloZip/releases/latest):
 
 | Best for | File | Notes |
 |---|---|---|
-| **Most users (zero setup)** | `HelloZip-0.2.3-x64-selfcontained-setup.exe` | Bundles .NET 10 runtime — install and go |
-| Smallest download | `HelloZip-0.2.3-x64-setup.exe` | Requires .NET 10 Desktop Runtime (x64) |
-| Portable / USB drive | `HelloZip-0.2.3-x64-portable.zip` | Unzip and run; settings stay in `data\profile.json`, never touches the registry |
-| Silent / MSI install | `HelloZip-0.2.3-x64.msi`, `HelloZip-0.2.3-x64-selfcontained.msi` | Per-user (`%LOCALAPPDATA%\Programs\HelloZip`), no admin rights needed |
+| **Most users (zero setup)** | `HelloZip-0.3.0-x64-selfcontained-setup.exe` | Bundles .NET 10 runtime — install and go (custom install folder supported) |
+| Smallest download | `HelloZip-0.3.0-x64-setup.exe` | Requires .NET 10 Desktop Runtime (x64) |
+| Portable / USB drive | `HelloZip-0.3.0-x64-portable.zip` | Unzip and run; settings stay in `data\profile.json`, never touches the registry |
+| Silent / MSI install | `HelloZip-0.3.0-x64.msi`, `HelloZip-0.3.0-x64-selfcontained.msi` | Per-user (`%LOCALAPPDATA%\Programs\HelloZip`), no admin rights needed |
 
-Also attached: `HelloZip-0.2.3-x64-manifest.txt`, `HelloZip-0.2.3-x64-selfcontained-manifest.txt`, `SHA256SUMS.txt`, `SIGNING.txt`, and per-file `.sha256` checksums.
+Also attached: `HelloZip-0.3.0-x64-manifest.txt`, `HelloZip-0.3.0-x64-selfcontained-manifest.txt`, `SHA256SUMS.txt`, `SIGNING.txt`, and per-file `.sha256` checksums.
 
 **Quick start:** run the installer → open **Settings → General** to associate formats (or pick essential formats) → right-click any file to compress or extract.
 
@@ -39,10 +39,11 @@ Also attached: `HelloZip-0.2.3-x64-manifest.txt`, `HelloZip-0.2.3-x64-selfcontai
 
 ## Highlights
 
-- **Everyday essentials**: create, extract, test, delete/rename entries, split and combine volumes, build SFX executables, auto-test after compress, open destination after extract, exclude junk files (`Thumbs.db`, etc.), and one-step `.tar.gz`/`.tar.zst` extraction.
-- **Clean & customizable**: live Light / Dark / System / High Contrast themes; optional extended columns (packed size, ratio, CRC32, encrypted, attributes); 6–32pt font scaling, 29 format icons, `Esc` to exit, auto-enter single-root folders, and opt-in recent history.
+- **Everyday essentials**: create, extract, test, delete/rename entries, split and combine volumes, build SFX executables, auto-test after compress, open destination after extract, exclude junk files (`Thumbs.db`, etc.), one-step `.tar.gz`/`.tar.zst` extraction, and 8 hash algorithms (CRC32/64, MD5, SHA-1/256/512, BLAKE3, xxHash64).
+- **Clean & customizable**: live Light / Dark / System / High Contrast themes; optional extended columns (packed size, ratio, CRC32, encrypted, attributes); 6–32pt font scaling (incl. reflowing `SettingsWindow` at 32pt), 29 format icons, `Esc` to exit, title-bar full-path toggle (file-system and archive modes), auto-enter single-root folders, opt-in recent history, and 4 opt-in Explorer quick verbs (`Extract here`, `Extract to folder`, `Compress to .zip`, `Compress to .7z`).
 - **Encryption & privacy**: 7z AES-256 with header encryption, DPAPI-protected password book, registry-free portable mode, and Recycle Bin deletion by default when removing sources after compression.
-- **Isolated single-kernel core**: the pinned official **7-Zip 26.06** container kernel plus the self-built `HelloZip.Codecs.dll` codec plugin (Zstd, Brotli, LZ4, LZ5, Lizard) run inside a sandboxed `HelloZip.Worker.exe` process so a bad archive doesn't crash the UI.
+- **Isolated single-kernel core**: the pinned official **7-Zip 26.06** container kernel plus the self-built `HelloZip.Codecs.dll` codec plugin (Zstd, Brotli, LZ4, LZ5, Lizard) run inside a sandboxed `HelloZip.Worker.exe` process (StrictHandleCheck, ImageLoadPolicy, and bounded IPC queues). Automatic content probing covers 29 safe formats (36 non-archive/risky handlers are opt-in), and default extraction safety limits guard against archive bombs.
+- **Reliable installers & distribution**: deterministic MSI `ProductCode` and Burn `ProviderKey`, custom install folder forwarding (upgrades stay pinned), plus `tools\New-PackageManifests.ps1` (Winget/Scoop manifests) and `tools\New-HelloZipSelfSignedCert.ps1` (personal self-signed cert helper).
 
 ---
 
@@ -76,13 +77,14 @@ Also attached: `HelloZip-0.2.3-x64-manifest.txt`, `HelloZip-0.2.3-x64-selfcontai
 
 ```powershell
 hz l archive.7z --json                  # List entries (JSON)
+hz l suspicious.msi -f Compound         # Explicit opt-in handler (A2)
 hz t archive.7z                         # Test integrity
-hz x archive.7z -o out_dir --overwrite  # Extract
+hz x archive.7z -o out_dir --overwrite  # Extract (safety limits enabled; pass --allow-large to override)
 hz a out.7z file.txt dir\ -m ZSTD -l 3  # Create (.tar.zst/.tar.gz wraps real TAR)
 hz a out.7z extra.txt --append          # Append
 hz d out.7z 3 5  |  hz rn out.7z 1 a.md # Delete / rename by index
 hz combine part.001 -o restored.bin     # Combine split volumes
-hz h file.bin --algo sha256             # Hash (CRC32/64, MD5, SHA-1/256/512, BLAKE3, xxHash64)
+hz h file.bin --algo sha512             # Hash (CRC32/64, MD5, SHA-1/256/512, BLAKE3, xxHash64)
 hz formats --json                       # Formats & single-kernel/plugin capabilities
 ```
 
@@ -93,16 +95,16 @@ Exit codes: `0` OK / `1` operation failure / `2` usage error / `3` wrong passwor
 | Area | Details |
 |---|---|
 | Single kernel + plugin | Official 7-Zip 26.06 is the only container kernel; self-built `HelloZip.Codecs.dll` adds Zstd/Brotli/LZ4/LZ5/Lizard; the loader pins the official kernel hash and verifies the plugin bridge |
-| Isolation | GUI and CLI talk to `HelloZip.Worker.exe` over named pipes with a Job Object memory limit; crashes recover cleanly |
-| I/O safety | Handle-relative native I/O, traversal/ADS/reserved/8.3-alias rejection, fail-closed reparse checks (incl. exclusion staging), atomic publishes, cross-process update lock |
-| Test gate | `tools\Verify-HelloZip.ps1 -Clean -SkipWpfSmoke` (headless): **0 warnings / 0 errors**, **434 passed / 0 failed** (Engine 181 / Core 70 / App 136 / CLI 38 / ShellExtension 9), 0 new `%TEMP%` entries; visible WPF self-test needs a separate foreground run |
+| Isolation | GUI and CLI talk to `HelloZip.Worker.exe` over named pipes with a Job Object memory limit, StrictHandleCheck, ImageLoadPolicy, and bounded IPC queues; crashes recover cleanly |
+| Probe & I/O safety | 29-handler auto-probe allowlist (36 opt-in), default extraction safety policy (4 GiB / 10 GiB / 100:1 / 20,000 zero-byte entries), `/CETCOMPAT` `/guard:ehcont` `/Qspectre`, handle-relative I/O, fail-closed reparse checks, atomic publishes |
+| Test gate | `tools\Verify-HelloZip.ps1 -Clean -SkipWpfSmoke` (headless): **0 warnings / 0 errors**, **439 passed / 0 failed** (Engine 183 / Core 70 / App 138 / CLI 38 / ShellExtension 10), 0 new `%TEMP%` entries; the `v0.3.0` tag CI runs full packaging including visible WPF self-test |
 
-More: [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md), [docs/PERFORMANCE.md](docs/PERFORMANCE.md), [docs/ROADMAP.md](docs/ROADMAP.md), [docs/RELEASE_RECORD_0.2.3.md](docs/RELEASE_RECORD_0.2.3.md).
+More: [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md), [docs/PERFORMANCE.md](docs/PERFORMANCE.md), [docs/ROADMAP.md](docs/ROADMAP.md), [docs/RELEASE_RECORD_0.3.0.md](docs/RELEASE_RECORD_0.3.0.md).
 
 ### Verify Downloads (SHA-256)
 
 ```powershell
-Get-FileHash .\HelloZip-0.2.3-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\HelloZip-0.3.0-x64-setup.exe -Algorithm SHA256
 # Verify all entries (place SHA256SUMS.txt beside the downloaded files)
 Get-Content .\SHA256SUMS.txt | ForEach-Object {
     $expected, $name = $_ -split '\s+', 2
@@ -130,7 +132,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\Package-HelloZip.ps1 -
 ## Limitations & License
 
 - **Unsigned builds**: `SIGNING.txt` marks releases `UNSIGNED`, so SmartScreen may show an unknown-publisher prompt; `SHA256SUMS.txt` checks file integrity only.
-- **Known limits**: `SettingsWindow` at 32pt font still needs adaptive-height polish (R9-F1); `hz t` cannot predict destination-side 8.3 alias collisions; update locks are untested on remote SMB/DFS/ReFS shares.
+- **Known limits**: `SettingsWindow` fixed-height clipping at 32pt (R9-F1) is fixed and covered by headless 6/10/13/32pt regression checks (live screen-reader and mixed-DPI multi-monitor checks remain untested); ASan fuzz requires x64 ASan runtime libs (optional CI job); `hz t` cannot predict destination-side 8.3 alias collisions; update locks are untested on remote SMB/DFS/ReFS shares.
 - **License**: HelloZip's own code is **[MIT](LICENSE)**; third-party notices live in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [PROVENANCE.md](PROVENANCE.md). The bundled 7-Zip libraries are LGPL 2.1-or-later; compatibility of SHA-256 pinning with LGPL 2.1 replacement/relinking remains pending legal review (unverified).
 
 ---

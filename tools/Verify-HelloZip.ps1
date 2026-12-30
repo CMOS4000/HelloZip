@@ -684,7 +684,7 @@ if (-not $SkipWpfSmoke) {
         throw 'The WPF progress-window creation/extraction workflow self-test failed.'
     }
     if ($text -notmatch '(?m)^abi=3\r?$') {
-        throw 'WPF self-test did not report the dual-engine ABI version 3.'
+        throw 'WPF self-test did not report ABI version 3.'
     }
     if ($text -notmatch '(?m)^official_backend_path=.+7z-official\.dll\r?$') {
         throw 'WPF self-test did not report the official backend path.'

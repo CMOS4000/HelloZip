@@ -998,7 +998,13 @@ public partial class MainWindow : Window, IDisposable
             var suffix = archivePrefix.Length > 0 ? "/" + archivePrefix.TrimEnd('/') : string.Empty;
             return baseName + suffix + " - HelloZip";
         }
-        return string.IsNullOrEmpty(directoryPath) ? "HelloZip" : directoryPath;
+        if (string.IsNullOrEmpty(directoryPath))
+            return "HelloZip";
+        if (showFullPath)
+            return directoryPath;
+        var trimmed = Path.TrimEndingDirectorySeparator(directoryPath);
+        var folderName = Path.GetFileName(trimmed);
+        return string.IsNullOrEmpty(folderName) ? directoryPath : folderName;
     }
 
     private void UpdateWindowTitle()

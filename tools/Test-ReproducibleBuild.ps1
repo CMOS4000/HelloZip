@@ -60,7 +60,10 @@ function Clear-GeneratedOutputs {
         }
     }
     [void]$targets.Add('artifacts\native\x64\' + $Configuration)
-    [void]$targets.Add('artifacts\obj')
+    # Never delete artifacts\obj wholesale: artifacts\obj\installer\Payload.wxi is a tracked/protected input.
+    foreach ($objLeaf in @('native', 'codecs', 'shellext')) {
+        [void]$targets.Add('artifacts\obj\' + $objLeaf)
+    }
     foreach ($relative in $targets) {
         $full = Resolve-HelloZipOwnedPath -BaseDirectory $root -RelativePath $relative
         if (Test-Path -LiteralPath $full) {
@@ -91,6 +94,13 @@ function Invoke-CleanBuild {
     if ($toolsetArg) { $engineArgs += $toolsetArg }
     Invoke-BuildStep -FilePath $msbuild -Arguments $engineArgs -Label 'HelloZip.Engine build'
 
+    $codecsArgs = @(
+        (Join-Path $root 'src\HelloZip.Codecs\HelloZip.Codecs.vcxproj'),
+        '/t:Build', ('/p:Configuration=' + $Configuration), '/p:Platform=x64', '/nologo', '/v:minimal'
+    )
+    if ($toolsetArg) { $codecsArgs += $toolsetArg }
+    Invoke-BuildStep -FilePath $msbuild -Arguments $codecsArgs -Label 'HelloZip.Codecs build'
+
     $shellArgs = @(
         (Join-Path $root 'src\HelloZip.ShellExtension\HelloZip.ShellExtension.vcxproj'),
         '/t:Build', ('/p:Configuration=' + $Configuration), '/p:Platform=x64', '/nologo', '/v:minimal'
@@ -120,6 +130,7 @@ function Get-ArtifactHashes {
     $cliDir = "src\HelloZip.Cli\bin\$Configuration\$net"
     $artifacts = @(
         "artifacts\native\x64\$Configuration\HelloZip.Engine.dll",
+        "artifacts\native\x64\$Configuration\HelloZip.Codecs.dll",
         "artifacts\native\x64\$Configuration\HelloZip.ShellExtension.dll",
         "$appDir\HelloZip.exe",
         "$appDir\HelloZip.dll",

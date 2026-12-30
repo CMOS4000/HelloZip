@@ -5,7 +5,6 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Navigation;
 using System.Windows.Threading;
 using HelloZip.Services;
 using HelloZip.Core.Settings;
@@ -896,10 +895,25 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void ProjectLink_RequestNavigate(object sender, RequestNavigateEventArgs e)
+    internal const string ProjectGitHubUrl = "https://github.com/CMOS4000/HelloZip";
+    internal const string AuthorTaijiUrl = "https://www.zhihu.com/people/Drivind";
+    internal const string AuthorCmosUrl = "https://github.com/CMOS4000";
+
+    private void AboutGitHubButton_Click(object sender, RoutedEventArgs e)
+        => OpenExternalUrl(ProjectGitHubUrl);
+
+    private void AuthorTaijiButton_Click(object sender, RoutedEventArgs e)
+        => OpenExternalUrl(AuthorTaijiUrl);
+
+    private void AuthorCmosButton_Click(object sender, RoutedEventArgs e)
+        => OpenExternalUrl(AuthorCmosUrl);
+
+    private void OpenExternalUrl(string url)
     {
-        e.Handled = true;
-        try { Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true }); }
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return;
+        try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }
         catch (Exception ex)
         {
             MessageDialog.Error(

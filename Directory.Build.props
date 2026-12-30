@@ -11,11 +11,11 @@
          source paths so breakpoints and source lookup work in the debugger. -->
     <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>
     <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildThisFileDirectory)=/_/</PathMap>
-    <Version>0.2.3</Version>
-    <VersionPrefix>0.2.3</VersionPrefix>
-    <AssemblyVersion>0.2.3.0</AssemblyVersion>
-    <FileVersion>0.2.3.0</FileVersion>
-    <InformationalVersion>0.2.3</InformationalVersion>
+    <Version>0.3.0</Version>
+    <VersionPrefix>0.3.0</VersionPrefix>
+    <AssemblyVersion>0.3.0.0</AssemblyVersion>
+    <FileVersion>0.3.0.0</FileVersion>
+    <InformationalVersion>0.3.0</InformationalVersion>
     <!-- Do not append SourceRevisionId (+<git sha>): a dirty or stale working tree must not
          stamp a misleading commit hash into ProductVersion. Release provenance is the clean
          commit/tag plus SIGNING.txt; Package-HelloZip.ps1 requires ProductVersion == Version. -->

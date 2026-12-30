@@ -1513,7 +1513,6 @@
 
     <Style x:Key="SettingsDropdownStyle" TargetType="ComboBox" BasedOn="{StaticResource FlatComboBoxStyle}">
         <Setter Property="Width" Value="{StaticResource SettingsDropdownWidth}" />
-        <Setter Property="Height" Value="32" />
         <Setter Property="MinHeight" Value="32" />
         <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="HorizontalAlignment" Value="Right" />
@@ -1521,33 +1520,80 @@
 
     <Style x:Key="SettingsActionButtonStyle" TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
         <Setter Property="MinWidth" Value="108" />
-        <Setter Property="Height" Value="30" />
         <Setter Property="MinHeight" Value="30" />
-        <Setter Property="Padding" Value="14,0" />
+        <Setter Property="Padding" Value="14,4" />
         <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
 
     <Style x:Key="SettingsDangerActionButtonStyle" TargetType="Button" BasedOn="{StaticResource DangerButtonStyle}">
         <Setter Property="MinWidth" Value="108" />
-        <Setter Property="Height" Value="30" />
         <Setter Property="MinHeight" Value="30" />
-        <Setter Property="Padding" Value="14,0" />
+        <Setter Property="Padding" Value="14,4" />
         <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
 
     <Style x:Key="SettingsCompactButtonStyle" TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
         <Setter Property="MinWidth" Value="84" />
-        <Setter Property="Height" Value="26" />
         <Setter Property="MinHeight" Value="26" />
-        <Setter Property="Padding" Value="10,0" />
+        <Setter Property="Padding" Value="10,3" />
         <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
 
     <Style x:Key="SettingsBrowseButtonStyle" TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
-        <Setter Property="Width" Value="38" />
-        <Setter Property="Height" Value="32" />
+        <Setter Property="MinWidth" Value="38" />
         <Setter Property="MinHeight" Value="32" />
-        <Setter Property="Padding" Value="0" />
+        <Setter Property="Padding" Value="6,3" />
         <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <Geometry x:Key="GitHubLogoGeometry">M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z</Geometry>
+
+    <ControlTemplate x:Key="SettingsIconSquareButtonTemplate" TargetType="Button">
+        <Border x:Name="Bd"
+                Background="{TemplateBinding Background}"
+                BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}"
+                CornerRadius="8"
+                Padding="{TemplateBinding Padding}"
+                SnapsToDevicePixels="True">
+            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                              RecognizesAccessKey="False" />
+        </Border>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ControlFillHoverBrush}" />
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ControlFillPressedBrush}" />
+                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource BorderBrushSoft}" />
+            </Trigger>
+            <MultiTrigger>
+                <MultiTrigger.Conditions>
+                    <Condition Property="IsKeyboardFocused" Value="True" />
+                    <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
+                </MultiTrigger.Conditions>
+                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource HelloZipInputBorderFocus}" />
+                <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
+            </MultiTrigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ControlFillDisabledBrush}" />
+                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource DisabledBorderBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextDisabledBrush}" />
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+
+    <Style x:Key="SettingsIconSquareButtonStyle" TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
+        <Setter Property="Template" Value="{StaticResource SettingsIconSquareButtonTemplate}" />
+        <Setter Property="Width" Value="38" />
+        <Setter Property="Height" Value="38" />
+        <Setter Property="MinWidth" Value="38" />
+        <Setter Property="MinHeight" Value="38" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Cursor" Value="Hand" />
     </Style>
 </ResourceDictionary>

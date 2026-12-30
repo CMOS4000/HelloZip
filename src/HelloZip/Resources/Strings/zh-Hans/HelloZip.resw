@@ -471,11 +471,18 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
   <data name="Settings.SaveFailed" xml:space="preserve"><value>保存设置失败：配置存储不可写。</value></data>
   <data name="Settings.AboutVersionFmt" xml:space="preserve"><value>HelloZip {0}.{1}.{2}（x64）</value></data>
   <data name="Settings.AboutTagline" xml:space="preserve"><value>现代轻量化压缩包管理器</value></data>
+  <data name="Settings.AboutProjectTitle" xml:space="preserve"><value>项目仓库</value></data>
+  <data name="Settings.AboutProjectDesc" xml:space="preserve"><value>前往 GitHub 查看源代码、提交反馈或获取最新版本。</value></data>
+  <data name="Settings.AboutGitHubName" xml:space="preserve"><value>打开 HelloZip GitHub 仓库</value></data>
+  <data name="Settings.AboutAuthorsTitle" xml:space="preserve"><value>作者主页</value></data>
+  <data name="Settings.AboutAuthorsDesc" xml:space="preserve"><value>太极（知乎）· CMOS4000（GitHub）</value></data>
+  <data name="Settings.AboutAuthorTaijiName" xml:space="preserve"><value>打开太极的知乎主页</value></data>
+  <data name="Settings.AboutAuthorCmosName" xml:space="preserve"><value>打开 CMOS4000 的 GitHub 主页</value></data>
   <data name="Settings.DiagnosticsTitle" xml:space="preserve"><value>诊断信息</value></data>
   <data name="Settings.DiagnosticsDesc" xml:space="preserve"><value>复制版本、引擎后端路径与 SHA-256、最近错误、工作进程重启次数及 stderr 尾部（已脱敏密码/令牌），便于反馈问题。</value></data>
   <data name="Settings.DiagnosticsCopyFailed" xml:space="preserve"><value>无法访问剪贴板，诊断信息复制失败。</value></data>
   <data name="Settings.LicenseTitle" xml:space="preserve"><value>开源许可与声明</value></data>
-  <data name="Settings.LicenseDesc" xml:space="preserve"><value>HelloZip 自有代码采用 MIT 协议开源；压缩内核基于 7-Zip 与 7-Zip-zstd，遵循 GNU LGPL 与相关开源许可。</value></data>
+  <data name="Settings.LicenseDesc" xml:space="preserve"><value>HelloZip 自有代码采用 MIT 协议开源；压缩内核基于官方 7-Zip 与 HelloZip.Codecs 插件，遵循 GNU LGPL 与相关开源许可。</value></data>
   <data name="Settings.OpenLicenses" xml:space="preserve"><value>查看许可文件</value></data>
   <data name="Settings.LicensesMissing" xml:space="preserve"><value>未找到许可文件目录。</value></data>
 

@@ -471,11 +471,18 @@ This resets the language, appearance, font, menus, compression and extraction, w
   <data name="Settings.SaveFailed" xml:space="preserve"><value>Failed to save settings: configuration storage is read-only.</value></data>
   <data name="Settings.AboutVersionFmt" xml:space="preserve"><value>HelloZip {0}.{1}.{2} (x64)</value></data>
   <data name="Settings.AboutTagline" xml:space="preserve"><value>Modern lightweight archive manager</value></data>
+  <data name="Settings.AboutProjectTitle" xml:space="preserve"><value>Project repository</value></data>
+  <data name="Settings.AboutProjectDesc" xml:space="preserve"><value>Browse source code, report issues, or download releases on GitHub.</value></data>
+  <data name="Settings.AboutGitHubName" xml:space="preserve"><value>Open HelloZip GitHub repository</value></data>
+  <data name="Settings.AboutAuthorsTitle" xml:space="preserve"><value>Authors</value></data>
+  <data name="Settings.AboutAuthorsDesc" xml:space="preserve"><value>Taiji (Zhihu) · CMOS4000 (GitHub)</value></data>
+  <data name="Settings.AboutAuthorTaijiName" xml:space="preserve"><value>Open Taiji's Zhihu profile</value></data>
+  <data name="Settings.AboutAuthorCmosName" xml:space="preserve"><value>Open CMOS4000's GitHub profile</value></data>
   <data name="Settings.DiagnosticsTitle" xml:space="preserve"><value>Diagnostics</value></data>
   <data name="Settings.DiagnosticsDesc" xml:space="preserve"><value>Copy the version, engine backend paths and SHA-256 hashes, last error, worker restart count, and stderr tail (passwords/tokens redacted) for bug reports.</value></data>
   <data name="Settings.DiagnosticsCopyFailed" xml:space="preserve"><value>The clipboard is unavailable, so diagnostics could not be copied.</value></data>
   <data name="Settings.LicenseTitle" xml:space="preserve"><value>Open-source licenses</value></data>
-  <data name="Settings.LicenseDesc" xml:space="preserve"><value>HelloZip's own source code is licensed under MIT; archive engines are based on 7-Zip and 7-Zip-zstd under GNU LGPL and related licenses.</value></data>
+  <data name="Settings.LicenseDesc" xml:space="preserve"><value>HelloZip's own source code is licensed under MIT; archive engine is based on official 7-Zip and the HelloZip.Codecs plugin under GNU LGPL and related licenses.</value></data>
   <data name="Settings.OpenLicenses" xml:space="preserve"><value>Open licenses</value></data>
   <data name="Settings.LicensesMissing" xml:space="preserve"><value>License folder was not found.</value></data>
 

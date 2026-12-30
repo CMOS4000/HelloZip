@@ -1,6 +1,8 @@
 # 更新日志 / Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-31)
+
+> **版本**：`Directory.Build.props` 与发布身份升为 `0.3.0` / `0.3.0.0`。本版完成向“单官方 7-Zip 26.06 内核 + 自研 `HelloZip.Codecs.dll` 插件”的全面收口，新增内容探测白名单、默认解压安全策略、原生/Worker 纵深缓解与 IPC 有界化、MD5/SHA-512 哈希、4 个可选右键快捷动词、确定性安装器身份/自定义安装目录/Winget 与 Scoop 清单生成脚本，并修复 32pt `SettingsWindow`、测试闪窗、文件浏览标题栏路径与关于页布局。详见 [docs/RELEASE_RECORD_0.3.0.md](docs/RELEASE_RECORD_0.3.0.md)。
 
 **中文**
 - **安全 · 自动内容探测白名单（ROADMAP A2）**：自动探测收敛为 29 个安全归档/压缩流 handler；PE/ELF/NSIS/CHM/HXS/Compound 等 36 个 handler 默认不参与，仅通过 `hz l/t/x -f <fmt>` 或 GUI“更多 → 以压缩包格式打开...”显式开启。新增附加导出 `HZ_OpenArchiveWithFormat`（保持 `HZ_ABI_VERSION=3`），合法 PE+7z SFX 仍自动打开，65 格式能力保留。
@@ -14,6 +16,8 @@
 - **功能 · 右键菜单可选快捷项**：Shell 扩展与设置页新增 4 个默认关闭（opt-in）动词：`解压到此处`（`--extract-here`）、`解压到文件夹`（`--extract-to-folder`）、`压缩为 .zip`（`--compress-zip`）、`压缩为 .7z`（`--compress-7z`），`ExplorerMenuCommands` 位掩码扩为 10 位（默认保持 `0x3Fu`，全部 `0x3FFu`）。快速压缩自动避开同名文件并复用默认保存位置与压缩等级。
 - **安全 · Worker IPC 有界化**：为 `WorkerConnection` 未完成请求表设置上限（`256`），为 `WorkerServer` 出站队列设置上限（`1024`，进度/心跳帧上限 `64`）并引入有界背压与 fail-closed 机制。
 - **工程与文档 · 全工作区文档清零与可选 ASan CI**：同步更新 `SECURITY.md`、`PROVENANCE.md`、`THIRD_PARTY_NOTICES.md`、`CONTRIBUTING*`、`docs/ROADMAP.md`、`docs/RELEASING.md`、`docs/PUBLISH_GUIDE.md`、`docs/CLI_REFERENCE.md`、`docs/UI_DESIGN_SYSTEM.md`、`docs/borrowing/`、`src/HelloZip.ShellExtension/README.md` 及打包脚本内嵌 README 中的单内核表述；`.github/workflows/verify.yml` 增加手动触发的可选 ASan fuzz 任务。
+- **修复 · `0.3.0` 前审阅、死锁、测试闪窗与 32pt `SettingsWindow`（R9-F1）**：修复 `WorkerServer.CleanupAsync()` 在输出队列饱和时的关停死锁、`_maxOutboundProgress` 未随小队列缩放、`finally` 可能掩盖根因异常、以及 `WorkerConnection` 并发上限拦截 `cancel`/`pause`/`resume` 的问题；修复快速压缩保留设备名（如 `CON.txt` → `Archive.zip`）与 `7z` 默认固实（`solid: true`）；修复 `THIRD_PARTY_NOTICES.md` 断链；新增 `WindowAppearanceHelper.SetSkipPositionClamp`、`HelloZip.Tests.csproj` 复用 `app.manifest` 并将 `EnsureWpfApplication()` 改为普通 `Application`，彻底消除测试期间误触发 `App.OnStartup()` 与离屏窗口闪现；修复 `SettingsWindow` 导航项与 5 个设置控件样式的固定 `Height` 裁剪并允许导航栏滚动（R9-F1），补充 6/10/13/32pt 回归测试；修复 `tools\Test-ReproducibleBuild.ps1` 避免清理 `artifacts\obj\installer\Payload.wxi` 并补齐 `HelloZip.Codecs.vcxproj` 构建与哈希比对。
+- **修复与界面 · 标题栏完整路径、关于页与过时文案清理**：修复文件浏览模式下 `MainWindow.FormatWindowTitle` 忽略“在标题栏显示完整路径”设置的问题（关闭时仅显示当前文件夹名，盘符根/UNC 根保持完整）；设置 → 关于页将项目仓库与作者主页拆分为独立卡片，使用 `38×38` 圆角正方形图标按钮（GitHub / 知乎）；将 `Settings.LicenseDesc` 中的旧“7-Zip-zstd”描述与 `hz formats` 中的旧“双引擎能力”输出同步为单内核/插件表述。
 
 **English**
 - **Security · automatic content-probe allowlist (ROADMAP A2)**: automatic probing is limited to 29 safe archive/stream handlers; 36 handlers (PE/ELF/NSIS/CHM/HXS/Compound and others) are opt-in only through `hz l/t/x -f <fmt>` or GUI “Open as archive...”. Added additive export `HZ_OpenArchiveWithFormat` while keeping `HZ_ABI_VERSION=3`; valid PE+7z SFX auto-open and all 65 format capabilities remain available.
@@ -27,6 +31,10 @@
 - **Feature · opt-in Explorer quick verbs**: added four opt-in (default-off) context-menu verbs in `ShellExtension.cpp`, `AppOptions`, `MainWindow.Commands`, and Settings: `Extract here` (`--extract-here`), `Extract to folder` (`--extract-to-folder`), `Compress to .zip` (`--compress-zip`), and `Compress to .7z` (`--compress-7z`); `ExplorerMenuCommands` expands to 10 bits (default `0x3Fu`, all `0x3FFu`). Quick compress avoids clobbering existing files and reuses default output folder/level settings.
 - **Security · bounded Worker IPC queues**: bounded `WorkerConnection` pending requests (`256`) and `WorkerServer` outbound queue (`1024`, progress/heartbeat cap `64`) with bounded backpressure and fail-closed saturation handling.
 - **Engineering & docs · workspace-wide doc cleanup and optional ASan CI**: updated `SECURITY.md`, `PROVENANCE.md`, `THIRD_PARTY_NOTICES.md`, `CONTRIBUTING*`, `docs/ROADMAP.md`, `docs/RELEASING.md`, `docs/PUBLISH_GUIDE.md`, `docs/CLI_REFERENCE.md`, `docs/UI_DESIGN_SYSTEM.md`, `docs/borrowing/`, `src/HelloZip.ShellExtension/README.md`, and bundled READMEs in `Package-HelloZip.ps1` to match the single-kernel architecture; added an opt-in manual ASan fuzz job to `.github/workflows/verify.yml`.
+- **Fixed · pre-`0.3.0` review, Worker deadlock, test window flash and 32pt `SettingsWindow` (R9-F1)**: fixed `WorkerServer.CleanupAsync()` deadlock on outbound queue saturation, `_maxOutboundProgress` scaling for small queues, `finally` masking root-cause exceptions, and `WorkerConnection` blocking `cancel`/`pause`/`resume` at `MaxPendingRequests`; validated DOS reserved stems in quick compress (`CON.txt` → `Archive.zip`) and enabled `solid: true` for quick `7z`; fixed a broken link in `THIRD_PARTY_NOTICES.md`; added `WindowAppearanceHelper.SetSkipPositionClamp`, reused `app.manifest` in `HelloZip.Tests.csproj`, and switched `EnsureWpfApplication()` to a plain `Application` so tests never trigger `App.OnStartup()` or flash windows onto the desktop; replaced fixed `Height` setters in `SettingsWindow` nav items and 5 settings styles with `MinHeight` plus scrollable `NavList` (R9-F1) with a 6/10/13/32pt regression test; fixed `tools\Test-ReproducibleBuild.ps1` so it never wipes `artifacts\obj\installer\Payload.wxi` and now builds/hashes `HelloZip.Codecs.vcxproj`.
+- **Fixed & UI · title-bar full path, About card and stale wording cleanup**: fixed `MainWindow.FormatWindowTitle` ignoring “Show full path in the title bar” in file-system mode (shows folder leaf name when off, preserving drive/UNC roots); moved the repository and author links in Settings → About into a dedicated card with `38×38` rounded-square icon buttons (GitHub / Zhihu); updated `Settings.LicenseDesc` (removing legacy `7-Zip-zstd`) and `hz formats` (`Capabilities: ...` instead of `Dual-engine capabilities: ...`) to reflect the single-kernel + plugin architecture.
+
+---
 
 ## 0.2.3 (2026-12-30)
 

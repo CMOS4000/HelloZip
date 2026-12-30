@@ -94,7 +94,7 @@ internal static partial class Program
         var normalTests = new (string Name, Action Body)[]
         {
             ("help, version and usage errors", HelpAndUsageErrors),
-            ("formats exposes merged dual-engine capabilities", FormatsCapabilities),
+            ("formats exposes merged kernel/plugin capabilities", FormatsCapabilities),
             ("explicit --format opt-in and errors (A2)", ExplicitFormatOptInAndErrors),
             ("A3 extraction policy limit and --allow-large", ExtractPolicyLimitAndAllowLarge),
             ("create/list/test/extract with Unicode and spaces", UnicodeLifecycle),
@@ -2748,11 +2748,11 @@ internal static partial class Program
         Check(equalsForm.StandardOutput.Contains("Usage:", StringComparison.Ordinal), "--lang=en must be accepted");
 
         var englishFormats = Expect(0, "english formats", "--lang", "en", "formats");
-        Check(englishFormats.StandardOutput.Contains("Dual-engine capabilities: 65 formats / 30 codecs", StringComparison.Ordinal),
+        Check(englishFormats.StandardOutput.Contains("Capabilities: 65 formats / 30 codecs", StringComparison.Ordinal),
             "--lang en formats must localize capability summary: " + englishFormats.StandardOutput);
-        Check(!englishFormats.StandardOutput.Contains("双引擎能力", StringComparison.Ordinal), "English output must not contain Chinese summary");
+        Check(!englishFormats.StandardOutput.Contains("支持能力", StringComparison.Ordinal), "English output must not contain Chinese summary");
         var chineseFormats = Expect(0, "chinese formats", "formats");
-        Check(chineseFormats.StandardOutput.Contains("双引擎能力: 65 种格式 / 30 种编解码器", StringComparison.Ordinal),
+        Check(chineseFormats.StandardOutput.Contains("支持能力: 65 种格式 / 30 种编解码器", StringComparison.Ordinal),
             "default formats output must remain Chinese");
         Expect(0, "english formats json", "--lang", "en", "formats", "--json");
 

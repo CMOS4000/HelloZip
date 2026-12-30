@@ -124,6 +124,7 @@ internal static class Program
         Run("Dynamic font resources follow 6/10/13/32pt without losing accessible names (D2)", DynamicFontResourcesPreserveAccessibleNamesD2);
         Run("FitColumnsToViewport keeps column widths valid at 6/10/13/32pt and 760/1800 DIP (R8-D1)", FitColumnsToViewportKeepsColumnWidthsSafeAcrossFontSizesAndViewportsR8D1);
         Run("HashWindow and CreateArchiveWindow layouts stay unclipped and non-overlapping at 6/10/13/32pt (R8-D4)", DynamicFontLayoutHashAndCreateWindowsR8D4);
+        Run("SettingsWindow nav items, buttons and dropdowns scale vertically without clipping at 6/10/13/32pt (R9-F1)", DynamicFontLayoutSettingsWindowR9F1);
         Run("HashWindow exposes MD5 and SHA-512 algorithm options", HashWindowAlgorithmOptionsContract);
         Run("Password book read-only banner deduplicates causes and keeps safety notices (D2)", PasswordBookReadOnlyBannerDeduplicatesCauseD2);
         Run("Progress window accessible name and restrained notifications (D2)", ProgressWindowAnnouncementsD2);
@@ -10352,7 +10353,8 @@ internal static class Program
                 var nav = Named<ListBox>(settings, "NavList");
                 var navItem = RealizeContainer(nav, 0) as ListBoxItem;
                 Check(navItem is not null, "settings nav container must be a ListBoxItem");
-                Equal(38.0, navItem!.Height, "settings nav item height is unchanged");
+                Equal(38.0, navItem!.MinHeight, "settings nav item min height stays 38");
+                Check(double.IsNaN(navItem.Height), "settings nav item height must stay Auto so 32pt text never clips (R9-F1)");
                 Equal(new Thickness(0, 1, 0, 1), navItem.Margin, "settings nav item margin is unchanged");
                 navItem.ApplyTemplate();
                 var navTemplate = navItem.Template;
@@ -10535,6 +10537,111 @@ internal static class Program
         Check(code.Contains("HashKind.Md5", StringComparison.Ordinal) &&
               code.Contains("HashKind.Sha512", StringComparison.Ordinal),
             "HashWindow ComputeAsync must collect the MD5 and SHA-512 selections");
+    }
+
+    private static void DynamicFontLayoutSettingsWindowR9F1()
+    {
+        EnsureWpfApplication();
+        var resources = Application.Current!.Resources;
+        var localization = new LocalizationService();
+        var previousLocale = localization.ActiveLocale;
+
+        static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+        {
+            var count = VisualTreeHelper.GetChildrenCount(root);
+            for (var i = 0; i < count; i++)
+            {
+                var child = VisualTreeHelper.GetChild(root, i);
+                yield return child;
+                foreach (var nested in Descendants(child))
+                    yield return nested;
+            }
+        }
+
+        static void Layout(FrameworkElement content, double width, double height)
+        {
+            for (var pass = 0; pass < 3; pass++)
+            {
+                content.Measure(new Size(width, height));
+                content.Arrange(new Rect(0, 0, width, height));
+                content.UpdateLayout();
+            }
+        }
+
+        try
+        {
+            foreach (var locale in new[] { "zh-Hans", "en" })
+            {
+                foreach (var tenths in new uint[] { 60, 100, 130, 320 })
+                {
+                    var fontDip = tenths * 96.0 / 720.0;
+                    using var session = new AppSession(new InMemoryRegistryBackend());
+                    session.Settings.Language = locale;
+                    session.Settings.FontSizeTenths = tenths;
+                    session.ApplyResources();
+                    var win = new SettingsWindow(null, session);
+                    try
+                    {
+                        var content = (FrameworkElement)win.Content;
+                        Layout(content, win.Width, win.Height);
+
+                        // Every nav item must grow tall enough to hold its font line height (previously fixed Height=38 clipped 32pt).
+                        foreach (var raw in win.NavList.Items)
+                        {
+                            if (raw is ListBoxItem item)
+                            {
+                                Check(item.ActualHeight + 1.0 >= fontDip,
+                                    $"SettingsWindow nav item ({locale} {tenths / 10.0:0.#}pt) clipped vertically: {item.ActualHeight:0.#} < {fontDip:0.#}");
+                            }
+                        }
+
+                        // Walk all 7 pages and confirm visible buttons and dropdowns do not clip below font height.
+                        for (var tab = 0; tab < 7; tab++)
+                        {
+                            win.SelectSection(tab);
+                            Layout(content, win.Width, win.Height);
+                            foreach (var button in Descendants(content).OfType<Button>())
+                            {
+                                if (button.Visibility != Visibility.Visible || button.ActualWidth <= 0)
+                                    continue;
+                                if (button.Content is Viewbox)
+                                {
+                                    Check(Math.Abs(button.ActualWidth - button.ActualHeight) < 0.5 && button.ActualWidth >= 36,
+                                        $"SettingsWindow icon button '{button.Name}' tab={tab} ({locale} {tenths / 10.0:0.#}pt) must remain square: {button.ActualWidth:0.#}x{button.ActualHeight:0.#}");
+                                    continue;
+                                }
+                                Check(button.ActualHeight + 1.0 >= fontDip,
+                                    $"SettingsWindow button '{button.Name}' tab={tab} ({locale} {tenths / 10.0:0.#}pt) clipped vertically: {button.ActualHeight:0.#} < {fontDip:0.#}");
+                            }
+                            foreach (var combo in Descendants(content).OfType<ComboBox>())
+                            {
+                                if (combo.Visibility != Visibility.Visible || combo.ActualWidth <= 0)
+                                    continue;
+                                Check(combo.ActualHeight + 1.0 >= fontDip,
+                                    $"SettingsWindow combo '{combo.Name}' tab={tab} ({locale} {tenths / 10.0:0.#}pt) clipped vertically: {combo.ActualHeight:0.#} < {fontDip:0.#}");
+                            }
+                        }
+                        // Verify About page rounded-square icon buttons in tab 6.
+                        Check(win.AboutGitHubButton.ToolTip?.ToString()?.Contains(SettingsWindow.ProjectGitHubUrl, StringComparison.Ordinal) == true,
+                            $"SettingsWindow AboutGitHubButton tooltip ({locale})");
+                        Check(win.AuthorTaijiButton.ToolTip?.ToString()?.Contains(SettingsWindow.AuthorTaijiUrl, StringComparison.Ordinal) == true,
+                            $"SettingsWindow AuthorTaijiButton tooltip ({locale})");
+                        Check(win.AuthorCmosButton.ToolTip?.ToString()?.Contains(SettingsWindow.AuthorCmosUrl, StringComparison.Ordinal) == true,
+                            $"SettingsWindow AuthorCmosButton tooltip ({locale})");
+                    }
+                    finally
+                    {
+                        win.Close();
+                    }
+                }
+            }
+        }
+        finally
+        {
+            localization.ApplyUi(previousLocale);
+            localization.ApplyToResources(resources);
+            FontHelper.ApplyToResources(resources, HelloZipDefaults.DefaultFontFamily, HelloZipDefaults.DefaultFontSizeTenths);
+        }
     }
 
     private static void DynamicFontLayoutHashAndCreateWindowsR8D4()
@@ -11551,9 +11658,24 @@ internal static class Program
         Equal(archivePath + "/sub - HelloZip",
             MainWindow.FormatWindowTitle(true, true, archivePath, "sub/", string.Empty),
             "Full-path archive title appends inner prefix cleanly");
-        Equal(@"C:\Temp",
+        Equal("Temp",
             MainWindow.FormatWindowTitle(false, false, string.Empty, string.Empty, @"C:\Temp"),
-            "File-system title shows current folder");
+            "Short file-system title shows current folder name only");
+        Equal("Temp",
+            MainWindow.FormatWindowTitle(false, false, string.Empty, string.Empty, @"C:\Temp\"),
+            "Short file-system title trims trailing separator");
+        Equal(@"C:\Temp",
+            MainWindow.FormatWindowTitle(true, false, string.Empty, string.Empty, @"C:\Temp"),
+            "Full-path file-system title shows full directory path");
+        Equal(@"C:\",
+            MainWindow.FormatWindowTitle(false, false, string.Empty, string.Empty, @"C:\"),
+            "Short file-system title keeps drive root intact");
+        Equal("dir",
+            MainWindow.FormatWindowTitle(false, false, string.Empty, string.Empty, @"\\server\share\dir"),
+            "Short file-system title extracts UNC subfolder name");
+        Equal(@"\\server\share",
+            MainWindow.FormatWindowTitle(false, false, string.Empty, string.Empty, @"\\server\share"),
+            "Short file-system title keeps UNC share root intact");
         Equal("HelloZip",
             MainWindow.FormatWindowTitle(true, false, string.Empty, string.Empty, string.Empty),
             "Empty file-system title falls back to HelloZip");
