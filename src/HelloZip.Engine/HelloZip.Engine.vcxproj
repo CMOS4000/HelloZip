@@ -88,6 +88,7 @@
     <ClInclude Include="src\engine_routing.h" />
     <ClInclude Include="src\engine_archive_internal.h" />
     <ClInclude Include="src\engine_compress_internal.h" />
+    <ClInclude Include="src\engine_extract_helpers.h" />
     <ClCompile Include="src\engine_loader.cpp" />
     <ClCompile Include="src\engine_routing.cpp" />
     <ClCompile Include="src\engine_streams.cpp" />
