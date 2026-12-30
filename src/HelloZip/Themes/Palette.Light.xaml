@@ -1,0 +1,141 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:po="http://schemas.microsoft.com/winfx/2006/xaml/presentation/options">
+    <!--
+      HelloZip Light Palette (95-key contract).
+      Every Palette.*.xaml theme dictionary must define the exact same x:Key names and resource types.
+      Types: 90 SolidColorBrush + 2 LinearGradientBrush + 2 Color + 1 DropShadowEffect.
+    -->
+
+    <!-- ==================== 1. Core 42 Palette Keys ==================== -->
+    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#F3F3F3" po:Freeze="True" />
+    <SolidColorBrush x:Key="SurfaceBaseBrush" Color="#FFFFFF" po:Freeze="True" />
+    <SolidColorBrush x:Key="CardBackgroundBrush" Color="#FBFBFB" po:Freeze="True" />
+    <SolidColorBrush x:Key="HeaderBackgroundBrush" Color="#EBEBEB" po:Freeze="True" />
+    <SolidColorBrush x:Key="FooterBackgroundBrush" Color="#EAEAEA" po:Freeze="True" />
+    <SolidColorBrush x:Key="StatusBarBackgroundBrush" Color="#F3F3F3" po:Freeze="True" />
+    <SolidColorBrush x:Key="BorderBrushSoft" Color="#E0E0E0" po:Freeze="True" />
+    <SolidColorBrush x:Key="DividerBrush" Color="#E2E2E2" po:Freeze="True" />
+    <SolidColorBrush x:Key="SubtleFillSecondaryBrush" Color="#0F000000" po:Freeze="True" />
+    <SolidColorBrush x:Key="SubtleFillTertiaryBrush" Color="#1A000000" po:Freeze="True" />
+
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#1A1A1A" po:Freeze="True" />
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#5F5F5F" po:Freeze="True" />
+    <SolidColorBrush x:Key="TextDisabledBrush" Color="#9E9E9E" po:Freeze="True" />
+
+    <!-- WinUI Light Accent Blue -->
+    <SolidColorBrush x:Key="AccentBrush" Color="#0067C0" po:Freeze="True" />
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#1975C5" po:Freeze="True" />
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#3183CA" po:Freeze="True" />
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="#EBF3FC" po:Freeze="True" />
+
+    <!-- ListView selection colors -->
+    <SolidColorBrush x:Key="ListItemHoverBrush" Color="#10000000" po:Freeze="True" />
+    <SolidColorBrush x:Key="ListItemPressedBrush" Color="#1F000000" po:Freeze="True" />
+    <SolidColorBrush x:Key="ListItemSelectedBrush" Color="#240078D4" po:Freeze="True" />
+    <SolidColorBrush x:Key="ListItemSelectedHoverBrush" Color="#300078D4" po:Freeze="True" />
+    <SolidColorBrush x:Key="ListItemSelectedPressedBrush" Color="#3D0078D4" po:Freeze="True" />
+
+    <!-- Symmetric flat input brushes and templates -->
+    <SolidColorBrush x:Key="HelloZipInputBackground" Color="#FFFFFF" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputBackgroundHover" Color="#F5F7FA" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputBackgroundFocus" Color="#EBEEF3" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputBackgroundDisabled" Color="#0A000000" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputBorder" Color="#26000000" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputBorderHover" Color="#3B000000" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputBorderFocus" Color="#59000000" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputBorderDisabled" Color="#1A000000" po:Freeze="True" />
+    <SolidColorBrush x:Key="HelloZipInputPlaceholder" Color="#88000000" po:Freeze="True" />
+
+    <!-- WinUI Control Elevation Borders (subtle darker bottom edge) -->
+    <LinearGradientBrush x:Key="ControlElevationBorderBrush" StartPoint="0,0" EndPoint="0,1" po:Freeze="True">
+        <GradientStop Color="#14000000" Offset="0.0" />
+        <GradientStop Color="#14000000" Offset="0.82" />
+        <GradientStop Color="#2E000000" Offset="1.0" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="AccentElevationBorderBrush" StartPoint="0,0" EndPoint="0,1" po:Freeze="True">
+        <GradientStop Color="#14FFFFFF" Offset="0.0" />
+        <GradientStop Color="#14FFFFFF" Offset="0.82" />
+        <GradientStop Color="#66000000" Offset="1.0" />
+    </LinearGradientBrush>
+
+    <SolidColorBrush x:Key="ControlFillBrush" Color="#FBFBFB" po:Freeze="True" />
+    <SolidColorBrush x:Key="ControlFillHoverBrush" Color="#F4F4F4" po:Freeze="True" />
+    <SolidColorBrush x:Key="ControlFillPressedBrush" Color="#EFEFEF" po:Freeze="True" />
+    <SolidColorBrush x:Key="ControlFillDisabledBrush" Color="#4DF9F9F9" po:Freeze="True" />
+
+    <SolidColorBrush x:Key="DangerBrush" Color="#C42B1C" po:Freeze="True" />
+    <SolidColorBrush x:Key="DangerHoverBrush" Color="#B02518" po:Freeze="True" />
+    <SolidColorBrush x:Key="DangerPressedBrush" Color="#961F14" po:Freeze="True" />
+    <SolidColorBrush x:Key="SuccessBrush" Color="#0F7B0F" po:Freeze="True" />
+
+    <DropShadowEffect x:Key="PopupShadowEffect" BlurRadius="16" ShadowDepth="4" Direction="270" Color="#000000" Opacity="0.14" po:Freeze="True" />
+
+    <!-- ==================== 2. Semantic 53 Palette Keys ==================== -->
+    <!-- B1: Focus / Disabled / On-Accent Foreground (4 keys) -->
+    <SolidColorBrush x:Key="FocusRingOnAccentBrush" Color="#000000" po:Freeze="True" />
+    <SolidColorBrush x:Key="OnAccentForegroundBrush" Color="#FFFFFF" po:Freeze="True" />
+    <SolidColorBrush x:Key="DisabledFillBrush" Color="#37000000" po:Freeze="True" />
+    <SolidColorBrush x:Key="DisabledBorderBrush" Color="#14000000" po:Freeze="True" />
+
+    <!-- B2: Popups / Menus / ToolTips (7 keys) -->
+    <SolidColorBrush x:Key="PopupSurfaceBrush" Color="#FFFFFF" po:Freeze="True" />
+    <SolidColorBrush x:Key="PopupBorderBrush" Color="#D8D8D8" po:Freeze="True" />
+    <SolidColorBrush x:Key="MenuSurfaceBrush" Color="#FFFFFF" po:Freeze="True" />
+    <SolidColorBrush x:Key="MenuBorderBrush" Color="#D8D8D8" po:Freeze="True" />
+    <SolidColorBrush x:Key="MenuSeparatorBrush" Color="#E6E6E6" po:Freeze="True" />
+    <SolidColorBrush x:Key="ToolTipSurfaceBrush" Color="#FFFFFF" po:Freeze="True" />
+    <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#D8D8D8" po:Freeze="True" />
+
+    <!-- B3: Form Control Details (15 keys) -->
+    <SolidColorBrush x:Key="CheckBoxFillBrush" Color="#F5F5F5" po:Freeze="True" />
+    <SolidColorBrush x:Key="CheckBoxBorderBrush" Color="#8A8A8A" po:Freeze="True" />
+    <SolidColorBrush x:Key="CheckBoxHoverFillBrush" Color="#EAEAEA" po:Freeze="True" />
+    <SolidColorBrush x:Key="CheckBoxHoverBorderBrush" Color="#666666" po:Freeze="True" />
+    <SolidColorBrush x:Key="CheckGlyphBrush" Color="#FFFFFF" po:Freeze="True" />
+    <SolidColorBrush x:Key="RadioOuterFillBrush" Color="#F5F5F5" po:Freeze="True" />
+    <SolidColorBrush x:Key="RadioOuterStrokeBrush" Color="#8A8A8A" po:Freeze="True" />
+    <SolidColorBrush x:Key="RadioInnerFillBrush" Color="#FFFFFF" po:Freeze="True" />
+    <SolidColorBrush x:Key="SliderTrackBrush" Color="#C8C8C8" po:Freeze="True" />
+    <SolidColorBrush x:Key="SliderThumbFillBrush" Color="#FFFFFF" po:Freeze="True" />
+    <SolidColorBrush x:Key="SliderThumbStrokeBrush" Color="#B5B5B5" po:Freeze="True" />
+    <SolidColorBrush x:Key="ScrollBarThumbBrush" Color="#66000000" po:Freeze="True" />
+    <SolidColorBrush x:Key="ScrollBarThumbHoverBrush" Color="#88000000" po:Freeze="True" />
+    <SolidColorBrush x:Key="ScrollBarThumbDragBrush" Color="#99000000" po:Freeze="True" />
+    <SolidColorBrush x:Key="ProgressTrackBrush" Color="#DCDCDC" po:Freeze="True" />
+
+    <!-- B4: App Details - Headers / Settings / Main / Create (20 keys) -->
+    <SolidColorBrush x:Key="ToolbarSeparatorBrush" Color="#D4D4D4" po:Freeze="True" />
+    <SolidColorBrush x:Key="StatusSeparatorBrush" Color="#CCCCCC" po:Freeze="True" />
+    <SolidColorBrush x:Key="ArchiveBadgeBorderBrush" Color="#B9D7F5" po:Freeze="True" />
+    <SolidColorBrush x:Key="RenameBarBackgroundBrush" Color="#EBEBEB" po:Freeze="True" />
+    <SolidColorBrush x:Key="RenameBarBorderBrush" Color="#E0E0E0" po:Freeze="True" />
+    <SolidColorBrush x:Key="ListSurfaceBorderBrush" Color="#E0E0E0" po:Freeze="True" />
+    <SolidColorBrush x:Key="ColumnHeaderBorderBrush" Color="#DEDEDE" po:Freeze="True" />
+    <SolidColorBrush x:Key="ColumnHeaderDividerBrush" Color="#D0D0D0" po:Freeze="True" />
+    <SolidColorBrush x:Key="ColumnHeaderHoverBrush" Color="#E2E2E2" po:Freeze="True" />
+    <SolidColorBrush x:Key="ColumnHeaderPressedBrush" Color="#D8D8D8" po:Freeze="True" />
+    <SolidColorBrush x:Key="FooterBorderBrush" Color="#DCDCDC" po:Freeze="True" />
+    <SolidColorBrush x:Key="NavSelectedBrush" Color="#E8E8E8" po:Freeze="True" />
+    <SolidColorBrush x:Key="SettingsHairlineBrush" Color="#E6E6E6" po:Freeze="True" />
+    <SolidColorBrush x:Key="SettingsDividerBrush" Color="#EAEAEA" po:Freeze="True" />
+    <SolidColorBrush x:Key="PreviewCardBackgroundBrush" Color="#F7F7F7" po:Freeze="True" />
+    <SolidColorBrush x:Key="PreviewCardBorderBrush" Color="#E6E6E6" po:Freeze="True" />
+    <SolidColorBrush x:Key="JoinedCapBackgroundBrush" Color="#EFEFEF" po:Freeze="True" />
+    <SolidColorBrush x:Key="JoinedCapHoverBrush" Color="#E5E5E5" po:Freeze="True" />
+    <SolidColorBrush x:Key="JoinedCapPressedBrush" Color="#DCDCDC" po:Freeze="True" />
+    <SolidColorBrush x:Key="SuffixBadgeBackgroundBrush" Color="#EFEFEF" po:Freeze="True" />
+
+    <!-- B5: Banner (2 keys) -->
+    <SolidColorBrush x:Key="BannerBackgroundBrush" Color="#FFF4CE" po:Freeze="True" />
+    <SolidColorBrush x:Key="BannerBorderBrush" Color="#E5C365" po:Freeze="True" />
+
+    <!-- B6: Window Chrome Colors (2 Color keys, read by DWM in WindowAppearanceHelper) -->
+    <Color x:Key="WindowChromeCaptionColor">#F3F3F3</Color>
+    <Color x:Key="WindowChromeTextColor">#1A1A1A</Color>
+
+    <!-- B7: File List Icon Brushes (3 keys, read by MainWindow.xaml.cs) -->
+    <SolidColorBrush x:Key="IconFolderBrush" Color="#E3AD3C" po:Freeze="True" />
+    <SolidColorBrush x:Key="IconArchiveBrush" Color="#0067C0" po:Freeze="True" />
+    <SolidColorBrush x:Key="IconFileBrush" Color="#6B7280" po:Freeze="True" />
+</ResourceDictionary>

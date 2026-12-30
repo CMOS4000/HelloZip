@@ -10,11 +10,11 @@
         ResizeMode="NoResize"
         ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner"
-        Background="{StaticResource WindowBackgroundBrush}"
+        Background="{DynamicResource WindowBackgroundBrush}"
         FontFamily="{DynamicResource AppFontFamily}"
         FontWeight="{DynamicResource AppFontWeight}"
         FontSize="{DynamicResource AppFontSize}"
-        Foreground="{StaticResource TextPrimaryBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Ideal"
@@ -29,7 +29,7 @@
         <Grid Grid.Row="0" Margin="24,14,24,10">
             <TextBlock Text="{DynamicResource Loc.Adv.Title}" Style="{StaticResource DialogTitleStyle}" />
             <TextBlock x:Name="TypeInfoText" HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                       Foreground="{StaticResource TextSecondaryBrush}" FontWeight="SemiBold" />
+                       Foreground="{DynamicResource TextSecondaryBrush}" FontWeight="SemiBold" />
         </Grid>
 
         <!-- Advanced compression options: three grouped cards. The cards scroll inside the star
@@ -128,7 +128,7 @@
                         <CheckBox x:Name="StoreCTimeCheck" Content="{DynamicResource Loc.Adv.StoreCTime}" Margin="0,0,22,6" />
                         <CheckBox x:Name="StoreATimeCheck" Content="{DynamicResource Loc.Adv.StoreATime}" Margin="0,0,0,6" />
                     </WrapPanel>
-                    <Border Height="1" Background="{StaticResource DividerBrush}" Margin="0,2,0,8" />
+                    <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="0,2,0,8" />
                     <TextBlock Text="{DynamicResource Loc.Adv.MetadataNote}"
                                Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
                 </StackPanel>

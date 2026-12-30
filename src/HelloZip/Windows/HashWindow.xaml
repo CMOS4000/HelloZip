@@ -10,11 +10,11 @@
         MinHeight="420"
         ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner"
-        Background="{StaticResource WindowBackgroundBrush}"
+        Background="{DynamicResource WindowBackgroundBrush}"
         FontFamily="{DynamicResource AppFontFamily}"
         FontWeight="{DynamicResource AppFontWeight}"
         FontSize="{DynamicResource AppFontSize}"
-        Foreground="{StaticResource TextPrimaryBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Ideal"
@@ -68,8 +68,8 @@
                     <Border x:Name="ResultsCard"
                             Grid.Row="4"
                             MinHeight="180"
-                            Background="{StaticResource SurfaceBaseBrush}"
-                            BorderBrush="{StaticResource BorderBrushSoft}"
+                            Background="{DynamicResource SurfaceBaseBrush}"
+                            BorderBrush="{DynamicResource BorderBrushSoft}"
                             BorderThickness="1"
                             CornerRadius="6"
                             ClipToBounds="True">
@@ -80,8 +80,8 @@
                             </Grid.RowDefinitions>
                             <Border x:Name="ResultsHeader"
                                     Grid.Row="0"
-                                    Background="{StaticResource HeaderBackgroundBrush}"
-                                    BorderBrush="{StaticResource DividerBrush}"
+                                    Background="{DynamicResource HeaderBackgroundBrush}"
+                                    BorderBrush="{DynamicResource DividerBrush}"
                                     BorderThickness="0,0,0,1"
                                     Padding="10,6">
                                 <Grid>

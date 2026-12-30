@@ -8,11 +8,11 @@
         ResizeMode="NoResize"
         ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner"
-        Background="{StaticResource WindowBackgroundBrush}"
+        Background="{DynamicResource WindowBackgroundBrush}"
         FontFamily="{DynamicResource AppFontFamily}"
         FontWeight="{DynamicResource AppFontWeight}"
         FontSize="{DynamicResource AppFontSize}"
-        Foreground="{StaticResource TextPrimaryBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Ideal"
@@ -51,19 +51,19 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <TextBlock Grid.Row="0" Text="{DynamicResource Loc.ArchiveInfo.Format}" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,20,8" />
+                <TextBlock Grid.Row="0" Text="{DynamicResource Loc.ArchiveInfo.Format}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,20,8" />
                 <TextBlock Grid.Row="0" Grid.Column="1" x:Name="FormatText" Margin="0,0,0,8" />
-                <TextBlock Grid.Row="1" Text="{DynamicResource Loc.ArchiveInfo.Items}" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,20,8" />
+                <TextBlock Grid.Row="1" Text="{DynamicResource Loc.ArchiveInfo.Items}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,20,8" />
                 <TextBlock Grid.Row="1" Grid.Column="1" x:Name="CountsText" Margin="0,0,0,8" Typography.NumeralAlignment="Tabular" />
-                <TextBlock Grid.Row="2" Text="{DynamicResource Loc.ArchiveInfo.Unpacked}" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,20,8" />
+                <TextBlock Grid.Row="2" Text="{DynamicResource Loc.ArchiveInfo.Unpacked}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,20,8" />
                 <TextBlock Grid.Row="2" Grid.Column="1" x:Name="UnpackedText" Margin="0,0,0,8" Typography.NumeralAlignment="Tabular" />
-                <TextBlock Grid.Row="3" Text="{DynamicResource Loc.ArchiveInfo.Packed}" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,20,8" />
+                <TextBlock Grid.Row="3" Text="{DynamicResource Loc.ArchiveInfo.Packed}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,20,8" />
                 <TextBlock Grid.Row="3" Grid.Column="1" x:Name="PackedText" Margin="0,0,0,8" Typography.NumeralAlignment="Tabular" />
-                <TextBlock Grid.Row="4" Text="{DynamicResource Loc.ArchiveInfo.Layout}" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,20,8" />
+                <TextBlock Grid.Row="4" Text="{DynamicResource Loc.ArchiveInfo.Layout}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,20,8" />
                 <TextBlock Grid.Row="4" Grid.Column="1" x:Name="LayoutText" Margin="0,0,0,8" />
-                <TextBlock Grid.Row="5" Text="{DynamicResource Loc.ArchiveInfo.Encrypted}" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,20,8" />
+                <TextBlock Grid.Row="5" Text="{DynamicResource Loc.ArchiveInfo.Encrypted}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,20,8" />
                 <TextBlock Grid.Row="5" Grid.Column="1" x:Name="EncryptedText" Margin="0,0,0,8" />
-                <TextBlock Grid.Row="6" Text="{DynamicResource Loc.ArchiveInfo.Modified}" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,20,0" />
+                <TextBlock Grid.Row="6" Text="{DynamicResource Loc.ArchiveInfo.Modified}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,20,0" />
                 <TextBlock Grid.Row="6" Grid.Column="1" x:Name="ModifiedText" Typography.NumeralAlignment="Tabular" />
             </Grid>
         </Border>

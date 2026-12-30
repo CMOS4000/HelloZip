@@ -10,11 +10,11 @@
         MinHeight="550"
         ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner"
-        Background="{StaticResource WindowBackgroundBrush}"
+        Background="{DynamicResource WindowBackgroundBrush}"
         FontFamily="{DynamicResource AppFontFamily}"
         FontWeight="{DynamicResource AppFontWeight}"
         FontSize="{DynamicResource AppFontSize}"
-        Foreground="{StaticResource TextPrimaryBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Ideal"
@@ -22,10 +22,10 @@
     <Window.Resources>
         <!-- Gray right-end cap button matching the fixed-width format badge -->
         <Style x:Key="JoinedCapButtonStyle" TargetType="Button">
-            <Setter Property="Background" Value="#EFEFEF" />
-            <Setter Property="BorderBrush" Value="{StaticResource HelloZipInputBorder}" />
+            <Setter Property="Background" Value="{DynamicResource JoinedCapBackgroundBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource HelloZipInputBorder}" />
             <Setter Property="BorderThickness" Value="0,1,1,1" />
-            <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
             <Setter Property="MinHeight" Value="32" />
             <Setter Property="MinWidth" Value="72" />
             <Setter Property="Padding" Value="10,0" />
@@ -45,25 +45,25 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#E5E5E5" />
-                                <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource JoinedCapHoverBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#DCDCDC" />
-                                <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource JoinedCapPressedBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
                             </Trigger>
                             <MultiTrigger>
                                 <MultiTrigger.Conditions>
                                     <Condition Property="IsKeyboardFocused" Value="True" />
                                     <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
                                 </MultiTrigger.Conditions>
-                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentSoftBrush}" />
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                             </MultiTrigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource HelloZipInputBackgroundDisabled}" />
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderDisabled}" />
-                                <Setter Property="Foreground" Value="{StaticResource TextDisabledBrush}" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HelloZipInputBackgroundDisabled}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource HelloZipInputBorderDisabled}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextDisabledBrush}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -76,12 +76,12 @@
             <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
             <Setter Property="FontWeight" Value="{DynamicResource AppFontWeight}" />
             <Setter Property="FontSize" Value="{DynamicResource AppFontSize}" />
-            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Padding" Value="10,5,2,5" />
-            <Setter Property="CaretBrush" Value="{StaticResource TextPrimaryBrush}" />
-            <Setter Property="SelectionBrush" Value="{StaticResource AccentBrush}" />
+            <Setter Property="CaretBrush" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Template">
@@ -100,23 +100,23 @@
 
         <!-- ComboBox-like wrapper border so Password + dropdown visually matches the other combo boxes -->
         <Style x:Key="PasswordComboBorderStyle" TargetType="Border">
-            <Setter Property="Background" Value="{StaticResource ControlFillBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource ControlElevationBorderBrush}" />
+            <Setter Property="Background" Value="{DynamicResource ControlFillBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="4" />
             <Setter Property="MinHeight" Value="32" />
             <Setter Property="SnapsToDevicePixels" Value="True" />
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="{StaticResource ControlFillHoverBrush}" />
+                    <Setter Property="Background" Value="{DynamicResource ControlFillHoverBrush}" />
                 </Trigger>
                 <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                    <Setter Property="Background" Value="{StaticResource SurfaceBaseBrush}" />
-                    <Setter Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
+                    <Setter Property="Background" Value="{DynamicResource SurfaceBaseBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource HelloZipInputBorderFocus}" />
                 </Trigger>
                 <Trigger Property="IsEnabled" Value="False">
-                    <Setter Property="Background" Value="{StaticResource ControlFillDisabledBrush}" />
-                    <Setter Property="BorderBrush" Value="{StaticResource HelloZipInputBorderDisabled}" />
+                    <Setter Property="Background" Value="{DynamicResource ControlFillDisabledBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource HelloZipInputBorderDisabled}" />
                 </Trigger>
             </Style.Triggers>
         </Style>
@@ -135,18 +135,18 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleFillSecondaryBrush}" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SubtleFillSecondaryBrush}" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleFillTertiaryBrush}" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SubtleFillTertiaryBrush}" />
                             </Trigger>
                             <MultiTrigger>
                                 <MultiTrigger.Conditions>
                                     <Condition Property="IsKeyboardFocused" Value="True" />
                                     <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
                                 </MultiTrigger.Conditions>
-                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentSoftBrush}" />
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                             </MultiTrigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Bd" Property="Opacity" Value="0.35" />
@@ -209,8 +209,8 @@
                 <!-- Archive contents preview (inner header uses matching top CornerRadius so background never bleeds) -->
                 <Border x:Name="PreviewCard"
                         Grid.Row="0"
-                        Background="{StaticResource SurfaceBaseBrush}"
-                        BorderBrush="{StaticResource BorderBrushSoft}"
+                        Background="{DynamicResource SurfaceBaseBrush}"
+                        BorderBrush="{DynamicResource BorderBrushSoft}"
                         BorderThickness="1"
                         CornerRadius="6"
                         SnapsToDevicePixels="True">
@@ -221,8 +221,8 @@
                         </Grid.RowDefinitions>
                         <Border x:Name="PreviewHeader"
                                 Grid.Row="0"
-                                Background="{StaticResource HeaderBackgroundBrush}"
-                                BorderBrush="{StaticResource DividerBrush}"
+                                Background="{DynamicResource HeaderBackgroundBrush}"
+                                BorderBrush="{DynamicResource DividerBrush}"
                                 BorderThickness="0,0,0,1"
                                 CornerRadius="5,5,0,0"
                                 Padding="10,6">
@@ -258,7 +258,7 @@
                                                 </Border>
                                                 <ControlTemplate.Triggers>
                                                     <Trigger Property="IsMouseOver" Value="True">
-                                                        <Setter TargetName="Bd" Property="Background" Value="{StaticResource ListItemHoverBrush}" />
+                                                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ListItemHoverBrush}" />
                                                     </Trigger>
                                                 </ControlTemplate.Triggers>
                                             </ControlTemplate>
@@ -286,7 +286,7 @@
                                         <TextBlock Grid.Column="1" Text="{Binding SizeText}" HorizontalAlignment="Right"
                                                    Margin="8,0,12,0" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular" />
                                         <TextBlock Grid.Column="2" Text="{Binding FullPath}" VerticalAlignment="Center"
-                                                   Foreground="{StaticResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                   Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                 </DataTemplate>
                             </ListView.ItemTemplate>
@@ -347,20 +347,20 @@
                                 MinHeight="32"
                                 Padding="10,0"
                                 VerticalAlignment="Stretch"
-                                Background="#EFEFEF"
-                                BorderBrush="{StaticResource HelloZipInputBorder}"
+                                Background="{DynamicResource SuffixBadgeBackgroundBrush}"
+                                BorderBrush="{DynamicResource HelloZipInputBorder}"
                                 BorderThickness="0,1,1,1"
                                 CornerRadius="0,4,4,0">
                             <TextBlock x:Name="SuffixText"
                                        Text=".7z"
-                                       Foreground="{StaticResource TextSecondaryBrush}"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
                                        HorizontalAlignment="Center"
                                        TextAlignment="Center"
                                        VerticalAlignment="Center" />
                         </Border>
                     </Grid>
 
-                    <Border Height="1" Background="{StaticResource DividerBrush}" Margin="0,0,0,12" />
+                    <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="0,0,0,12" />
 
                     <!-- Two side-by-side balanced columns (stacks vertically for large UI fonts) -->
                     <Grid x:Name="LowerOptionsGrid">
@@ -446,7 +446,7 @@
                                                 AutomationProperties.Name="{DynamicResource Loc.Common.PasswordDropdownName}"
                                                 Click="PasswordDropdownButton_Click">
                                             <TextBlock Text="&#xE70D;" FontFamily="{DynamicResource AppIconFont}" FontSize="10"
-                                                       Foreground="{StaticResource TextSecondaryBrush}" />
+                                                       Foreground="{DynamicResource TextSecondaryBrush}" />
                                         </Button>
                                     </Grid>
                                 </Border>
@@ -538,13 +538,13 @@
 
                     <!-- Memory & Hardware Threads pinned cleanly at bottom -->
                     <StackPanel Grid.Row="1" Margin="0,14,0,0">
-                        <Border Height="1" Background="{StaticResource DividerBrush}" Margin="0,0,0,10" />
+                        <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="0,0,0,10" />
                         <Grid Margin="0,0,0,5">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.MemCompress}" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,12,0" TextWrapping="Wrap" />
+                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.MemCompress}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,12,0" TextWrapping="Wrap" />
                             <TextBlock x:Name="MemCompressText" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular" />
                         </Grid>
                         <Grid Margin="0,0,0,5">
@@ -552,7 +552,7 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.MemDecompress}" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,12,0" TextWrapping="Wrap" />
+                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.MemDecompress}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,12,0" TextWrapping="Wrap" />
                             <TextBlock x:Name="MemDecompressText" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular" />
                         </Grid>
                         <Grid>
@@ -560,7 +560,7 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.HwThreads}" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,12,0" TextWrapping="Wrap" />
+                            <TextBlock Grid.Column="0" Text="{DynamicResource Loc.Create.HwThreads}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,12,0" TextWrapping="Wrap" />
                             <TextBlock x:Name="HwThreadsText" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular" />
                         </Grid>
                     </StackPanel>

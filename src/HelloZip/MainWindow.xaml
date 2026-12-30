@@ -9,11 +9,11 @@
         MinWidth="760"
         MinHeight="500"
         WindowStartupLocation="CenterScreen"
-        Background="{StaticResource WindowBackgroundBrush}"
+        Background="{DynamicResource WindowBackgroundBrush}"
         FontFamily="{DynamicResource AppFontFamily}"
         FontWeight="{DynamicResource AppFontWeight}"
         FontSize="{DynamicResource AppFontSize}"
-        Foreground="{StaticResource TextPrimaryBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Ideal"
@@ -78,7 +78,7 @@
             <TextBlock Text="{Binding TypeText}"
                        Margin="4,0,10,0"
                        VerticalAlignment="Center"
-                       Foreground="{StaticResource TextSecondaryBrush}"
+                       Foreground="{DynamicResource TextSecondaryBrush}"
                        TextTrimming="CharacterEllipsis" />
         </DataTemplate>
 
@@ -111,7 +111,7 @@
             <TextBlock Text="{Binding CrcText}"
                        Margin="6,0,10,0"
                        VerticalAlignment="Center"
-                       Foreground="{StaticResource TextSecondaryBrush}"
+                       Foreground="{DynamicResource TextSecondaryBrush}"
                        Typography.NumeralAlignment="Tabular" />
         </DataTemplate>
 
@@ -120,14 +120,14 @@
                        HorizontalAlignment="Center"
                        Margin="4,0,6,0"
                        VerticalAlignment="Center"
-                       Foreground="{StaticResource TextSecondaryBrush}" />
+                       Foreground="{DynamicResource TextSecondaryBrush}" />
         </DataTemplate>
 
         <DataTemplate x:Key="AttributesCellTemplate">
             <TextBlock Text="{Binding AttributesText}"
                        Margin="6,0,10,0"
                        VerticalAlignment="Center"
-                       Foreground="{StaticResource TextSecondaryBrush}" />
+                       Foreground="{DynamicResource TextSecondaryBrush}" />
         </DataTemplate>
 
         <!-- Non-details view templates (Large Icon / Small Icon / List) -->
@@ -181,17 +181,17 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource ListItemHoverBrush}" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ListItemHoverBrush}" />
                             </Trigger>
                             <MultiTrigger>
                                 <MultiTrigger.Conditions>
                                     <Condition Property="IsKeyboardFocused" Value="True" />
                                     <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
                                 </MultiTrigger.Conditions>
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource HelloZipInputBorderFocus}" />
                             </MultiTrigger>
                             <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource ListItemSelectedBrush}" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ListItemSelectedBrush}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -220,12 +220,12 @@
             <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
             <Setter Property="FontWeight" Value="{DynamicResource AppFontWeight}" />
             <Setter Property="FontSize" Value="{DynamicResource AppFontSize}" />
-            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Padding" Value="0,1" />
-            <Setter Property="CaretBrush" Value="{StaticResource TextPrimaryBrush}" />
-            <Setter Property="SelectionBrush" Value="{StaticResource AccentBrush}" />
+            <Setter Property="CaretBrush" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}" />
             <Setter Property="SelectionOpacity" Value="0.32" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
@@ -244,18 +244,18 @@
         </Style>
 
         <Style x:Key="AddressBarBorderStyle" TargetType="Border">
-            <Setter Property="Background" Value="{StaticResource HelloZipInputBackground}" />
-            <Setter Property="BorderBrush" Value="{StaticResource HelloZipInputBorder}" />
+            <Setter Property="Background" Value="{DynamicResource HelloZipInputBackground}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource HelloZipInputBorder}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="4" />
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="{StaticResource HelloZipInputBackgroundHover}" />
-                    <Setter Property="BorderBrush" Value="{StaticResource HelloZipInputBorderHover}" />
+                    <Setter Property="Background" Value="{DynamicResource HelloZipInputBackgroundHover}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource HelloZipInputBorderHover}" />
                 </Trigger>
                 <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                    <Setter Property="Background" Value="{StaticResource HelloZipInputBackgroundFocus}" />
-                    <Setter Property="BorderBrush" Value="{StaticResource HelloZipInputBorderFocus}" />
+                    <Setter Property="Background" Value="{DynamicResource HelloZipInputBackgroundFocus}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource HelloZipInputBorderFocus}" />
                 </Trigger>
             </Style.Triggers>
         </Style>
@@ -272,7 +272,7 @@
         </Grid.RowDefinitions>
 
         <!-- Row 0: Left primary file actions (icon + label), right tools (badge + settings + More) -->
-        <Grid Grid.Row="0" Background="{StaticResource WindowBackgroundBrush}" Margin="6,2,10,2" MinHeight="44">
+        <Grid Grid.Row="0" Background="{DynamicResource WindowBackgroundBrush}" Margin="6,2,10,2" MinHeight="44">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -300,7 +300,7 @@
                         <TextBlock Text="{DynamicResource Loc.Toolbar.Test}" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
-                <Rectangle Width="1" Height="18" Fill="#D4D4D4" Margin="5,0" VerticalAlignment="Center" />
+                <Rectangle Width="1" Height="18" Fill="{DynamicResource ToolbarSeparatorBrush}" Margin="5,0" VerticalAlignment="Center" />
                 <Button x:Name="DeleteButton" Style="{StaticResource ToolbarLabelButtonStyle}"
                         Click="DeleteButton_Click" ToolTip="{DynamicResource Loc.Toolbar.Delete}" AutomationProperties.Name="{DynamicResource Loc.Toolbar.Delete}">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -314,8 +314,8 @@
                 <!-- Subtle indicator shown only when browsing inside an archive -->
                 <Border x:Name="ArchiveModeBadge"
                         Visibility="Collapsed"
-                        Background="{StaticResource AccentSoftBrush}"
-                        BorderBrush="#B9D7F5"
+                        Background="{DynamicResource AccentSoftBrush}"
+                        BorderBrush="{DynamicResource ArchiveBadgeBorderBrush}"
                         BorderThickness="1"
                         CornerRadius="4"
                         Padding="8,3"
@@ -323,7 +323,7 @@
                         VerticalAlignment="Center">
                     <TextBlock x:Name="ModeBadgeText"
                                FontSize="{DynamicResource AppCaptionFontSize}"
-                               Foreground="{StaticResource AccentBrush}" />
+                               Foreground="{DynamicResource AccentBrush}" />
                 </Border>
                 <Button x:Name="OptionsButton" Style="{StaticResource ToolbarButtonStyle}"
                         Click="OptionsButton_Click" ToolTip="{DynamicResource Loc.Toolbar.Options}" AutomationProperties.Name="{DynamicResource Loc.Toolbar.Options}">
@@ -391,7 +391,7 @@
                             AutomationProperties.Name="{DynamicResource Loc.Main.HistoryTooltip}"
                             Click="HistoryButton_Click">
                         <TextBlock Text="&#xE70D;" FontFamily="{DynamicResource AppIconFont}" FontSize="10"
-                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                                   Foreground="{DynamicResource TextSecondaryBrush}" />
                     </Button>
                 </Grid>
             </Border>
@@ -401,8 +401,8 @@
         <Border x:Name="RenameBar"
                 Grid.Row="2"
                 Visibility="Collapsed"
-                Background="#EBEBEB"
-                BorderBrush="#E0E0E0"
+                Background="{DynamicResource RenameBarBackgroundBrush}"
+                BorderBrush="{DynamicResource RenameBarBorderBrush}"
                 BorderThickness="0,1,0,0"
                 Padding="10,6">
             <Grid>
@@ -424,20 +424,20 @@
 
         <!-- Row 3: Edge-to-Edge White File List Surface (Zero card gap!) -->
         <Grid Grid.Row="3"
-              Background="{StaticResource SurfaceBaseBrush}"
+              Background="{DynamicResource SurfaceBaseBrush}"
               SizeChanged="FileListHost_SizeChanged">
-            <Border BorderBrush="#E0E0E0" BorderThickness="0,1,0,0">
+            <Border BorderBrush="{DynamicResource ListSurfaceBorderBrush}" BorderThickness="0,1,0,0">
                 <Grid>
                     <!-- Full-bleed header backdrop so the right-end column button sits seamlessly inside the header strip -->
                     <Border Height="32"
                             VerticalAlignment="Top"
-                            Background="{StaticResource HeaderBackgroundBrush}"
-                            BorderBrush="#DEDEDE"
+                            Background="{DynamicResource HeaderBackgroundBrush}"
+                            BorderBrush="{DynamicResource ColumnHeaderBorderBrush}"
                             BorderThickness="0,0,0,1" />
                     <ListView x:Name="FileList"
                               BorderThickness="0"
                               Background="Transparent"
-                              Foreground="{StaticResource TextPrimaryBrush}"
+                              Foreground="{DynamicResource TextPrimaryBrush}"
                               SelectionMode="Extended"
                               Padding="0"
                               AutomationProperties.Name="{DynamicResource Loc.FileList.AccessibleName}"
@@ -489,7 +489,7 @@
 
                     <TextBlock x:Name="EmptyStateText"
                                Text="{DynamicResource Loc.FileList.Empty}"
-                               Foreground="{StaticResource TextSecondaryBrush}"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
                                HorizontalAlignment="Center"
                                VerticalAlignment="Center"
                                Visibility="Collapsed"
@@ -502,8 +502,8 @@
         <Border x:Name="PortableFallbackBanner"
                 Grid.Row="4"
                 Visibility="Collapsed"
-                Background="#FFF4CE"
-                BorderBrush="#E5C365"
+                Background="{DynamicResource BannerBackgroundBrush}"
+                BorderBrush="{DynamicResource BannerBorderBrush}"
                 BorderThickness="0,1,0,0"
                 Padding="12,6"
                 AutomationProperties.Name="{DynamicResource Loc.Portable.FallbackTitle}">
@@ -516,7 +516,7 @@
                            Grid.Column="0"
                            TextWrapping="Wrap"
                            VerticalAlignment="Center"
-                           Foreground="{StaticResource TextPrimaryBrush}" />
+                           Foreground="{DynamicResource TextPrimaryBrush}" />
                 <Button x:Name="PortableFallbackDismissButton"
                         Grid.Column="1"
                         Content="{DynamicResource Loc.Common.Ok}"
@@ -530,8 +530,8 @@
 
         <!-- Row 5: Full-bleed status bar -->
         <Border Grid.Row="5"
-                Background="{StaticResource StatusBarBackgroundBrush}"
-                BorderBrush="#E0E0E0"
+                Background="{DynamicResource StatusBarBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrushSoft}"
                 BorderThickness="0,1,0,0"
                 Padding="14,6">
             <Grid>
@@ -544,19 +544,19 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="SelectionCountText"
                            Grid.Column="0"
-                           Foreground="{StaticResource TextPrimaryBrush}"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
                            VerticalAlignment="Center"
                            Typography.NumeralAlignment="Tabular" />
-                <Rectangle x:Name="StatusSep1" Grid.Column="1" Width="1" Height="13" Fill="#CCCCCC" Margin="14,0" VerticalAlignment="Center" />
+                <Rectangle x:Name="StatusSep1" Grid.Column="1" Width="1" Height="13" Fill="{DynamicResource StatusSeparatorBrush}" Margin="14,0" VerticalAlignment="Center" />
                 <TextBlock x:Name="TotalSizeText"
                            Grid.Column="2"
-                           Foreground="{StaticResource TextPrimaryBrush}"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
                            VerticalAlignment="Center"
                            Typography.NumeralAlignment="Tabular" />
-                <Rectangle x:Name="StatusSep2" Grid.Column="3" Width="1" Height="13" Fill="#CCCCCC" Margin="14,0" VerticalAlignment="Center" />
+                <Rectangle x:Name="StatusSep2" Grid.Column="3" Width="1" Height="13" Fill="{DynamicResource StatusSeparatorBrush}" Margin="14,0" VerticalAlignment="Center" />
                 <TextBlock x:Name="ModifiedStatusText"
                            Grid.Column="4"
-                           Foreground="{StaticResource TextPrimaryBrush}"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
                            VerticalAlignment="Center"
                            TextTrimming="CharacterEllipsis"
                            Typography.NumeralAlignment="Tabular" />

@@ -97,16 +97,10 @@ public partial class MainWindow : Window, IDisposable
         public Brush IconBrush { get; init; } = FileIconBrush;
     }
 
-    private static readonly Brush FolderIconBrush = FrozenBrush(0xE3, 0xAD, 0x3C);
-    private static readonly Brush ArchiveIconBrush = FrozenBrush(0x00, 0x67, 0xC0);
-    private static readonly Brush FileIconBrush = FrozenBrush(0x6B, 0x72, 0x80);
-
-    private static Brush FrozenBrush(byte red, byte green, byte blue)
-    {
-        var brush = new SolidColorBrush(Color.FromRgb(red, green, blue));
-        brush.Freeze();
-        return brush;
-    }
+    private static Brush PaletteBrush(string key) => (Brush)Application.Current.FindResource(key);
+    private static Brush FolderIconBrush => PaletteBrush("IconFolderBrush");
+    private static Brush ArchiveIconBrush => PaletteBrush("IconArchiveBrush");
+    private static Brush FileIconBrush => PaletteBrush("IconFileBrush");
 
     private readonly AppSession _session;
     private readonly AppOptions _options;

@@ -10,11 +10,11 @@
         MinHeight="520"
         ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner"
-        Background="{StaticResource WindowBackgroundBrush}"
+        Background="{DynamicResource WindowBackgroundBrush}"
         FontFamily="{DynamicResource AppFontFamily}"
         FontWeight="{DynamicResource AppFontWeight}"
         FontSize="{DynamicResource AppFontSize}"
-        Foreground="{StaticResource TextPrimaryBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Ideal"
@@ -26,7 +26,7 @@
             <Setter Property="OverridesDefaultStyle" Value="True" />
             <Setter Property="Margin" Value="0,1" />
             <Setter Property="Height" Value="38" />
-            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
             <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
             <Setter Property="FontWeight" Value="{DynamicResource AppFontWeight}" />
             <Setter Property="FontSize" Value="{DynamicResource AppFontSize}" />
@@ -36,7 +36,7 @@
                     <ControlTemplate TargetType="ListBoxItem">
                         <Border x:Name="Bd" Background="Transparent" CornerRadius="4">
                             <Grid>
-                                <Border x:Name="Indicator" Width="3" Background="{StaticResource AccentBrush}"
+                                <Border x:Name="Indicator" Width="3" Background="{DynamicResource AccentBrush}"
                                         HorizontalAlignment="Left" Margin="0,9,0,9" CornerRadius="1.5" Visibility="Collapsed" />
                                 <ContentPresenter Margin="14,0,10,0" VerticalAlignment="Center" />
                                 <!-- Overlay focus ring with fixed thickness so hover/selection/focus never shift content. -->
@@ -46,10 +46,10 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource ListItemHoverBrush}" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ListItemHoverBrush}" />
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#E8E8E8" />
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource NavSelectedBrush}" />
                                 <Setter TargetName="Indicator" Property="Visibility" Value="Visible" />
                             </Trigger>
                             <MultiTrigger>
@@ -57,10 +57,10 @@
                                     <Condition Property="IsKeyboardFocused" Value="True" />
                                     <Condition Property="svc:InputAssist.IsKeyboardFocusVisible" Value="True" />
                                 </MultiTrigger.Conditions>
-                                <Setter TargetName="FocusRing" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                                <Setter TargetName="FocusRing" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                             </MultiTrigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Foreground" Value="{StaticResource TextDisabledBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextDisabledBrush}" />
                                 <Setter TargetName="Bd" Property="Opacity" Value="0.55" />
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -102,7 +102,7 @@
             </ListBox>
 
             <!-- Subtle top hairline frames the scroll viewport so cards never look torn off while scrolling -->
-            <Border Grid.Column="1" Margin="16,0,0,0" BorderBrush="#E6E6E6" BorderThickness="0,1,0,0">
+            <Border Grid.Column="1" Margin="16,0,0,0" BorderBrush="{DynamicResource SettingsHairlineBrush}" BorderThickness="0,1,0,0">
                 <ScrollViewer x:Name="ContentScrollViewer"
                               HorizontalScrollBarVisibility="Disabled"
                               VerticalScrollBarVisibility="Auto">
@@ -155,7 +155,7 @@
                                                 Click="OpenDefaultApps_Click" />
                                     </WrapPanel>
 
-                                    <Border Height="1" Background="{StaticResource DividerBrush}" Margin="0,12,0,10" />
+                                    <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="0,12,0,10" />
 
                                     <Grid Margin="0,0,0,8">
                                         <Grid.ColumnDefinitions>
@@ -345,7 +345,7 @@
                                         </Grid>
                                     </Grid>
 
-                                    <Border Background="#F7F7F7" BorderBrush="#E6E6E6" BorderThickness="1" CornerRadius="4" Padding="14,10">
+                                    <Border Background="{DynamicResource PreviewCardBackgroundBrush}" BorderBrush="{DynamicResource PreviewCardBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="14,10">
                                         <StackPanel>
                                             <TextBlock Text="{DynamicResource Loc.Settings.PreviewLabel}" Style="{StaticResource CaptionTextStyle}" />
                                             <TextBlock x:Name="PreviewText" Margin="0,6,0,0"
@@ -737,11 +737,11 @@
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                         <TextBlock x:Name="AboutVersionText" Style="{StaticResource DialogTitleStyle}" Margin="0,0,0,4" />
                                         <TextBlock Text="{DynamicResource Loc.Settings.AboutTagline}"
-                                                   Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                                                   Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
                                         <TextBlock Margin="0,6,0,0">
                                             <Hyperlink NavigateUri="https://github.com/CMOS4000/HelloZip"
                                                        RequestNavigate="ProjectLink_RequestNavigate"
-                                                       Foreground="{StaticResource AccentBrush}">
+                                                       Foreground="{DynamicResource AccentBrush}">
                                                 <Run Text="github.com/CMOS4000/HelloZip" />
                                             </Hyperlink>
                                         </TextBlock>

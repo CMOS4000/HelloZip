@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
@@ -33,7 +34,18 @@ public static class WindowAppearanceHelper
     public const double DialogWorkAreaMargin = 16;
 
     private static readonly ConcurrentDictionary<uint, nint> BackgroundBrushes = new();
+    private static readonly ConditionalWeakTable<Window, ChromeState> ChromeStates = new();
     private static readonly ConditionalWeakTable<Window, WorkAreaConstraintState> WorkAreaConstraints = new();
+
+    private sealed class ChromeState
+    {
+        public bool Dark;
+        public bool Attached;
+        public uint EraseBrushColorBgr;
+        public nint EraseBrush;
+        public HwndSource? Source;
+        public HwndSourceHook? EraseHook;
+    }
 
     private sealed class WorkAreaConstraintState
     {
@@ -157,75 +169,100 @@ public static class WindowAppearanceHelper
     private static nint GetOrCreateBrush(uint bgrColor)
         => BackgroundBrushes.GetOrAdd(bgrColor, static color => CreateSolidBrush(color));
 
-    public static void ApplyModernChrome(Window window, bool dark = false, uint captionColorBgr = 0x00F3F3F3)
+    internal static uint ColorToColorRef(Color color)
+        => (uint)(color.R | (color.G << 8) | (color.B << 16));
+
+    public static void ApplyModernChrome(Window window, bool dark = false)
     {
-        HwndSource? hwndSource = null;
-        HwndSourceHook? eraseHook = null;
+        var state = ChromeStates.GetOrCreateValue(window);
+        state.Dark = dark;
 
-        void Apply()
+        if (!state.Attached)
         {
-            var hwnd = new WindowInteropHelper(window).Handle;
-            if (hwnd == 0)
-                return;
-            try
+            state.Attached = true;
+            window.Closed += (_, _) =>
             {
-                var useDark = dark ? 1 : 0;
-                _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMUTABLE_DARK_MODE, ref useDark, sizeof(int));
-
-                var corner = DWMWCP_ROUND;
-                _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
-
-                var caption = unchecked((int)captionColorBgr);
-                _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref caption, sizeof(int));
-
-                var text = dark ? 0x00FFFFFF : 0x001A1A1A;
-                _ = DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, ref text, sizeof(int));
-
-                // Paint the underlying client background with the exact chrome color so the
-                // native Windows open animation and resize frames never flash stark #FFFFFF.
-                if (eraseHook is null)
+                if (state.Source is not null && state.EraseHook is not null)
                 {
-                    hwndSource = HwndSource.FromHwnd(hwnd);
-                    if (hwndSource is not null)
-                    {
-                        var brush = GetOrCreateBrush(captionColorBgr);
-                        if (brush != 0)
-                        {
-                            eraseHook = (nint h, int msg, nint wParam, nint lParam, ref bool handled) =>
-                            {
-                                if (msg == WM_ERASEBKGND && wParam != 0 && GetClientRect(h, out var rect))
-                                {
-                                    _ = FillRect(wParam, in rect, brush);
-                                    handled = true;
-                                    return 1;
-                                }
-                                return 0;
-                            };
-                            hwndSource.AddHook(eraseHook);
-                        }
-                    }
+                    state.Source.RemoveHook(state.EraseHook);
+                    state.Source = null;
+                    state.EraseHook = null;
                 }
-            }
-            catch
-            {
-                // Non-fatal on older Windows 10 builds that ignore Win11 attributes.
-            }
+            };
         }
 
-        window.Closed += (_, _) =>
-        {
-            if (hwndSource is not null && eraseHook is not null)
-            {
-                hwndSource.RemoveHook(eraseHook);
-                hwndSource = null;
-                eraseHook = null;
-            }
-        };
-
         if (new WindowInteropHelper(window).Handle != 0)
-            Apply();
+            ApplyChrome(window, state);
         else
-            window.SourceInitialized += (_, _) => Apply();
+            window.SourceInitialized += (_, _) => ApplyChrome(window, state);
+    }
+
+    public static void ReapplyChrome(Window window, bool dark = false)
+    {
+        if (!ChromeStates.TryGetValue(window, out var state))
+            return;
+        state.Dark = dark;
+        ApplyChrome(window, state);
+    }
+
+    private static void ApplyChrome(Window window, ChromeState state)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == 0)
+            return;
+        try
+        {
+            var useDark = state.Dark ? 1 : 0;
+            _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMUTABLE_DARK_MODE, ref useDark, sizeof(int));
+
+            var corner = DWMWCP_ROUND;
+            _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+
+            if (window.TryFindResource("WindowChromeCaptionColor") is Color captionColor)
+            {
+                var captionBgr = ColorToColorRef(captionColor);
+                var caption = unchecked((int)captionBgr);
+                _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref caption, sizeof(int));
+
+                // Paint the underlying client background with the exact chrome color so the
+                // native Windows open animation and resize frames never flash stark white.
+                if (state.EraseBrushColorBgr != captionBgr || state.EraseBrush == 0)
+                {
+                    state.EraseBrush = GetOrCreateBrush(captionBgr);
+                    state.EraseBrushColorBgr = captionBgr;
+                }
+            }
+
+            if (window.TryFindResource("WindowChromeTextColor") is Color textColor)
+            {
+                var text = unchecked((int)ColorToColorRef(textColor));
+                _ = DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, ref text, sizeof(int));
+            }
+
+            if (state.EraseHook is null && state.EraseBrush != 0)
+            {
+                var hwndSource = HwndSource.FromHwnd(hwnd);
+                if (hwndSource is not null)
+                {
+                    state.Source = hwndSource;
+                    state.EraseHook = (nint h, int msg, nint wParam, nint lParam, ref bool handled) =>
+                    {
+                        if (msg == WM_ERASEBKGND && wParam != 0 && state.EraseBrush != 0 && GetClientRect(h, out var rect))
+                        {
+                            _ = FillRect(wParam, in rect, state.EraseBrush);
+                            handled = true;
+                            return 1;
+                        }
+                        return 0;
+                    };
+                    hwndSource.AddHook(state.EraseHook);
+                }
+            }
+        }
+        catch
+        {
+            // Non-fatal on older Windows 10 builds that ignore Win11 attributes.
+        }
     }
 
     /// <summary>

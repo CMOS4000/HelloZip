@@ -111,6 +111,11 @@ internal static class Program
         Run("ZIP file name encoding GUI integration contracts", ZipEncodingGuiIntegrationContracts);
         Run("MainWindow toolbar structure contract", MainWindowToolbarStructureContract);
         Run("Theme and XAML accessibility contracts", AccessibilityStyleContracts);
+        Run("Theme: Palette.Light freezes the 95-key manifest and exact light values", ThemePaletteManifestContracts);
+        Run("Theme: XAML and C# contain no hardcoded hex colors outside palette dictionaries", ThemeNoHardcodedHexContracts);
+        Run("Theme: every palette key reference uses DynamicResource and resolves", ThemePaletteReferencesDynamicContracts);
+        Run("Theme: chrome and icon colors are sourced from palette resources", ThemeCodeColorSourceContracts);
+        Run("Theme: Palette key/type symmetry holds across all theme palettes", ThemePaletteSymmetryContracts);
         Run("Accessibility actual localized names, label objects and focus templates (S12)", AccessibilityActualNamesLabelsFocusAndLocalization);
         Run("Accessibility labeled forms, list row names and keyboard focus states (D1)", AccessibilityLabeledFormsListNamesAndFocusStatesD1);
         Run("Dynamic font resources follow 6/10/13/32pt without losing accessible names (D2)", DynamicFontResourcesPreserveAccessibleNamesD2);
@@ -9912,6 +9917,14 @@ internal static class Program
                 Check(accentBrush is not null && accentBrush.Color.A > 0, "accent brush must be a visible resource");
                 Check(disabledBrush is not null && disabledBrush.Color.A > 0, "disabled text brush must exist");
 
+                static SolidColorBrush? ResolveSetterBrush(FrameworkElement owner, object? value) => value switch
+                {
+                    SolidColorBrush brush => brush,
+                    DynamicResourceExtension dyn when dyn.ResourceKey is not null =>
+                        (owner.TryFindResource(dyn.ResourceKey) ?? Application.Current.TryFindResource(dyn.ResourceKey)) as SolidColorBrush,
+                    _ => null,
+                };
+
                 // Slider: real control template, visible focus ring, distinct hover/disabled states, no layout shift.
                 var slider = Named<Slider>(settings, "FontSizeSlider");
                 slider.ApplyTemplate();
@@ -9923,7 +9936,7 @@ internal static class Program
                     setter.Property == Border.BorderBrushProperty &&
                     string.Equals(setter.TargetName, "FocusRing", StringComparison.Ordinal));
                 Check(sliderFocusSetter is not null, "slider focus trigger must paint the FocusRing border");
-                Check(sliderFocusSetter!.Value is SolidColorBrush sliderFocusBrush &&
+                Check(ResolveSetterBrush(slider, sliderFocusSetter!.Value) is { } sliderFocusBrush &&
                       sliderFocusBrush.Color.A > 0 && sliderFocusBrush.Color == accentBrush!.Color,
                     "slider keyboard focus ring must use the visible accent brush");
                 var sliderRing = sliderTemplate!.FindName("FocusRing", slider) as Border;
@@ -9938,7 +9951,7 @@ internal static class Program
                                                          setter.Value is double opacity && opacity < 1.0),
                     "slider disabled state must be visibly distinct via reduced opacity");
                 Check(sliderDisabledSetters.Any(setter => setter.Property == Border.BackgroundProperty &&
-                                                         setter.Value is SolidColorBrush disabledTrack &&
+                                                         ResolveSetterBrush(slider, setter.Value) is { } disabledTrack &&
                                                          disabledTrack.Color == disabledBrush!.Color),
                     "slider disabled state must recolor the track with the disabled brush");
                 var track = sliderTemplate!.FindName("PART_Track", slider) as Track;
@@ -9969,7 +9982,7 @@ internal static class Program
                 var navSelectedBackground = navSelected.Setters.OfType<Setter>().FirstOrDefault(setter =>
                     setter.Property == Border.BackgroundProperty &&
                     string.Equals(setter.TargetName, "Bd", StringComparison.Ordinal));
-                Check(navSelectedBackground?.Value is SolidColorBrush selectedBrush &&
+                Check(ResolveSetterBrush(navItem, navSelectedBackground?.Value) is { } selectedBrush &&
                       selectedBrush.Color == Color.FromRgb(0xE8, 0xE8, 0xE8),
                     "settings nav selected state must use the distinct selected background");
                 var navIndicator = navSelected.Setters.OfType<Setter>().FirstOrDefault(setter =>
@@ -9979,14 +9992,14 @@ internal static class Program
                 var navHoverBackground = navHover.Setters.OfType<Setter>().FirstOrDefault(setter =>
                     setter.Property == Border.BackgroundProperty &&
                     string.Equals(setter.TargetName, "Bd", StringComparison.Ordinal));
-                Check(navHoverBackground?.Value is SolidColorBrush hoverBrush &&
-                      navSelectedBackground?.Value is SolidColorBrush selectedBrush2 &&
+                Check(ResolveSetterBrush(navItem, navHoverBackground?.Value) is { } hoverBrush &&
+                      ResolveSetterBrush(navItem, navSelectedBackground?.Value) is { } selectedBrush2 &&
                       hoverBrush.Color != selectedBrush2.Color,
                     "settings nav hover state must be distinguishable from selected");
                 var navFocusSetter = navFocus.Setters.OfType<Setter>().FirstOrDefault(setter =>
                     setter.Property == Border.BorderBrushProperty &&
                     string.Equals(setter.TargetName, "FocusRing", StringComparison.Ordinal));
-                Check(navFocusSetter?.Value is SolidColorBrush navFocusBrush &&
+                Check(ResolveSetterBrush(navItem, navFocusSetter?.Value) is { } navFocusBrush &&
                       navFocusBrush.Color == accentBrush!.Color,
                     "settings nav keyboard focus must paint a visible accent ring");
                 var navRing = navTemplate!.FindName("FocusRing", navItem) as Border;
@@ -9997,7 +10010,7 @@ internal static class Program
                     "settings nav focus ring is invisible at rest");
                 var navDisabledSetters = navDisabled.Setters.OfType<Setter>().ToList();
                 Check(navDisabledSetters.Any(setter => setter.Property == Control.ForegroundProperty &&
-                                                      setter.Value is SolidColorBrush navDisabledForeground &&
+                                                      ResolveSetterBrush(navItem, setter.Value) is { } navDisabledForeground &&
                                                       navDisabledForeground.Color == disabledBrush!.Color),
                     "settings nav disabled state must use the disabled foreground");
                 Check(navDisabledSetters.Any(setter => setter.Property == UIElement.OpacityProperty &&
@@ -11760,6 +11773,321 @@ internal static class Program
                     Directory.Delete(tempRoot, recursive: true);
             }
             catch { }
+        }
+    }
+
+    private static Dictionary<string, string> ParsePaletteKeyTypes(string xml)
+    {
+        var stripped = System.Text.RegularExpressions.Regex.Replace(xml, "<!--.*?-->", "", System.Text.RegularExpressions.RegexOptions.Singleline);
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        var rx = new System.Text.RegularExpressions.Regex(@"<(SolidColorBrush|LinearGradientBrush|Color|DropShadowEffect)\b[^>]*?x:Key=""([^""]+)""");
+        foreach (System.Text.RegularExpressions.Match m in rx.Matches(stripped))
+        {
+            var typeName = m.Groups[1].Value;
+            var key = m.Groups[2].Value;
+            Check(map.TryAdd(key, typeName), $"Duplicate palette key '{key}'");
+        }
+        return map;
+    }
+
+    private static string StripCSharpComments(string source)
+    {
+        // Strip block comments and line comments without breaking string literals containing "//".
+        var sb = new System.Text.StringBuilder(source.Length);
+        var i = 0;
+        var inString = false;
+        var inVerbatim = false;
+        var inChar = false;
+        while (i < source.Length)
+        {
+            var c = source[i];
+            var next = i + 1 < source.Length ? source[i + 1] : '\0';
+            if (inString)
+            {
+                sb.Append(c);
+                if (inVerbatim)
+                {
+                    if (c == '"' && next == '"') { sb.Append(next); i += 2; continue; }
+                    if (c == '"') { inString = false; inVerbatim = false; }
+                }
+                else
+                {
+                    if (c == '\\' && i + 1 < source.Length) { sb.Append(next); i += 2; continue; }
+                    if (c == '"') inString = false;
+                }
+                i++;
+                continue;
+            }
+            if (inChar)
+            {
+                sb.Append(c);
+                if (c == '\\' && i + 1 < source.Length) { sb.Append(next); i += 2; continue; }
+                if (c == '\'') inChar = false;
+                i++;
+                continue;
+            }
+            if (c == '/' && next == '/')
+            {
+                while (i < source.Length && source[i] != '\n') i++;
+                continue;
+            }
+            if (c == '/' && next == '*')
+            {
+                i += 2;
+                while (i + 1 < source.Length && !(source[i] == '*' && source[i + 1] == '/'))
+                {
+                    if (source[i] == '\n') sb.Append('\n');
+                    i++;
+                }
+                i += 2;
+                continue;
+            }
+            if (c == '@' && next == '"')
+            {
+                inString = true;
+                inVerbatim = true;
+                sb.Append(c).Append(next);
+                i += 2;
+                continue;
+            }
+            if (c == '"') { inString = true; sb.Append(c); i++; continue; }
+            if (c == '\'') { inChar = true; sb.Append(c); i++; continue; }
+            sb.Append(c);
+            i++;
+        }
+        return sb.ToString();
+    }
+
+    private static void ThemePaletteManifestContracts()
+    {
+        var root = FindRepoRoot();
+        var lightPath = Path.Combine(root, "src", "HelloZip", "Themes", "Palette.Light.xaml");
+        var themePath = Path.Combine(root, "src", "HelloZip", "Themes", "Theme.xaml");
+        var appPath = Path.Combine(root, "src", "HelloZip", "App.xaml");
+        Check(File.Exists(lightPath), "Themes/Palette.Light.xaml must exist");
+
+        var light = File.ReadAllText(lightPath);
+        var map = ParsePaletteKeyTypes(light);
+        Equal(95, map.Count, "Palette.Light.xaml must define exactly 95 keys");
+        Equal(90, map.Values.Count(v => v == "SolidColorBrush"), "Palette.Light.xaml SolidColorBrush count");
+        Equal(2, map.Values.Count(v => v == "LinearGradientBrush"), "Palette.Light.xaml LinearGradientBrush count");
+        Equal(2, map.Values.Count(v => v == "Color"), "Palette.Light.xaml Color count");
+        Equal(1, map.Values.Count(v => v == "DropShadowEffect"), "Palette.Light.xaml DropShadowEffect count");
+
+        // All brush/effect definitions stay frozen in Light palette.
+        var brushEffectTags = System.Text.RegularExpressions.Regex.Matches(
+            System.Text.RegularExpressions.Regex.Replace(light, "<!--.*?-->", "", System.Text.RegularExpressions.RegexOptions.Singleline),
+            @"<(SolidColorBrush|LinearGradientBrush|DropShadowEffect)\b[^>]*>");
+        Equal(93, brushEffectTags.Count, "Palette.Light.xaml must contain 93 brush/effect definitions");
+        foreach (System.Text.RegularExpressions.Match m in brushEffectTags)
+            Check(m.Value.Contains("po:Freeze=\"True\"", StringComparison.Ordinal),
+                $"Palette.Light.xaml resource must be frozen: {m.Value}");
+
+        // Exact light-value anchors for core and chrome/icon keys.
+        void AssertSolid(string key, string color)
+        {
+            var rx = new System.Text.RegularExpressions.Regex($@"<SolidColorBrush\s+x:Key=""{key}""\s+Color=""{color}""\s+po:Freeze=""True""\s*/>");
+            Check(rx.IsMatch(light), $"Palette.Light.xaml must keep {key}={color}");
+        }
+        AssertSolid("WindowBackgroundBrush", "#F3F3F3");
+        AssertSolid("SurfaceBaseBrush", "#FFFFFF");
+        AssertSolid("TextPrimaryBrush", "#1A1A1A");
+        AssertSolid("TextSecondaryBrush", "#5F5F5F");
+        AssertSolid("AccentBrush", "#0067C0");
+        AssertSolid("DangerBrush", "#C42B1C");
+        AssertSolid("SuccessBrush", "#0F7B0F");
+        AssertSolid("ListItemPressedBrush", "#1F000000");
+        AssertSolid("IconFolderBrush", "#E3AD3C");
+        AssertSolid("IconArchiveBrush", "#0067C0");
+        AssertSolid("IconFileBrush", "#6B7280");
+        AssertSolid("BannerBackgroundBrush", "#FFF4CE");
+        AssertSolid("BannerBorderBrush", "#E5C365");
+        AssertSolid("FocusRingOnAccentBrush", "#000000");
+        AssertSolid("OnAccentForegroundBrush", "#FFFFFF");
+        Check(light.Contains("<Color x:Key=\"WindowChromeCaptionColor\">#F3F3F3</Color>", StringComparison.Ordinal),
+            "WindowChromeCaptionColor must match WindowBackgroundBrush (#F3F3F3) in Light palette");
+        Check(light.Contains("<Color x:Key=\"WindowChromeTextColor\">#1A1A1A</Color>", StringComparison.Ordinal),
+            "WindowChromeTextColor must match TextPrimaryBrush (#1A1A1A) in Light palette");
+
+        var theme = File.ReadAllText(themePath);
+        Check(!theme.Contains("<SolidColorBrush", StringComparison.Ordinal) &&
+              !theme.Contains("<LinearGradientBrush", StringComparison.Ordinal) &&
+              !theme.Contains("<DropShadowEffect", StringComparison.Ordinal),
+            "Theme.xaml must not define palette brushes or effects");
+        Check(theme.Contains("x:Key=\"AppFontFamily\"", StringComparison.Ordinal) &&
+              theme.Contains("x:Key=\"ToolbarLabelButtonStyle\"", StringComparison.Ordinal),
+            "Theme.xaml must keep typography and control styles intact");
+
+        var app = File.ReadAllText(appPath);
+        var lightIdx = app.IndexOf("Themes/Palette.Light.xaml", StringComparison.Ordinal);
+        var themeIdx = app.IndexOf("Themes/Theme.xaml", StringComparison.Ordinal);
+        Check(lightIdx >= 0 && themeIdx > lightIdx,
+            "App.xaml must merge Themes/Palette.Light.xaml before Themes/Theme.xaml");
+    }
+
+    private static void ThemeNoHardcodedHexContracts()
+    {
+        var root = FindRepoRoot();
+        var srcRoot = Path.Combine(root, "src", "HelloZip");
+        static bool IsBuildOutput(string path) =>
+            path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase);
+
+        var hexRx = new System.Text.RegularExpressions.Regex("#[0-9A-Fa-f]{3,8}");
+        var violations = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(srcRoot, "*.xaml", SearchOption.AllDirectories))
+        {
+            if (IsBuildOutput(file))
+                continue;
+            var name = Path.GetFileName(file);
+            if (file.Contains($"{Path.DirectorySeparatorChar}Themes{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                name.StartsWith("Palette.", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var xml = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(file), "<!--.*?-->", "", System.Text.RegularExpressions.RegexOptions.Singleline);
+            foreach (System.Text.RegularExpressions.Match m in hexRx.Matches(xml))
+                violations.Add($"{Path.GetRelativePath(root, file)}: {m.Value}");
+        }
+        Check(violations.Count == 0, $"Hardcoded hex colors found outside Palette.*.xaml: {string.Join(", ", violations)}");
+
+        var csBadRx = new System.Text.RegularExpressions.Regex(@"Color\.FromRgb|Color\.FromArgb|new\s+SolidColorBrush\s*\(|#[0-9A-Fa-f]{6,8}");
+        var csViolations = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(srcRoot, "*.cs", SearchOption.AllDirectories))
+        {
+            if (IsBuildOutput(file))
+                continue;
+            var code = StripCSharpComments(File.ReadAllText(file));
+            foreach (System.Text.RegularExpressions.Match m in csBadRx.Matches(code))
+                csViolations.Add($"{Path.GetRelativePath(root, file)}: {m.Value}");
+        }
+        Check(csViolations.Count == 0, $"Hardcoded colors found in C# outside palette resources: {string.Join(", ", csViolations)}");
+
+        var helper = File.ReadAllText(Path.Combine(srcRoot, "Services", "WindowAppearanceHelper.cs"));
+        Check(!helper.Contains("0x00F3F3F3", StringComparison.Ordinal) &&
+              !helper.Contains("0x001A1A1A", StringComparison.Ordinal) &&
+              !helper.Contains("0x00FFFFFF", StringComparison.Ordinal),
+            "WindowAppearanceHelper must not hardcode light/dark chrome COLORREF literals");
+    }
+
+    private static void ThemePaletteReferencesDynamicContracts()
+    {
+        var root = FindRepoRoot();
+        var srcRoot = Path.Combine(root, "src", "HelloZip");
+        static bool IsBuildOutput(string path) =>
+            path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase);
+
+        var light = File.ReadAllText(Path.Combine(srcRoot, "Themes", "Palette.Light.xaml"));
+        var palKeys = ParsePaletteKeyTypes(light).Keys.ToHashSet(StringComparer.Ordinal);
+        var srRx = new System.Text.RegularExpressions.Regex(@"\{StaticResource\s+([A-Za-z0-9_.]+)\}");
+        var drRx = new System.Text.RegularExpressions.Regex(@"\{DynamicResource\s+([A-Za-z0-9_.]+)\}");
+        var brushAttrHexRx = new System.Text.RegularExpressions.Regex(@"\b(Background|Foreground|BorderBrush|Fill|Stroke|CaretBrush|SelectionBrush)=""#");
+
+        var violations = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(srcRoot, "*.xaml", SearchOption.AllDirectories))
+        {
+            if (IsBuildOutput(file))
+                continue;
+            var name = Path.GetFileName(file);
+            if (file.Contains($"{Path.DirectorySeparatorChar}Themes{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                name.StartsWith("Palette.", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var xml = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(file), "<!--.*?-->", "", System.Text.RegularExpressions.RegexOptions.Singleline);
+            var rel = Path.GetRelativePath(root, file);
+            foreach (System.Text.RegularExpressions.Match m in srRx.Matches(xml))
+            {
+                var key = m.Groups[1].Value;
+                if (palKeys.Contains(key))
+                    violations.Add($"{rel}: StaticResource {key}");
+            }
+            foreach (System.Text.RegularExpressions.Match m in drRx.Matches(xml))
+            {
+                var key = m.Groups[1].Value;
+                if ((key.EndsWith("Brush", StringComparison.Ordinal) ||
+                     key.StartsWith("HelloZipInput", StringComparison.Ordinal) ||
+                     key == "PopupShadowEffect") &&
+                    !palKeys.Contains(key))
+                    violations.Add($"{rel}: unknown palette DynamicResource {key}");
+            }
+            if (brushAttrHexRx.IsMatch(xml))
+                violations.Add($"{rel}: brush attribute uses hex literal");
+        }
+        Check(violations.Count == 0, $"Palette reference contract violations: {string.Join("; ", violations)}");
+    }
+
+    private static void ThemeCodeColorSourceContracts()
+    {
+        var root = FindRepoRoot();
+        var srcRoot = Path.Combine(root, "src", "HelloZip");
+        var mainCs = File.ReadAllText(Path.Combine(srcRoot, "MainWindow.xaml.cs"));
+        Check(mainCs.Contains("\"IconFolderBrush\"", StringComparison.Ordinal) &&
+              mainCs.Contains("\"IconArchiveBrush\"", StringComparison.Ordinal) &&
+              mainCs.Contains("\"IconFileBrush\"", StringComparison.Ordinal) &&
+              mainCs.Contains("FindResource(", StringComparison.Ordinal),
+            "MainWindow.xaml.cs must resolve icon brushes from palette resources");
+        Check(!mainCs.Contains("FrozenBrush(", StringComparison.Ordinal) &&
+              !mainCs.Contains("Color.FromRgb", StringComparison.Ordinal),
+            "MainWindow.xaml.cs must not keep hardcoded FrozenBrush/Color.FromRgb helpers");
+
+        var helper = File.ReadAllText(Path.Combine(srcRoot, "Services", "WindowAppearanceHelper.cs"));
+        Check(helper.Contains("\"WindowChromeCaptionColor\"", StringComparison.Ordinal) &&
+              helper.Contains("\"WindowChromeTextColor\"", StringComparison.Ordinal) &&
+              helper.Contains("ReapplyChrome", StringComparison.Ordinal) &&
+              helper.Contains("ColorToColorRef", StringComparison.Ordinal) &&
+              helper.Contains("ChromeStates", StringComparison.Ordinal),
+            "WindowAppearanceHelper must source chrome colors from resources and support ReapplyChrome");
+        Check(helper.Contains("DWMWA_USE_IMMUTABLE_DARK_MODE = 20", StringComparison.Ordinal) &&
+              helper.Contains("DWMWA_CAPTION_COLOR = 35", StringComparison.Ordinal) &&
+              helper.Contains("DWMWA_TEXT_COLOR = 36", StringComparison.Ordinal),
+            "WindowAppearanceHelper must preserve DWM attribute constants");
+
+        Equal(0x00F3F3F3u, HelloZip.Services.WindowAppearanceHelper.ColorToColorRef(System.Windows.Media.Color.FromRgb(0xF3, 0xF3, 0xF3)), "ColorToColorRef light caption");
+        Equal(0x001A1A1Au, HelloZip.Services.WindowAppearanceHelper.ColorToColorRef(System.Windows.Media.Color.FromRgb(0x1A, 0x1A, 0x1A)), "ColorToColorRef light text");
+        Equal(0x00C06700u, HelloZip.Services.WindowAppearanceHelper.ColorToColorRef(System.Windows.Media.Color.FromRgb(0x00, 0x67, 0xC0)), "ColorToColorRef RGB->BGR swap");
+
+        static bool IsBuildOutput(string path) =>
+            path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase);
+        var callFiles = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(srcRoot, "*.xaml.cs", SearchOption.AllDirectories))
+        {
+            if (IsBuildOutput(file))
+                continue;
+            var code = File.ReadAllText(file);
+            Check(!code.Contains("ApplyModernChrome(this,", StringComparison.Ordinal),
+                $"{Path.GetRelativePath(root, file)} must not pass hardcoded chrome arguments");
+            if (code.Contains("ApplyModernChrome(this)", StringComparison.Ordinal))
+                callFiles.Add(Path.GetRelativePath(root, file));
+        }
+        Equal(16, callFiles.Count, "All 16 windows must invoke WindowAppearanceHelper.ApplyModernChrome(this)");
+    }
+
+    private static void ThemePaletteSymmetryContracts()
+    {
+        var root = FindRepoRoot();
+        var themesDir = Path.Combine(root, "src", "HelloZip", "Themes");
+        var lightXml = File.ReadAllText(Path.Combine(themesDir, "Palette.Light.xaml"));
+        var lightMap = ParsePaletteKeyTypes(lightXml);
+
+        foreach (var file in Directory.EnumerateFiles(themesDir, "Palette.*.xaml"))
+        {
+            if (Path.GetFileName(file).Equals("Palette.Light.xaml", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var name = Path.GetFileName(file);
+            var xml = File.ReadAllText(file);
+            var map = ParsePaletteKeyTypes(xml);
+            var missing = lightMap.Keys.Except(map.Keys, StringComparer.Ordinal).ToList();
+            var extra = map.Keys.Except(lightMap.Keys, StringComparer.Ordinal).ToList();
+            Check(missing.Count == 0 && extra.Count == 0,
+                $"{name} key mismatch with Palette.Light.xaml: missing=[{string.Join(", ", missing)}], extra=[{string.Join(", ", extra)}]");
+            foreach (var (key, type) in lightMap)
+                Equal(type, map[key], $"{name} resource type mismatch for '{key}'");
+            var brushEffectTags = System.Text.RegularExpressions.Regex.Matches(
+                System.Text.RegularExpressions.Regex.Replace(xml, "<!--.*?-->", "", System.Text.RegularExpressions.RegexOptions.Singleline),
+                @"<(SolidColorBrush|LinearGradientBrush|DropShadowEffect)\b[^>]*>");
+            foreach (System.Text.RegularExpressions.Match m in brushEffectTags)
+                Check(m.Value.Contains("po:Freeze=\"True\"", StringComparison.Ordinal) ||
+                      m.Value.Contains("SystemColors.", StringComparison.Ordinal),
+                    $"{name} static resource must be frozen: {m.Value}");
         }
     }
 }

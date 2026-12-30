@@ -9,11 +9,11 @@
         ResizeMode="NoResize"
         ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner"
-        Background="{StaticResource WindowBackgroundBrush}"
+        Background="{DynamicResource WindowBackgroundBrush}"
         FontFamily="{DynamicResource AppFontFamily}"
         FontWeight="{DynamicResource AppFontWeight}"
         FontSize="{DynamicResource AppFontSize}"
-        Foreground="{StaticResource TextPrimaryBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Ideal"
@@ -100,7 +100,7 @@
                             AutomationProperties.Name="{DynamicResource Loc.Common.PasswordDropdownName}"
                             Click="PasswordDropdownButton_Click">
                         <TextBlock Text="&#xE70D;" FontFamily="{DynamicResource AppIconFont}" FontSize="10"
-                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                                   Foreground="{DynamicResource TextSecondaryBrush}" />
                     </Button>
                 </Grid>
                 <Button Grid.Column="2" Content="{DynamicResource Loc.Common.PasswordBookButton}" MinWidth="84" Margin="8,0,0,0" Click="PasswordBook_Click" />
