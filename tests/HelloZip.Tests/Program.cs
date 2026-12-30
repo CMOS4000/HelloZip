@@ -8371,13 +8371,12 @@ internal static class Program
         var strategy = Read("src", "HelloZip", "Windows", "SmartExtractStrategyWindow.xaml");
         foreach (var control in new[] { "SingleCombo", "MultiCombo" })
             CheckElementHasAttribute(strategy, control, "AutomationProperties.LabeledBy=", "SmartExtractStrategyWindow.xaml");
-        CheckElementHasAttribute(strategy, "GroupHelpButton", "AutomationProperties.Name=\"{DynamicResource Loc.SmartStrategy.GroupHelpName}\"", "SmartExtractStrategyWindow.xaml");
-        CheckElementHasAttribute(strategy, "GroupHelpButton", "Click=\"GroupHelp_Click\"", "SmartExtractStrategyWindow.xaml");
-        Check(strategy.Contains("<Button x:Name=\"GroupHelpButton\"", StringComparison.Ordinal) &&
-              !strategy.Contains("ToolTip=\"{DynamicResource Loc.SmartStrategy.GroupTooltip}\">", StringComparison.Ordinal),
-            "UI-09: the '?' help is a focusable Button rather than a tooltip-only Border");
-        Check(Read("src", "HelloZip", "Windows", "SmartExtractStrategyWindow.xaml.cs")
-              .Contains("GroupHelp_Click", StringComparison.Ordinal), "the help button has a keyboard-activatable handler");
+        Check(!strategy.Contains("GroupHelpButton", StringComparison.Ordinal) &&
+              strategy.Contains("Text=\"{DynamicResource Loc.SmartStrategy.GroupTooltip}\"", StringComparison.Ordinal) &&
+              strategy.Contains("Style=\"{StaticResource CaptionTextStyle}\"", StringComparison.Ordinal),
+            "SmartExtractStrategyWindow uses a consistent inline caption instead of a '?' help button");
+        Check(!Read("src", "HelloZip", "Windows", "SmartExtractStrategyWindow.xaml.cs")
+              .Contains("GroupHelp_Click", StringComparison.Ordinal), "GroupHelp_Click handler removed");
 
         foreach (var locale in new[] { "zh-Hans", "en" })
         {

@@ -46,30 +46,14 @@
                       AutomationProperties.LabeledBy="{Binding ElementName=MultiLabelText}"
                       SelectionChanged="Strategy_Changed" />
 
-            <Grid Margin="0,14,0,0" HorizontalAlignment="Left">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <CheckBox x:Name="GroupCheck" Grid.Column="0" VerticalAlignment="Top"
-                          Checked="Strategy_Changed" Unchecked="Strategy_Changed">
-                    <TextBlock Text="{DynamicResource Loc.SmartStrategy.GroupCheck}" TextWrapping="Wrap" MaxWidth="360" />
-                </CheckBox>
-                <!-- A real focusable button (with tooltip + accessible name/help text) instead of a
-                     hover-only Border: keyboard and screen-reader users can reach the explanation,
-                     and activating it opens the same text in an info dialog. -->
-                <Button x:Name="GroupHelpButton" Grid.Column="1" Width="22" Height="22" Margin="4,-4,0,0"
-                        VerticalAlignment="Top" Padding="0"
-                        Style="{StaticResource SubtleIconButtonStyle}"
-                        ToolTip="{DynamicResource Loc.SmartStrategy.GroupTooltip}"
-                        AutomationProperties.Name="{DynamicResource Loc.SmartStrategy.GroupHelpName}"
-                        AutomationProperties.HelpText="{DynamicResource Loc.SmartStrategy.GroupTooltip}"
-                        Click="GroupHelp_Click">
-                    <TextBlock Text="?" FontSize="10" FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextSecondaryBrush}"
-                               HorizontalAlignment="Center" VerticalAlignment="Center" />
-                </Button>
-            </Grid>
+            <CheckBox x:Name="GroupCheck" Margin="0,14,0,0" VerticalAlignment="Top"
+                      Checked="Strategy_Changed" Unchecked="Strategy_Changed">
+                <TextBlock Text="{DynamicResource Loc.SmartStrategy.GroupCheck}" TextWrapping="Wrap" MaxWidth="380" />
+            </CheckBox>
+            <TextBlock Text="{DynamicResource Loc.SmartStrategy.GroupTooltip}"
+                       Style="{StaticResource CaptionTextStyle}"
+                       TextWrapping="Wrap"
+                       Margin="26,4,0,0" />
         </StackPanel>
         </ScrollViewer>
     </Grid>
