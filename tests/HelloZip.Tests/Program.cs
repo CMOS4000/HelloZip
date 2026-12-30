@@ -976,8 +976,11 @@ internal static class Program
             "7z non-solid options");
         var advanced = ArchiveOptionBuilder.Build(
             "7z", "5", "LZMA2", "16m", "4", true, "64", "AES256", "100m", "s=off mt=on", true, true, false);
-        Equal("level=5;method=LZMA2;solid=1;dict=16m;tm=1;tc=1;ta=0;fb=64;threads=4;volume=100m;raw=s=off mt=on",
-            advanced, "7z advanced exact options string");
+        Equal("level=5;method=LZMA2;dict=16m;tm=1;tc=1;ta=0;fb=64;threads=4;volume=100m;raw=s=off mt=on",
+            advanced, "7z omits default solid= when raw= explicitly overrides s=");
+        Equal("level=5;method=LZMA2;solid=256m",
+            ArchiveOptionBuilder.Build("7z", "5", "LZMA2", "", "", true, "", "", "", "", null, null, null, "256m"),
+            "7z emits explicit solid block size when provided");
         Equal("level=5;method=LZMA2;solid=1",
             ArchiveOptionBuilder.Build("7z", "5", "LZMA2", "", "", true, "", "", "", "", null, null, null),
             "7z empty advanced options");
@@ -8334,7 +8337,7 @@ internal static class Program
         foreach (var control in new[]
                  {
                      "TargetFolderBox", "NameBox", "FormatCombo", "LevelCombo", "VolumeCombo", "PasswordInput",
-                     "PasswordPlain", "MethodCombo", "DictCombo", "SolidCombo", "ThreadsCombo",
+                     "PasswordPlain", "MethodCombo", "DictCombo", "SolidCombo", "SolidBlockSizeCombo", "ThreadsCombo",
                  })
             CheckElementHasAttribute(create, control, "AutomationProperties.LabeledBy=", "CreateArchiveWindow.xaml");
         CheckElementHasAttribute(create, "PreviewList", "AutomationProperties.Name=\"{DynamicResource Loc.Create.PreviewAccessibleName}\"", "CreateArchiveWindow.xaml");
@@ -9636,7 +9639,8 @@ internal static class Program
                     AssertLabeledBy(Named<TextBox>(create, "PasswordPlain"), Named<TextBlock>(create, "PasswordLabel"), "create plaintext password");
                     AssertLabeledBy(Named<ComboBox>(create, "MethodCombo"), Named<TextBlock>(create, "MethodLabel"), "create method");
                     AssertLabeledBy(Named<ComboBox>(create, "DictCombo"), Named<TextBlock>(create, "DictSizeLabel"), "create dictionary");
-                    AssertLabeledBy(Named<ComboBox>(create, "SolidCombo"), Named<TextBlock>(create, "SolidLabel"), "create solid block");
+                    AssertLabeledBy(Named<ComboBox>(create, "SolidCombo"), Named<TextBlock>(create, "SolidLabel"), "create solid mode");
+                    AssertLabeledBy(Named<ComboBox>(create, "SolidBlockSizeCombo"), Named<TextBlock>(create, "SolidBlockSizeLabel"), "create solid block size");
                     AssertLabeledBy(Named<ComboBox>(create, "ThreadsCombo"), Named<TextBlock>(create, "ThreadsLabel"), "create threads");
 
                     var destinationLabel = Named<TextBlock>(extract, "DestinationLabel");
@@ -10388,6 +10392,7 @@ internal static class Program
                             ("Method", "MethodLabel", "MethodCombo"),
                             ("Dict", "DictSizeLabel", "DictCombo"),
                             ("Solid", "SolidLabel", "SolidCombo"),
+                            ("SolidBlockSize", "SolidBlockSizeLabel", "SolidBlockSizeCombo"),
                             ("Threads", "ThreadsLabel", "ThreadsCombo"),
                         };
                         foreach (var (fieldName, labelName, controlName) in fieldPairs)

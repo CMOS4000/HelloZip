@@ -100,6 +100,7 @@ internal static class Program
             ("7z roundtrip", EngineTests.SevenZipRoundtrip),
             ("zip and tar roundtrip", EngineTests.ZipAndTarRoundtrip),
             ("7z + ZSTD roundtrip", EngineTests.ZstdRoundtrip),
+            ("7z solid block size specs and validation", EngineTests.SolidBlockSizeSpecsAndValidation),
             ("incremental append (7z / zip)", EngineTests.IncrementalAppend),
             ("legacy ZIP code page override", EngineTests.LegacyZipCodePageOverride),
             ("split volumes (7z / zip)", EngineTests.SplitVolumesRoundtrip),

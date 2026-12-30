@@ -39,6 +39,7 @@ public partial class CreateArchiveWindow : Window
     private readonly IReadOnlyList<string> _inputPaths;
     private bool _initializing = true;
     private bool _updatingPassword;
+    private bool _updatingSolidChoices;
     private readonly PasswordRevealFocusTracker _revealFocus;
     private bool _closed;
     private bool _updatingPreviewHeightLimit;
@@ -67,11 +68,6 @@ public partial class CreateArchiveWindow : Window
             new Choice(LocalizationService.T("Common.Auto", "自动"), ""), new Choice("1 MB", "1m"), new Choice("4 MB", "4m"),
             new Choice("16 MB", "16m"), new Choice("32 MB", "32m"), new Choice("64 MB", "64m"),
             new Choice("128 MB", "128m"),
-        };
-        SolidCombo.ItemsSource = new[]
-        {
-            new Choice(LocalizationService.T("Create.SolidOn", "固实"), "1"),
-            new Choice(LocalizationService.T("Create.SolidOff", "非固实"), "0"),
         };
         var logicalThreads = Math.Max(1, Environment.ProcessorCount);
         var threadChoices = new List<Choice> { new(LocalizationService.F("Common.AutoThreads", "{0}（自动）", logicalThreads), "") };
@@ -379,15 +375,75 @@ public partial class CreateArchiveWindow : Window
     private void ResetOptions()
     {
         SelectChoice(DictCombo, "");
-        SelectChoice(SolidCombo, _format == "7z" ? "1" : "0");
         SelectChoice(VolumeCombo, "");
         SelectChoice(ThreadsCombo, "");
         _advanced.CreateSfx = false;
         ShowPasswordCheck.IsChecked = false;
         EncryptHeadersCheck.IsChecked = false;
         UpdateMethodChoices();
+        UpdateSolidChoices(resetToDefault: true);
         UpdateLevelChoices(ResolvePreferredLevel(_format, CurrentMethod, _session.Settings.DefaultCompressLevel));
         UpdateOptionsUi();
+    }
+
+    private void UpdateSolidChoices(bool resetToDefault)
+    {
+        if (SolidCombo is null || SolidBlockSizeCombo is null)
+            return;
+        var method = CurrentMethod;
+        var supportsSolid = ArchiveOptionBuilder.SupportsSolid(_format, method);
+        var defaultSolid = ArchiveOptionBuilder.GetDefaultSolid(_format, method);
+        var defaultBlock = ArchiveOptionBuilder.GetDefaultSolidBlockSize(_format, method);
+        var prevSolid = (SolidCombo.SelectedItem as Choice)?.Value;
+        var prevBlock = (SolidBlockSizeCombo.SelectedItem as Choice)?.Value;
+
+        string FormatDefault(string label)
+            => LocalizationService.F("Create.DefaultSuffixFmt", "{0}（默认）", label);
+
+        var solidOnText = LocalizationService.T("Create.SolidOn", "固实");
+        var solidOffText = LocalizationService.T("Create.SolidOff", "非固实");
+        var unlimitedText = LocalizationService.T("Create.SolidUnlimited", "不限");
+
+        _updatingSolidChoices = true;
+        try
+        {
+            SolidCombo.ItemsSource = new[]
+            {
+                new Choice(defaultSolid ? FormatDefault(solidOnText) : solidOnText, "1"),
+                new Choice(!defaultSolid ? FormatDefault(solidOffText) : solidOffText, "0"),
+            };
+            var targetSolid = (!resetToDefault && supportsSolid && prevSolid is "0" or "1")
+                ? prevSolid
+                : (defaultSolid ? "1" : "0");
+            SelectChoice(SolidCombo, targetSolid);
+
+            if (supportsSolid)
+            {
+                SolidBlockSizeCombo.ItemsSource = ArchiveOptionBuilder.SolidBlockSizeOptions
+                    .Select(opt =>
+                    {
+                        var baseLabel = opt.DisplayLabel ?? unlimitedText;
+                        var label = string.Equals(opt.Value, defaultBlock, StringComparison.OrdinalIgnoreCase)
+                            ? FormatDefault(baseLabel)
+                            : baseLabel;
+                        return new Choice(label, opt.Value);
+                    })
+                    .ToArray();
+                var targetBlock = (!resetToDefault && !string.IsNullOrEmpty(prevBlock))
+                    ? prevBlock
+                    : defaultBlock;
+                SelectChoice(SolidBlockSizeCombo, targetBlock);
+            }
+            else
+            {
+                SolidBlockSizeCombo.ItemsSource = new[] { new Choice("—", "") };
+                SolidBlockSizeCombo.SelectedIndex = 0;
+            }
+        }
+        finally
+        {
+            _updatingSolidChoices = false;
+        }
     }
 
     internal static string ResolveInitialOutputFolder(
@@ -568,19 +624,14 @@ public partial class CreateArchiveWindow : Window
         if (_format is "tar" or "wim")
         {
             SelectChoice(DictCombo, "");
-            SelectChoice(SolidCombo, "0");
             EncryptHeadersCheck.IsChecked = false;
         }
-        else if (_format == "7z")
+        else if (_format != "7z")
         {
-            SelectChoice(SolidCombo, "1");
-        }
-        else
-        {
-            SelectChoice(SolidCombo, "0");
             EncryptHeadersCheck.IsChecked = false;
         }
         UpdateMethodChoices();
+        UpdateSolidChoices(resetToDefault: true);
         UpdateLevelChoices();
         UpdateSfxSuffix();
         UpdateOptionsUi();
@@ -655,7 +706,10 @@ public partial class CreateArchiveWindow : Window
         LevelCombo.IsEnabled = usesLevel;
         MethodCombo.IsEnabled = _format is "7z" or "zip" or "tar";
         DictCombo.IsEnabled = ArchiveOptionBuilder.SupportsDictionary(_format, method);
-        SolidCombo.IsEnabled = is7z;
+        var supportsSolid = ArchiveOptionBuilder.SupportsSolid(_format, method);
+        SolidCombo.IsEnabled = supportsSolid;
+        if (SolidBlockSizeCombo is not null)
+            SolidBlockSizeCombo.IsEnabled = supportsSolid && (SolidCombo.SelectedItem as Choice)?.Value != "0";
         if (MethodLabel is not null)
         {
             MethodLabel.Text = isTarOrWim
@@ -720,12 +774,19 @@ public partial class CreateArchiveWindow : Window
 
     private void OptionsChanged(object sender, RoutedEventArgs e)
     {
-        if (_initializing || MemCompressText is null)
+        if (_initializing || _updatingSolidChoices || MemCompressText is null)
             return;
         if (ReferenceEquals(sender, MethodCombo))
         {
+            UpdateSolidChoices(resetToDefault: true);
             UpdateLevelChoices();
             UpdateOptionsUi();
+            return;
+        }
+        if (ReferenceEquals(sender, SolidCombo))
+        {
+            UpdateOptionsUi();
+            UpdateOutputPreview();
             return;
         }
         UpdateEstimate();
@@ -886,12 +947,15 @@ public partial class CreateArchiveWindow : Window
         var method = (MethodCombo.SelectedItem as Choice)?.Value ?? "LZMA2";
         var dict = (DictCombo.SelectedItem as Choice)?.Value ?? "";
         var threads = (ThreadsCombo.SelectedItem as Choice)?.Value ?? "";
-        var solidOn = (SolidCombo.SelectedItem as Choice)?.Value != "0";
+        var supportsSolid = ArchiveOptionBuilder.SupportsSolid(_format, method);
+        var solidOn = supportsSolid && (SolidCombo.SelectedItem as Choice)?.Value != "0";
+        var solidBlockSize = solidOn ? (SolidBlockSizeCombo?.SelectedItem as Choice)?.Value : null;
         var volume = (VolumeCombo?.SelectedItem as Choice)?.Value ?? string.Empty;
         return ArchiveOptionBuilder.Build(
             _format, level, method, dict, threads, solidOn, _advanced.WordSize,
             _advanced.EncryptionMethod, volume, _advanced.CustomParameters,
-            _advanced.StoreMTime, _advanced.StoreCTime, _advanced.StoreATime);
+            _advanced.StoreMTime, _advanced.StoreCTime, _advanced.StoreATime,
+            string.IsNullOrWhiteSpace(solidBlockSize) ? null : solidBlockSize);
     }
 
     private bool CanAppendNow()

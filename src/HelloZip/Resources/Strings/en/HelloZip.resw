@@ -788,4 +788,7 @@ This session is read-only: changes will not be saved and the existing data will 
   <data name="Settings.ThemeDark" xml:space="preserve"><value>Dark</value></data>
   <data name="Settings.ThemeHighContrastNote" xml:space="preserve"><value>Windows High Contrast is currently enabled and overrides the app color theme.</value></data>
   <data name="Cmd.CompressTestCancelledFmt" xml:space="preserve"><value>Verification cancelled for {0}</value></data>
+  <data name="Create.SolidBlockSize" xml:space="preserve"><value>Solid block:</value></data>
+  <data name="Create.SolidUnlimited" xml:space="preserve"><value>Unlimited</value></data>
+  <data name="Create.DefaultSuffixFmt" xml:space="preserve"><value>{0} (default)</value></data>
 </root>

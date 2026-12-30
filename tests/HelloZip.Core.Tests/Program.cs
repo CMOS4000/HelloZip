@@ -99,6 +99,7 @@ internal static class Program
         Run(nameof(CoreTextLanguageSwitch), CoreTextLanguageSwitch);
         Run(nameof(SettingsExchangeCoverageContract), SettingsExchangeCoverageContract);
         Run(nameof(WorkerStderrBufferRollingTail), WorkerStderrBufferRollingTail);
+        Run(nameof(SolidBlockSizeDefaultsAndOverride), SolidBlockSizeDefaultsAndOverride);
         CompleteRun();
         Console.WriteLine($"Result: {_passed} passed, {Failures.Count} failed");
         if (Failures.Count == 0)
@@ -5244,5 +5245,47 @@ internal static class Program
         var result = buffer.ToString();
         Equal(64, result.Length, "Buffer stays capped at capacity");
         Check(result.EndsWith("TAIL1234", StringComparison.Ordinal), "Buffer preserves latest tail characters");
+    }
+
+    private static void SolidBlockSizeDefaultsAndOverride()
+    {
+        Check(ArchiveOptionBuilder.SupportsSolid("7z", "LZMA2"), "7z LZMA2 supports solid");
+        Check(ArchiveOptionBuilder.GetDefaultSolid("7z", "LZMA2"), "7z LZMA2 defaults to solid on");
+        Equal("4g", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "LZMA2"), "LZMA2 default block size");
+        Equal("4g", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "FLZMA2"), "FLZMA2 default block size");
+        Equal("2g", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "LZMA"), "LZMA default block size");
+        Equal("512m", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "PPMd"), "PPMd default block size");
+        Equal("256m", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "ZSTD"), "ZSTD default block size");
+        Equal("256m", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "BROTLI"), "BROTLI default block size");
+        foreach (var m in new[] { "BZip2", "Deflate", "Deflate64", "LZ4", "LZ5", "LIZARD" })
+            Equal("64m", ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", m), m + " default block size");
+        Check(!ArchiveOptionBuilder.SupportsSolid("7z", "Copy"), "7z Copy disables solid");
+        Check(!ArchiveOptionBuilder.GetDefaultSolid("7z", "Copy"), "7z Copy defaults to non-solid");
+        Equal(string.Empty, ArchiveOptionBuilder.GetDefaultSolidBlockSize("7z", "Copy"), "Copy has no block size");
+        Check(!ArchiveOptionBuilder.SupportsSolid("zip", "Deflate"), "zip does not support solid");
+
+        foreach (var good in new[] { "0", "1", "on", "off", "16m", "64m", "256m", "512m", "1g", "2g", "4g", "e256m", "100f", "e100f64m" })
+            Check(ArchiveOptionBuilder.IsValidSolidSpec(good), "valid solid spec: " + good);
+        foreach (var bad in new[] { "", " ", "0m", "4x", "16m;overwrite=1", "999999999999999999999g", "64m100f", "100f200f" })
+            Check(!ArchiveOptionBuilder.IsValidSolidSpec(bad), "invalid solid spec rejected: " + bad);
+
+        Check(ArchiveOptionBuilder.CustomParametersOverrideSolid("s=off"), "raw s= detected");
+        Check(ArchiveOptionBuilder.CustomParametersOverrideSolid("mt=on S=4g"), "raw uppercase S= detected");
+        Check(ArchiveOptionBuilder.CustomParametersOverrideSolid("solid=0 mt=on"), "raw solid= detected");
+        Check(!ArchiveOptionBuilder.CustomParametersOverrideSolid("mt=on qs=on"), "raw qs= is not s=/solid=");
+        Check(!ArchiveOptionBuilder.CustomParametersOverrideSolid("es=1"), "raw es= is not s=/solid=");
+
+        Equal("level=3;method=ZSTD;solid=256m",
+            ArchiveOptionBuilder.Build("7z", "3", "ZSTD", "", "", true, "", "", "", "", null, null, null, "256m"),
+            "Build emits solid block size");
+        Equal("level=5;method=LZMA2;raw=s=4g mt=on",
+            ArchiveOptionBuilder.Build("7z", "5", "LZMA2", "", "", true, "", "", "", "s=4g mt=on", null, null, null, "256m"),
+            "Build omits solid= when raw= overrides s=");
+        Equal("level=5;method=LZMA2;raw=solid=off",
+            ArchiveOptionBuilder.Build("7z", "5", "LZMA2", "", "", true, "", "", "", "solid=off", null, null, null, "4g"),
+            "Build omits solid= when raw= overrides solid=");
+        Equal("level=0;method=Copy;solid=0",
+            ArchiveOptionBuilder.Build("7z", "0", "Copy", "", "", false, "", "", "", "", null, null, null, "4g"),
+            "Build emits solid=0 when solid is off even if block size arg passed");
     }
 }

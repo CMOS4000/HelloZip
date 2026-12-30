@@ -521,6 +521,15 @@
                             <ComboBox x:Name="SolidCombo" Grid.Column="1" AutomationProperties.LabeledBy="{Binding ElementName=SolidLabel}" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
                         </Grid>
 
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="RightLabel" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="SolidBlockSizeLabel" Grid.Column="0" Text="{DynamicResource Loc.Create.SolidBlockSize}" Style="{StaticResource FieldLabelStyle}" Margin="0,0,10,0" />
+                            <ComboBox x:Name="SolidBlockSizeCombo" Grid.Column="1" AutomationProperties.LabeledBy="{Binding ElementName=SolidBlockSizeLabel}" DisplayMemberPath="Label" SelectionChanged="OptionsChanged" />
+                        </Grid>
+
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" SharedSizeGroup="RightLabel" />

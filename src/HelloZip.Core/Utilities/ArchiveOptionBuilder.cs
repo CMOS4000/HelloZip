@@ -280,6 +280,140 @@ public static class ArchiveOptionBuilder
         return "5";
     }
 
+    public sealed record SolidBlockSizeOption(string Value, string? DisplayLabel);
+
+    /// <summary>Ordered selectable solid block size limits for 7z archives.</summary>
+    public static readonly IReadOnlyList<SolidBlockSizeOption> SolidBlockSizeOptions =
+    [
+        new("16m", "16 MB"),
+        new("64m", "64 MB"),
+        new("256m", "256 MB"),
+        new("512m", "512 MB"),
+        new("1g", "1 GB"),
+        new("2g", "2 GB"),
+        new("4g", "4 GB"),
+        new("on", null), // DisplayLabel == null -> localized "Unlimited"
+    ];
+
+    public static bool SupportsSolid(string? format, string? method)
+    {
+        var fmt = NormalizeFormatKey(format);
+        if (fmt != "7z")
+            return false;
+        var m = (method ?? string.Empty).Trim().ToUpperInvariant();
+        return m != "COPY";
+    }
+
+    public static bool GetDefaultSolid(string? format, string? method)
+        => SupportsSolid(format, method);
+
+    /// <summary>
+    /// Recommended solid block size limit per 7z method. Matches each codec's
+    /// dictionary/window scale and parallelism trade-off:
+    /// LZMA2/FLZMA2 (chunk-parallel large dict) -> 4g, LZMA -> 2g, PPMd -> 512m,
+    /// ZSTD/BROTLI (high-throughput) -> 256m, BZip2/Deflate/Deflate64/LZ4/LZ5/LIZARD -> 64m.
+    /// Returns empty string when solid mode does not apply (non-7z or Copy).
+    /// </summary>
+    public static string GetDefaultSolidBlockSize(string? format, string? method)
+    {
+        if (!SupportsSolid(format, method))
+            return string.Empty;
+        return (method ?? string.Empty).Trim().ToUpperInvariant() switch
+        {
+            "LZMA2" or "FLZMA2" => "4g",
+            "LZMA" => "2g",
+            "PPMD" => "512m",
+            "ZSTD" or "BROTLI" => "256m",
+            "BZIP2" or "DEFLATE" or "DEFLATE64" or "LZ4" or "LZ5" or "LIZARD" => "64m",
+            _ => "4g",
+        };
+    }
+
+    /// <summary>Validates a 7z solid block spec: on/off/0/1/true/false/yes/no or [e][Nf][N{b|k|m|g|t}].</summary>
+    public static bool IsValidSolidSpec(string? value)
+    {
+        if (value is null || HasOptionSeparator(value))
+            return false;
+        var v = value.Trim().ToLowerInvariant();
+        if (v.Length == 0)
+            return false;
+        if (v is "0" or "1" or "true" or "false" or "on" or "off" or "yes" or "no")
+            return true;
+
+        int pos = 0;
+        bool hasAny = false;
+        if (v[pos] == 'e')
+        {
+            hasAny = true;
+            pos++;
+        }
+        bool sawFiles = false;
+        bool sawSize = false;
+        while (pos < v.Length)
+        {
+            var numStart = pos;
+            ulong amount = 0;
+            while (pos < v.Length && v[pos] is >= '0' and <= '9')
+            {
+                var digit = (ulong)(v[pos] - '0');
+                if (amount > (ulong.MaxValue - digit) / 10UL)
+                    return false;
+                amount = amount * 10UL + digit;
+                pos++;
+            }
+            if (pos == numStart || amount == 0 || pos >= v.Length)
+                return false;
+            var unit = v[pos++];
+            if (unit == 'f')
+            {
+                if (sawFiles || sawSize)
+                    return false;
+                sawFiles = true;
+                hasAny = true;
+            }
+            else if (unit is 'b' or 'k' or 'm' or 'g' or 't')
+            {
+                if (sawSize)
+                    return false;
+                var mult = unit switch
+                {
+                    'k' => 1024UL,
+                    'm' => 1024UL * 1024UL,
+                    'g' => 1024UL * 1024UL * 1024UL,
+                    't' => 1024UL * 1024UL * 1024UL * 1024UL,
+                    _ => 1UL,
+                };
+                if (amount > ulong.MaxValue / mult)
+                    return false;
+                sawSize = true;
+                hasAny = true;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        return hasAny;
+    }
+
+    /// <summary>True when whitespace-separated custom raw parameters explicitly specify s= or solid=.</summary>
+    public static bool CustomParametersOverrideSolid(string? customParameters)
+    {
+        if (string.IsNullOrWhiteSpace(customParameters))
+            return false;
+        foreach (var token in customParameters.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = token.IndexOf('=');
+            if (eq <= 0)
+                continue;
+            var key = token[..eq];
+            if (key.Equals("s", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("solid", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
     public static string Build(
         string format,
         string? level,
@@ -293,7 +427,8 @@ public static class ArchiveOptionBuilder
         string? customParameters,
         bool? storeMTime = null,
         bool? storeCTime = null,
-        bool? storeATime = null)
+        bool? storeATime = null,
+        string? solidBlockSize = null)
     {
         var normalizedFormat = NormalizeFormatKey(format);
         var trimmedMethod = (method ?? string.Empty).Trim();
@@ -323,8 +458,23 @@ public static class ArchiveOptionBuilder
                 parts.Add("method=" + SafeOptionValue("method", trimmedMethod));
         }
 
-        if (normalizedFormat == "7z")
-            parts.Add(solid ? "solid=1" : "solid=0");
+        if (normalizedFormat == "7z" && !CustomParametersOverrideSolid(customParameters))
+        {
+            if (!solid)
+            {
+                parts.Add("solid=0");
+            }
+            else if (string.IsNullOrWhiteSpace(solidBlockSize))
+            {
+                parts.Add("solid=1");
+            }
+            else
+            {
+                if (!IsValidSolidSpec(solidBlockSize))
+                    throw new ArgumentException("Solid block size must be on/off/0/1 or [e][Nf][N{b|k|m|g|t}].", nameof(solidBlockSize));
+                parts.Add("solid=" + solidBlockSize.Trim().ToLowerInvariant());
+            }
+        }
 
         if (!string.IsNullOrWhiteSpace(dictionary))
         {

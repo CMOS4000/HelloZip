@@ -402,7 +402,7 @@ HZ_API int32_t HZ_ExtractArchiveEx(
  * formatName: archive handler name, e.g. "7z", "zip", "tar" (case-insensitive).
  * optionsKv : optional ';' or newline separated key=value list:
  *               level=0..22 | method=ZSTD|LZMA2|Deflate|... | threads=1..256
- *               solid=0|1 (7z) | dict=16m (7z method dictionary)
+ *               solid=0|1|on|off|[e][Nf][N{b|k|m|g|t}] (7z) | dict=16m (7z method dictionary)
  *               overwrite=1  atomic replace of an existing output archive
  *               append=1     copy all existing entries and add new inputs
  *                            (existing 7z/zip only; encrypted archives require

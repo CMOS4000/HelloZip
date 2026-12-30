@@ -78,6 +78,76 @@ bool ParseVolumeSize(const std::wstring& value, uint64_t* out)
     return true;
 }
 
+bool ParseSolidSpec(const std::wstring& value, OptionSpec* out)
+{
+    if (!out)
+        return false;
+    bool boolVal = false;
+    if (ParseBool(value, &boolVal)) {
+        out->name = L"s";
+        out->kind = OptKind::Bool;
+        out->boolValue = boolVal;
+        return true;
+    }
+    // Validate 7-Zip -ms syntax: [e][{N}f][{N}[b|k|m|g|t]] (at least one component).
+    const std::wstring v = LowerAscii(Trim(value));
+    if (v.empty())
+        return false;
+    size_t pos = 0;
+    bool hasAny = false;
+    if (v[pos] == L'e') {
+        hasAny = true;
+        ++pos;
+    }
+    bool sawFiles = false;
+    bool sawSize = false;
+    while (pos < v.size()) {
+        const size_t numStart = pos;
+        uint64_t amount = 0;
+        while (pos < v.size() && v[pos] >= L'0' && v[pos] <= L'9') {
+            const uint64_t digit = static_cast<uint64_t>(v[pos] - L'0');
+            if (amount > (UINT64_MAX - digit) / 10)
+                return false;
+            amount = amount * 10 + digit;
+            ++pos;
+        }
+        if (pos == numStart || amount == 0)
+            return false;
+        if (pos >= v.size())
+            return false;
+        const wchar_t unit = v[pos++];
+        if (unit == L'f') {
+            if (sawFiles || sawSize)
+                return false;
+            sawFiles = true;
+            hasAny = true;
+        } else if (unit == L'b' || unit == L'k' || unit == L'm' || unit == L'g' || unit == L't') {
+            if (sawSize)
+                return false;
+            uint64_t mult = 1;
+            switch (unit) {
+            case L'k': mult = 1024ull; break;
+            case L'm': mult = 1024ull * 1024ull; break;
+            case L'g': mult = 1024ull * 1024ull * 1024ull; break;
+            case L't': mult = 1024ull * 1024ull * 1024ull * 1024ull; break;
+            default: break;
+            }
+            if (amount > (UINT64_MAX / mult))
+                return false;
+            sawSize = true;
+            hasAny = true;
+        } else {
+            return false;
+        }
+    }
+    if (!hasAny)
+        return false;
+    out->name = L"s";
+    out->kind = OptKind::String;
+    out->stringValue = v;
+    return true;
+}
+
 } // namespace
 
 HRESULT ParseOptions(
@@ -136,12 +206,11 @@ HRESULT ParseOptions(
             } else if (key == L"solid" || key == L"s") {
                 if (formatLower != L"7z")
                     return FailEngine(engine, E_INVALIDARG, L"Option '%s' is only supported for 7z", key.c_str());
-                bool parsed = false;
-                if (!ParseBool(value, &parsed))
-                    return FailEngine(engine, E_INVALIDARG, L"Invalid boolean '%s' for solid", value.c_str());
-                spec.name = L"s";
-                spec.kind = OptKind::Bool;
-                spec.boolValue = parsed;
+                if (!ParseSolidSpec(value, &spec))
+                    return FailEngine(
+                        engine, E_INVALIDARG,
+                        L"Invalid solid setting '%s' (expected 0/1/on/off or [e][Nf][N{b|k|m|g|t}])",
+                        value.c_str());
             } else if (key == L"dict" || key == L"dictionary" || key == L"d") {
                 spec.name = L"d";
                 spec.kind = OptKind::String;

@@ -8377,6 +8377,49 @@ internal static class EngineTests
         }
     }
 
+    public static void SolidBlockSizeSpecsAndValidation(TestContext ctx)
+    {
+        var payload = CreatePayload(ctx, "solid-specs");
+        var cases = new (string Name, string Options)[]
+        {
+            ("solid-lzma2-4g.7z", "level=5;method=LZMA2;solid=4g"),
+            ("solid-lzma2-e100f64m.7z", "level=5;method=LZMA2;solid=e100f64m"),
+            ("solid-zstd-256m.7z", "level=3;method=ZSTD;solid=256m"),
+            ("solid-off.7z", "level=5;method=LZMA2;solid=off"),
+            ("solid-on.7z", "level=5;method=LZMA2;solid=on"),
+            ("solid-copy.7z", "level=0;method=Copy;solid=0"),
+        };
+        foreach (var (name, opts) in cases)
+        {
+            var archive = ctx.PathOf(name);
+            ctx.Engine.CreateArchive(
+                new[] { payload.Directory },
+                archive,
+                "7z",
+                new Hz.CreateArchiveOptions { Options = opts });
+            using var opened = ctx.Engine.OpenArchive(archive);
+            opened.Test();
+        }
+        foreach (var bad in new[] { "level=5;method=LZMA2;solid=4x", "level=5;method=LZMA2;solid=0m" })
+        {
+            var badPath = ctx.PathOf("solid-bad.7z");
+            var threw = false;
+            try
+            {
+                ctx.Engine.CreateArchive(
+                    new[] { payload.Directory },
+                    badPath,
+                    "7z",
+                    new Hz.CreateArchiveOptions { Options = bad });
+            }
+            catch (Hz.HelloZipException ex) when (ex.HResult == unchecked((int)0x80070057))
+            {
+                threw = true;
+            }
+            Assert.True(threw, $"invalid solid spec should throw E_INVALIDARG: {bad}");
+        }
+    }
+
     private static int ReplaceBytes(byte[] buffer, byte[] find, byte[] replacement)
     {
         var count = 0;
