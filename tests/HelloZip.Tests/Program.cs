@@ -127,6 +127,7 @@ internal static class Program
         Run("Phase 1 Batch 1 settings, presets and helpers work without regressions", Phase1Batch1SettingsAndHelpersContract);
         Run("Phase 1 Batch 2 columns, exclusion rules and one-step TAR extract", Phase1Batch2ColumnsExclusionsAndOneStepTarContract);
         Run("Phase 1 Batch 3 recent history, settings exchange and compress defaults", Phase1Batch3HistoryExchangeAndCompressDefaultsContract);
+        Run("Phase 1 Batches 1-3 real end-to-end engine, window and large-font matrix", Phase1Batches1To3RealEndToEndStress);
         Run("Settings removable-only option follows the work folder mode", SettingsWorkRemovableCheckFollowsWorkFolderMode);
         Run("zh-Hans UI terminology follows the unified glossary", TerminologyForbiddenWordsGuard);
         Run("Main window settings persistence failures are reported", MainWindowSettingsSaveFailuresAreReported);
@@ -11248,7 +11249,15 @@ internal static class Program
         }
         finally
         {
-            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); } catch { }
+            try
+            {
+                var ro = Path.Combine(tempRoot, "project", "readonly.txt");
+                if (File.Exists(ro))
+                    File.SetAttributes(ro, FileAttributes.Normal);
+                if (Directory.Exists(tempRoot))
+                    Directory.Delete(tempRoot, recursive: true);
+            }
+            catch { }
         }
 
         // 3. ArchivePathSplitter.TryGetSingleInnerTarEntry guard rules.
@@ -11485,6 +11494,272 @@ internal static class Program
         {
             try { sw?.Close(); } catch { }
             SynchronizationContext.SetSynchronizationContext(prevCtx);
+        }
+    }
+
+    private static void Phase1Batches1To3RealEndToEndStress()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "HelloZip.Tests.P1E2E." + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            // 1. Real engine round-trip with CompressionExclusionRules + ReadOnly source safety.
+            var srcDir = Path.Combine(tempRoot, "project");
+            var subDir = Path.Combine(srcDir, "sub");
+            Directory.CreateDirectory(subDir);
+            var keepPath = Path.Combine(srcDir, "keep.txt");
+            var roPath = Path.Combine(srcDir, "readonly.txt");
+            var docPath = Path.Combine(subDir, "doc.md");
+            File.WriteAllText(keepPath, "hello world from keep");
+            File.WriteAllText(roPath, "immutable readonly content");
+            File.SetAttributes(roPath, File.GetAttributes(roPath) | FileAttributes.ReadOnly);
+            File.WriteAllText(docPath, "nested markdown content");
+            File.WriteAllText(Path.Combine(srcDir, "Thumbs.db"), "junk thumb");
+            File.WriteAllText(Path.Combine(srcDir, "temp.bak"), "junk bak");
+            File.WriteAllText(Path.Combine(subDir, "cache.tmp"), "junk tmp");
+
+            using var engine = ArchiveEngineFactory.CreateDefault();
+            string? stagingPath;
+            var out7z = Path.Combine(tempRoot, "filtered.7z");
+            var outZip = Path.Combine(tempRoot, "filtered.zip");
+            using (var plan = CompressionExclusionRules.Prepare([srcDir], true, "*.bak; *.tmp;", tempRoot))
+            {
+                stagingPath = plan.StagingDirectory;
+                Check(plan.UsedStaging, "exclusion plan staged filtered tree");
+                Equal(3, plan.ExcludedFileCount, "Thumbs.db, temp.bak and cache.tmp excluded");
+                Equal(3, plan.IncludedFileCount, "keep.txt, readonly.txt and doc.md included");
+                engine.CreateArchive(plan.EffectiveInputs, out7z, "7z", new CreateArchiveOptions { Options = "x=5" });
+                engine.CreateArchive(plan.EffectiveInputs, outZip, "zip", new CreateArchiveOptions { Options = "x=5" });
+            }
+            Check(stagingPath is not null && !Directory.Exists(stagingPath),
+                "exclusion staging directory cleaned up cleanly even with a ReadOnly file");
+            Check((File.GetAttributes(roPath) & FileAttributes.ReadOnly) != 0,
+                "original ReadOnly source file keeps its ReadOnly attribute");
+
+            foreach (var archivePath in new[] { out7z, outZip })
+            {
+                using var session = engine.OpenArchive(archivePath);
+                var entries = session.GetEntries();
+                var leafNames = entries.Where(e => !e.IsDirectory)
+                    .Select(e => Path.GetFileName(e.RelativePath))
+                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                Check(leafNames.SequenceEqual(["doc.md", "keep.txt", "readonly.txt"], StringComparer.OrdinalIgnoreCase),
+                    $"{Path.GetFileName(archivePath)} contains only non-excluded files");
+
+                // Real EntryInfo metadata feeds ArchiveEntryFormatter cleanly.
+                var keepEntry = entries.First(e => Path.GetFileName(e.RelativePath).Equals("keep.txt", StringComparison.OrdinalIgnoreCase));
+                Check(keepEntry.Size > 0, "real archive entry has positive uncompressed size");
+                _ = ArchiveEntryFormatter.FormatRatio(keepEntry.Size, keepEntry.PackedSize, false);
+                _ = ArchiveEntryFormatter.FormatAttributes(keepEntry.Attributes, false);
+                if (keepEntry.CrcDefined)
+                    Equal(8, ArchiveEntryFormatter.FormatCrc32(keepEntry.Crc32, true).Length, "CRC32 is 8 hex digits");
+            }
+
+            // 2. Real compound TAR (.tgz and .tar.zst) detection and two-stage extract.
+            var singleRootSrc = Path.Combine(tempRoot, "pkg");
+            Directory.CreateDirectory(singleRootSrc);
+            File.WriteAllText(Path.Combine(singleRootSrc, "hello.txt"), "one-step tar payload");
+            var innerTarPath = Path.Combine(tempRoot, "pkg.tar");
+            var tgzPath = Path.Combine(tempRoot, "pkg.tgz");
+            var tzstPath = Path.Combine(tempRoot, "pkg.tar.zst");
+            engine.CreateArchive([singleRootSrc], innerTarPath, "tar");
+            engine.CreateArchive([innerTarPath], tgzPath, "gzip");
+            engine.CreateArchive([innerTarPath], tzstPath, "zstd");
+
+            foreach (var compound in new[] { tgzPath, tzstPath })
+            {
+                using var outer = engine.OpenArchive(compound);
+                var outerEntries = outer.GetEntries();
+                Check(ArchivePathSplitter.TryGetSingleInnerTarEntry(compound, outerEntries, 1024 * 1024, out var innerTar) && innerTar is not null,
+                    $"{Path.GetFileName(compound)} recognized as single-inner-TAR compound archive");
+
+                var stageDir = Path.Combine(tempRoot, "stage_" + Guid.NewGuid().ToString("N")[..8]);
+                var destDir = Path.Combine(tempRoot, "dest_" + Guid.NewGuid().ToString("N")[..8]);
+                Directory.CreateDirectory(stageDir);
+                Directory.CreateDirectory(destDir);
+                try
+                {
+                    outer.Extract(stageDir);
+                    var staged = Directory.GetFiles(stageDir, "*.tar", SearchOption.TopDirectoryOnly);
+                    Equal(1, staged.Length, "outer extract produced one inner .tar");
+                    using var innerSession = engine.OpenArchive(staged[0]);
+                    innerSession.Extract(destDir, new ExtractOptions { StripSingleTopFolder = true });
+                    var extractedFile = Path.Combine(destDir, "hello.txt");
+                    Check(File.Exists(extractedFile), $"{Path.GetFileName(compound)} two-stage stripped extract wrote hello.txt");
+                    Equal("one-step tar payload", File.ReadAllText(extractedFile), "extracted content matches byte-for-byte");
+                }
+                finally
+                {
+                    if (Directory.Exists(stageDir)) Directory.Delete(stageDir, recursive: true);
+                }
+                Check(!Directory.Exists(stageDir), "compound extract staging folder removed");
+            }
+            // Nested inner tar path (sub/a.tar) must be rejected by TryGetSingleInnerTarEntry.
+            Check(!ArchivePathSplitter.TryGetSingleInnerTarEntry(
+                    "x.tgz",
+                    [new EntryInfo(0, "sub/a.tar", false, false, 0, 0, false, 128, 0, 0)],
+                    0,
+                    out _),
+                "nested sub/a.tar is rejected for top-only one-step extraction");
+
+            // 3. Real SettingsExchange.ImportFromFile (UTF-8 no BOM, UTF-8 BOM, missing, oversized).
+            var exportedFile = Path.Combine(tempRoot, "settings.json");
+            var exportedFileBom = Path.Combine(tempRoot, "settings_bom.json");
+            var bigFile = Path.Combine(tempRoot, "settings_big.json");
+            var exportSrc = new HelloZipSettings { Language = "en", ExitOnEsc = true, ShowCrcColumn = true, DefaultCompressLevel = 6 };
+            var json = SettingsExchange.ExportToJson(exportSrc);
+            File.WriteAllText(exportedFile, json, new System.Text.UTF8Encoding(false));
+            File.WriteAllText(exportedFileBom, json, new System.Text.UTF8Encoding(true));
+            File.WriteAllText(bigFile, new string('x', (int)SettingsExchange.MaxImportBytes + 10));
+            Check(SettingsExchange.ImportFromFile(exportedFile, new HelloZipSettings()).Succeeded, "ImportFromFile handles UTF-8 without BOM");
+            var bomImport = SettingsExchange.ImportFromFile(exportedFileBom, new HelloZipSettings());
+            Check(bomImport.Succeeded && bomImport.Settings!.ShowCrcColumn && bomImport.Settings.DefaultCompressLevel == 6,
+                "ImportFromFile handles UTF-8 with BOM");
+            Check(!SettingsExchange.ImportFromFile(Path.Combine(tempRoot, "missing.json"), new HelloZipSettings()).Succeeded,
+                "ImportFromFile fails cleanly on missing file");
+            Check(!SettingsExchange.ImportFromFile(bigFile, new HelloZipSettings()).Succeeded,
+                "ImportFromFile rejects oversized file before reading");
+
+            // 4. Real WPF windows: CreateArchiveWindow defaults + MainWindow single-root/title/history/all-extended-columns matrix.
+            var singleZip = Path.Combine(tempRoot, "single_root.zip");
+            engine.CreateArchive([singleRootSrc], singleZip, "zip");
+
+            var customOut = Path.Combine(tempRoot, "custom_out");
+            var lastOut = Path.Combine(tempRoot, "last_out");
+            Directory.CreateDirectory(customOut);
+            Directory.CreateDirectory(lastOut);
+            var sampleInput = Path.Combine(tempRoot, "sample.txt");
+            File.WriteAllText(sampleInput, "sample");
+
+            EnsureWpfApplication();
+            var prevCtx = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            try
+            {
+                using (var createSession = new AppSession(new InMemoryRegistryBackend()))
+                {
+                    createSession.Settings.DefaultCompressFolderMode = 2;
+                    createSession.Settings.DefaultCompressFolderPath = customOut;
+                    createSession.Settings.DefaultCompressLevel = 1; // Store
+                    var cw = new CreateArchiveWindow(null, createSession, [sampleInput]);
+                    try
+                    {
+                        Equal(customOut, cw.TargetFolderBox.Text, "CreateArchiveWindow pre-fills custom default folder");
+                        Equal("0", ((Choice)cw.LevelCombo.SelectedItem!).Value, "CreateArchiveWindow pre-selects Store level");
+                    }
+                    finally
+                    {
+                        cw.Close();
+                    }
+
+                    createSession.Settings.DefaultCompressFolderMode = 1;
+                    createSession.Settings.LastCompressFolder = lastOut;
+                    createSession.Settings.DefaultCompressLevel = 6; // Maximum
+                    var cw2 = new CreateArchiveWindow(null, createSession, [sampleInput]);
+                    try
+                    {
+                        Equal(lastOut, cw2.TargetFolderBox.Text, "CreateArchiveWindow pre-fills last used folder");
+                        Equal("9", ((Choice)cw2.LevelCombo.SelectedItem!).Value, "CreateArchiveWindow pre-selects Maximum level for 7z");
+                    }
+                    finally
+                    {
+                        cw2.Close();
+                    }
+                }
+
+                // MainWindow with ALL 5 extended columns + TypeColumn + AutoEnterSingleRootFolder + ShowFullPathInTitle + RememberRecentFiles.
+                using var mainSession = new AppSession(new InMemoryRegistryBackend());
+                mainSession.Settings.ShowTypeColumn = true;
+                mainSession.Settings.ShowPackedSizeColumn = true;
+                mainSession.Settings.ShowRatioColumn = true;
+                mainSession.Settings.ShowCrcColumn = true;
+                mainSession.Settings.ShowEncryptedColumn = true;
+                mainSession.Settings.ShowAttributesColumn = true;
+                mainSession.Settings.AutoEnterSingleRootFolder = true;
+                mainSession.Settings.ShowFullPathInTitle = true;
+                mainSession.Settings.RememberRecentFiles = true;
+
+                var mw = new MainWindow(mainSession, AppOptions.Parse([]), engine) { TestUiMode = true };
+                var applyMethod = typeof(MainWindow).GetMethod("ApplySettingsToUi", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                var fitMethod = typeof(MainWindow).GetMethod("FitColumnsToViewport", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                var controllerField = typeof(MainWindow).GetField("_sessionController", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                var navigationField = typeof(MainWindow).GetField("_navigation", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                var resources = Application.Current!.Resources;
+                try
+                {
+                    applyMethod.Invoke(mw, null);
+                    var controller = (ArchiveSessionController)controllerField.GetValue(mw)!;
+                    var navigation = (NavigationService)navigationField.GetValue(mw)!;
+
+                    var openTask = mw.OpenArchiveWithPromptAsync(singleZip, allowAutoEnterSingleRoot: true);
+                    PumpUntilCondition(() => openTask.IsCompleted);
+                    Check(openTask.GetAwaiter().GetResult(), "MainWindow opens single_root.zip cleanly");
+                    Equal("pkg/", controller.ArchivePrefix, "AutoEnterSingleRootFolder enters pkg/ automatically");
+                    Equal(singleZip + "/pkg - HelloZip", mw.Title, "ShowFullPathInTitle displays full path plus inner prefix");
+                    Check(SettingsStore.ParseRecentFiles(mainSession.Settings.RecentFiles).Contains(singleZip, StringComparer.OrdinalIgnoreCase),
+                        "RememberRecentFiles persists opened archive");
+
+                    // Toggle full-path title off -> live update without reload.
+                    var toggled = mainSession.Settings.Clone();
+                    toggled.ShowFullPathInTitle = false;
+                    Check(mainSession.PersistSettings(toggled), "persist title toggle");
+                    Equal("single_root.zip/pkg - HelloZip", mw.Title, "toggling ShowFullPathInTitle updates title live");
+
+                    // Navigate up from auto-entered pkg/ -> stays at root "" (no re-entry loop).
+                    var upMethod = typeof(MainWindow).GetMethod("NavigateUpCoreAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                    var upTask = (Task)upMethod.Invoke(mw, null)!;
+                    PumpUntilCondition(() => upTask.IsCompleted);
+                    upTask.GetAwaiter().GetResult();
+                    Equal(string.Empty, controller.ArchivePrefix, "navigating Up returns to root without looping back into pkg/");
+
+                    // FitColumnsToViewport across 6/10/13/32pt x 760/1800 DIP with ALL 9 columns visible.
+                    Equal(9, mw.DetailsGridView.Columns.Count, "all 4 base + 5 extended columns are mounted");
+                    Equal("0,1,2", mainSession.Settings.ColumnOrder, "extended columns never pollute legacy ColumnOrder");
+                    foreach (var tenths in new uint[] { 60, 100, 130, 320 })
+                    {
+                        FontHelper.ApplyToResources(resources, HelloZipDefaults.DefaultFontFamily, tenths);
+                        foreach (var width in new double[] { 760, 1800 })
+                        {
+                            var root = mw.RootLayout;
+                            root.Measure(new Size(width, 600));
+                            root.Arrange(new Rect(0, 0, width, 600));
+                            root.UpdateLayout();
+                            fitMethod.Invoke(mw, null);
+                            foreach (var col in mw.DetailsGridView.Columns)
+                                Check(double.IsFinite(col.Width) && col.Width >= 0, $"col width finite & non-negative at {tenths / 10.0}pt / {width} DIP");
+                        }
+                    }
+
+                    // Clearing RecentFiles clears in-memory history too (Bug #2 regression guard).
+                    Check(navigation.History.Count > 0, "navigation history has entries before clearing");
+                    var cleared = mainSession.Settings.Clone();
+                    cleared.RecentFiles = string.Empty;
+                    Check(mainSession.PersistSettings(cleared), "clearing RecentFiles persists");
+                    Equal(0, navigation.History.Count, "clearing RecentFiles clears in-memory navigation history");
+                }
+                finally
+                {
+                    FontHelper.ApplyToResources(resources, HelloZipDefaults.DefaultFontFamily, HelloZipDefaults.DefaultFontSizeTenths);
+                    mw.Close();
+                }
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(prevCtx);
+            }
+        }
+        finally
+        {
+            try
+            {
+                var ro = Path.Combine(tempRoot, "project", "readonly.txt");
+                if (File.Exists(ro))
+                    File.SetAttributes(ro, FileAttributes.Normal);
+                if (Directory.Exists(tempRoot))
+                    Directory.Delete(tempRoot, recursive: true);
+            }
+            catch { }
         }
     }
 }

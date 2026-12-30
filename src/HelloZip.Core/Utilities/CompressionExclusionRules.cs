@@ -246,9 +246,33 @@ public static class CompressionExclusionRules
 
     private static void LinkOrCopyFile(string source, string destination)
     {
-        if (CreateHardLink(destination, source, 0))
+        var isReadOnly = false;
+        try
+        {
+            isReadOnly = (File.GetAttributes(source) & FileAttributes.ReadOnly) != 0;
+        }
+        catch
+        {
+            // Fall through to normal link/copy attempt.
+        }
+        // Do not hard-link read-only files: removing the hard link during staging cleanup fails
+        // with ERROR_ACCESS_DENIED on NTFS, and clearing ReadOnly on a hard link would mutate the
+        // original source file's attributes. Copy read-only files and clear ReadOnly only on the copy.
+        if (!isReadOnly && CreateHardLink(destination, source, 0))
             return;
         File.Copy(source, destination, overwrite: false);
+        if (isReadOnly)
+        {
+            try
+            {
+                var attrs = File.GetAttributes(destination);
+                File.SetAttributes(destination, attrs & ~FileAttributes.ReadOnly);
+            }
+            catch
+            {
+                // Best effort so private staging cleanup succeeds.
+            }
+        }
     }
 
     private static string EnsureUniqueChild(string parent, string name, HashSet<string> usedNames)

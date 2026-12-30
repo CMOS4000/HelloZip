@@ -1284,7 +1284,14 @@ public partial class MainWindow
                             if (stagedFiles.Length != 1 ||
                                 (File.GetAttributes(stagedFiles[0]) & FileAttributes.ReparsePoint) != 0)
                             {
-                                throw new IOException(LocalizationService.T("Cmd.ExtractingInnerTar", "正在解压内层 TAR…"));
+                                throw new IOException(LocalizationService.T("Cmd.OneStepTarInvalidInner", "未找到唯一有效的内层 TAR 文件，无法执行一次性解压。"));
+                            }
+                            if (maxInnerTarBytes > 0 && (ulong)new FileInfo(stagedFiles[0]).Length > maxInnerTarBytes)
+                            {
+                                throw new IOException(LocalizationService.F(
+                                    "Cmd.OneStepTarTooLargeFmt",
+                                    "展开后的内层 TAR 超过设定上限（{0} MB），已中止一次性解压。",
+                                    _session.Settings.OneStepExtractMaxSizeMb));
                             }
                             using var innerTar = engine.OpenArchive(stagedFiles[0], passwordProvider: null, codePage: 0);
                             ctx.SetStatus(LocalizationService.T("Cmd.ExtractingInnerTar", "正在解压内层 TAR…"));

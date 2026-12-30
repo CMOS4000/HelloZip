@@ -173,6 +173,7 @@ public partial class MainWindow : Window, IDisposable
     private bool? _appliedShowRealIcons;
     private uint? _appliedFileSizeUnit;
     private bool? _appliedShowFullPathInTitle;
+    private bool _hadPersistedRecentFiles;
     private string? _appliedLocale;
     private PortableStorageResolution? _portableFallback;
     private bool _portableFallbackDismissed;
@@ -723,6 +724,10 @@ public partial class MainWindow : Window, IDisposable
         UpdateCommandAvailability();
         if (titleFormatChanged)
             UpdateWindowTitle();
+        var hasRecent = !string.IsNullOrEmpty(_session.Settings.RecentFiles);
+        if (_hadPersistedRecentFiles && !hasRecent)
+            _navigation.ClearHistory();
+        _hadPersistedRecentFiles = hasRecent;
         if ((iconsChanged || unitChanged || localeChanged) &&
             _engine is not null &&
             (_sessionController.Mode == ViewMode.Archive ? _sessionController.Archive is not null : Directory.Exists(_currentDirectory)))
@@ -2021,7 +2026,9 @@ public partial class MainWindow : Window, IDisposable
         {
             foreach (var recent in SettingsStore.ParseRecentFiles(_session.Settings.RecentFiles))
             {
-                if (!history.Any(h => string.Equals(h, recent, StringComparison.OrdinalIgnoreCase)))
+                if (!history.Any(h =>
+                        string.Equals(h, recent, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(h, recent + " :: /", StringComparison.OrdinalIgnoreCase)))
                     history.Add(recent);
             }
         }

@@ -79,7 +79,10 @@ public static class ArchivePathSplitter
         var candidate = entries[0];
         if (candidate.IsDirectory)
             return false;
-        var ext = Path.GetExtension(candidate.RelativePath.TrimEnd('.', ' '));
+        var relative = candidate.RelativePath.Replace('\\', '/').TrimStart('/');
+        if (relative.Length == 0 || relative.Contains('/'))
+            return false;
+        var ext = Path.GetExtension(relative.TrimEnd('.', ' '));
         if (!string.Equals(ext, ".tar", StringComparison.OrdinalIgnoreCase))
             return false;
         if (maxBytes > 0 && candidate.Size > maxBytes)
