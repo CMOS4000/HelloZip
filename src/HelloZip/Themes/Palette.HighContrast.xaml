@@ -128,4 +128,7 @@
     <SolidColorBrush x:Key="IconFolderBrush" Color="{x:Static SystemColors.HighlightColor}" po:Freeze="True" />
     <SolidColorBrush x:Key="IconArchiveBrush" Color="{x:Static SystemColors.HotTrackColor}" po:Freeze="True" />
     <SolidColorBrush x:Key="IconFileBrush" Color="{x:Static SystemColors.WindowTextColor}" po:Freeze="True" />
+
+    <SolidColorBrush x:Key="MenuHighlightForegroundBrush" Color="{x:Static SystemColors.HighlightTextColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="ListItemSelectedForegroundBrush" Color="{x:Static SystemColors.HighlightTextColor}" po:Freeze="True" />
 </ResourceDictionary>

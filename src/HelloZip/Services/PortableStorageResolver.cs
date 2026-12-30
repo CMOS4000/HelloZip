@@ -65,6 +65,18 @@ internal static class PortableStorageResolver
             if (tempProbe.Succeeded)
             {
                 var profile = Path.Combine(fallbackDirectory, "profile.json");
+                // Seed a brand-new fallback profile from an existing readable portable profile so
+                // users keep their preferences without ever writing to the read-only program folder.
+                var portableProfile = Path.Combine(portableDataDir, "profile.json");
+                if (!File.Exists(profile) && File.Exists(portableProfile))
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(fallbackDirectory);
+                        File.Copy(portableProfile, profile, overwrite: false);
+                    }
+                    catch { /* Best effort; fall back to clean defaults if unreadable. */ }
+                }
                 return new PortableStorageResolution(
                     new FileRegistryBackend(profile),
                     PortableStorageMode.TempFallback,

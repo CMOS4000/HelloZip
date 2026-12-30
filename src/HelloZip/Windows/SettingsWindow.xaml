@@ -284,6 +284,12 @@
                                                   AutomationProperties.LabeledBy="{Binding ElementName=ThemeModeLabel}"
                                                   SelectionChanged="ImmediateSetting_Changed" />
                                     </Grid>
+                                    <TextBlock x:Name="ThemeHighContrastNote"
+                                               Text="{DynamicResource Loc.Settings.ThemeHighContrastNote}"
+                                               Style="{StaticResource CaptionTextStyle}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,8,0,0"
+                                               Visibility="Collapsed" />
                                 </StackPanel>
                             </Border>
 

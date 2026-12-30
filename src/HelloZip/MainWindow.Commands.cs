@@ -386,9 +386,10 @@ public partial class MainWindow
                         _session.Settings.ExcludeThumbsDbOnCompress,
                         _session.Settings.CompressExcludePatterns,
                         Path.GetDirectoryName(request.OutputArchivePath) ?? Path.GetTempPath(),
-                        () => ctx.Control.IsCancellationRequested);
+                        () => ctx.Control.IsCancellationRequested,
+                        preferredWorkFolder: ResolveConfiguredWorkFolder());
                     excludedFileCount = exclusionPlan.ExcludedFileCount;
-                    if (exclusionPlan.ExcludedFileCount > 0 && exclusionPlan.IncludedFileCount == 0)
+                    if (exclusionPlan.AllExcluded)
                         throw new InvalidOperationException(LocalizationService.T(
                             "Cmd.CompressAllExcluded",
                             "所有待压缩项目均被排除规则过滤，未创建空压缩包。"));
@@ -510,6 +511,8 @@ public partial class MainWindow
                 var hashTarget = archivePaths.FirstOrDefault();
                 var canOfferDeleteSources = !request.DeleteAfterToRecycleBin &&
                     !request.AppendExisting &&
+                    excludedFileCount == 0 &&
+                    deleteAfterBlockedMessage is null &&
                     request.InputPaths.Count > 0 &&
                     request.InputPaths.All(src => DeleteSourcePolicy.CanRecycle(src, request.OutputArchivePath, request.CreateSfx, request.Options));
                 var completionOptions = new OperationCompleteOptions(
@@ -701,8 +704,9 @@ public partial class MainWindow
                             _session.Settings.ExcludeThumbsDbOnCompress,
                             _session.Settings.CompressExcludePatterns,
                             outDir,
-                            () => ctx.Control.IsCancellationRequested);
-                        if (exclusionPlan.ExcludedFileCount > 0 && exclusionPlan.IncludedFileCount == 0)
+                            () => ctx.Control.IsCancellationRequested,
+                            preferredWorkFolder: ResolveConfiguredWorkFolder());
+                        if (exclusionPlan.AllExcluded)
                             throw new InvalidOperationException(LocalizationService.T(
                                 "Cmd.CompressAllExcluded",
                                 "所有待压缩项目均被排除规则过滤，未创建空压缩包。"));
@@ -767,31 +771,77 @@ public partial class MainWindow
         dialog.Run();
         if (_session.Settings.TestArchiveAfterCompress && !dialog.WasCancelled && succeeded.Count > 0)
         {
-            var verifiedSucceeded = new List<(string Input, string Output)>(succeeded.Count);
-            foreach (var pair in succeeded)
+            var verifyPairs = succeeded.ToList();
+            var verifiedSucceeded = new List<(string Input, string Output)>(verifyPairs.Count);
+            var verifyErrors = new List<string>();
+            var verifyDialog = CreateEngineProgressWindow(
+                DialogOwner,
+                LocalizationService.T("Cmd.TestingTitle", "正在测试"),
+                LocalizationService.T("Cmd.TestingTitle", "正在测试"),
+                ctx =>
+                {
+                    var passwordProvider = string.IsNullOrEmpty(request.Password) ? null : new Func<string?>(() => request.Password);
+                    for (var idx = 0; idx < verifyPairs.Count; idx++)
+                    {
+                        if (ctx.Control.IsCancellationRequested)
+                            break;
+                        var pair = verifyPairs[idx];
+                        ctx.SetStatus($"[{idx + 1}/{verifyPairs.Count}] {Path.GetFileName(pair.Output)}");
+                        var verifyTarget = CollectArchiveOutputFiles(pair.Output, request.CreateSfx, request.Options).FirstOrDefault();
+                        if (verifyTarget is null)
+                        {
+                            verifyErrors.Add(LocalizationService.F(
+                                "Cmd.EachTestFailedItem",
+                                "{0}（校验失败：{1}）",
+                                Path.GetFileName(pair.Input),
+                                LocalizationService.T("Cmd.CompressTestMissingWarning", "未找到刚生成的输出压缩包，无法执行自动校验；已保留所有源文件。")));
+                            continue;
+                        }
+                        try
+                        {
+                            using var verifyArchive = engine.OpenArchive(verifyTarget, passwordProvider, codePage: 0);
+                            verifyArchive.Test(new ExtractOptions
+                            {
+                                Control = ctx.Control,
+                                Callbacks = new ArchiveCallbacks
+                                {
+                                    Progress = p => ctx.Report(new ArchiveProgress(
+                                        (ulong)idx * 100UL + (p.Total > 0 ? p.Completed * 100UL / p.Total : 0UL),
+                                        (ulong)verifyPairs.Count * 100UL,
+                                        Path.GetFileName(pair.Output),
+                                        p.PackedBytes)),
+                                    PasswordProvider = passwordProvider,
+                                },
+                            });
+                            verifiedSucceeded.Add(pair);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            break;
+                        }
+                        catch (Exception ex)
+                        {
+                            if (ctx.Control.IsCancellationRequested)
+                                break;
+                            verifyErrors.Add(LocalizationService.F(
+                                "Cmd.EachTestFailedItem",
+                                "{0}（校验失败：{1}）",
+                                Path.GetFileName(pair.Input),
+                                ex.Message));
+                        }
+                    }
+                    return Task.CompletedTask;
+                },
+                sizeUnit: _session.Settings.FileSizeUnit);
+            verifyDialog.Run();
+            if (verifyDialog.WasCancelled)
             {
-                var verifyTarget = CollectArchiveOutputFiles(pair.Output, request.CreateSfx, request.Options).FirstOrDefault();
-                if (verifyTarget is null)
-                {
-                    errors.Add(LocalizationService.F(
-                        "Cmd.EachTestFailedItem",
-                        "{0}（校验失败：{1}）",
-                        Path.GetFileName(pair.Input),
-                        LocalizationService.T("Cmd.CompressTestMissingWarning", "未找到刚生成的输出压缩包，无法执行自动校验；已保留所有源文件。")));
-                    continue;
-                }
-                var (verified, verifyError) = VerifyArchiveIntegrityWithProgress(verifyTarget, request.Password);
-                if (!verified)
-                {
-                    errors.Add(LocalizationService.F(
-                        "Cmd.EachTestFailedItem",
-                        "{0}（校验失败：{1}）",
-                        Path.GetFileName(pair.Input),
-                        verifyError ?? string.Empty));
-                    continue;
-                }
-                verifiedSucceeded.Add(pair);
+                errors.Add(LocalizationService.F(
+                    "Cmd.CompressTestCancelledFmt",
+                    "已取消校验 {0}",
+                    $"{verifyPairs.Count - verifiedSucceeded.Count}/{verifyPairs.Count}"));
             }
+            errors.AddRange(verifyErrors);
             succeeded = verifiedSucceeded;
         }
         if (rewritesOpenArchive && _sessionController.Mode == ViewMode.Archive && _sessionController.Archive is null)
@@ -884,7 +934,9 @@ public partial class MainWindow
         else if (!dialog.WasCancelled && !_session.Settings.SuppressCompressCompletePrompt && succeeded.Count > 0)
         {
             var recyclable = succeeded
-                .Where(pair => !request.DeleteAfterToRecycleBin && DeleteSourcePolicy.CanRecycle(pair.Input, pair.Output, request.CreateSfx, request.Options))
+                .Where(pair => !request.DeleteAfterToRecycleBin &&
+                               !excludedBySource.ContainsKey(pair.Input) &&
+                               DeleteSourcePolicy.CanRecycle(pair.Input, pair.Output, request.CreateSfx, request.Options))
                 .Select(pair => pair.Input)
                 .ToList();
             var hashTarget = succeeded.Count == 1
@@ -1262,59 +1314,45 @@ public partial class MainWindow
                             maxInnerTarBytes,
                             out _))
                     {
-                        var stageDir = Path.Combine(
-                            Path.GetTempPath(),
-                            "HelloZip",
-                            "TarExtract",
-                            $".hz-tar-stage-{Environment.ProcessId}-{Guid.NewGuid():N}");
-                        Directory.CreateDirectory(stageDir);
-                        try
+                        var safeTarParent = StagingDirectoryScope.ResolveSafeParent(
+                            ResolveConfiguredWorkFolder(),
+                            fallbackDirectory: Path.GetDirectoryName(request.DestinationDirectory),
+                            inputs: [],
+                            defaultSubFolder: "TarExtract");
+                        using var tarStage = StagingDirectoryScope.Create(safeTarParent, "tar-stage");
+                        var stageDir = tarStage.DirectoryPath;
+                        ctx.SetStatus(LocalizationService.T("Cmd.ExtractingOuterTar", "正在展开外层压缩包…"));
+                        archive.Extract(stageDir, new ExtractOptions
                         {
-                            ctx.SetStatus(LocalizationService.T("Cmd.ExtractingOuterTar", "正在展开外层压缩包…"));
-                            archive.Extract(stageDir, new ExtractOptions
+                            Control = ctx.Control,
+                            Callbacks = new ArchiveCallbacks
                             {
-                                Control = ctx.Control,
-                                Callbacks = new ArchiveCallbacks
-                                {
-                                    Progress = progress => ctx.Report(progress),
-                                    PasswordProvider = passwordProvider,
-                                },
-                            });
-                            var stagedFiles = Directory.GetFiles(stageDir, "*.tar", SearchOption.TopDirectoryOnly);
-                            if (stagedFiles.Length != 1 ||
-                                (File.GetAttributes(stagedFiles[0]) & FileAttributes.ReparsePoint) != 0)
-                            {
-                                throw new IOException(LocalizationService.T("Cmd.OneStepTarInvalidInner", "未找到唯一有效的内层 TAR 文件，无法执行一次性解压。"));
-                            }
-                            if (maxInnerTarBytes > 0 && (ulong)new FileInfo(stagedFiles[0]).Length > maxInnerTarBytes)
-                            {
-                                throw new IOException(LocalizationService.F(
-                                    "Cmd.OneStepTarTooLargeFmt",
-                                    "展开后的内层 TAR 超过设定上限（{0} MB），已中止一次性解压。",
-                                    _session.Settings.OneStepExtractMaxSizeMb));
-                            }
-                            using var innerTar = engine.OpenArchive(stagedFiles[0], passwordProvider: null, codePage: 0);
-                            ctx.SetStatus(LocalizationService.T("Cmd.ExtractingInnerTar", "正在解压内层 TAR…"));
-                            innerTar.Extract(request.DestinationDirectory, new ExtractOptions
-                            {
-                                StripSingleTopFolder = request.StripSingleTopFolder,
-                                Control = ctx.Control,
-                                Callbacks = callbacks,
-                                FileCommittedSynchronous = zonePropagator.IsActive,
-                            });
-                        }
-                        finally
+                                Progress = progress => ctx.Report(progress),
+                                PasswordProvider = passwordProvider,
+                            },
+                        });
+                        var stagedFiles = Directory.GetFiles(stageDir, "*.tar", SearchOption.TopDirectoryOnly);
+                        if (stagedFiles.Length != 1 ||
+                            (File.GetAttributes(stagedFiles[0]) & FileAttributes.ReparsePoint) != 0)
                         {
-                            try
-                            {
-                                if (Directory.Exists(stageDir))
-                                    Directory.Delete(stageDir, recursive: true);
-                            }
-                            catch
-                            {
-                                // Best-effort cleanup of our private tar staging directory.
-                            }
+                            throw new IOException(LocalizationService.T("Cmd.OneStepTarInvalidInner", "未找到唯一有效的内层 TAR 文件，无法执行一次性解压。"));
                         }
+                        if (maxInnerTarBytes > 0 && (ulong)new FileInfo(stagedFiles[0]).Length > maxInnerTarBytes)
+                        {
+                            throw new IOException(LocalizationService.F(
+                                "Cmd.OneStepTarTooLargeFmt",
+                                "展开后的内层 TAR 超过设定上限（{0} MB），已中止一次性解压。",
+                                _session.Settings.OneStepExtractMaxSizeMb));
+                        }
+                        using var innerTar = engine.OpenArchive(stagedFiles[0], passwordProvider: null, codePage: 0);
+                        ctx.SetStatus(LocalizationService.T("Cmd.ExtractingInnerTar", "正在解压内层 TAR…"));
+                        innerTar.Extract(request.DestinationDirectory, new ExtractOptions
+                        {
+                            StripSingleTopFolder = request.StripSingleTopFolder,
+                            Control = ctx.Control,
+                            Callbacks = callbacks,
+                            FileCommittedSynchronous = zonePropagator.IsActive,
+                        });
                     }
                     else
                     {
@@ -1577,6 +1615,11 @@ public partial class MainWindow
             // Opening Explorer is optional; extraction already succeeded.
         }
     }
+
+    private string? ResolveConfiguredWorkFolder()
+        => _session.Settings.WorkFolderMode == 2 && !string.IsNullOrWhiteSpace(_session.Settings.WorkFolderPath)
+            ? _session.Settings.WorkFolderPath
+            : null;
 
     private (bool Verified, string? ErrorMessage) VerifyArchiveIntegrityWithProgress(string archivePath, string? password)
     {

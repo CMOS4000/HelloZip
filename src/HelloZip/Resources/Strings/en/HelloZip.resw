@@ -786,4 +786,6 @@ This session is read-only: changes will not be saved and the existing data will 
   <data name="Settings.ThemeModeLabel" xml:space="preserve"><value>Color mode:</value></data>
   <data name="Settings.ThemeLight" xml:space="preserve"><value>Light</value></data>
   <data name="Settings.ThemeDark" xml:space="preserve"><value>Dark</value></data>
+  <data name="Settings.ThemeHighContrastNote" xml:space="preserve"><value>Windows High Contrast is currently enabled and overrides the app color theme.</value></data>
+  <data name="Cmd.CompressTestCancelledFmt" xml:space="preserve"><value>Verification cancelled for {0}</value></data>
 </root>

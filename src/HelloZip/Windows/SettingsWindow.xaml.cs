@@ -260,6 +260,7 @@ public partial class SettingsWindow : Window
             var targetThemeItem = _themeModeChoices.FirstOrDefault(c => c.Value == targetTheme) ?? _themeModeChoices[0];
             if (!ReferenceEquals(ThemeModeCombo.SelectedItem, targetThemeItem))
                 ThemeModeCombo.SelectedItem = targetThemeItem;
+            ThemeHighContrastNote.Visibility = SystemParameters.HighContrast ? Visibility.Visible : Visibility.Collapsed;
 
             _zoneIdChoices[0].Label = LocalizationService.T("Settings.ZoneNo", "否");
             _zoneIdChoices[1].Label = LocalizationService.T("Settings.ZoneYes", "是");
@@ -485,9 +486,7 @@ public partial class SettingsWindow : Window
 
     private void ClearRecentFiles_Click(object sender, RoutedEventArgs e)
     {
-        var updated = _session.Settings.Clone();
-        updated.RecentFiles = string.Empty;
-        if (!_session.PersistSettings(updated))
+        if (!_session.ClearRecentFiles())
         {
             MessageDialog.Error(
                 this,

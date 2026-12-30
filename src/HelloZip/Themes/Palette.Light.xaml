@@ -138,4 +138,8 @@
     <SolidColorBrush x:Key="IconFolderBrush" Color="#E3AD3C" po:Freeze="True" />
     <SolidColorBrush x:Key="IconArchiveBrush" Color="#0067C0" po:Freeze="True" />
     <SolidColorBrush x:Key="IconFileBrush" Color="#6B7280" po:Freeze="True" />
+
+    <!-- B8: High-Contrast-safe Foreground Pairs (2 keys) -->
+    <SolidColorBrush x:Key="MenuHighlightForegroundBrush" Color="#1A1A1A" po:Freeze="True" />
+    <SolidColorBrush x:Key="ListItemSelectedForegroundBrush" Color="#1A1A1A" po:Freeze="True" />
 </ResourceDictionary>

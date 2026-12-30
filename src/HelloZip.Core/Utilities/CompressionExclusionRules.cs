@@ -8,24 +8,15 @@ public sealed record CompressionExclusionPlan(
     IReadOnlyList<string> EffectiveInputs,
     int ExcludedFileCount,
     int IncludedFileCount,
-    string? StagingDirectory) : IDisposable
+    string? StagingDirectory,
+    int IncludedDirectoryCount = 0) : IDisposable
 {
     public bool UsedStaging => StagingDirectory is not null;
 
-    public void Dispose()
-    {
-        if (string.IsNullOrEmpty(StagingDirectory))
-            return;
-        try
-        {
-            if (Directory.Exists(StagingDirectory))
-                Directory.Delete(StagingDirectory, recursive: true);
-        }
-        catch
-        {
-            // Best-effort cleanup of our private exclusion staging directory.
-        }
-    }
+    /// <summary>True when at least one file was excluded and nothing (no file and no directory) remains.</summary>
+    public bool AllExcluded => ExcludedFileCount > 0 && IncludedFileCount == 0 && IncludedDirectoryCount == 0;
+
+    public void Dispose() => StagingDirectoryScope.TryDeleteRecursive(StagingDirectory);
 }
 
 /// <summary>
@@ -81,16 +72,18 @@ public static class CompressionExclusionRules
     /// <summary>
     /// Prepares input paths with exclusion rules applied. When nothing matches any exclusion rule,
     /// returns the original <paramref name="inputs"/> directly with zero staging overhead. When at
-    /// least one file is excluded, stages a private directory tree using hard links (falling back
-    /// to copy across volumes) so excluded files are omitted without modifying the source folders.
-    /// Reparse points are never traversed.
+    /// least one file is excluded, stages a private directory tree using hard links (copying
+    /// cross-volume or read-only files while preserving ReadOnly attributes for archiving;
+    /// <see cref="StagingDirectoryScope.TryDeleteRecursive"/> clears ReadOnly only during cleanup).
+    /// Reparse points are never traversed and attribute lookup failures fail closed.
     /// </summary>
     public static CompressionExclusionPlan Prepare(
         IReadOnlyList<string> inputs,
         bool excludeThumbsDb,
         string? rawPatterns,
         string? tempParentDirectory,
-        Func<bool>? isCancelled = null)
+        Func<bool>? isCancelled = null,
+        string? preferredWorkFolder = null)
     {
         var customPatterns = ParsePatterns(rawPatterns);
         if (!excludeThumbsDb && customPatterns.Count == 0)
@@ -98,12 +91,15 @@ public static class CompressionExclusionRules
 
         var excludedCount = 0;
         var includedCount = 0;
+        var includedDirCount = 0;
         var anyExcluded = false;
 
         foreach (var input in inputs)
         {
             if (isCancelled?.Invoke() == true)
                 throw new OperationCanceledException();
+            if (IsReparsePointStrict(input))
+                continue;
             if (File.Exists(input))
             {
                 if (ShouldExclude(Path.GetFileName(input), excludeThumbsDb, customPatterns))
@@ -118,58 +114,63 @@ public static class CompressionExclusionRules
             }
             else if (Directory.Exists(input))
             {
-                ScanDirectory(input, excludeThumbsDb, customPatterns, isCancelled, ref excludedCount, ref includedCount);
+                ScanDirectory(input, excludeThumbsDb, customPatterns, isCancelled, ref excludedCount, ref includedCount, ref includedDirCount);
                 if (excludedCount > 0)
                     anyExcluded = true;
             }
         }
 
         if (!anyExcluded)
-            return new CompressionExclusionPlan(inputs, 0, includedCount, null);
+            return new CompressionExclusionPlan(inputs, 0, includedCount, null, includedDirCount);
 
-        if (includedCount == 0)
-            return new CompressionExclusionPlan([], excludedCount, 0, null);
+        if (includedCount == 0 && includedDirCount == 0)
+            return new CompressionExclusionPlan([], excludedCount, 0, null, 0);
 
-        var safeParent = ResolveSafeStagingParent(tempParentDirectory, inputs);
-        var stagingRoot = Path.Combine(
-            safeParent,
-            $".hz-excl-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}");
-        Directory.CreateDirectory(stagingRoot);
-        try
+        var safeParent = StagingDirectoryScope.ResolveSafeParent(
+            preferredWorkFolder, tempParentDirectory, inputs, "ExcludeStage");
+        using var scope = StagingDirectoryScope.Create(safeParent, "excl");
+        var stagingRoot = scope.DirectoryPath;
+        var effectiveInputs = new List<string>(inputs.Count);
+        var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var input in inputs)
         {
-            var effectiveInputs = new List<string>(inputs.Count);
-            var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var input in inputs)
+            if (isCancelled?.Invoke() == true)
+                throw new OperationCanceledException();
+            if (IsReparsePointStrict(input))
+                continue;
+            if (File.Exists(input))
             {
-                if (isCancelled?.Invoke() == true)
-                    throw new OperationCanceledException();
-                if (File.Exists(input))
+                var leaf = Path.GetFileName(input);
+                if (ShouldExclude(leaf, excludeThumbsDb, customPatterns))
+                    continue;
+                if (!usedNames.Add(leaf))
                 {
-                    var leaf = Path.GetFileName(input);
-                    if (ShouldExclude(leaf, excludeThumbsDb, customPatterns))
-                        continue;
-                    var dest = EnsureUniqueChild(stagingRoot, leaf, usedNames);
-                    LinkOrCopyFile(input, dest);
-                    effectiveInputs.Add(dest);
+                    throw new InvalidOperationException(CoreText.L(
+                        $"启用排除规则时不支持同时压缩来自不同目录的同名顶层项目：\"{leaf}\"。",
+                        $"Compression exclusion rules cannot stage duplicate top-level item names from different folders: \"{leaf}\"."));
                 }
-                else if (Directory.Exists(input))
-                {
-                    var folderName = Path.GetFileName(Path.TrimEndingDirectorySeparator(input));
-                    if (string.IsNullOrEmpty(folderName))
-                        folderName = "root";
-                    var destDir = EnsureUniqueChild(stagingRoot, folderName, usedNames);
-                    Directory.CreateDirectory(destDir);
-                    StageDirectory(input, destDir, excludeThumbsDb, customPatterns, isCancelled);
-                    effectiveInputs.Add(destDir);
-                }
+                var dest = Path.Combine(stagingRoot, leaf);
+                LinkOrCopyFile(input, dest);
+                effectiveInputs.Add(dest);
             }
-            return new CompressionExclusionPlan(effectiveInputs, excludedCount, includedCount, stagingRoot);
+            else if (Directory.Exists(input))
+            {
+                var folderName = Path.GetFileName(Path.TrimEndingDirectorySeparator(input));
+                if (string.IsNullOrEmpty(folderName))
+                    folderName = "root";
+                if (!usedNames.Add(folderName))
+                {
+                    throw new InvalidOperationException(CoreText.L(
+                        $"启用排除规则时不支持同时压缩来自不同目录的同名顶层文件夹：\"{folderName}\"。",
+                        $"Compression exclusion rules cannot stage duplicate top-level folder names from different locations: \"{folderName}\"."));
+                }
+                var destDir = Path.Combine(stagingRoot, folderName);
+                Directory.CreateDirectory(destDir);
+                StageDirectory(input, destDir, excludeThumbsDb, customPatterns, isCancelled);
+                effectiveInputs.Add(destDir);
+            }
         }
-        catch
-        {
-            try { if (Directory.Exists(stagingRoot)) Directory.Delete(stagingRoot, recursive: true); } catch { }
-            throw;
-        }
+        return new CompressionExclusionPlan(effectiveInputs, excludedCount, includedCount, scope.Detach(), includedDirCount);
     }
 
     private static void ScanDirectory(
@@ -178,19 +179,21 @@ public static class CompressionExclusionRules
         IReadOnlyList<string> customPatterns,
         Func<bool>? isCancelled,
         ref int excludedCount,
-        ref int includedCount)
+        ref int includedCount,
+        ref int includedDirCount)
     {
-        if (IsReparsePoint(directory))
+        if (IsReparsePointStrict(directory))
             return;
         foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
         {
             if (isCancelled?.Invoke() == true)
                 throw new OperationCanceledException();
-            if (IsReparsePoint(entry))
+            if (IsReparsePointStrict(entry))
                 continue;
             if (Directory.Exists(entry))
             {
-                ScanDirectory(entry, excludeThumbsDb, customPatterns, isCancelled, ref excludedCount, ref includedCount);
+                includedDirCount++;
+                ScanDirectory(entry, excludeThumbsDb, customPatterns, isCancelled, ref excludedCount, ref includedCount, ref includedDirCount);
             }
             else if (ShouldExclude(Path.GetFileName(entry), excludeThumbsDb, customPatterns))
             {
@@ -210,13 +213,13 @@ public static class CompressionExclusionRules
         IReadOnlyList<string> customPatterns,
         Func<bool>? isCancelled)
     {
-        if (IsReparsePoint(sourceDir))
+        if (IsReparsePointStrict(sourceDir))
             return;
         foreach (var entry in Directory.EnumerateFileSystemEntries(sourceDir))
         {
             if (isCancelled?.Invoke() == true)
                 throw new OperationCanceledException();
-            if (IsReparsePoint(entry))
+            if (IsReparsePointStrict(entry))
                 continue;
             var name = Path.GetFileName(entry);
             var target = Path.Combine(destDir, name);
@@ -232,68 +235,22 @@ public static class CompressionExclusionRules
         }
     }
 
-    private static bool IsReparsePoint(string path)
+    private static bool IsReparsePointStrict(string path)
     {
-        try
-        {
-            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
-        }
-        catch
-        {
-            return false;
-        }
+        // Fail closed when attributes cannot be queried instead of pretending the entry is regular.
+        return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
     }
 
     private static void LinkOrCopyFile(string source, string destination)
     {
-        var isReadOnly = false;
-        try
-        {
-            isReadOnly = (File.GetAttributes(source) & FileAttributes.ReadOnly) != 0;
-        }
-        catch
-        {
-            // Fall through to normal link/copy attempt.
-        }
-        // Do not hard-link read-only files: removing the hard link during staging cleanup fails
+        var attrs = File.GetAttributes(source);
+        var isReadOnly = (attrs & FileAttributes.ReadOnly) != 0;
+        // Do not hard-link read-only files: removing the hard link during staging cleanup can fail
         // with ERROR_ACCESS_DENIED on NTFS, and clearing ReadOnly on a hard link would mutate the
-        // original source file's attributes. Copy read-only files and clear ReadOnly only on the copy.
+        // source file. Copy read-only files so the archived copy KEEPS its ReadOnly attribute;
+        // StagingDirectoryScope.TryDeleteRecursive clears ReadOnly only right before deleting.
         if (!isReadOnly && CreateHardLink(destination, source, 0))
             return;
         File.Copy(source, destination, overwrite: false);
-        if (isReadOnly)
-        {
-            try
-            {
-                var attrs = File.GetAttributes(destination);
-                File.SetAttributes(destination, attrs & ~FileAttributes.ReadOnly);
-            }
-            catch
-            {
-                // Best effort so private staging cleanup succeeds.
-            }
-        }
-    }
-
-    private static string EnsureUniqueChild(string parent, string name, HashSet<string> usedNames)
-    {
-        var candidate = name;
-        var index = 1;
-        while (!usedNames.Add(candidate))
-            candidate = $"{index++}_{name}";
-        return Path.Combine(parent, candidate);
-    }
-
-    private static string ResolveSafeStagingParent(string? requestedParent, IReadOnlyList<string> inputs)
-    {
-        if (!string.IsNullOrWhiteSpace(requestedParent) &&
-            !ArchiveWorkflowHelper.IsOutputInsideInputTree(requestedParent, inputs))
-            return requestedParent;
-        var safeRoot = Path.Combine(Path.GetTempPath(), "HelloZip", "ExcludeStage");
-        if (!ArchiveWorkflowHelper.IsOutputInsideInputTree(safeRoot, inputs))
-            return safeRoot;
-        throw new InvalidOperationException(CoreText.L(
-            "无法创建安全的压缩排除暂存目录：临时目录位于待压缩输入树内。",
-            "Could not create a safe staging directory for exclusion rules because the temp folder lies inside the input tree."));
     }
 }

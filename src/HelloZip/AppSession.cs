@@ -44,6 +44,7 @@ public sealed class AppSession : IDisposable
     public string OfficialEnginePath { get; }
 
     public event EventHandler? SettingsChanged;
+    public event EventHandler? HistoryCleared;
 
     public void RegisterTempDirectory(string path)
     {
@@ -101,6 +102,63 @@ public sealed class AppSession : IDisposable
         Settings = normalized;
         ApplyResources();
         SettingsChanged?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
+
+    /// <summary>
+    /// Persists a newly opened archive into RecentFiles without triggering full resource/theme/
+    /// localization reloads or resetting an open SettingsWindow snapshot.
+    /// </summary>
+    public bool RecordRecentFile(string archivePath)
+    {
+        if (!Settings.RememberRecentFiles || string.IsNullOrWhiteSpace(archivePath))
+            return true;
+        var updatedRecent = SettingsStore.RecordRecentFile(Settings.RecentFiles, archivePath);
+        if (string.Equals(updatedRecent, Settings.RecentFiles, StringComparison.Ordinal))
+            return true;
+        var updated = Settings.Clone();
+        updated.RecentFiles = updatedRecent;
+        var result = SettingsStore.SaveDetailed(updated);
+        LastPersistResult = result;
+        if (!result.Succeeded)
+            return false;
+        Settings = SettingsStore.Normalize(updated);
+        return true;
+    }
+
+    /// <summary>
+    /// Clears persisted recent archive history and always signals open windows to clear their
+    /// in-memory navigation history as well (even when persisted history was already empty).
+    /// </summary>
+    public bool ClearRecentFiles()
+    {
+        if (!string.IsNullOrEmpty(Settings.RecentFiles))
+        {
+            var updated = Settings.Clone();
+            updated.RecentFiles = string.Empty;
+            var result = SettingsStore.SaveDetailed(updated);
+            LastPersistResult = result;
+            if (!result.Succeeded)
+                return false;
+            Settings = SettingsStore.Normalize(updated);
+        }
+        HistoryCleared?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
+
+    /// <summary>Updates LastCompressFolder through SettingsStore so its in-memory baseline stays synced.</summary>
+    public bool RecordLastCompressFolder(string folder)
+    {
+        var trimmed = (folder ?? string.Empty).Trim();
+        if (string.Equals(trimmed, Settings.LastCompressFolder, StringComparison.Ordinal))
+            return true;
+        var updated = Settings.Clone();
+        updated.LastCompressFolder = trimmed;
+        var result = SettingsStore.SaveDetailed(updated);
+        LastPersistResult = result;
+        if (!result.Succeeded)
+            return false;
+        Settings = SettingsStore.Normalize(updated);
         return true;
     }
 

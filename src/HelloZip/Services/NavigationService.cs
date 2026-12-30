@@ -101,10 +101,23 @@ internal sealed class NavigationService
 
     public void PushHistory(string displayPath)
     {
-        _history.RemoveAll(item => string.Equals(item, displayPath, StringComparison.OrdinalIgnoreCase));
+        var targetKey = CanonicalHistoryKey(displayPath);
+        _history.RemoveAll(item => string.Equals(CanonicalHistoryKey(item), targetKey, StringComparison.OrdinalIgnoreCase));
         _history.Insert(0, displayPath);
         if (_history.Count > MaxRecentHistory)
             _history.RemoveRange(MaxRecentHistory, _history.Count - MaxRecentHistory);
+    }
+
+    /// <summary>
+    /// Normalizes archive addresses (e.g. "a.zip", "a.zip :: /", "a.zip :: /pkg") to the
+    /// underlying archive path so duplicate entries never accumulate in history dropdowns.
+    /// </summary>
+    internal static string CanonicalHistoryKey(string? address)
+    {
+        var parsed = ParseAddress(address);
+        if (parsed.Kind == NavigationAddressKind.Archive && !parsed.ArchivePathMissing)
+            return parsed.ArchivePath;
+        return (address ?? string.Empty).Trim().Trim('"');
     }
 
     public void ClearHistory() => _history.Clear();
@@ -126,7 +139,7 @@ internal sealed class NavigationService
         var text = (raw ?? string.Empty).Trim().Trim('"');
         if (text.Length == 0)
             return ParsedNavigationAddress.Empty();
-        var separator = text.IndexOf(" :: ", StringComparison.Ordinal);
+        var separator = text.LastIndexOf(" :: ", StringComparison.Ordinal);
         if (separator < 0 && text.StartsWith("::", StringComparison.Ordinal) &&
             (text.Length == 2 || char.IsWhiteSpace(text[2]) || text[2] == '/' || text[2] == '\\'))
         {

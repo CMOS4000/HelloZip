@@ -41,8 +41,11 @@ public static class DeleteSourcePolicy
         foreach (var part in options.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             var equals = part.IndexOf('=');
-            var key = (equals >= 0 ? part[..equals] : part).Trim();
-            if (string.Equals(key, "volume", StringComparison.OrdinalIgnoreCase))
+            if (equals < 0)
+                continue;
+            var key = part[..equals].Trim();
+            var value = part[(equals + 1)..].Trim();
+            if (string.Equals(key, "volume", StringComparison.OrdinalIgnoreCase) && value.Length > 0)
                 return true;
         }
         return false;

@@ -40,12 +40,14 @@ internal sealed class ArchiveEntryIndex
     public ArchiveEntryIndex(IReadOnlyList<EntryInfo> entries)
     {
         Source = entries;
-        _buckets = new Dictionary<string, List<ArchiveViewEntry>>(StringComparer.OrdinalIgnoreCase);
-        var seenDirectories = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-        var seenFiles = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        // BMP-only Unicode case folding matches NTFS and native FoldUnicodeCase (keeps Deseret
+        // astral surrogate pairs such as U+10400/U+10428 distinct).
+        _buckets = new Dictionary<string, List<ArchiveViewEntry>>(BmpCaseFoldComparer.Instance);
+        var seenDirectories = new Dictionary<string, Dictionary<string, int>>(BmpCaseFoldComparer.Instance);
+        var seenFiles = new Dictionary<string, HashSet<string>>(BmpCaseFoldComparer.Instance);
         foreach (var entry in entries)
         {
-            var raw = entry.RelativePath.Replace('\\', '/').TrimStart('/').Trim('/');
+            var raw = StripLeadingDotSegments(entry.RelativePath);
             if (raw.Length == 0)
                 continue;
             var segments = raw.Split('/', StringSplitOptions.RemoveEmptyEntries);
@@ -78,8 +80,12 @@ internal sealed class ArchiveEntryIndex
                 }
                 else
                 {
-                    if (GetSeenSet(seenDirectories, prefix).Add(name))
+                    var dirMap = GetSeenDirMap(seenDirectories, prefix);
+                    if (!dirMap.TryGetValue(name, out var existingIndex))
                     {
+                        dirMap[name] = bucket.Count;
+                        // Only explicit directory entries supply directory mtime/attributes;
+                        // implicit placeholder dirs never inherit a child file's metadata.
                         bucket.Add(new ArchiveViewEntry(
                             name,
                             prefix + name,
@@ -87,8 +93,17 @@ internal sealed class ArchiveEntryIndex
                             IsArchive: false,
                             ArchiveIndex: null,
                             Size: null,
-                            entry.MTimeUtcFileTime,
-                            Attributes: entry.Attributes));
+                            ModifiedFileTime: direct && entry.IsDirectory ? entry.MTimeUtcFileTime : 0,
+                            Attributes: direct && entry.IsDirectory ? entry.Attributes : (uint)FileAttributes.Directory));
+                    }
+                    else if (direct && entry.IsDirectory)
+                    {
+                        // Explicit directory entry arriving after a child upgrades the placeholder metadata.
+                        bucket[existingIndex] = bucket[existingIndex] with
+                        {
+                            ModifiedFileTime = entry.MTimeUtcFileTime,
+                            Attributes = entry.Attributes,
+                        };
                     }
                 }
                 prefix += name + "/";
@@ -114,11 +129,67 @@ internal sealed class ArchiveEntryIndex
         return bucket;
     }
 
+    internal static string StripLeadingDotSegments(string? raw)
+    {
+        var text = (raw ?? string.Empty).Replace('\\', '/');
+        while (text.StartsWith("./", StringComparison.Ordinal))
+            text = text[2..];
+        text = text.Trim('/');
+        if (text == ".")
+            return string.Empty;
+        return text;
+    }
+
+    private sealed class BmpCaseFoldComparer : IEqualityComparer<string>
+    {
+        public static readonly BmpCaseFoldComparer Instance = new();
+
+        public bool Equals(string? x, string? y)
+        {
+            if (ReferenceEquals(x, y))
+                return true;
+            if (x is null || y is null || x.Length != y.Length)
+                return false;
+            for (var i = 0; i < x.Length; i++)
+            {
+                if (FoldBmpChar(x, i) != FoldBmpChar(y, i))
+                    return false;
+            }
+            return true;
+        }
+
+        public int GetHashCode(string obj)
+        {
+            var hash = new HashCode();
+            for (var i = 0; i < obj.Length; i++)
+                hash.Add(FoldBmpChar(obj, i));
+            return hash.ToHashCode();
+        }
+
+        private static char FoldBmpChar(string s, int index)
+        {
+            var c = s[index];
+            if (char.IsSurrogate(c))
+                return c;
+            return char.ToUpperInvariant(c);
+        }
+    }
+
+    private static Dictionary<string, int> GetSeenDirMap(Dictionary<string, Dictionary<string, int>> map, string prefix)
+    {
+        if (!map.TryGetValue(prefix, out var set))
+        {
+            set = new Dictionary<string, int>(BmpCaseFoldComparer.Instance);
+            map[prefix] = set;
+        }
+        return set;
+    }
+
     private static HashSet<string> GetSeenSet(Dictionary<string, HashSet<string>> map, string prefix)
     {
         if (!map.TryGetValue(prefix, out var set))
         {
-            set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            set = new HashSet<string>(BmpCaseFoldComparer.Instance);
             map[prefix] = set;
         }
         return set;
@@ -128,10 +199,8 @@ internal sealed class ArchiveEntryIndex
     {
         if (string.IsNullOrEmpty(prefix))
             return string.Empty;
-        var normalized = prefix.Replace('\\', '/').TrimStart('/');
-        if (normalized.Length == 0)
-            return string.Empty;
-        return normalized.EndsWith('/') ? normalized : normalized + "/";
+        var normalized = StripLeadingDotSegments(prefix);
+        return normalized.Length == 0 ? string.Empty : normalized + "/";
     }
 }
 

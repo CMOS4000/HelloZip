@@ -124,51 +124,12 @@ public static class ArchiveWorkflowHelper
         if (string.IsNullOrWhiteSpace(stem))
             stem = "archive";
         var tempTarLeaf = stem.Length + 4 <= 255 ? stem + ".tar" : "payload.tar";
-        var safeTempParent = ResolveSafeTarTempParent(tempParentDirectory, inputs);
-        var tempTarDirectory = Path.Combine(
-            safeTempParent,
-            $".hz-tar-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}");
-        Directory.CreateDirectory(tempTarDirectory);
-        try
-        {
-            var tempTarPath = Path.Combine(tempTarDirectory, tempTarLeaf);
-            engine.CreateArchive(inputs, tempTarPath, "tar", tarOptions);
-            createFinal([tempTarPath]);
-        }
-        finally
-        {
-            try
-            {
-                if (Directory.Exists(tempTarDirectory))
-                    Directory.Delete(tempTarDirectory, recursive: true);
-            }
-            catch
-            {
-                // Best-effort cleanup of our private temp tar directory.
-            }
-        }
-    }
-
-    /// <summary>
-    /// Chooses the parent directory for the private tar-wrap temp directory. The requested parent
-    /// is used only when it lies outside every directory input tree. File inputs do not make
-    /// their parent folder part of the archive scan, so a temp directory beside a single file
-    /// cannot become a member. Otherwise the shared system temp root is used; if that
-    /// root is itself inside an input tree, packaging cannot be done without polluting the
-    /// archive, so a clear <see cref="InvalidOperationException"/> is thrown instead.
-    /// </summary>
-    private static string ResolveSafeTarTempParent(string? requestedParent, IReadOnlyList<string> inputs)
-    {
-        if (!string.IsNullOrWhiteSpace(requestedParent) && !IsInsideAnyInputTree(requestedParent, inputs))
-            return requestedParent;
-        var safeRoot = Path.Combine(Path.GetTempPath(), "HelloZip", "Tar");
-        if (!IsInsideAnyInputTree(safeRoot, inputs))
-            return safeRoot;
-        throw new InvalidOperationException(CoreText.L(
-            "无法安全创建 tar 包装临时目录：临时目录 \"" + safeRoot + "\" 位于待压缩输入树内，继续操作会把临时目录写进归档。" +
-            "请更改输出位置，或不要将包含系统临时目录的路径整体作为输入。",
-            "Could not create a safe temporary directory for TAR wrapping: \"" + safeRoot + "\" lies inside the input tree, and continuing would include the temporary directory in the archive. " +
-            "Change the output location or avoid using a path that contains the system temporary directory as the entire input."));
+        var safeTempParent = StagingDirectoryScope.ResolveSafeParent(
+            requestedWorkFolder: null, tempParentDirectory, inputs, "Tar");
+        using var scope = StagingDirectoryScope.Create(safeTempParent, "tar");
+        var tempTarPath = Path.Combine(scope.DirectoryPath, tempTarLeaf);
+        engine.CreateArchive(inputs, tempTarPath, "tar", tarOptions);
+        createFinal([tempTarPath]);
     }
 
     private static bool IsInsideAnyInputTree(string? directory, IReadOnlyList<string> inputs)

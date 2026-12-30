@@ -19,14 +19,18 @@ std::atomic<uint64_t> g_tempSequence{0};
 // (".hz-lock-<24 hex>.tmp", 36 chars total). Using a fixed-length hash of the
 // folded archive leaf name keeps the lock valid even when the archive leaf is
 // at the 255-character NTFS component limit.
-std::wstring ComputeArchiveUpdateLockLeaf(const std::wstring& archiveAbs)
+bool ComputeArchiveUpdateLockLeaf(const std::wstring& archiveAbs, std::wstring* outLeaf)
 {
+    if (!outLeaf)
+        return false;
+    outLeaf->clear();
     const size_t slash = archiveAbs.find_last_of(L"\\/");
     const std::wstring leaf = (slash == std::wstring::npos) ? archiveAbs : archiveAbs.substr(slash + 1);
     const std::wstring folded = hz::FoldUnicodeCase(leaf);
     const auto* bytes = reinterpret_cast<const unsigned char*>(folded.data());
     const ULONG byteLen = static_cast<ULONG>(folded.size() * sizeof(wchar_t));
     std::array<unsigned char, 32> digest{};
+    bool hashed = false;
     BCRYPT_ALG_HANDLE alg = nullptr;
     BCRYPT_HASH_HANDLE hash = nullptr;
     DWORD objLen = 0, resLen = 0;
@@ -34,17 +38,17 @@ std::wstring ComputeArchiveUpdateLockLeaf(const std::wstring& archiveAbs)
         if (BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objLen), sizeof(objLen), &resLen, 0) >= 0) {
             std::vector<unsigned char> obj(objLen);
             if (BCryptCreateHash(alg, &hash, obj.data(), objLen, nullptr, 0, 0) >= 0) {
-                if (BCryptHashData(hash, const_cast<PUCHAR>(bytes), byteLen, 0) < 0 ||
-                    BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) < 0) {
-                    // Never reuse a partially filled digest; the zero digest keeps the lock
-                    // leaf deterministic without claiming a valid hash.
-                    digest.fill(0);
+                if (BCryptHashData(hash, const_cast<PUCHAR>(bytes), byteLen, 0) >= 0 &&
+                    BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0) {
+                    hashed = true;
                 }
                 BCryptDestroyHash(hash);
             }
         }
         BCryptCloseAlgorithmProvider(alg, 0);
     }
+    if (!hashed)
+        return false;
     static constexpr wchar_t kHex[] = L"0123456789abcdef";
     std::wstring name = L".hz-lock-";
     name.reserve(9 + 24 + 4);
@@ -53,14 +57,20 @@ std::wstring ComputeArchiveUpdateLockLeaf(const std::wstring& archiveAbs)
         name.push_back(kHex[digest[i] & 0x0F]);
     }
     name += L".tmp";
-    return name;
+    *outLeaf = std::move(name);
+    return true;
 }
 
-std::wstring ComputeArchiveUpdateLockPath(const std::wstring& archiveAbs)
+bool ComputeArchiveUpdateLockPath(const std::wstring& archiveAbs, std::wstring* outPath)
 {
+    std::wstring leaf;
+    if (!ComputeArchiveUpdateLockLeaf(archiveAbs, &leaf))
+        return false;
     const size_t slash = archiveAbs.find_last_of(L"\\/");
     const std::wstring dir = (slash == std::wstring::npos) ? L"" : archiveAbs.substr(0, slash + 1);
-    return dir + ComputeArchiveUpdateLockLeaf(archiveAbs);
+    if (outPath)
+        *outPath = dir + leaf;
+    return true;
 }
 
 DWORD Win32FromHResult(HRESULT hr) noexcept
@@ -178,7 +188,10 @@ HRESULT ValidateNoReparseAlongPath(
             const DWORD err = ::GetLastError();
             if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
                 break; // non-existent tail cannot be a reparse point yet
-            return S_OK;
+            return FailEngine(
+                engine, HRESULT_FROM_WIN32(err),
+                L"Could not inspect path '%s' for reparse points: %s",
+                current.c_str(), FormatLastWin32Error(err).c_str());
         }
         if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
             return FailEngine(
@@ -310,7 +323,13 @@ HRESULT ArchiveUpdateLock::Acquire(HZ_Engine* engine, const std::wstring& archiv
     const HRESULT ancestorHr = ValidateNoReparseAlongPath(engine, archiveAbs, false);
     if (FAILED(ancestorHr))
         return ancestorHr;
-    const std::wstring lockLeaf = ComputeArchiveUpdateLockLeaf(archiveAbs);
+    std::wstring lockLeaf;
+    if (!ComputeArchiveUpdateLockLeaf(archiveAbs, &lockLeaf)) {
+        return FailEngine(
+            engine, E_FAIL,
+            L"Could not compute archive update lock name for '%s' (SHA-256 provider failed)",
+            archiveAbs.c_str());
+    }
     const std::wstring lockPath = JoinDirectoryLeaf(ParentDirectory(archiveAbs), lockLeaf);
     HANDLE parentHandle = INVALID_HANDLE_VALUE;
     const HRESULT parentHr = OpenParentDirectoryForPath(archiveAbs, &parentHandle);

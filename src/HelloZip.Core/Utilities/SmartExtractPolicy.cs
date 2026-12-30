@@ -30,7 +30,9 @@ public static class SmartExtractPolicy
     public static string GetSafeArchiveStem(string? archivePath)
     {
         var name = Path.GetFileName(archivePath ?? string.Empty);
-        var stem = Path.GetFileNameWithoutExtension(name);
+        var stem = ArchivePathSplitter.StripKnownArchiveSuffix(name);
+        if (string.Equals(stem, name, StringComparison.Ordinal))
+            stem = Path.GetFileNameWithoutExtension(name);
         return PathNameRules.IsValidSubfolderName(stem) ? stem : "Extracted";
     }
 

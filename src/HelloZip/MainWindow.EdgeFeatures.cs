@@ -968,16 +968,18 @@ public partial class MainWindow
             var ids = new List<int>();
             foreach (var col in DetailsGridView.Columns)
             {
-                if (col == NameColumn) ids.Add(0);
-                else if (col == SizeColumn) ids.Add(1);
-                else if (col == ModifiedColumn) ids.Add(2);
-                else if (col == TypeColumn) ids.Add(3);
+                var id = ColumnIdOf(col);
+                if (id >= 0 && !ids.Contains(id))
+                    ids.Add(id);
             }
-            // TypeColumn is removed from the grid while hidden; keep its slot at the end
-            // so reordering the three visible columns is still persisted.
-            if (!_showTypeColumn && ids.Count == 3)
-                ids.Add(3);
-            if (ids.Count is 3 or 4)
+            // Keep hidden columns' previous positions so reordering visible columns never drops them.
+            var previous = NormalizeAllColumnIds(_session.Settings.ColumnOrder);
+            foreach (var id in previous)
+            {
+                if (!ids.Contains(id))
+                    ids.Add(id);
+            }
+            if (ids.Count == 9)
             {
                 var serialized = string.Join(",", ids);
                 if (string.Equals(serialized, _session.Settings.ColumnOrder, StringComparison.Ordinal))
@@ -1005,12 +1007,12 @@ public partial class MainWindow
             ShowSettingsSaveFailed();
     }
 
-    private static List<int> NormalizeColumnIds(string? columnOrder, bool showTypeColumn)
+    private static List<int> NormalizeAllColumnIds(string? columnOrder)
     {
         var raw = columnOrder ?? "0,1,2";
         var ids = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(s => int.TryParse(s, out var v) ? v : -1)
-            .Where(v => v is >= 0 and <= 3)
+            .Where(v => v is >= 0 and <= 8)
             .Distinct()
             .ToList();
         foreach (var required in new[] { 0, 1, 2 })
@@ -1023,6 +1025,17 @@ public partial class MainWindow
             var sizeIndex = ids.IndexOf(1);
             ids.Insert(sizeIndex >= 0 ? sizeIndex + 1 : ids.Count, 3);
         }
+        for (var ext = 4; ext <= 8; ext++)
+        {
+            if (!ids.Contains(ext))
+                ids.Add(ext);
+        }
+        return ids;
+    }
+
+    private static List<int> NormalizeColumnIds(string? columnOrder, bool showTypeColumn)
+    {
+        var ids = NormalizeAllColumnIds(columnOrder);
         if (!showTypeColumn)
             ids.Remove(3);
         return ids;
@@ -1059,11 +1072,11 @@ public partial class MainWindow
         if (DetailsGridView is null)
             return;
         var desired = NormalizeColumnIds(_session.Settings.ColumnOrder, _showTypeColumn);
-        if (_showPackedSizeColumn) desired.Add(4);
-        if (_showRatioColumn) desired.Add(5);
-        if (_showCrcColumn) desired.Add(6);
-        if (_showEncryptedColumn) desired.Add(7);
-        if (_showAttributesColumn) desired.Add(8);
+        if (!_showPackedSizeColumn) desired.Remove(4);
+        if (!_showRatioColumn) desired.Remove(5);
+        if (!_showCrcColumn) desired.Remove(6);
+        if (!_showEncryptedColumn) desired.Remove(7);
+        if (!_showAttributesColumn) desired.Remove(8);
         if (ColumnsMatchDesired(desired))
             return; // Unrelated settings or persisted column drags: exact sequence already matches.
         _applyingColumnOrder = true;

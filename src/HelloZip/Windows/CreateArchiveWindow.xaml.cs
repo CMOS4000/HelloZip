@@ -1128,10 +1128,7 @@ public partial class CreateArchiveWindow : Window
             each, folder,
             RequiresTarWrap);
         if (_session.Settings.DefaultCompressFolderMode == 1 && Directory.Exists(folder))
-        {
-            if (HelloZip.Core.Settings.SettingsStore.SaveLastCompressFolder(_session.Backend, folder))
-                _session.Settings.LastCompressFolder = folder;
-        }
+            _ = _session.RecordLastCompressFolder(folder);
         DialogResult = true;
     }
 }

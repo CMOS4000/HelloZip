@@ -290,9 +290,10 @@ internal sealed class WorkerConnection : IDisposable
                     : exception.Message;
             if (connection is not null)
             {
-                var stderr = connection.StderrTail;
+                var stderr = HelloZip.Core.Diagnostics.DiagnosticsReport.Redact(connection.StderrTail);
                 connection.Dispose();
-                if (!string.IsNullOrWhiteSpace(stderr)) detail += " | worker stderr: " + stderr.Trim();
+                if (!string.IsNullOrWhiteSpace(stderr))
+                    detail += " | worker stderr: " + HelloZip.Core.Diagnostics.DiagnosticsReport.Tail(stderr, 800);
                 throw new HelloZipException(
                     CoreText.L("隔离引擎工作进程启动或握手失败。", "The isolated engine worker failed to start or complete its handshake."), unchecked((int)0x80004005), detail);
             }
@@ -1094,14 +1095,24 @@ internal sealed class WorkerConnection : IDisposable
         {
         }
         var failure = CreateUnavailableException();
+        DrainPendingRequests(failure, clearChains: true);
+        try { _lifetimeCts.Cancel(); } catch { }
+        try { _pipe.Dispose(); } catch { }
+    }
+
+    private void DrainPendingRequests(Exception failure, bool clearChains)
+    {
         foreach (var pair in _pending)
         {
             if (_pending.TryRemove(pair.Key, out var waiter))
                 waiter.TrySetException(failure);
         }
         _respondedRequestIds.Clear();
-        try { _lifetimeCts.Cancel(); } catch { }
-        try { _pipe.Dispose(); } catch { }
+        if (clearChains)
+        {
+            lock (_progressSync)
+                _progressChains.Clear();
+        }
     }
 
     private HelloZipException CreateUnavailableException()
@@ -1146,7 +1157,10 @@ internal sealed class WorkerConnection : IDisposable
                 if (read <= 0) break;
                 lock (_stderr)
                 {
-                    if (_stderr.Length < 4096) _stderr.Append(buffer, 0, Math.Min(read, 4096 - _stderr.Length));
+                    _stderr.Append(buffer, 0, read);
+                    // Keep the latest 4096 characters (true rolling tail) so crash diagnostics are preserved.
+                    if (_stderr.Length > 4096)
+                        _stderr.Remove(0, _stderr.Length - 4096);
                 }
             }
         }

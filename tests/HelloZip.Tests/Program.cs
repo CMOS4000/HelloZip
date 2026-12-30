@@ -111,13 +111,14 @@ internal static class Program
         Run("ZIP file name encoding GUI integration contracts", ZipEncodingGuiIntegrationContracts);
         Run("MainWindow toolbar structure contract", MainWindowToolbarStructureContract);
         Run("Theme and XAML accessibility contracts", AccessibilityStyleContracts);
-        Run("Theme: Palette.Light freezes the 95-key manifest and exact light values", ThemePaletteManifestContracts);
+        Run("Theme: Palette.Light freezes the 97-key manifest and exact light values", ThemePaletteManifestContracts);
         Run("Theme: XAML and C# contain no hardcoded hex colors outside palette dictionaries", ThemeNoHardcodedHexContracts);
         Run("Theme: every palette key reference uses DynamicResource and resolves", ThemePaletteReferencesDynamicContracts);
         Run("Theme: chrome and icon colors are sourced from palette resources", ThemeCodeColorSourceContracts);
         Run("Theme: Palette key/type symmetry holds across all theme palettes", ThemePaletteSymmetryContracts);
         Run("Theme Phase 1: ThemeMode resolution, settings roundtrip, exchange and live Light/Dark switch", ThemePhase1DarkModeContracts);
         Run("Theme Phase 2: High Contrast precedence, DWM skip and live palette roundtrip", ThemePhase2HighContrastContracts);
+        Run("Merged audit fixes: security, staging, HC contrast, history, columns and archive index", MergedAuditFixesRegressions);
         Run("Accessibility actual localized names, label objects and focus templates (S12)", AccessibilityActualNamesLabelsFocusAndLocalization);
         Run("Accessibility labeled forms, list row names and keyboard focus states (D1)", AccessibilityLabeledFormsListNamesAndFocusStatesD1);
         Run("Dynamic font resources follow 6/10/13/32pt without losing accessible names (D2)", DynamicFontResourcesPreserveAccessibleNamesD2);
@@ -11870,8 +11871,8 @@ internal static class Program
 
         var light = File.ReadAllText(lightPath);
         var map = ParsePaletteKeyTypes(light);
-        Equal(95, map.Count, "Palette.Light.xaml must define exactly 95 keys");
-        Equal(90, map.Values.Count(v => v == "SolidColorBrush"), "Palette.Light.xaml SolidColorBrush count");
+        Equal(97, map.Count, "Palette.Light.xaml must define exactly 97 keys");
+        Equal(92, map.Values.Count(v => v == "SolidColorBrush"), "Palette.Light.xaml SolidColorBrush count");
         Equal(2, map.Values.Count(v => v == "LinearGradientBrush"), "Palette.Light.xaml LinearGradientBrush count");
         Equal(2, map.Values.Count(v => v == "Color"), "Palette.Light.xaml Color count");
         Equal(1, map.Values.Count(v => v == "DropShadowEffect"), "Palette.Light.xaml DropShadowEffect count");
@@ -11880,7 +11881,7 @@ internal static class Program
         var brushEffectTags = System.Text.RegularExpressions.Regex.Matches(
             System.Text.RegularExpressions.Regex.Replace(light, "<!--.*?-->", "", System.Text.RegularExpressions.RegexOptions.Singleline),
             @"<(SolidColorBrush|LinearGradientBrush|DropShadowEffect)\b[^>]*>");
-        Equal(93, brushEffectTags.Count, "Palette.Light.xaml must contain 93 brush/effect definitions");
+        Equal(95, brushEffectTags.Count, "Palette.Light.xaml must contain 95 brush/effect definitions");
         foreach (System.Text.RegularExpressions.Match m in brushEffectTags)
             Check(m.Value.Contains("po:Freeze=\"True\"", StringComparison.Ordinal),
                 $"Palette.Light.xaml resource must be frozen: {m.Value}");
@@ -12264,6 +12265,192 @@ internal static class Program
         {
             HelloZip.Services.ThemeService.ThemeChanged -= OnChanged;
             HelloZip.Services.ThemeService.ApplyVariant(resources, prevVariant);
+        }
+    }
+
+    private static void MergedAuditFixesRegressions()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "HelloZip.Tests", "merged-audit-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            // F-01 / F-08 / SE-01..04: SettingsExchange strict validation.
+            Check(!SettingsExchange.ImportFromJson("""{"schemaVersion":1,"workFolderPath":"\\\\evil.invalid\\share"}""", new HelloZipSettings()).Succeeded,
+                "SettingsExchange rejects UNC workFolderPath");
+            Check(!SettingsExchange.ImportFromJson("""{"schemaVersion":1,"defaultCompressFolderPath":"\\\\evil.invalid\\out"}""", new HelloZipSettings()).Succeeded,
+                "SettingsExchange rejects UNC defaultCompressFolderPath");
+            Check(!SettingsExchange.ImportFromJson("""{"schemaVersion":1,"themeMode":999}""", new HelloZipSettings()).Succeeded,
+                "SettingsExchange rejects invalid themeMode");
+            Check(!SettingsExchange.ImportFromJson("""{"schemaVersion":1,"fontSizeTenths":99999}""", new HelloZipSettings()).Succeeded,
+                "SettingsExchange rejects out-of-range fontSizeTenths");
+            Check(!SettingsExchange.ImportFromJson("""{"schemaVersion":999,"schemaVersion":1}""", new HelloZipSettings()).Succeeded,
+                "SettingsExchange rejects duplicate schemaVersion key");
+            Check(SettingsExchange.ImportFromJson("""{"SchemaVersion":1,"themeMode":2}""", new HelloZipSettings()).Succeeded,
+                "SettingsExchange accepts case-insensitive SchemaVersion");
+            var skippedRes = SettingsExchange.ImportFromJson("""{"schemaVersion":1,"viewerPath":"C:\\x.exe","unknownKey":1}""", new HelloZipSettings());
+            Check(skippedRes.Succeeded && skippedRes.SkippedKeys is { Count: 2 },
+                "SettingsExchange reports skipped/excluded keys");
+            var badUtf8 = Path.Combine(tempRoot, "bad.json");
+            File.WriteAllBytes(badUtf8, new byte[] { (byte)'{', (byte)'"', (byte)'s', (byte)'c', (byte)'h', (byte)'e', (byte)'m', (byte)'a', (byte)'V', (byte)'e', (byte)'r', (byte)'s', (byte)'i', (byte)'o', (byte)'n', (byte)'"', (byte)':', (byte)'1', (byte)',', (byte)'"', (byte)'f', (byte)'o', (byte)'n', (byte)'t', (byte)'F', (byte)'a', (byte)'m', (byte)'i', (byte)'l', (byte)'y', (byte)'"', (byte)':', (byte)'"', 0xFF, 0xFE, (byte)'"', (byte)'}' });
+            Check(!SettingsExchange.ImportFromFile(badUtf8, new HelloZipSettings()).Succeeded,
+                "SettingsExchange rejects invalid UTF-8 bytes");
+
+            // F-03 / CE-01 / CE-02: CompressionExclusionRules + StagingDirectoryScope.
+            var roDir = Path.Combine(tempRoot, "ro_dir");
+            Directory.CreateDirectory(roDir);
+            var roFile = Path.Combine(roDir, "ro.txt");
+            File.WriteAllText(roFile, "keep");
+            File.SetAttributes(roFile, FileAttributes.ReadOnly);
+            File.WriteAllText(Path.Combine(roDir, "Thumbs.db"), "skip");
+            string? stagedDirToVerify;
+            using (var plan = CompressionExclusionRules.Prepare([roDir], true, "", tempRoot))
+            {
+                stagedDirToVerify = plan.StagingDirectory;
+                var stagedRo = Path.Combine(plan.EffectiveInputs[0], "ro.txt");
+                Check((File.GetAttributes(stagedRo) & FileAttributes.ReadOnly) != 0,
+                    "Staged read-only file keeps ReadOnly attribute for archiving");
+            }
+            Check(stagedDirToVerify is not null && !Directory.Exists(stagedDirToVerify),
+                "StagingDirectoryScope cleans up read-only staged files on Dispose");
+
+            var emptyOnly = Path.Combine(tempRoot, "empty_only");
+            Directory.CreateDirectory(Path.Combine(emptyOnly, "sub_empty"));
+            File.WriteAllText(Path.Combine(emptyOnly, "Thumbs.db"), "skip");
+            using (var emptyPlan = CompressionExclusionRules.Prepare([emptyOnly], true, "", tempRoot))
+            {
+                Check(!emptyPlan.AllExcluded && emptyPlan.IncludedDirectoryCount == 1,
+                    "Folder with only Thumbs.db + empty subfolder is not falsely marked AllExcluded");
+            }
+
+            var dupA = Path.Combine(tempRoot, "dupA");
+            var dupB = Path.Combine(tempRoot, "dupB");
+            Directory.CreateDirectory(dupA);
+            Directory.CreateDirectory(dupB);
+            File.WriteAllText(Path.Combine(dupA, "same.txt"), "A");
+            File.WriteAllText(Path.Combine(dupA, "Thumbs.db"), "skip");
+            File.WriteAllText(Path.Combine(dupB, "same.txt"), "B");
+            var dupThrew = false;
+            try
+            {
+                using var _ = CompressionExclusionRules.Prepare([Path.Combine(dupA, "same.txt"), Path.Combine(dupA, "Thumbs.db"), Path.Combine(dupB, "same.txt")], true, "", tempRoot);
+            }
+            catch (InvalidOperationException)
+            {
+                dupThrew = true;
+            }
+            Check(dupThrew, "Duplicate top-level names under exclusion rules throw instead of silent rename");
+
+            // AP-01 / AP-02 / AP-04: ArchivePathSplitter & SmartExtractPolicy.
+            var dotTar = new EntryInfo(0, "./pkg.tar", false, false, 0, 0, false, 100, 100, 0);
+            Check(ArchivePathSplitter.TryGetSingleInnerTarEntry("a.tgz", [dotTar], 1024 * 1024, out _),
+                "Leading ./ inner TAR entry accepted");
+            var trailingDot = new EntryInfo(0, "pkg.tar.", false, false, 0, 0, false, 100, 100, 0);
+            Check(!ArchivePathSplitter.TryGetSingleInnerTarEntry("a.tgz", [trailingDot], 1024 * 1024, out _),
+                "Trailing dot inner TAR entry rejected");
+            Equal("project", SmartExtractPolicy.GetSafeArchiveStem("project.tar.gz"),
+                "SmartExtractPolicy strips compound .tar.gz suffix");
+
+            // F-16: DeleteSourcePolicy empty volume=.
+            Check(!DeleteSourcePolicy.OptionsContainVolume("level=5;volume="),
+                "Empty volume= option does not trigger volume mode");
+            Check(DeleteSourcePolicy.OptionsContainVolume("level=5;volume=10m"),
+                "Non-empty volume= option triggers volume mode");
+
+            // F-11 / F-12 / AS-01..03: ArchiveEntryIndex virtual dir, reverse explicit dir, ./ and Deseret astral pairs.
+            var t1 = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc).ToFileTimeUtc();
+            var t2 = new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc).ToFileTimeUtc();
+            var idxEntries = new List<EntryInfo>
+            {
+                new(0, "./pkg/alpha.txt", false, false, (uint)FileAttributes.ReadOnly, 0, false, 10, 10, t1),
+                new(1, "pkg/", true, false, (uint)FileAttributes.Directory, 0, false, 0, 0, t2),
+            };
+            var projected = ArchiveSessionController.ProjectVisibleEntries(idxEntries, string.Empty);
+            Equal(1, projected.Count, "Leading ./ merged cleanly with pkg/");
+            Equal(t2, projected[0].ModifiedFileTime, "Explicit directory entry updates placeholder mtime");
+            Equal((uint)FileAttributes.Directory, projected[0].Attributes, "Explicit directory entry updates placeholder attributes");
+            Equal("pkg/", ArchiveSessionController.DetectSingleRootFolderPrefix(idxEntries), "DetectSingleRootFolderPrefix handles ./pkg/");
+
+            var astralEntries = new List<EntryInfo>
+            {
+                new(0, "\uD801\uDC00.txt", false, false, 0, 0, false, 10, 10, 0),
+                new(1, "\uD801\uDC28.txt", false, false, 0, 0, false, 20, 20, 0),
+            };
+            Equal(2, ArchiveSessionController.ProjectVisibleEntries(astralEntries, string.Empty).Count,
+                "Deseret astral surrogate pair stays distinct in ArchiveEntryIndex");
+
+            // F-13 / UI-03: NavigationService LastIndexOf + canonical archive history dedup.
+            var parsed = NavigationService.ParseAddress(@"C:\a :: b.zip :: /sub");
+            Equal(@"C:\a :: b.zip", parsed.ArchivePath, "ParseAddress preserves archive path containing ' :: '");
+            Equal("sub/", parsed.Prefix, "ParseAddress extracts trailing prefix");
+            var nav = new NavigationService();
+            nav.PushHistory(@"C:\single.zip :: /pkg");
+            nav.PushHistory(@"C:\single.zip");
+            Equal(1, nav.History.Count, "NavigationService deduplicates archive root and subfolder history entries");
+
+            // UI-01 / SS-01: Extended column order 0..8 persists.
+            var colStore = new SettingsStore(new InMemoryRegistryBackend());
+            var colSettings = colStore.Load();
+            colSettings.ColumnOrder = "0,6,1,2,3,4,5,7,8";
+            Check(colStore.Save(colSettings), "Save 9-column order");
+            Equal("0,6,1,2,3,4,5,7,8", colStore.Load().ColumnOrder, "Extended column order 0..8 roundtrips");
+
+            // F-09: PortableStorageResolver seeds TempFallback from readable profile.
+            var portApp = Path.Combine(tempRoot, "portable");
+            var portData = Path.Combine(portApp, "data");
+            var portTmp = Path.Combine(tempRoot, "port_tmp");
+            Directory.CreateDirectory(portData);
+            Directory.CreateDirectory(portTmp);
+            var origProfile = new SettingsStore(new FileRegistryBackend(Path.Combine(portData, "profile.json")));
+            var ps = origProfile.Load();
+            ps.ThemeMode = 2;
+            Check(origProfile.Save(ps), "Seed original portable profile");
+            var resolvedPort = PortableStorageResolver.Resolve(
+                portApp,
+                portTmp,
+                dir => string.Equals(Path.GetFullPath(dir), Path.GetFullPath(portData), StringComparison.OrdinalIgnoreCase)
+                    ? RegistryWriteResult.Fail(RegistryOperationStatus.ReadOnly, "ro")
+                    : RegistryWriteResult.Ok);
+            Equal(PortableStorageMode.TempFallback, resolvedPort.Mode, "Portable fallback uses TempFallback");
+            Equal(2u, new SettingsStore(resolvedPort.Backend).Load().ThemeMode, "TempFallback keeps readable portable profile settings");
+
+            // UI-04 / A-04: AppSession.HistoryCleared fires even when RecentFiles was empty; RecordRecentFile doesn't fire SettingsChanged.
+            using var session = new AppSession(new InMemoryRegistryBackend());
+            var settingsChangedHits = 0;
+            var historyClearedHits = 0;
+            session.SettingsChanged += (_, _) => settingsChangedHits++;
+            session.HistoryCleared += (_, _) => historyClearedHits++;
+            var rem = session.Settings.Clone();
+            rem.RememberRecentFiles = true;
+            Check(session.PersistSettings(rem), "Enable RememberRecentFiles");
+            settingsChangedHits = 0;
+            Check(session.RecordRecentFile(@"C:\test.zip"), "RecordRecentFile succeeds");
+            Equal(0, settingsChangedHits, "RecordRecentFile does not trigger full SettingsChanged/ApplyResources");
+            Check(session.ClearRecentFiles(), "ClearRecentFiles succeeds");
+            Equal(1, historyClearedHits, "ClearRecentFiles fires HistoryCleared");
+            Check(session.ClearRecentFiles(), "ClearRecentFiles succeeds when already empty");
+            Equal(2, historyClearedHits, "ClearRecentFiles fires HistoryCleared even when persisted history was already empty");
+
+            // F-05: High Contrast foreground keys match HighlightTextColor.
+            EnsureWpfApplication();
+            var prevVariant = HelloZip.Services.ThemeService.CurrentVariant;
+            try
+            {
+                HelloZip.Services.ThemeService.ApplyVariant(Application.Current.Resources, HelloZip.Services.ThemeVariant.HighContrast);
+                Equal(SystemColors.HighlightTextColor,
+                    ((SolidColorBrush)Application.Current.Resources["MenuHighlightForegroundBrush"]).Color,
+                    "HighContrast MenuHighlightForegroundBrush uses HighlightTextColor");
+                Equal(SystemColors.HighlightTextColor,
+                    ((SolidColorBrush)Application.Current.Resources["ListItemSelectedForegroundBrush"]).Color,
+                    "HighContrast ListItemSelectedForegroundBrush uses HighlightTextColor");
+            }
+            finally
+            {
+                HelloZip.Services.ThemeService.ApplyVariant(Application.Current.Resources, prevVariant);
+            }
+        }
+        finally
+        {
+            StagingDirectoryScope.TryDeleteRecursive(tempRoot);
         }
     }
 }

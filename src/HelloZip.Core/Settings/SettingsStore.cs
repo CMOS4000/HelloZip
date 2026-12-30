@@ -434,10 +434,9 @@ public sealed class SettingsStore
         var seen = new List<int>();
         foreach (var part in parts)
         {
-            // Columns 0..2 are the historical name/size/modified columns; WPF also persists
-            // column 3 (the Type column), so a full permutation such as "3,0,1,2" must survive
-            // normalize/save/load unchanged. Column 3 stays optional.
-            if (part.Length == 1 && part[0] >= '0' && part[0] <= '3')
+            // Columns 0..2 are the historical name/size/modified columns, 3 is Type, and 4..8 are
+            // the extended archive metadata columns (PackedSize/Ratio/Crc/Encrypted/Attributes).
+            if (part.Length == 1 && part[0] >= '0' && part[0] <= '8')
             {
                 var idx = part[0] - '0';
                 if (!seen.Contains(idx))

@@ -9,7 +9,8 @@ namespace HelloZip.Core.Settings;
 public sealed record SettingsImportResult(
     bool Succeeded,
     HelloZipSettings? Settings,
-    string? ErrorMessage);
+    string? ErrorMessage,
+    IReadOnlyList<string>? SkippedKeys = null);
 
 /// <summary>
 /// Safe JSON export/import for non-sensitive HelloZip preferences. Passwords, DPAPI blobs,
@@ -21,12 +22,33 @@ public static class SettingsExchange
     public const int SchemaVersion = 1;
     public const long MaxImportBytes = 256 * 1024;
 
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+    };
+
+    private static readonly HashSet<string> KnownPropertyNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "schemaVersion",
+        "language", "themeMode", "fontFamily", "fontSizeTenths", "fileSizeUnit",
+        "contextMenuMask", "explorerMenuMask", "cascadedExplorerMenu", "hideExplorerMenuIcons",
+        "suppressCompressCompletePrompt", "suppressExtractCompletePrompt",
+        "openFolderAfterExtract", "testArchiveAfterCompress",
+        "excludeThumbsDbOnCompress", "compressExcludePatterns",
+        "oneStepExtractCompoundTar", "oneStepExtractMaxSizeMb",
+        "autoEnterSingleRootFolder", "exitOnEsc", "showFullPathInTitle", "rememberRecentFiles",
+        "defaultCompressFolderMode", "defaultCompressFolderPath", "defaultCompressLevel",
+        "extractOnOpen", "deleteSourceToRecycleBin", "propagateZoneId",
+        "smartExtractSingleMode", "smartExtractMultiMode", "smartExtractGroupIntoFolder",
+        "compressSingleArchive", "workFolderMode", "workFolderPath", "workFolderRemovableOnly",
+        "showRealFileIcons", "showTypeColumn", "showPackedSizeColumn", "showRatioColumn",
+        "showCrcColumn", "showEncryptedColumn", "showAttributesColumn",
+        "columnOrder", "columnNameWidth", "columnSizeWidth", "columnModifiedWidth",
     };
 
     private sealed class SettingsEnvelope
@@ -138,7 +160,8 @@ public static class SettingsExchange
     /// <summary>
     /// Merges validated preferences from JSON onto a clone of <paramref name="baseline"/>.
     /// Sensitive fields (external tool paths, recent history, window placement, password book)
-    /// are always kept from <paramref name="baseline"/>.
+    /// are always kept from <paramref name="baseline"/>. Rejects duplicate keys, invalid UTF-8,
+    /// UNC/device folder paths, and out-of-range enum/numeric values (fail-closed).
     /// </summary>
     public static SettingsImportResult ImportFromJson(string json, HelloZipSettings baseline)
     {
@@ -149,14 +172,29 @@ public static class SettingsExchange
             return new SettingsImportResult(false, null, CoreText.L("配置文件过大（超过 256 KB 限制）。", "Settings file exceeds the 256 KB size limit."));
 
         SettingsEnvelope? envelope;
+        var skippedKeys = new List<string>();
         try
         {
             using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow });
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
                 return new SettingsImportResult(false, null, CoreText.L("配置文件格式无效：根节点必须是 JSON 对象。", "Invalid settings file: root must be a JSON object."));
-            if (!doc.RootElement.TryGetProperty("schemaVersion", out var versionProp) ||
-                versionProp.ValueKind != JsonValueKind.Number ||
-                !versionProp.TryGetInt32(out var version) ||
+
+            // Detect duplicate keys (case-insensitive) and collect unknown/excluded keys.
+            var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            JsonProperty? schemaVersionProp = null;
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (!seenKeys.Add(prop.Name))
+                    return new SettingsImportResult(false, null, CoreText.L($"配置文件包含重复字段：{prop.Name}。", $"Settings file contains duplicate key: {prop.Name}."));
+                if (string.Equals(prop.Name, "schemaVersion", StringComparison.OrdinalIgnoreCase))
+                    schemaVersionProp = prop;
+                else if (!KnownPropertyNames.Contains(prop.Name))
+                    skippedKeys.Add(prop.Name);
+            }
+
+            if (schemaVersionProp is not { } versionProp ||
+                versionProp.Value.ValueKind != JsonValueKind.Number ||
+                !versionProp.Value.TryGetInt32(out var version) ||
                 version != SchemaVersion)
             {
                 return new SettingsImportResult(false, null, CoreText.L("不支持的配置文件版本。", "Unsupported settings file schema version."));
@@ -169,6 +207,10 @@ public static class SettingsExchange
         }
         if (envelope is null)
             return new SettingsImportResult(false, null, CoreText.L("配置文件内容无效。", "Settings file content is invalid."));
+
+        // Validate enums, ranges, and reject remote UNC/device paths (fail-closed).
+        if (ValidateEnvelope(envelope) is { } validationError)
+            return new SettingsImportResult(false, null, validationError);
 
         var merged = baseline.Clone();
         if (envelope.Language is not null) merged.Language = envelope.Language;
@@ -217,7 +259,11 @@ public static class SettingsExchange
         if (envelope.ColumnSizeWidth is { } csw) merged.ColumnSizeWidth = csw;
         if (envelope.ColumnModifiedWidth is { } cmw) merged.ColumnModifiedWidth = cmw;
 
-        return new SettingsImportResult(true, SettingsStore.Normalize(merged), null);
+        return new SettingsImportResult(
+            true,
+            SettingsStore.Normalize(merged),
+            null,
+            skippedKeys.Count > 0 ? skippedKeys : null);
     }
 
     public static SettingsImportResult ImportFromFile(string filePath, HelloZipSettings baseline)
@@ -229,12 +275,56 @@ public static class SettingsExchange
                 return new SettingsImportResult(false, null, CoreText.L("找不到指定的配置文件。", "Settings file was not found."));
             if (info.Length > MaxImportBytes)
                 return new SettingsImportResult(false, null, CoreText.L("配置文件过大（超过 256 KB 限制）。", "Settings file exceeds the 256 KB size limit."));
-            var json = File.ReadAllText(filePath, Encoding.UTF8);
+            var bytes = File.ReadAllBytes(filePath);
+            // Strip UTF-8 BOM if present, then decode with strict UTF-8 validation.
+            var start = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+            var json = StrictUtf8.GetString(bytes, start, bytes.Length - start);
             return ImportFromJson(json, baseline);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
         {
             return new SettingsImportResult(false, null, CoreText.L($"无法读取配置文件：{ex.Message}", $"Could not read settings file: {ex.Message}"));
         }
+    }
+
+    private static string? ValidateEnvelope(SettingsEnvelope e)
+    {
+        if (IsRemoteOrDevicePath(e.WorkFolderPath))
+            return CoreText.L("配置文件中的工作文件夹路径不允许为网络 UNC 或设备路径。", "Work folder path in settings file must not be a UNC or device path.");
+        if (IsRemoteOrDevicePath(e.DefaultCompressFolderPath))
+            return CoreText.L("配置文件中的默认压缩保存文件夹路径不允许为网络 UNC 或设备路径。", "Default compress folder path in settings file must not be a UNC or device path.");
+        if (e.ThemeMode is > 2)
+            return CoreText.L("配置文件中的 themeMode 值无效。", "Invalid themeMode value in settings file.");
+        if (e.FileSizeUnit is > 3)
+            return CoreText.L("配置文件中的 fileSizeUnit 值无效。", "Invalid fileSizeUnit value in settings file.");
+        if (e.FontSizeTenths is { } fs && (fs < HelloZipDefaults.MinimumFontSizeTenths || fs > HelloZipDefaults.MaximumFontSizeTenths))
+            return CoreText.L("配置文件中的 fontSizeTenths 超出允许范围。", "fontSizeTenths in settings file is out of range.");
+        if (e.DefaultCompressFolderMode is > 2)
+            return CoreText.L("配置文件中的 defaultCompressFolderMode 值无效。", "Invalid defaultCompressFolderMode value in settings file.");
+        if (e.DefaultCompressLevel is > 6)
+            return CoreText.L("配置文件中的 defaultCompressLevel 值无效。", "Invalid defaultCompressLevel value in settings file.");
+        if (e.PropagateZoneId is > 2)
+            return CoreText.L("配置文件中的 propagateZoneId 值无效。", "Invalid propagateZoneId value in settings file.");
+        if (e.WorkFolderMode is > 2)
+            return CoreText.L("配置文件中的 workFolderMode 值无效。", "Invalid workFolderMode value in settings file.");
+        if (e.SmartExtractSingleMode is > 1)
+            return CoreText.L("配置文件中的 smartExtractSingleMode 值无效。", "Invalid smartExtractSingleMode value in settings file.");
+        if (e.SmartExtractMultiMode is > 2)
+            return CoreText.L("配置文件中的 smartExtractMultiMode 值无效。", "Invalid smartExtractMultiMode value in settings file.");
+        if (e.OneStepExtractMaxSizeMb is > 65536u)
+            return CoreText.L("配置文件中的 oneStepExtractMaxSizeMb 超出允许范围。", "oneStepExtractMaxSizeMb in settings file is out of range.");
+        if (e.Language is { } lang && lang.Length > 0 &&
+            (lang.Length > 16 || lang.Any(c => !char.IsLetterOrDigit(c) && c != '-')))
+            return CoreText.L("配置文件中的 language 值无效。", "Invalid language value in settings file.");
+        return null;
+    }
+
+    private static bool IsRemoteOrDevicePath(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+        var trimmed = raw.Trim();
+        return trimmed.StartsWith(@"\\", StringComparison.Ordinal) ||
+               trimmed.StartsWith("//", StringComparison.Ordinal);
     }
 }

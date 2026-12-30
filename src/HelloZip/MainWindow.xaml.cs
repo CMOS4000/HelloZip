@@ -64,6 +64,11 @@ public partial class MainWindow : Window, IDisposable
         public string CrcText { get; init; } = string.Empty;
         public string EncryptedText { get; init; } = string.Empty;
         public string AttributesText { get; init; } = string.Empty;
+        public ulong PackedSizeSort { get; init; }
+        public double RatioSort { get; init; }
+        public uint CrcSort { get; init; }
+        public bool IsEncryptedSort { get; init; }
+        public uint AttributesSort { get; init; }
         public long ModifiedSortTicks { get; init; }
         // Icons are resolved lazily when the list realizes an item, so a directory with tens of
         // thousands of entries never blocks the UI thread fetching every shell icon up front.
@@ -101,7 +106,8 @@ public partial class MainWindow : Window, IDisposable
         public Brush IconBrush => IsDirectory ? FolderIconBrush : (IsArchive ? ArchiveIconBrush : FileIconBrush);
     }
 
-    private static Brush PaletteBrush(string key) => (Brush)Application.Current.FindResource(key);
+    private static Brush PaletteBrush(string key)
+        => Application.Current?.TryFindResource(key) as Brush ?? Brushes.Transparent;
     private static Brush FolderIconBrush => PaletteBrush("IconFolderBrush");
     private static Brush ArchiveIconBrush => PaletteBrush("IconArchiveBrush");
     private static Brush FileIconBrush => PaletteBrush("IconFileBrush");
@@ -437,6 +443,7 @@ public partial class MainWindow : Window, IDisposable
         if (!options.IsHeadlessCommand)
             EnsureInteractiveUiInitialized();
         _session.SettingsChanged += Session_SettingsChanged;
+        _session.HistoryCleared += Session_HistoryCleared;
         ThemeService.ThemeChanged += OnThemeChanged;
         // Initial keyboard focus belongs to the file list (not the first toolbar button), so
         // keyboard and screen-reader users land on the content and F2/Delete/Enter work directly.
@@ -455,6 +462,7 @@ public partial class MainWindow : Window, IDisposable
             // headless instance waiting in the queue) cannot hang forever.
             _operationGate.Close();
             _session.SettingsChanged -= Session_SettingsChanged;
+            _session.HistoryCleared -= Session_HistoryCleared;
             ThemeService.ThemeChanged -= OnThemeChanged;
             _sessionController.Reset();
         };
@@ -644,9 +652,11 @@ public partial class MainWindow : Window, IDisposable
                             DispatcherPriority.ApplicationIdle);
                         return;
                     }
-                    Title = FormatWindowTitle(_session.Settings.ShowFullPathInTitle, isArchiveMode: true, target, string.Empty, string.Empty);
                     if (await OpenArchiveWithPromptAsync(target, allowAutoEnterSingleRoot: true))
+                    {
+                        UpdateWindowTitle();
                         return;
+                    }
                     var parentDir = Path.GetDirectoryName(target);
                     await LoadFileSystemAsync(!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) ? parentDir : startDir);
                     return;
@@ -678,6 +688,17 @@ public partial class MainWindow : Window, IDisposable
         // EnableHeadlessMode, so the UI initializes and loads the directory but nothing replays (R2-04).
         if (TryConsumeStartupCommand())
             ScheduleStartupCommand();
+    }
+
+    private void Session_HistoryCleared(object? sender, EventArgs e)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => Session_HistoryCleared(sender, e)));
+            return;
+        }
+        _navigation.ClearHistory();
+        _hadPersistedRecentFiles = false;
     }
 
     private void OnThemeChanged(object? sender, EventArgs e)
@@ -1123,6 +1144,11 @@ public partial class MainWindow : Window, IDisposable
                     CrcText = ArchiveEntryFormatter.FormatCrc32(entry.Crc32, entry.CrcDefined),
                     EncryptedText = entry.IsEncrypted ? formatting.EncryptedYesText : string.Empty,
                     AttributesText = ArchiveEntryFormatter.FormatAttributes(entry.Attributes, isDirectory: false),
+                    PackedSizeSort = entry.PackedSize,
+                    RatioSort = size > 0 ? Math.Clamp((double)entry.PackedSize / size, 0.0, 999.0) : -1.0,
+                    CrcSort = entry.CrcDefined ? entry.Crc32 : 0u,
+                    IsEncryptedSort = entry.IsEncrypted,
+                    AttributesSort = entry.Attributes,
                     ModifiedSortTicks = modified.Ticks,
                     SmallIconProvider = showRealIcons
                         ? () => ShellIconService.GetIconForPath(name, isDirectory: false, isRealPath: false, large: false)
@@ -1317,13 +1343,7 @@ public partial class MainWindow : Window, IDisposable
         }
         if (allowAutoEnterSingleRoot && _session.Settings.RememberRecentFiles)
         {
-            var updatedRecent = SettingsStore.RecordRecentFile(_session.Settings.RecentFiles, _sessionController.ArchivePath);
-            if (!string.Equals(updatedRecent, _session.Settings.RecentFiles, StringComparison.Ordinal))
-            {
-                var updated = _session.Settings.Clone();
-                updated.RecentFiles = updatedRecent;
-                _session.PersistSettings(updated);
-            }
+            _ = _session.RecordRecentFile(_sessionController.ArchivePath);
         }
         ModeBadgeText.Text = LocalizationService.F("Main.ModeArchiveFmt", "压缩包 · {0}", _sessionController.Archive!.FormatName);
         ArchiveModeBadge.Visibility = Visibility.Visible;
@@ -1737,6 +1757,21 @@ public partial class MainWindow : Window, IDisposable
             "Modified" => _sortAscending
                 ? ordered.ThenBy(item => item.ModifiedSortTicks)
                 : ordered.ThenByDescending(item => item.ModifiedSortTicks),
+            "PackedSize" => _sortAscending
+                ? ordered.ThenBy(item => item.PackedSizeSort)
+                : ordered.ThenByDescending(item => item.PackedSizeSort),
+            "Ratio" => _sortAscending
+                ? ordered.ThenBy(item => item.RatioSort)
+                : ordered.ThenByDescending(item => item.RatioSort),
+            "Crc" => _sortAscending
+                ? ordered.ThenBy(item => item.CrcSort)
+                : ordered.ThenByDescending(item => item.CrcSort),
+            "Encrypted" => _sortAscending
+                ? ordered.ThenBy(item => item.IsEncryptedSort)
+                : ordered.ThenByDescending(item => item.IsEncryptedSort),
+            "Attributes" => _sortAscending
+                ? ordered.ThenBy(item => item.AttributesSort)
+                : ordered.ThenByDescending(item => item.AttributesSort),
             _ => _sortAscending
                 ? ordered.ThenBy(item => item.Name, comparer)
                 : ordered.ThenByDescending(item => item.Name, comparer),
@@ -1795,6 +1830,11 @@ public partial class MainWindow : Window, IDisposable
         SizeColumn.Header = loc.Get("HelloZip/FileList.SizeHeader", "大小") + Mark("Size");
         TypeColumn.Header = loc.Get("HelloZip/FileList.TypeHeader", "类型") + Mark("Type");
         ModifiedColumn.Header = loc.Get("HelloZip/FileList.ModifiedHeader", "修改时间") + Mark("Modified");
+        PackedSizeColumn.Header = loc.Get("HelloZip/FileList.PackedSizeHeader", "压缩后大小") + Mark("PackedSize");
+        RatioColumn.Header = loc.Get("HelloZip/FileList.RatioHeader", "压缩率") + Mark("Ratio");
+        CrcColumn.Header = loc.Get("HelloZip/FileList.CrcHeader", "CRC32") + Mark("Crc");
+        EncryptedColumn.Header = loc.Get("HelloZip/FileList.EncryptedHeader", "加密") + Mark("Encrypted");
+        AttributesColumn.Header = loc.Get("HelloZip/FileList.AttributesHeader", "属性") + Mark("Attributes");
     }
 
     private void ColumnHeader_Click(object sender, RoutedEventArgs e)
@@ -1805,6 +1845,11 @@ public partial class MainWindow : Window, IDisposable
             : header.Column == SizeColumn ? "Size"
             : header.Column == TypeColumn ? "Type"
             : header.Column == ModifiedColumn ? "Modified"
+            : header.Column == PackedSizeColumn ? "PackedSize"
+            : header.Column == RatioColumn ? "Ratio"
+            : header.Column == CrcColumn ? "Crc"
+            : header.Column == EncryptedColumn ? "Encrypted"
+            : header.Column == AttributesColumn ? "Attributes"
             : null;
         if (key is null)
             return;
@@ -2031,11 +2076,11 @@ public partial class MainWindow : Window, IDisposable
         var history = _navigation.History.ToList();
         if (_session.Settings.RememberRecentFiles)
         {
+            var seenKeys = history.Select(NavigationService.CanonicalHistoryKey)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var recent in SettingsStore.ParseRecentFiles(_session.Settings.RecentFiles))
             {
-                if (!history.Any(h =>
-                        string.Equals(h, recent, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(h, recent + " :: /", StringComparison.OrdinalIgnoreCase)))
+                if (seenKeys.Add(NavigationService.CanonicalHistoryKey(recent)))
                     history.Add(recent);
             }
         }
@@ -2053,16 +2098,7 @@ public partial class MainWindow : Window, IDisposable
             }
             menu.Items.Add(new Separator());
             var clearItem = new MenuItem { Header = LocalizationService.T("Main.ClearHistory", "清除历史记录") };
-            clearItem.Click += (_, _) =>
-            {
-                _navigation.ClearHistory();
-                if (!string.IsNullOrEmpty(_session.Settings.RecentFiles))
-                {
-                    var updated = _session.Settings.Clone();
-                    updated.RecentFiles = string.Empty;
-                    _session.PersistSettings(updated);
-                }
-            };
+            clearItem.Click += (_, _) => _ = _session.ClearRecentFiles();
             menu.Items.Add(clearItem);
         }
         menu.PlacementTarget = HistoryButton;
@@ -2338,7 +2374,8 @@ public partial class MainWindow : Window, IDisposable
         }
         if (IsEditingText())
             return;
-        if (e.Key == Key.Escape && !ctrl && !alt && _session.Settings.ExitOnEsc &&
+        var shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+        if (e.Key == Key.Escape && !ctrl && !alt && !shift && _session.Settings.ExitOnEsc &&
             !AddressTextBox.IsKeyboardFocusWithin && RenameBar.Visibility != Visibility.Visible)
         {
             Close();
@@ -2525,7 +2562,7 @@ public partial class MainWindow : Window, IDisposable
             return;
         if (paths.Count == 1 && File.Exists(paths[0]) && ArchiveTypes.IsArchiveFileName(paths[0]))
         {
-            await OpenArchiveWithPromptAsync(paths[0]).ConfigureAwait(true);
+            await OpenArchiveWithPromptAsync(paths[0], allowAutoEnterSingleRoot: true).ConfigureAwait(true);
         }
         else if (_sessionController.CanMutateOpenArchive && _engine is not null && _sessionController.Archive is { } archive)
         {
