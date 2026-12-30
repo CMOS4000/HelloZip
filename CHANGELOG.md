@@ -5,10 +5,14 @@
 **中文**
 - **安全 · 自动内容探测白名单（ROADMAP A2）**：自动探测收敛为 29 个安全归档/压缩流 handler；PE/ELF/NSIS/CHM/HXS/Compound 等 36 个 handler 默认不参与，仅通过 `hz l/t/x -f <fmt>` 或 GUI“更多 → 以压缩包格式打开...”显式开启。新增附加导出 `HZ_OpenArchiveWithFormat`（保持 `HZ_ABI_VERSION=3`），合法 PE+7z SFX 仍自动打开，65 格式能力保留。
 - **安全 · 原生编译缓解与 Worker 缓解（P1-1）**：Engine / ShellExtension 开启 `/CETCOMPAT`、`/guard:ehcont`、`/Qspectre`；Worker 启用 StrictHandleCheck 与 ImageLoadPolicy（NoRemoteImages / NoLowMandatoryLabelImages）；新增可选 `tools\Invoke-ASanBuild.ps1`。
+- **安全 · 解压安全策略（ROADMAP A3）**：真实解压默认拒绝单文件 >4 GiB、单次总量 >10 GiB、输出 ≥64 MiB 且压缩比 >100:1、零字节/未知大小条目 >20,000；新增 `HZ_SetExtractAllowLarge`、`ExtractOptions.AllowLarge`、CLI `x --allow-large` 与 GUI 二次确认，放行策略后仍保留磁盘预算、实际写入硬上限、条目上限与 Worker 内存上限。
+- **文档 · 外部借鉴资料区**：新增 `docs/borrowing/`，集中归档 Bandizip 功能清单/第一阶段评估与 NanaZip 7.0 借鉴总表；根目录本地参考文件与 `night_reports/` 原始记录保持不动。
 
 **English**
 - **Security · automatic content-probe allowlist (ROADMAP A2)**: automatic probing is limited to 29 safe archive/stream handlers; 36 handlers (PE/ELF/NSIS/CHM/HXS/Compound and others) are opt-in only through `hz l/t/x -f <fmt>` or GUI “Open as archive...”. Added additive export `HZ_OpenArchiveWithFormat` while keeping `HZ_ABI_VERSION=3`; valid PE+7z SFX auto-open and all 65 format capabilities remain available.
 - **Security · native and worker mitigations (P1-1)**: Engine / ShellExtension now enable `/CETCOMPAT`, `/guard:ehcont` and `/Qspectre`; the worker enables StrictHandleCheck and ImageLoadPolicy (NoRemoteImages / NoLowMandatoryLabelImages); added optional `tools\Invoke-ASanBuild.ps1`.
+- **Security · extraction safety policy (ROADMAP A3)**: real extraction now refuses single files >4 GiB, total output >10 GiB, compression ratio >100:1 with output ≥64 MiB, and more than 20,000 zero-byte/unknown-size entries by default; added `HZ_SetExtractAllowLarge`, `ExtractOptions.AllowLarge`, CLI `x --allow-large` and a GUI confirmation retry, while disk budget, actual-write hard cap, item limits and Worker memory limits remain enforced.
+- **Docs · external borrowing reference area**: added `docs/borrowing/` consolidating the Bandizip feature inventory/phase-1 evaluation and the NanaZip 7.0 borrowing comparison; root local reference files and raw `night_reports/` records remain untouched.
 
 ## 0.2.3 (2026-12-30)
 

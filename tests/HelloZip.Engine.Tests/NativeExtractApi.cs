@@ -71,6 +71,9 @@ internal static class NativeExtractApi
         out IntPtr archive);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern int HZ_SetExtractAllowLarge(IntPtr archive, int allowLarge);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     internal static extern void HZ_CloseArchive(IntPtr archive);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]

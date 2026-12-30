@@ -471,7 +471,15 @@ internal static partial class Program
             var created = Expect(0, "create high-ratio zero archive", "a", archive, zeroFile, "-f", "7z", "-m", "LZMA2");
             Expect(0, "test high-ratio zero archive", "t", archive);
             var outDir = Path.Combine(dir, "out");
-            Expect(0, "extract high-ratio zero archive", "x", archive, "-o", outDir);
+            var rejectedDir = Path.Combine(dir, "rejected");
+            var refused = RunCli("x", archive, "-o", rejectedDir, "--lang", "en");
+            Equal(1, refused.ExitCode, "high-ratio extraction must be refused by the default A3 policy");
+            Check(refused.StandardError.Contains("--allow-large", StringComparison.Ordinal),
+                "A3 refusal must point at --allow-large: " + refused.Both);
+            Check(!Directory.Exists(rejectedDir) || !Directory.EnumerateFileSystemEntries(rejectedDir).Any(),
+                "A3 policy refusal must leave no extracted files");
+            Expect(0, "extract high-ratio zero archive with --allow-large",
+                "x", archive, "-o", outDir, "--allow-large");
             sw.Stop();
             var archiveBytes = new FileInfo(archive).Length;
             Check(archiveBytes < 1_000_000, "500MB zeros archive should compress far below 1MB");

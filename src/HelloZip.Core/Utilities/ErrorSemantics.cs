@@ -12,6 +12,7 @@ public enum HelloZipErrorCategory
     IoFailure,
     OutOfMemory,
     Unsupported,
+    PolicyLimit,
 }
 
 /// <summary>
@@ -32,6 +33,7 @@ public static class ErrorSemantics
     public const int HResultBadFormat = unchecked((int)0x8007000B);
     public const int HResultSharingViolation = unchecked((int)0x80070020);
     public const int HResultCantAccessFile = unchecked((int)0x80070780); // HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE)
+    public const int HResultExtractPolicyLimit = unchecked((int)0x8004F001); // HZ_E_EXTRACT_POLICY_LIMIT
 
     public static HelloZipErrorCategory Classify(int hresult, string? message = null)
     {
@@ -55,6 +57,8 @@ public static class ErrorSemantics
                 return HelloZipErrorCategory.InvalidData;
             case HResultSharingViolation:
                 return HelloZipErrorCategory.IoFailure;
+            case HResultExtractPolicyLimit:
+                return HelloZipErrorCategory.PolicyLimit;
             default:
                 return HelloZipErrorCategory.Unknown;
         }
@@ -70,6 +74,7 @@ public static class ErrorSemantics
         HelloZipErrorCategory.IoFailure => "I/O failure",
         HelloZipErrorCategory.OutOfMemory => "out of memory",
         HelloZipErrorCategory.Unsupported => "unsupported",
+        HelloZipErrorCategory.PolicyLimit => "extraction safety policy limit",
         _ => "operation failed",
     };
 }

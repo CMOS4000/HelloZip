@@ -107,6 +107,9 @@ public sealed class WorkerExtractParams
     public uint[]? Indices { get; set; }
     public bool TestOnly { get; set; }
     public bool Strip { get; set; }
+    /// <summary>Explicit A3 policy opt-in; omitted when false so existing frames stay compatible.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AllowLarge { get; set; }
     public int? ControlId { get; set; }
     public bool Paused { get; set; }
     public bool Canceled { get; set; }

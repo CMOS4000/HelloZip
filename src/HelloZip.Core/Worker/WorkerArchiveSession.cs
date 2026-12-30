@@ -103,6 +103,7 @@ internal sealed class WorkerArchiveSession : IArchiveSession
                 indices = options.Indices?.ToArray(),
                 testOnly = options.TestOnly,
                 strip = options.StripSingleTopFolder,
+                allowLarge = options.AllowLarge,
                 controlId,
                 paused = initialPaused,
                 canceled = initialCanceled,

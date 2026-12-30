@@ -236,6 +236,9 @@ Alt+Right / 鼠标侧键 / 浏览器前进键  前进</value></data>
 
 有 {0} 个已解压文件未能写入来源区域标记（Zone.Identifier）。</value></data>
   <data name="Cmd.ExtractFailedTitle" xml:space="preserve"><value>解压失败</value></data>
+  <data name="Cmd.ExtractLargeLimitTitle" xml:space="preserve"><value>解压安全限制</value></data>
+  <data name="Cmd.ExtractLargeContinue" xml:space="preserve"><value>继续解压</value></data>
+  <data name="Cmd.ExtractLargeConfirm" xml:space="preserve"><value>解压内容超过默认安全上限：&#10;{0}&#10;&#10;是否继续解压？继续后仍受可用磁盘空间、实际写入上限与 Worker 内存上限约束。</value></data>
   <data name="Zone.PropagationFailed" xml:space="preserve"><value>有 {0} 个已解压文件未能写入来源区域标记（Zone.Identifier），操作已中止。</value></data>
   <data name="Cmd.ExtractHereTitle" xml:space="preserve"><value>解压到当前文件夹</value></data>
 

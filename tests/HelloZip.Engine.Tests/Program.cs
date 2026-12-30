@@ -98,6 +98,7 @@ internal static class Program
         {
             ("capabilities", EngineTests.Capabilities),
             ("content-probe allowlist and explicit opt-in (A2)", EngineTests.ContentProbeAllowlistAndExplicitOptIn),
+            ("A3 extraction policy limits and allow-large", EngineTests.ExtractPolicyLimitsAndAllowLarge),
             ("7z roundtrip", EngineTests.SevenZipRoundtrip),
             ("zip and tar roundtrip", EngineTests.ZipAndTarRoundtrip),
             ("7z + ZSTD roundtrip", EngineTests.ZstdRoundtrip),

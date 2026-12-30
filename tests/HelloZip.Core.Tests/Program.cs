@@ -94,6 +94,7 @@ internal static class Program
         Run(nameof(Round5CoreHardening), Round5CoreHardening);
         Run(nameof(FormatTablesConsistency), FormatTablesConsistency);
         Run(nameof(NativeLimitsConsistency), NativeLimitsConsistency);
+        Run(nameof(ExtractPolicyLimitsConsistency), ExtractPolicyLimitsConsistency);
         Run(nameof(ErrorSemanticsAndRegistryResults), ErrorSemanticsAndRegistryResults);
         Run(nameof(DiagnosticsReportRedactsAndPins), DiagnosticsReportRedactsAndPins);
         Run(nameof(CoreTextLanguageSwitch), CoreTextLanguageSwitch);
@@ -4090,6 +4091,14 @@ internal static class Program
         return int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
     }
 
+    private static ulong ParseNativeUInt64Constant(string header, string name)
+    {
+        var match = Regex.Match(header, @"\b" + Regex.Escape(name) + @"\s*=\s*(\d+)(?:ull|ULL)?\s*;");
+        if (!match.Success)
+            throw new Exception($"Native constant '{name}' was not found in internal.h");
+        return ulong.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+    }
+
     private static void NativeLimitsConsistency()
     {
         var internalHeader = FindRepositoryFile(Path.Combine("src", "HelloZip.Engine", "src", "internal.h"));
@@ -4105,6 +4114,41 @@ internal static class Program
         // The managed leaf-name rule enforces the same 255-char NTFS component limit.
         Check(PathNameRules.IsValidSubfolderName(new string('a', 255)), "managed leaf limit accepts 255 chars");
         Check(!PathNameRules.IsValidSubfolderName(new string('a', 256)), "managed leaf limit rejects 256 chars");
+    }
+
+    private static void ExtractPolicyLimitsConsistency()
+    {
+        var internalHeader = FindRepositoryFile(Path.Combine("src", "HelloZip.Engine", "src", "internal.h"));
+        var header = File.ReadAllText(internalHeader);
+        Equal(ExtractPolicyLimits.MaxSingleFileBytes, ParseNativeUInt64Constant(header, "kMaxSingleFileExtractBytes"),
+            "native single-file extraction limit");
+        Equal(ExtractPolicyLimits.MaxTotalBytes, ParseNativeUInt64Constant(header, "kMaxTotalExtractBytes"),
+            "native total extraction limit");
+        Equal(ExtractPolicyLimits.RatioThreshold, ParseNativeUInt64Constant(header, "kExtractRatioThreshold"),
+            "native ratio threshold");
+        Equal(ExtractPolicyLimits.RatioMinOutputBytes, ParseNativeUInt64Constant(header, "kExtractRatioMinOutputBytes"),
+            "native ratio minimum output");
+        Equal(ExtractPolicyLimits.MaxZeroByteEntries, ParseNativeUInt64Constant(header, "kMaxZeroByteExtractEntries"),
+            "native zero-byte entry limit");
+
+        Check(ExtractPolicyLimits.RatioExceeds(101, 1), "101:1 exceeds the default ratio");
+        Check(!ExtractPolicyLimits.RatioExceeds(100, 1), "exactly 100:1 is allowed");
+        Check(!ExtractPolicyLimits.RatioExceeds(0, 0), "zero output with zero input is allowed");
+        Check(ExtractPolicyLimits.RatioExceeds(1, 0), "positive output with zero input is refused");
+        Check(!ExtractPolicyLimits.RatioExceeds(ulong.MaxValue, ulong.MaxValue, 100),
+            "ratio multiplication overflow is treated as unknown and not falsely refused");
+        Check(ExtractPolicyLimits.SaturatingAdd(ulong.MaxValue, 1) == ulong.MaxValue,
+            "saturating add clamps at ulong.MaxValue");
+        Check(ExtractPolicyLimits.SaturatingAdd(10, 20) == 30, "saturating add keeps normal sums");
+
+        Equal(unchecked((int)0x8004F001), ErrorSemantics.HResultExtractPolicyLimit,
+            "A3 policy-limit HRESULT");
+        Equal(HelloZipErrorCategory.PolicyLimit,
+            ErrorSemantics.Classify(ErrorSemantics.HResultExtractPolicyLimit), "A3 policy-limit category");
+        Check(ErrorSemantics.Describe(HelloZipErrorCategory.PolicyLimit).Contains("safety policy", StringComparison.Ordinal),
+            "A3 policy-limit description is explicit");
+        Check(!new ExtractOptions().AllowLarge, "AllowLarge defaults to false");
+        Check(new ExtractOptions { AllowLarge = true }.AllowLarge, "AllowLarge can be set explicitly");
     }
 
     private static void ErrorSemanticsAndRegistryResults()

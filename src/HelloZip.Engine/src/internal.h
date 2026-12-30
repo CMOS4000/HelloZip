@@ -74,6 +74,15 @@ constexpr uint32_t kMaxRenameChars = 1024;    // overwrite-callback rename buffe
 // denial of service while remaining far above normal desktop archives.
 constexpr uint64_t kMaxArchiveItems = 500000;
 constexpr uint64_t kMaxExtractItems = 500000;
+// A3 default extraction policy limits. These are enforced for real extraction
+// only (not test/validation passes) and can be bypassed by the caller through
+// HZ_SetExtractAllowLarge; disk budget, actual-write hard cap, item limits and
+// Worker memory limits remain in force even when this policy is bypassed.
+constexpr uint64_t kMaxSingleFileExtractBytes = 4294967296ull;   // 4 GiB
+constexpr uint64_t kMaxTotalExtractBytes = 10737418240ull;       // 10 GiB
+constexpr uint64_t kExtractRatioThreshold = 100ull;              // 100:1
+constexpr uint64_t kExtractRatioMinOutputBytes = 67108864ull;    // 64 MiB
+constexpr uint64_t kMaxZeroByteExtractEntries = 20000ull;
 // Directory handles are kept in a bounded LRU cache; evicted directories are
 // reopened component-by-component (validating reparse points) on demand, so
 // large legitimate trees are never rejected by an artificial handle ceiling.
@@ -431,6 +440,9 @@ struct HZ_Archive
     // (PE stub followed by an embedded 7z payload found within the 1 MiB
     // prefix). Such containers must never be rewritten as plain 7z archives.
     bool pePrefixedContainer = false;
+    // Per-session A3 opt-in set by HZ_SetExtractAllowLarge. Never inherited by
+    // another archive handle; Core sets it before every Extract/Test call.
+    bool allowLargeExtraction = false;
 };
 
 // Zeroes a password copy's characters when the guard leaves scope (including

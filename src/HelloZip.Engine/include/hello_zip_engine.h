@@ -50,6 +50,16 @@ extern "C" {
  */
 #define HZ_E_CREDENTIAL_FAILURE ((int32_t)0x8007052EL) /* HRESULT_FROM_WIN32(ERROR_WRONG_PASSWORD) */
 
+/*
+ * Extraction refused by the default A3 safety policy (single file > 4 GiB,
+ * total output > 10 GiB, compression ratio > 100:1 with output >= 64 MiB, or
+ * more than 20,000 zero-byte/unknown-size entries). Callers may confirm with
+ * the user and retry after HZ_SetExtractAllowLarge(archive, 1); disk-space
+ * budget, actual-write hard cap, item limits and Worker memory limits still
+ * apply.
+ */
+#define HZ_E_EXTRACT_POLICY_LIMIT ((int32_t)0x8004F001)
+
 typedef struct HZ_Engine  HZ_Engine;
 typedef struct HZ_Archive HZ_Archive;
 
@@ -250,6 +260,15 @@ HZ_API int32_t HZ_OpenArchiveWithFormat(
  * code page. On failure the archive stays open and usable.
  */
 HZ_API int32_t HZ_SetArchiveCodePage(HZ_Archive* archive, uint32_t codePage);
+
+/*
+ * Sets whether the next HZ_ExtractArchive(Ex) call on this archive may bypass
+ * the default A3 extraction policy limits. 0 = enforce defaults (initial state),
+ * non-zero = allow large extraction (policy limits only; all hard limits remain).
+ * The value is stored on the open archive handle; Core sets it before every call.
+ * HZ_ExtractArchiveVerifyData and testOnly passes ignore this policy.
+ */
+HZ_API int32_t HZ_SetExtractAllowLarge(HZ_Archive* archive, int32_t allowLarge);
 
 HZ_API int32_t HZ_GetItemCount(HZ_Archive* archive, uint32_t* outCount);
 

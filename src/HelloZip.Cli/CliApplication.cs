@@ -52,6 +52,7 @@ internal static partial class CliApplication
         ("--password-stdin", "passwordStdin", false),
         ("--encoding", "encoding", true),
         ("-f", "format", true), ("--format", "format", true),
+        ("--allow-large", "allowLarge", false),
         ("--strip", "strip", false), ("--overwrite", "overwrite", false),
         ("--skip", "skip", false), ("--rename", "rename", false),
         ("--quiet", "quiet", false), ("--progress", "progress", false),

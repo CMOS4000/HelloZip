@@ -168,6 +168,7 @@ internal static class Program
         Run("Diagnostics report from session redacts and pins backends", DiagnosticsReportFromSession);
         Run("User flow: open archive, extract conflicts, completion dialog deletes archive", UserFlowOpenExtractConflictsAndCompleteDialog);
         Run("MainWindow ExecuteSafeAsync create/extract errors, cancel and retry restore controls and release temp sessions", MainWindowExecuteSafeCreateExtractErrorCancelRetry);
+        Run("A3 extraction policy confirmation and allow-large retry", ExtractionPolicyLimitConfirmAndAllowLarge);
         Run("MainWindow individual compression partial success keeps actual outputs and session semantics (S08)", MainWindowIndividualPartialSuccessKeepsActualOutputsAndSessionSemantics);
         Run("MainWindow legacy ZIP encoding reopen, selected extraction, temp encoding and refresh (S09)", MainWindowLegacyEncodingReopenSelectedExtractionTempAndRefresh);
         Run("User flow: startup --open A then forwarded --open B (including during a headless command)", UserFlowStartupOpenAndForwardedOpen);
@@ -3757,6 +3758,99 @@ internal static class Program
         var task = window.ExecuteExtractAsync(new ExtractRequest(archivePath, null, destination, false, mode, null, OpenFolderAfter: false));
         PumpUntil(task);
         return task.GetAwaiter().GetResult();
+    }
+
+    private static void ExtractionPolicyLimitConfirmAndAllowLarge()
+    {
+        EnsureWpfApplication();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var previousHeadless = ProgressWindow.RunWorkHeadlessForTests;
+        var previousError = MessageDialog.ErrorSink;
+        var previousConfirm = MessageDialog.ConfirmSink;
+        ProgressWindow.RunWorkHeadlessForTests = true;
+        var errors = new List<(string Message, string Title)>();
+        MessageDialog.ErrorSink = (message, title) => errors.Add((message, title));
+        var confirmations = 0;
+        var lastConfirmTitle = string.Empty;
+        MessageDialog.ConfirmSink = (_, title) =>
+        {
+            confirmations++;
+            lastConfirmTitle = title;
+            return confirmations == 1;
+        };
+        using var session = new AppSession(new InMemoryRegistryBackend());
+        session.Settings.SuppressExtractCompletePrompt = true;
+        var root = CreateTestRoot("a3-extract-policy-gui");
+        var source = Path.Combine(root, "source.zip");
+        File.WriteAllText(source, "placeholder", new UTF8Encoding(false));
+        var calls = new List<bool>();
+        using var engine = new FakeArchiveEngine
+        {
+            OpenHandler = (_, _) =>
+            {
+                var created = new FakeArchiveSession
+                {
+                    FormatName = "zip",
+                    Entries = [TestEntry(0, "inside.txt", size: 7)],
+                };
+                created.ExtractHandler = (_, options) =>
+                {
+                    calls.Add(options?.AllowLarge == true);
+                    if (options?.AllowLarge != true)
+                        throw new HelloZipException("synthetic extraction policy limit",
+                            ErrorSemantics.HResultExtractPolicyLimit);
+                };
+                return created;
+            },
+        };
+        var window = new MainWindow(session, AppOptions.Parse([]), engine)
+        {
+            TestUiMode = true,
+            CompletionDialogOverride = _ => false,
+        };
+        try
+        {
+            var destination = Path.Combine(root, "confirmed");
+            Directory.CreateDirectory(destination);
+            var first = window.ExecuteExtractAsync(new ExtractRequest(
+                source, null, destination, false, ExtractOverwriteMode.Overwrite, null, false));
+            PumpUntil(first);
+            Check(first.GetAwaiter().GetResult(), "confirming the safety limit retries and succeeds");
+            Equal(2, calls.Count, "one failed extraction followed by one confirmed retry");
+            Check(!calls[0] && calls[1], "first attempt uses default policy, retry sets AllowLarge=true");
+            Equal(1, confirmations, "the policy failure asks for confirmation exactly once");
+            Equal(LocalizationService.T("Cmd.ExtractLargeLimitTitle", "解压安全限制"), lastConfirmTitle,
+                "policy confirmation uses the safety-limit title");
+
+            calls.Clear();
+            confirmations = 0;
+            MessageDialog.ConfirmSink = (_, title) =>
+            {
+                confirmations++;
+                lastConfirmTitle = title;
+                return false;
+            };
+            var destination2 = Path.Combine(root, "rejected");
+            Directory.CreateDirectory(destination2);
+            var second = window.ExecuteExtractAsync(new ExtractRequest(
+                source, null, destination2, false, ExtractOverwriteMode.Overwrite, null, false));
+            PumpUntil(second);
+            Check(!second.GetAwaiter().GetResult(), "declining confirmation keeps the extraction failed");
+            Equal(1, calls.Count, "declining confirmation must not retry");
+            Check(!calls[0], "declined attempt never enables AllowLarge");
+            Equal(1, confirmations, "declining confirmation still asks exactly once");
+            Check(errors.Count > 0 && errors[^1].Message.Contains("synthetic extraction policy limit", StringComparison.Ordinal),
+                "declined policy failure is reported to the user");
+        }
+        finally
+        {
+            try { window.Close(); } catch { }
+            ProgressWindow.RunWorkHeadlessForTests = previousHeadless;
+            MessageDialog.ErrorSink = previousError;
+            MessageDialog.ConfirmSink = previousConfirm;
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
     }
 
     private static void MainWindowExecuteSafeCreateExtractErrorCancelRetry()

@@ -96,6 +96,7 @@ internal static partial class Program
             ("help, version and usage errors", HelpAndUsageErrors),
             ("formats exposes merged dual-engine capabilities", FormatsCapabilities),
             ("explicit --format opt-in and errors (A2)", ExplicitFormatOptInAndErrors),
+            ("A3 extraction policy limit and --allow-large", ExtractPolicyLimitAndAllowLarge),
             ("create/list/test/extract with Unicode and spaces", UnicodeLifecycle),
             ("stream formats wrap directories and multiple inputs as tar.*", StreamTarWrapping),
             ("dash-leading paths use the -- terminator", DashPaths),
@@ -902,6 +903,16 @@ internal static partial class Program
         Expect(0, "explicit 7z extract", "x", archive, "-o", output, "-f", "7z", "--lang", "en");
         Check(File.Exists(Path.Combine(output, "input.txt")), "explicit 7z extract must produce the file");
 
+        var brotliArchive = Path.Combine(dir, "plugin.br");
+        Expect(0, "create brotli stream", "a", brotliArchive, input, "-f", "brotli", "--lang", "en");
+        var disguisedBrotli = Path.Combine(dir, "plugin-disguised.msi");
+        File.Copy(brotliArchive, disguisedBrotli);
+        Equal(1, RunCli("l", disguisedBrotli, "--lang", "en").ExitCode,
+            "a Brotli stream renamed to .msi must not auto-open");
+        using (var brotliJson = Json(Expect(0, "explicit brotli JSON", "l", disguisedBrotli, "--format", "brotli", "--json")))
+            Check(brotliJson.RootElement.GetProperty("format").GetString()!.Contains("brotli", StringComparison.OrdinalIgnoreCase),
+                "explicit brotli JSON must report the plugin handler");
+
         var wrong = RunCli("l", peBin, "--format", "7z", "--lang", "en");
         Equal(1, wrong.ExitCode, "wrong explicit format must fail, never fall back to PE");
         Check(wrong.StandardError.Contains("could not be opened as format '7z'", StringComparison.OrdinalIgnoreCase),
@@ -926,6 +937,76 @@ internal static partial class Program
         Check(helpZh.StandardOutput.Contains("--format <格式>", StringComparison.Ordinal) &&
               helpZh.StandardOutput.Contains("PE", StringComparison.Ordinal),
             "Chinese help should document explicit format opt-in");
+    }
+
+    private static void ExtractPolicyLimitAndAllowLarge()
+    {
+        var dir = PathOf("a3-extract-policy");
+        Directory.CreateDirectory(dir);
+        var payload = Enumerable.Repeat((byte)'A', 256 * 1024).ToArray();
+        var gzipPath = Path.Combine(dir, "ratio.gz");
+        using (var file = File.Create(gzipPath))
+        using (var gzip = new GZipStream(file, CompressionLevel.SmallestSize))
+            gzip.Write(payload);
+
+        var ratioEnv = new Dictionary<string, string>
+        {
+            ["HELLOZIP_ENGINE_TEST_HOOKS"] = "1",
+            ["HELLOZIP_ENGINE_TEST_RATIO_MIN_OUTPUT_BYTES"] = "65536",
+        };
+        var rejected = Path.Combine(dir, "ratio-rejected");
+        var rejectedResult = RunCliIn(null, ratioEnv, "x", gzipPath, "-o", rejected, "--lang", "en");
+        Equal(1, rejectedResult.ExitCode, "ratio policy refusal exits 1");
+        Check(rejectedResult.StandardError.Contains("safety limits", StringComparison.OrdinalIgnoreCase) &&
+              rejectedResult.StandardError.Contains("--allow-large", StringComparison.Ordinal),
+            "ratio refusal should explain the policy and --allow-large: " + rejectedResult.Both);
+        Check(!Directory.Exists(rejected) || !Directory.EnumerateFileSystemEntries(rejected).Any(),
+            "ratio refusal must leave no extracted files");
+
+        var allowed = Path.Combine(dir, "ratio-allowed");
+        var allowedResult = RunCliIn(null, ratioEnv, "x", gzipPath, "-o", allowed, "--allow-large", "--lang", "en");
+        Equal(0, allowedResult.ExitCode, "ratio extraction with --allow-large exits 0: " + allowedResult.Both);
+        var extracted = Directory.EnumerateFiles(allowed, "*", SearchOption.AllDirectories).Single();
+        Check(File.ReadAllBytes(extracted).SequenceEqual(payload), "--allow-large must extract the exact payload");
+
+        var zeroZip = Path.Combine(dir, "zero.zip");
+        using (var file = File.Create(zeroZip))
+        using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
+        {
+            for (var i = 0; i < 3; ++i)
+            {
+                var entry = zip.CreateEntry($"empty-{i}.txt");
+                using var stream = entry.Open();
+            }
+        }
+        var zeroEnv = new Dictionary<string, string>
+        {
+            ["HELLOZIP_ENGINE_TEST_HOOKS"] = "1",
+            ["HELLOZIP_ENGINE_TEST_MAX_ZERO_ENTRIES"] = "2",
+        };
+        var zeroRejected = Path.Combine(dir, "zero-rejected");
+        var zeroRejectedResult = RunCliIn(null, zeroEnv, "x", zeroZip, "-o", zeroRejected, "--lang", "en");
+        Equal(1, zeroRejectedResult.ExitCode, "zero-byte flood refusal exits 1");
+        Check(zeroRejectedResult.StandardError.Contains("zero-byte", StringComparison.OrdinalIgnoreCase),
+            "zero-byte refusal should name the rule: " + zeroRejectedResult.Both);
+        var zeroAllowed = Path.Combine(dir, "zero-allowed");
+        Equal(0, RunCliIn(null, zeroEnv, "x", zeroZip, "-o", zeroAllowed, "--allow-large", "--lang", "en").ExitCode,
+            "zero-byte flood with --allow-large exits 0");
+        Equal(3, Directory.EnumerateFiles(zeroAllowed, "empty-*.txt", SearchOption.AllDirectories).Count(),
+            "--allow-large extracts every empty file");
+
+        Equal(2, RunCli("l", gzipPath, "--allow-large").ExitCode, "--allow-large is x-only (l rejects)");
+        Equal(2, RunCli("t", gzipPath, "--allow-large").ExitCode, "--allow-large is x-only (t rejects)");
+        Equal(2, RunCli("x", gzipPath, "--allow-large", "--allow-large").ExitCode, "duplicate --allow-large exits 2");
+
+        var helpEn = Expect(0, "help en documents --allow-large", "--lang", "en", "--help");
+        var helpZh = Expect(0, "help zh documents --allow-large", "--help");
+        Check(helpEn.StandardOutput.Contains("--allow-large", StringComparison.Ordinal) &&
+              helpEn.StandardOutput.Contains("10 GiB", StringComparison.Ordinal),
+            "English help should document --allow-large limits");
+        Check(helpZh.StandardOutput.Contains("--allow-large", StringComparison.Ordinal) &&
+              helpZh.StandardOutput.Contains("10 GiB", StringComparison.Ordinal),
+            "Chinese help should document --allow-large limits");
     }
 
     private static void LegacyZipEncodingOptionAndErrors()
@@ -2497,7 +2578,7 @@ internal static partial class Program
         info.Environment.Remove("HZ_PASSWORD");
         info.Environment["HELLOZIP_CLI_TEST_HOOKS"] = "1";
         info.Environment["HELLOZIP_CLI_TEST_CANCEL_TRIGGER_FILE"] = midTrigger;
-        foreach (var arg in new[] { "x", bigZip, "-o", bigOutDir, "--overwrite", "--lang", "en" })
+        foreach (var arg in new[] { "x", bigZip, "-o", bigOutDir, "--overwrite", "--allow-large", "--lang", "en" })
             info.ArgumentList.Add(arg);
         using (var process = Process.Start(info) ?? throw new Exception("Could not start hz.exe."))
         {
@@ -2545,7 +2626,7 @@ internal static partial class Program
         Equal(archiveText, ReadText(target), "healthy retry must replace the target with the archive content");
         CheckExtractDirectoryClean(outDir, "payload.txt");
 
-        var retryBig = RunCli("x", bigZip, "-o", bigOutDir, "--overwrite", "--lang", "en");
+        var retryBig = RunCli("x", bigZip, "-o", bigOutDir, "--overwrite", "--allow-large", "--lang", "en");
         Equal(0, retryBig.ExitCode, "healthy big retry in the same directory must exit 0\n" + retryBig.Both);
         Equal(Sha256File(bigInput), Sha256File(bigTarget), "healthy big retry must restore the archive payload bytes");
         CheckExtractDirectoryClean(bigOutDir, "big.bin");

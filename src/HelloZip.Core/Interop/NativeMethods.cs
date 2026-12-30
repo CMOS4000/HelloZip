@@ -95,6 +95,10 @@ internal static unsafe class NativeMethods
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.I4)]
+    internal static extern int HZ_SetExtractAllowLarge(IntPtr archive, int allowLarge);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.I4)]
     internal static extern int HZ_GetItemCount(IntPtr archive, out uint count);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]

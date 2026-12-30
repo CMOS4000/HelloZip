@@ -236,6 +236,9 @@ Because {0} item(s) failed in this run, source deletion was skipped and all sour
 
 Could not add the Mark of the Web (Zone.Identifier) to {0} extracted files.</value></data>
   <data name="Cmd.ExtractFailedTitle" xml:space="preserve"><value>Extraction failed</value></data>
+  <data name="Cmd.ExtractLargeLimitTitle" xml:space="preserve"><value>Extraction Safety Limit</value></data>
+  <data name="Cmd.ExtractLargeContinue" xml:space="preserve"><value>Continue Extracting</value></data>
+  <data name="Cmd.ExtractLargeConfirm" xml:space="preserve"><value>The extraction exceeds the default safety limits:&#10;{0}&#10;&#10;Continue extracting? Disk space, the actual-write hard cap and the Worker memory limit still apply.</value></data>
   <data name="Zone.PropagationFailed" xml:space="preserve"><value>Could not add the Mark of the Web (Zone.Identifier) to {0} extracted files; the operation was aborted.</value></data>
   <data name="Cmd.ExtractHereTitle" xml:space="preserve"><value>Extract here</value></data>
 

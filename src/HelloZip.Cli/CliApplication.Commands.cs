@@ -124,6 +124,7 @@ internal static partial class CliApplication
             throw new UsageException(L("选项 '-o' 的目录不能为空。", "The directory for option '-o' must not be empty."));
         var codePage = ResolveEncoding(args);
         var formatName = ResolveOpenFormat(args);
+        var allowLarge = args.Has("allowLarge");
         var policies = (args.Has("overwrite") ? 1 : 0) + (args.Has("skip") ? 1 : 0) + (args.Has("rename") ? 1 : 0);
         if (policies > 1)
             throw new UsageException(L("--overwrite、--skip、--rename 只能选择其中一个。", "Only one of --overwrite, --skip, or --rename may be specified."));
@@ -185,6 +186,7 @@ internal static partial class CliApplication
             {
                 Control = cancellation.Control,
                 StripSingleTopFolder = args.Has("strip"),
+                AllowLarge = allowLarge,
                 Callbacks = callbacks,
             });
         }
@@ -199,6 +201,12 @@ internal static partial class CliApplication
         catch (HelloZipException ex) when (IsCredentialFailureForArchive(ex, archive))
         {
             throw new CliCredentialException(ex.Message);
+        }
+        catch (HelloZipException ex) when (ex.HResultCode == ErrorSemantics.HResultExtractPolicyLimit && !allowLarge)
+        {
+            throw new CliFailureException(L(
+                $"解压内容超过默认安全限制：{ex.Message}\n如需继续，请显式添加 --allow-large。",
+                $"Extraction exceeds the default safety limits: {ex.Message}\nPass --allow-large to override."));
         }
         finally
         {

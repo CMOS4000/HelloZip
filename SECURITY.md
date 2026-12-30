@@ -107,7 +107,7 @@ TAR 中的符号链接/硬链接还原为真实 NTFS 重解析点/硬链接，�
 
 ### 8. 完整性与供应链
 
-- 原生加载器强制校验两份 7z 后端 DLL（`engine\7z.dll` 与 `engine\7z-official.dll`）的固定 SHA-256；打包脚本同时核对两个官方 SFX 模块（`7z.sfx`、`7zCon.sfx`）的固定哈希。替换引擎 DLL 需同步修改固定值并重新编译/打包。
+- 原生加载器强制校验唯一官方 7-Zip 内核 `engine\7z-official.dll` 的固定 SHA-256；插件槽加载自研 `HelloZip.Codecs.dll` 并校验其桥接导出与格式数，拒绝旧 ZS `7z.dll`；打包脚本同时核对两个官方 SFX 模块（`7z.sfx`、`7zCon.sfx`）的固定哈希。替换官方内核 DLL 需同步修改固定值并重新编译/打包。
 - 托管项目启用确定性构建与分析器，原生代码启用 `/Brepro`；发布包含逐文件 payload 清单、`*.sha256`、`SHA256SUMS.txt` 与签名状态披露 `SIGNING.txt`。
 - **未签名发布**：`SHA256SUMS.txt` 与产物发布在同一 Release，只能验证完整性，不能替代发布者身份证明，也无法防范仓库/账号本身被攻破。
 
@@ -120,9 +120,9 @@ TAR 中的符号链接/硬链接还原为真实 NTFS 重解析点/硬链接，�
 - **哈希一致性检查**：文件哈希在读取前后比较大小与创建/修改时间（尽力而为，不强制独占打开），无法检测保持大小并恢复时间戳的并发改写。
 - **`hz t` 与 8.3 别名**：`hz t` 不模拟依赖目标目录的 8.3 短名别名。
 - **临时文件残留**：进程被强杀或断电可能留下 `.hz-tmp-*`、`.hz-vol-*`、`hz-ext-*`、`.hz-merge-*` 等非最终名文件或缺少 `.001` 的分卷片段；重试前需清理。
-- **资源上限**：解压有 500,000 条目上限、初始可用空间磁盘预算、目录句柄 LRU 1024 与 Worker 内存上限（75% RAM，2–16 GiB），但未设压缩比/单文件大小硬上限；Worker 出站队列与宿主未完成请求表无界。若能在不绕过上述上限的前提下造成普通的高资源消耗，通常按已知限制评估；若可绕过上限、路径规则、隔离，或导致宿主永久阻塞/崩溃，请报告。
+- **资源上限**：真实解压默认执行 A3 安全策略：单文件 4 GiB、单次总量 10 GiB、输出 ≥64 MiB 时压缩比 100:1、零字节/未知大小条目 20,000 个；可通过 GUI 二次确认或 CLI `--allow-large` 显式放行。策略放行后仍受 500,000 条目上限、初始可用空间磁盘预算、实际写入硬上限、目录句柄 LRU 1024 与 Worker 内存上限（75% RAM，2–16 GiB）约束；`--allow-large` 下不再有硬性单文件/压缩比上限。Worker 出站队列与宿主未完成请求表无界。若能在不绕过上述上限的前提下造成普通的高资源消耗，通常按已知限制评估；若可绕过上限、路径规则、隔离，或导致宿主永久阻塞/崩溃，请报告。
 - **外部编辑器/查看器**：只操作临时副本，不回写归档。
-- **第三方引擎**：`7z.dll` / `7z-official.dll` 经过固定哈希与路由，但未做源码/内存级审计；ZS 停留在 26.05 R1。第三方许可与 LGPL 相关事项见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [PROVENANCE.md](PROVENANCE.md)，不属于安全漏洞报告范围。
+- **第三方引擎**：唯一官方 `7z-official.dll` 26.06 经过固定哈希与路由，自研 `HelloZip.Codecs.dll` 承载 Zstd/Brotli/LZ4/LZ5/Lizard 编解码器及 6 个单流 handler；两者均未做源码/内存级审计。第三方许可与 LGPL 相关事项见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [PROVENANCE.md](PROVENANCE.md)，不属于安全漏洞报告范围。
 - **桌面环境矩阵**：右键菜单在不同 Windows 版本、高 DPI、多显示器下的可见性以及安装版 GUI 的交互仍依赖真实环境确认；App/Engine 测试覆盖服务、流程集成与静态契约，不覆盖真实鼠标键盘自动化。
 
 ---
@@ -131,6 +131,6 @@ TAR 中的符号链接/硬链接还原为真实 NTFS 重解析点/硬链接，�
 
 HelloZip is an offline Windows archive manager that parses untrusted archives through an isolated `HelloZip.Worker.exe` process. Please report security vulnerabilities **privately** via this repository's GitHub **Security → Report a vulnerability** (Security Advisories) entry, not in public issues. Include the HelloZip version, package form (standard installer, self-contained installer, or portable), Windows version, minimal reproduction details, and impact; never include real passwords, private archives, or personal data. Only the latest `0.1.x` release receives security fixes. There is no bug bounty, and fixes are provided on a best-effort basis with coordinated disclosure.
 
-Key security boundaries include: shared archive path validation (rejecting traversal, absolute/UNC paths, reserved device names, ADS, trailing dots/spaces, wildcards and control characters), Smart Extract root containment, handle-relative I/O with pinned directory ancestor chains and reparse-point rejection, no clobbering of later-arriving files, confined TAR link restoration, atomic publish with cross-process update locks and split-volume manifest verification, isolated same-user worker with private pipe/token handshake and Job Object limits, DPAPI (CurrentUser) password book, redacted diagnostics, and SHA-256-pinned native engines.
+Key security boundaries include: shared archive path validation (rejecting traversal, absolute/UNC paths, reserved device names, ADS, trailing dots/spaces, wildcards and control characters), Smart Extract root containment, handle-relative I/O with pinned directory ancestor chains and reparse-point rejection, no clobbering of later-arriving files, confined TAR link restoration, atomic publish with cross-process update locks and split-volume manifest verification, isolated same-user worker with private pipe/token handshake and Job Object limits, DPAPI (CurrentUser) password book, redacted diagnostics, a SHA-256-pinned official 7-Zip kernel with a self-built codec plugin, and default extraction policy limits (single file 4 GiB, total 10 GiB, ratio 100:1 above 64 MiB, 20,000 zero-byte/unknown entries) that require explicit GUI confirmation or `--allow-large`.
 
 Out of scope: complaints about unsigned builds/SmartScreen (a disclosed limitation), attacks requiring physical access or an already-compromised same-user session, unmodified upstream 7-Zip vulnerabilities (report upstream as well), and documented known limitations without a new bypass. See the Chinese sections above for the full boundary definitions and known limitations.

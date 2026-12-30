@@ -15,7 +15,7 @@ internal static partial class CliApplication
                       List archive entries; --json prints machine-readable JSON.
                   hz t <archive> [-p <pwd>] [--encoding <cp|name>] [-f <fmt>] [--quiet|--progress]
                       Test archive integrity.
-                  hz x <archive> [-o <dir>] [-p <pwd>] [--encoding <cp|name>] [-f <fmt>] [--strip]
+                  hz x <archive> [-o <dir>] [-p <pwd>] [--encoding <cp|name>] [-f <fmt>] [--allow-large] [--strip]
                        [--overwrite|--skip|--rename] [--quiet|--progress]
                       Extract (default output: current directory). If targets exist, choose one of --overwrite, --skip, or --rename.
                   hz a <output> <inputs...> [-f <fmt>] [-m <method>] [-l <level>]
@@ -50,6 +50,9 @@ internal static partial class CliApplication
                   -f <fmt>, --format <fmt>  l/t/x only: open with the named handler instead of automatic probing
                                 (for example PE, ELF, Nsis, Chm or Compound). Automatic probing is limited to safe
                                 archive formats; an explicit format never falls back to another handler.
+                  --allow-large  x only: bypass the default extraction safety limits (4 GiB per file, 10 GiB total,
+                                100:1 ratio above 64 MiB, 20,000 zero-byte/unknown entries). Disk space, actual-write
+                                hard cap, item limits and Worker memory limits still apply.
                   --files-from <file>  Only for a: read additional input paths from a UTF-8 text file (one path per line).
                   Repeated options  Each option may be given at most once; short/long aliases (for example -o and --output)
                                 are the same option. Repeating one is a usage error (exit 2); values are never silently overwritten.
@@ -67,6 +70,7 @@ internal static partial class CliApplication
                   hz a bundle.tar.zst .\folder -f zstd -l 5
                   hz x backup.7z -o restored --strip
                   hz l suspicious.exe -f PE
+                  hz x large.7z -o restored --allow-large
                   hz d backup.7z 3 5
                   hz rn backup.7z 1 "docs/readme.md"
                   hz combine backup.7z.001 -o backup-restored.7z
@@ -83,7 +87,7 @@ internal static partial class CliApplication
                   列出归档条目；--json 输出机器可读 JSON。
               hz t <archive> [-p <pwd>] [--encoding <编码>] [-f <格式>] [--quiet|--progress]
                   校验归档完整性。
-              hz x <archive> [-o <dir>] [-p <pwd>] [--encoding <编码>] [-f <格式>] [--strip]
+              hz x <archive> [-o <dir>] [-p <pwd>] [--encoding <编码>] [-f <格式>] [--allow-large] [--strip]
                    [--overwrite|--skip|--rename] [--quiet|--progress]
                   解压（默认输出到当前目录）。目标已存在时必须三选一：覆盖、跳过或自动重命名。
               hz a <output> <inputs...> [-f <fmt>] [-m <method>] [-l <level>]
@@ -117,6 +121,8 @@ internal static partial class CliApplication
               --encoding <编码>  l/t/x 专用：按指定代码页解码传统 ZIP 条目名（auto、utf-8、gbk、shift-jis、big5、euc-kr、cp437、windows-1252，或 0/437/932/936/949/950/1252/65001）。
               -f <格式>, --format <格式>  l/t/x 专用：按指定处理器显式打开（如 PE、ELF、Nsis、Chm、Compound），
                             绕过自动探测白名单且不回退到其他格式；自动探测仅限安全归档格式。
+              --allow-large  x 专用：放行默认解压安全上限（单文件 4 GiB、总量 10 GiB、输出 ≥64 MiB 时 100:1 压缩比、
+                            20000 个零字节/未知大小条目）。磁盘空间、实际写入硬上限、条目上限与 Worker 内存上限仍然生效。
               --files-from <file>  仅 a 子命令：从 UTF-8 文本文件读取额外输入路径（每行一个路径）。
               重复选项      每个选项最多指定一次；短/长别名（如 -o 与 --output）视为同一选项，重复给出按用法错误退出 2，
                             不会静默覆盖先前的值。
@@ -132,6 +138,7 @@ internal static partial class CliApplication
               hz a bundle.tar.zst .\folder -f zstd -l 5
               hz x backup.7z -o restored --strip
               hz l suspicious.exe -f PE
+              hz x large.7z -o restored --allow-large
               hz d backup.7z 3 5
               hz rn backup.7z 1 "docs/readme.md"
               hz combine backup.7z.001 -o backup-restored.7z

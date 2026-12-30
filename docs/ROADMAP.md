@@ -47,11 +47,12 @@
 - **验收**：`foo.bin`（PE/ELF/NSIS 内容）默认被拒绝，MZ 文件改名为 `.zip` 不落入 PE handler；显式 `--format PE` 可打开；60 共享 handler 表逐项标注 allowlist/opt-in 并纳入自动测试。
 - **已完成**：自动探测收敛为 29 个安全归档/压缩流 handler（7z/zip/tar/Rar/Rar5/Cab/Iso/Udf/wim/gzip/bzip2/xz/zstd/brotli/lz4/lz5/lizard/lzip/lzma/lzma86/Base64/Split/Rpm/Cpio/Ar/Arj/Lzh/Xar/Z）；其余 36 个 handler（PE/COFF/ELF/MachO/TE/UEFIc/UEFIf/NSIS/Compound/SWF/SWFc/FLV/MsLZ/Mub/Ppmd/LP/Sparse/IHex/APM/GPT/MBR/CHM/HXS/APFS/HFS/FAT/NTFS/Ext/CramFS/SquashFS/Dmg/QCOW/VDI/VHD/VHDX/VMDK）默认不参与自动探测。新增附加导出 `HZ_OpenArchiveWithFormat`（保留 `HZ_OpenArchive` 原签名与 `HZ_ABI_VERSION=3`）、Worker 可选 `format` 字段、CLI `l/t/x -f/--format` 与 GUI“更多 → 以压缩包格式打开...”入口；`HZ_GetFormatInfo` 的 `flags` 最高位 `HZ_FORMAT_FLAG_AUTO_OPEN` 标注自动探测资格。合法 PE+7z SFX 仍自动以 7z 打开；65 个 handler 的分类、PE/ELF/NSIS 默认拒绝、MZ 改名 `.zip` 与显式 PE 均有回归测试。
 
-#### A3. 解压压缩比与零字节洪水上限（P1）
+#### A3. 解压压缩比与零字节洪水上限（P1，Done · `feat/single-kernel-codecs`）
 - **范围**：在已落地的“实际写入字节硬上限”之上，增加可配置的默认上限：单文件解压上限、单次操作总解压上限、压缩比阈值（建议 >100:1 或总输出 >10 GiB 触发警告/拒绝）。
 - **交互**：GUI 可确认继续，CLI 提供 `--allow-large` 显式覆盖（默认拒绝）；零字节条目也计入条目/元数据预算，避免 500k 空条目仅耗时间与 MFT 不计费。
 - **前置条件**：保留现有磁盘预算/实时空间/Worker 内存上限，计费在覆盖/跳过决策后执行且失败退款；阈值常量与设置模型可测试；不得误杀正常大归档（覆盖开关可解除）。
 - **验收**：高压缩比全零样本、声明大小偏小样本、大量零字节条目均在超限时立即 E_ABORT 并清理临时文件；`--allow-large`/确认路径有测试；`SECURITY.md` 已知限制条目同步更新。
+- **已完成**：默认策略为单文件 4 GiB、单次总量 10 GiB、输出 ≥64 MiB 时压缩比 100:1、零字节/未知大小条目 20,000 个；真实解压预检（写盘前）与 `BudgetedOutStream` 实时检查（含 `SetSize`/`Seek` 空洞扩张）双重生效，拒绝返回 `HZ_E_EXTRACT_POLICY_LIMIT (0x8004F001)`。新增 `HZ_SetExtractAllowLarge`（`HZ_ABI_VERSION` 仍为 3）；Core `ExtractOptions.AllowLarge`、Worker 可选 `allowLarge`、CLI `x --allow-large` 与 GUI 二次确认贯通；`--allow-large` 只跳过 A3 策略，磁盘预算、实际写入硬上限、500,000 条目上限与 Worker 内存上限仍生效。`hz t`/纯数据校验不触发策略。Engine/Core/CLI/GUI 回归与 Stress 已覆盖高压缩比、伪造声明大小、零字节洪水、SetSize/Seek 旁路与确认/拒绝路径。
 
 #### A4. 单官方 7-Zip 26.06+ 内核与 `HelloZip.Codecs.dll` 插件解耦 + 上游同步台账（P1，Done · `feat/single-kernel-codecs`）
 - **已完成（方案 B）**：移除预编译且滞后的 7-Zip ZS `native/x64/7z.dll`（26.05 · v1.5.7 R1），全部 60 种容器格式（含 `7z+ZSTD/BROTLI/LZ4/LZ5/LIZARD` 及 `ZIP` method-93 `ZSTD` 解码）统一走固定官方 `native/x64/7z-official.dll`（26.06+）；新建轻插件 `src/HelloZip.Codecs/`（编译为 `HelloZip.Codecs.dll`，`/W4 /WX /SDL /guard:cf /CETCOMPAT /guard:ehcont /Brepro`），经 `SetCodecs` 挂载 Zstd `1.6.0` / Brotli `1.2.1` / LZ4 `1.11.1` / LZ5 `1.5.1` / Lizard `2.2.0` 及 6 个单流 handler（`lzip` 复用官方 LZMA 解码）。

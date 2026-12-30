@@ -548,6 +548,7 @@ internal sealed class WorkerServer : IDisposable
             Indices = parameters.Indices,
             TestOnly = testOnly,
             StripSingleTopFolder = parameters.Strip,
+            AllowLarge = parameters.AllowLarge,
             Control = control,
             Callbacks = CreateCallbacks(
                 request.Id, parameters.AskPassword, parameters.AskOverwrite, parameters.ReportProgress,

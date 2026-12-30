@@ -26,7 +26,8 @@ public sealed record ExtractRequest(
     ExtractOverwriteMode OverwriteMode,
     string? Password,
     bool OpenFolderAfter,
-    uint CodePage = 0);
+    uint CodePage = 0,
+    bool AllowLarge = false);
 
 public partial class ExtractWindow : Window
 {
