@@ -381,59 +381,24 @@ public partial class MainWindow
                     ctx.SetStatus(LocalizationService.T("Cmd.PackingTar", "正在打包为 TAR…"));
                 try
                 {
-                    using var exclusionPlan = CompressionExclusionRules.Prepare(
-                        request.InputPaths,
-                        _session.Settings.ExcludeThumbsDbOnCompress,
-                        _session.Settings.CompressExcludePatterns,
-                        Path.GetDirectoryName(request.OutputArchivePath) ?? Path.GetTempPath(),
-                        () => ctx.Control.IsCancellationRequested,
-                        preferredWorkFolder: ResolveConfiguredWorkFolder());
-                    excludedFileCount = exclusionPlan.ExcludedFileCount;
-                    if (exclusionPlan.AllExcluded)
-                        throw new InvalidOperationException(LocalizationService.T(
-                            "Cmd.CompressAllExcluded",
-                            "所有待压缩项目均被排除规则过滤，未创建空压缩包。"));
-                    var effectiveInputs = exclusionPlan.EffectiveInputs;
-                    (inputFolderCount, inputFileCount) = FileTreeStats.Count(effectiveInputs, ctx.Control);
-                    ArchiveWorkflowHelper.RunWithOptionalTarWrap(
+                    var createResult = CreateSingleArchiveCore(
                         engine,
-                        effectiveInputs,
+                        request,
+                        request.InputPaths,
+                        archiveTarget,
                         request.OutputArchivePath,
+                        options,
                         wrapWithTar,
                         Path.GetDirectoryName(request.OutputArchivePath) ?? Path.GetTempPath(),
-                        actualInputs =>
-                        {
-                            ctx.SetStatus(LocalizationService.T("Cmd.ReadingAndCompressing", "正在读取并压缩…"));
-                            engine.CreateArchive(
-                                actualInputs,
-                                archiveTarget,
-                                request.FormatName,
-                                new CreateArchiveOptions
-                                {
-                                    Options = options,
-                                    Password = request.Password,
-                                    EncryptHeaders = request.EncryptHeaders,
-                                    Control = ctx.Control,
-                                    Progress = progress => ctx.Report(progress),
-                                });
-                        },
-                        new CreateArchiveOptions
-                        {
-                            Control = ctx.Control,
-                            Progress = progress => ctx.Report(progress),
-                        });
-                    if (request.CreateSfx)
-                    {
-                        ctx.SetStatus(LocalizationService.T("Cmd.BuildingSfx", "正在合成 SFX 自解压可执行文件…"));
-                        // Only the pre-checked target the user explicitly confirmed replacing may be
-                        // overwritten; a target that appeared after the check must fail the build.
-                        // The caller owns the temporary source archive and removes it in the
-                        // surrounding finally block. Letting SfxBuilder delete it as well made a
-                        // transient cleanup failure surface as "compression failed" even though
-                        // the SFX output had already been published successfully.
-                        SfxBuilder.Build(archiveTarget, request.OutputArchivePath, request.SfxModulePath,
-                            deleteSourceArchive: false, overwriteExisting: overwrite);
-                    }
+                        overwrite,
+                        countInputs: true,
+                        ctx.Control,
+                        progress => ctx.Report(progress),
+                        tarProgress: progress => ctx.Report(progress),
+                        status => ctx.SetStatus(status));
+                    excludedFileCount = createResult.ExcludedFileCount;
+                    inputFolderCount = createResult.FolderCount;
+                    inputFileCount = createResult.FileCount;
                     ctx.SetStatus(LocalizationService.T("Cmd.CompressDoneTitle", "压缩完成"));
                 }
                 finally
@@ -699,46 +664,27 @@ public partial class MainWindow
                     ctx.SetStatus($"[{i + 1}/{targets.Count}] {Path.GetFileName(dst)}");
                     try
                     {
-                        using var exclusionPlan = CompressionExclusionRules.Prepare(
-                            [src],
-                            _session.Settings.ExcludeThumbsDbOnCompress,
-                            _session.Settings.CompressExcludePatterns,
-                            outDir,
-                            () => ctx.Control.IsCancellationRequested,
-                            preferredWorkFolder: ResolveConfiguredWorkFolder());
-                        if (exclusionPlan.AllExcluded)
-                            throw new InvalidOperationException(LocalizationService.T(
-                                "Cmd.CompressAllExcluded",
-                                "所有待压缩项目均被排除规则过滤，未创建空压缩包。"));
-                        if (exclusionPlan.ExcludedFileCount > 0)
-                            excludedBySource[src] = exclusionPlan.ExcludedFileCount;
-                        ArchiveWorkflowHelper.RunWithOptionalTarWrap(
+                        var itemResult = CreateSingleArchiveCore(
                             engine,
-                            exclusionPlan.EffectiveInputs,
+                            request,
+                            [src],
+                            targetPath,
                             dst,
+                            itemOptions,
                             wrapTar,
                             outDir,
-                            itemInputs => engine.CreateArchive(
-                                itemInputs, targetPath, request.FormatName,
-                                new CreateArchiveOptions
-                                {
-                                    Options = itemOptions,
-                                    Password = request.Password,
-                                    EncryptHeaders = request.EncryptHeaders,
-                                    Control = ctx.Control,
-                                    Progress = p => ctx.Report(new ArchiveProgress(
-                                        (ulong)i * 100UL + (p.Total > 0 ? p.Completed * 100UL / p.Total : 0UL),
-                                        (ulong)targets.Count * 100UL,
-                                        Path.GetFileName(dst),
-                                        p.PackedBytes)),
-                                }),
-                            new CreateArchiveOptions { Control = ctx.Control });
-                        if (request.CreateSfx)
-                            // existedAtCheck is true only for targets that existed at the pre-check and
-                            // were covered by the single user confirmation; a target that appears later
-                            // is never authorized to be replaced.
-                            SfxBuilder.Build(targetPath, dst, request.SfxModulePath,
-                                deleteSourceArchive: false, overwriteExisting: existedAtCheck);
+                            existedAtCheck,
+                            countInputs: false,
+                            ctx.Control,
+                            p => ctx.Report(new ArchiveProgress(
+                                (ulong)i * 100UL + (p.Total > 0 ? p.Completed * 100UL / p.Total : 0UL),
+                                (ulong)targets.Count * 100UL,
+                                Path.GetFileName(dst),
+                                p.PackedBytes)),
+                            tarProgress: null,
+                            setStatus: null);
+                        if (itemResult.ExcludedFileCount > 0)
+                            excludedBySource[src] = itemResult.ExcludedFileCount;
                         if (!DeleteSourcePolicy.ArchiveOutputExists(dst, request.CreateSfx, request.Options))
                         {
                             // Volume creation writes only "<dst>.001/.002/…", not the base path.
@@ -976,6 +922,87 @@ public partial class MainWindow
     /// such items are never silently skipped, so compression fails closed and every source is
     /// kept. Other failures keep the native engine diagnostic.
     /// </summary>
+    private readonly record struct SingleArchiveCreateResult(
+        int ExcludedFileCount,
+        int FolderCount,
+        int FileCount);
+
+    /// <summary>
+    /// Shared single-archive creation pipeline used by both single and per-item ("each") creation:
+    /// applies exclusion rules (honoring the configured work folder), rejects all-excluded inputs,
+    /// optionally wraps inputs in TAR, runs engine creation, and builds the SFX output when requested.
+    /// </summary>
+    private SingleArchiveCreateResult CreateSingleArchiveCore(
+        IArchiveEngine engine,
+        CreateArchiveRequest request,
+        IReadOnlyList<string> inputs,
+        string archiveTarget,
+        string finalOutputPath,
+        string options,
+        bool wrapWithTar,
+        string tempParentDirectory,
+        bool overwriteExisting,
+        bool countInputs,
+        ArchiveControl control,
+        Action<ArchiveProgress> progress,
+        Action<ArchiveProgress>? tarProgress,
+        Action<string>? setStatus)
+    {
+        using var exclusionPlan = CompressionExclusionRules.Prepare(
+            inputs,
+            _session.Settings.ExcludeThumbsDbOnCompress,
+            _session.Settings.CompressExcludePatterns,
+            tempParentDirectory,
+            () => control.IsCancellationRequested,
+            preferredWorkFolder: ResolveConfiguredWorkFolder());
+        if (exclusionPlan.AllExcluded)
+        {
+            throw new InvalidOperationException(LocalizationService.T(
+                "Cmd.CompressAllExcluded",
+                "所有待压缩项目均被排除规则过滤，未创建空压缩包。"));
+        }
+        var effectiveInputs = exclusionPlan.EffectiveInputs;
+        var (folderCount, fileCount) = countInputs
+            ? FileTreeStats.Count(effectiveInputs, control)
+            : (0, 0);
+        ArchiveWorkflowHelper.RunWithOptionalTarWrap(
+            engine,
+            effectiveInputs,
+            finalOutputPath,
+            wrapWithTar,
+            tempParentDirectory,
+            actualInputs =>
+            {
+                setStatus?.Invoke(LocalizationService.T("Cmd.ReadingAndCompressing", "正在读取并压缩…"));
+                engine.CreateArchive(
+                    actualInputs,
+                    archiveTarget,
+                    request.FormatName,
+                    new CreateArchiveOptions
+                    {
+                        Options = options,
+                        Password = request.Password,
+                        EncryptHeaders = request.EncryptHeaders,
+                        Control = control,
+                        Progress = progress,
+                    });
+            },
+            new CreateArchiveOptions
+            {
+                Control = control,
+                Progress = tarProgress,
+            });
+        if (request.CreateSfx)
+        {
+            setStatus?.Invoke(LocalizationService.T("Cmd.BuildingSfx", "正在合成 SFX 自解压可执行文件…"));
+            // Only a pre-checked target the user explicitly confirmed replacing may be overwritten;
+            // the caller owns tempSfxSource cleanup in its surrounding finally block.
+            SfxBuilder.Build(archiveTarget, finalOutputPath, request.SfxModulePath,
+                deleteSourceArchive: false, overwriteExisting: overwriteExisting);
+        }
+        return new SingleArchiveCreateResult(exclusionPlan.ExcludedFileCount, folderCount, fileCount);
+    }
+
     private static string DescribeCompressError(int hresult, string message)
         => hresult == ErrorSemantics.HResultCantAccessFile &&
            message.Contains("reparse point", StringComparison.OrdinalIgnoreCase)
